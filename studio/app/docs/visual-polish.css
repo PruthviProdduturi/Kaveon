@@ -85,8 +85,10 @@
     box-shadow: 0 8px 28px rgba(15, 23, 42, .1);
   }
   .docs-mobile-nav summary { min-height: 44px; box-sizing: border-box; }
-  .docs-prose h2 { margin-top: 36px; scroll-margin-top: 76px; }
-  .docs-prose h3 { scroll-margin-top: 76px; }
+  /* PublicHeader (60px) plus the fixed docs mobile bar (60px) occupy
+     120px. Keep in-page section headings fully visible below both bars. */
+  .docs-prose h2 { margin-top: 36px; scroll-margin-top: 136px; }
+  .docs-prose h3 { scroll-margin-top: 136px; }
   .docs-code { margin-inline: calc(-1 * clamp(0px, 2vw, 8px)); border-radius: 8px; }
   .docs-code pre { padding: 42px 14px 15px; font-size: 12px; line-height: 1.6; }
   .docs-prose table { margin-inline: 0; border-block: 1px solid var(--border, #e2e8f0); }

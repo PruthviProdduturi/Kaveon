@@ -54,6 +54,7 @@ function excerpt(text: string, query: string) {
 
 export function DocsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const previousPathname = useRef(pathname);
   const contentRef = useRef<HTMLDivElement>(null);
   const indexRef = useRef<Section[]>([]);
   const [toc, setToc] = useState<{ id: string; text: string; level: number }[]>([]);
@@ -96,7 +97,17 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
     }).catch((error: unknown) => { if (!(error instanceof DOMException && error.name === "AbortError")) setIndexState("error"); });
   }, [query, indexState]);
 
-  useEffect(() => { setMobileOpen(false); setQuery(""); }, [pathname]);
+  useEffect(() => {
+    setMobileOpen(false);
+    setQuery("");
+    // A route change should start at the new page title instead of retaining
+    // the old document's scroll offset. Keep fragment navigation intact.
+    const changedPath = previousPathname.current !== pathname;
+    previousPathname.current = pathname;
+    if (changedPath && !window.location.hash) {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+  }, [pathname]);
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase(); if (!term || indexState !== "ready") return [];

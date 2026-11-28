@@ -81,11 +81,18 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   {
     label: "Engine",
     items: [
-      { title: "Kaveon Engine", href: "/docs/engine", description: "Run the publicly available local Docker release of the Rust query engine.", keywords: ["rust", "parquet", "cli"], status: "Available" },
-      { title: "Engine Architecture", href: "/docs/engine/architecture", description: "Understand processes, crates, startup, and boundaries in the qualified local release.", keywords: ["coordinator", "worker", "startup"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Engine SQL", href: "/docs/engine/sql", description: "Track committed SQL semantics and integration gates.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Distributed Runtime", href: "/docs/engine/distributed", description: "Follow stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Storage & Catalogs", href: "/docs/engine/storage", description: "Read Parquet/Delta and understand native metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 22, 2026" },
+      { title: "Capabilities", href: "/docs/engine/capabilities", description: "See available Engine features, tested boundaries, and coming-soon work.", keywords: ["features", "status", "qualification"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Kaveon Engine", href: "/docs/engine", description: "Engine overview, architecture, and where to start.", keywords: ["rust", "parquet", "cli"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Qualification evidence", href: "/docs/engine/qualification", description: "Image-specific results, tested environments, and qualification limits.", keywords: ["evidence", "aks", "release"], status: "Available", lastVerified: "November 28, 2026" },
+    ],
+  },
+  {
+    label: "Engine Manual",
+    items: [
+      { title: "Architecture", href: "/docs/engine/architecture", description: "Understand the coordinator, workers, startup, and service boundaries.", keywords: ["coordinator", "worker", "startup"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 28, 2026" },
       { title: "Engine Memory", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 22, 2026" },
       { title: "SQL Compatibility", href: "/docs/sql-compatibility", description: "See what the qualified local Engine can execute.", keywords: ["order by", "aggregate", "operator"], status: "Available" },
     ],
