@@ -57,12 +57,33 @@ function markdownAnchors(content) {
   return anchors;
 }
 
+// Read before the Markdown pass: a root-relative link in Markdown names a
+// published route, and the manifest is what says a route exists.
+const manifestPath = join(repositoryRoot, "studio/components/docs/manifest.ts");
+const manifest = readFileSync(manifestPath, "utf8");
+const publishedRoutes = new Set(
+  [...manifest.matchAll(docsRoutePattern)].map((match) => match[1]),
+);
+
 const markdownFiles = collectFiles(repositoryRoot, ".md");
 for (const file of markdownFiles) {
   const content = readFileSync(file, "utf8");
   for (const match of content.matchAll(markdownLinkPattern)) {
     const link = match[1];
     if (/^(?:https?:|mailto:)/.test(link)) continue;
+    // A root-relative link is a route on the docs site, not a path on disk.
+    // Resolving it as a file made every such link a failure -- `/docs/research/
+    // scorecard` has a `page.tsx` and a manifest entry, and no file of that
+    // name -- so the check is against the manifest, which is what decides
+    // whether a route is published. Still a real check: a route the manifest
+    // does not carry is still reported.
+    if (link.startsWith("/")) {
+      const [routePart] = link.split("#", 2);
+      if (!publishedRoutes.has(routePart)) {
+        failures.push(`${relative(repositoryRoot, file)}: link names no published route ${link}`);
+      }
+      continue;
+    }
     const [pathPart, fragment] = link.split("#", 2);
     const target = pathPart ? resolve(dirname(file), decodeURIComponent(pathPart)) : file;
     if (!existsSync(target)) {
@@ -78,8 +99,6 @@ for (const file of markdownFiles) {
   }
 }
 
-const manifestPath = join(repositoryRoot, "studio/components/docs/manifest.ts");
-const manifest = readFileSync(manifestPath, "utf8");
 const routes = [...manifest.matchAll(docsRoutePattern)].map((match) => match[1]);
 for (const route of routes) {
   const suffix = route.slice("/docs".length).replace(/^\//, "");
