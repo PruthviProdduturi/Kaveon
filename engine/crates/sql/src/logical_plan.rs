@@ -517,6 +517,20 @@ pub fn sql_to_logical_plan_for_binder_with_parameter_values(
     lower_statements(statements, true, false)
 }
 
+/// Lower Trino protocol SQL with its integer literal widths before binding it
+/// to the same relational operators and worker expressions as native SQL.
+pub fn trino_logical_plan(
+    sql: &str,
+    parameters: &[ParameterValue],
+    named_parameters: &HashMap<String, ParameterValue>,
+    approximate: bool,
+) -> Result<LogicalPlan> {
+    let mut statements = parse_sql(sql)?;
+    bind_parameters(&mut statements, parameters, named_parameters)?;
+    crate::trino_arithmetic::bind(&mut statements);
+    lower_statements(statements, true, approximate)
+}
+
 /// Parameterized form of [`sql_to_logical_plan_for_binder_approximate`].
 pub fn sql_to_logical_plan_for_binder_approximate_with_parameters(
     sql: &str,
@@ -1739,6 +1753,37 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
             subquery, alias, ..
         } => {
             let mut plan = query_to_plan(subquery, ctes)?;
+            // A derived column list names the output slots by position, including
+            // computed slots which have no SQL name to bind in a second projection.
+            if let Some(alias) = alias
+                && !alias.columns.is_empty()
+                && let LogicalPlan::Project { columns, .. } = &mut plan
+                && columns.iter().all(|column| match column {
+                    Expr::Star => false,
+                    Expr::Column(name) => !name.ends_with(".*"),
+                    _ => true,
+                })
+            {
+                if alias.columns.len() != columns.len() {
+                    return Err(sql_err(format!(
+                        "derived relation alias has {} columns but the relation has {}",
+                        alias.columns.len(),
+                        columns.len()
+                    )));
+                }
+                *columns = std::mem::take(columns)
+                    .into_iter()
+                    .zip(&alias.columns)
+                    .map(|(column, alias_column)| Expr::Alias {
+                        expr: match column {
+                            Expr::Alias { expr, .. } => expr,
+                            value => Box::new(value),
+                        },
+                        name: format!("{}.{}", alias.name.value, alias_column.name.value),
+                    })
+                    .collect();
+                return Ok(plan);
+            }
             if let Some(alias) = alias
                 && !alias.columns.is_empty()
                 && let LogicalPlan::Unnest { columns, .. } = &mut plan
@@ -3226,6 +3271,14 @@ fn build_having(
 
 type ExpressionBindings = Vec<(Expr, Expr)>;
 
+/// Keep the SQL quantifier in references until binding selects the accumulator.
+fn distinct_call(call: Expr) -> Expr {
+    Expr::Function {
+        name: "DISTINCT".into(),
+        args: vec![call],
+    }
+}
+
 /// Compute aggregate/group expressions once below aggregation, then bind
 /// references above it to the resulting columns. Both execution paths receive
 /// column-only aggregate arguments while preserving the original SQL types.
@@ -3312,14 +3365,54 @@ fn lower_aggregate_expressions(
                 || aggregates
                     .iter()
                     .any(|a| !matches!(a.argument(), Expr::Column(_) | Expr::Star));
-            if !complex && !force {
+            let mut output_names = std::collections::HashMap::new();
+            let colliding = aggregates.len() > 1
+                && aggregates.iter().any(|aggregate| {
+                    output_names
+                        .insert(aggregate.output_name(), aggregate)
+                        .is_some_and(|previous| previous != aggregate)
+                });
+            // The single-column DISTINCT rewrite may already have moved the
+            // deduplication below COUNT. Its SELECT still refers to COUNT(DISTINCT).
+            let deduplicated_count =
+                aggregates.len() == 1 && matches!(input.as_ref(), LogicalPlan::Distinct { .. });
+            let projection_reference = |aggregate: &AggregateExpr| {
+                let call = Expr::Function {
+                    name: aggregate.written_name().into(),
+                    args: aggregate.arguments(),
+                };
+                if matches!(
+                    aggregate,
+                    AggregateExpr::Count { distinct: true, .. }
+                        | AggregateExpr::Sum { distinct: true, .. }
+                        | AggregateExpr::Avg { distinct: true, .. }
+                        | AggregateExpr::ApproxDistinct { as_count: true, .. }
+                ) || (deduplicated_count && matches!(aggregate, AggregateExpr::Count { .. }))
+                {
+                    distinct_call(call)
+                } else {
+                    call
+                }
+            };
+            if !complex && !force && !colliding {
+                let bindings = aggregates
+                    .iter()
+                    .filter_map(|aggregate| {
+                        let original = projection_reference(aggregate);
+                        let ordinary = Expr::Function {
+                            name: aggregate.written_name().into(),
+                            args: aggregate.arguments(),
+                        };
+                        (ordinary != original).then_some((original, ordinary))
+                    })
+                    .collect();
                 return Ok((
                     LogicalPlan::Aggregate {
                         input,
                         group_by,
                         aggregates,
                     },
-                    vec![],
+                    bindings,
                 ));
             }
             let mut projection = Vec::new();
@@ -3354,14 +3447,23 @@ fn lower_aggregate_expressions(
                 if matches!(aggregate.argument(), Expr::Star) {
                     continue;
                 }
-                let original = aggregate.as_function();
+                let original = projection_reference(aggregate);
+                // A plain COUNT over a user-written DISTINCT subquery has the
+                // same input shape as the single-aggregate rewrite.
+                let ordinary = (deduplicated_count
+                    && matches!(aggregate, AggregateExpr::Count { .. }))
+                .then(|| aggregate.as_function());
                 let name = format!("__kaveon_arg_{i}");
                 projection.push(Expr::Alias {
                     expr: Box::new(aggregate.argument().clone()),
                     name: name.clone(),
                 });
                 *aggregate.argument_mut() = Expr::Column(name.clone());
-                bindings.push((original, Expr::Column(aggregate.output_name())));
+                let output = Expr::Column(aggregate.output_name());
+                if let Some(ordinary) = ordinary {
+                    bindings.push((ordinary, output.clone()));
+                }
+                bindings.push((original, output));
             }
             Ok((
                 LogicalPlan::Aggregate {
@@ -5274,6 +5376,7 @@ fn ast_binop_to_binop(op: &ast::BinaryOperator) -> Option<BinaryOp> {
         ast::BinaryOperator::Plus => Some(BinaryOp::Plus),
         ast::BinaryOperator::Minus => Some(BinaryOp::Minus),
         ast::BinaryOperator::Multiply => Some(BinaryOp::Multiply),
+        ast::BinaryOperator::Custom(symbol) if symbol == "*" => Some(BinaryOp::TrinoMultiply),
         ast::BinaryOperator::Divide => Some(BinaryOp::Divide),
         ast::BinaryOperator::Modulo => Some(BinaryOp::Modulo),
         ast::BinaryOperator::StringConcat => Some(BinaryOp::StringConcat),
@@ -6226,6 +6329,19 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             return Err(sql_err("TRY requires exactly one argument"));
         };
         return match argument.clone() {
+            Expr::BinaryOp {
+                op:
+                    BinaryOp::Plus
+                    | BinaryOp::Minus
+                    | BinaryOp::Multiply
+                    | BinaryOp::TrinoMultiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Modulo,
+                ..
+            } => Ok(Expr::Function {
+                name: "TRY_ARITHMETIC".into(),
+                args: vec![argument.clone()],
+            }),
             Expr::Cast { expr, data_type } => Ok(Expr::Function {
                 name: format!("TRY_CAST_{}", cast_target_name(data_type)),
                 args: vec![*expr],
@@ -6253,7 +6369,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 })
             }
             _ => Err(sql_err(
-                "TRY currently supports CAST, JSON_PARSE, JSON_FORMAT, and JSON_ARRAY_GET expressions",
+                "TRY currently supports arithmetic, CAST, JSON_PARSE, JSON_FORMAT, and JSON_ARRAY_GET expressions",
             )),
         };
     }
@@ -6497,7 +6613,14 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
     if written_name == "LISTAGG" && name == "STRING_AGG" && args.len() == 1 {
         args.push(Expr::Literal(ScalarValue::Utf8(String::new())));
     }
-    Ok(Expr::Function { name, args })
+    let call = Expr::Function { name, args };
+    if matches!(written_name.as_str(), "COUNT" | "SUM" | "AVG")
+        && matches!(&func.args, ast::FunctionArguments::List(list)
+            if list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct))
+    {
+        return Ok(distinct_call(call));
+    }
+    Ok(call)
 }
 
 /// Normalize SQL Server/Fabric datepart spellings to the canonical Trino
@@ -9775,12 +9898,10 @@ mod tests {
 
     #[test]
     fn try_rejects_unsupported_expression_with_actionable_error() {
-        let error = sql_to_logical_plan("SELECT TRY(value / divisor) FROM t").unwrap_err();
-        assert!(
-            error.to_string().contains(
-                "TRY currently supports CAST, JSON_PARSE, JSON_FORMAT, and JSON_ARRAY_GET"
-            )
-        );
+        let error = sql_to_logical_plan("SELECT TRY(LOWER(value)) FROM t").unwrap_err();
+        assert!(error.to_string().contains(
+            "TRY currently supports arithmetic, CAST, JSON_PARSE, JSON_FORMAT, and JSON_ARRAY_GET"
+        ));
     }
 
     #[test]
@@ -11072,7 +11193,7 @@ mod tests {
     #[test]
     fn versioned_tsql_corpus_matches_declared_boundaries() {
         let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../docs/qualification/tsql-read-compatibility-corpus-2026-10-28.json"
+            "../../../qualification/fixtures/tsql-read-compatibility-corpus-2026-10-28.json"
         ))
         .expect("T-SQL compatibility corpus must be valid JSON");
         let cases = corpus["cases"].as_array().expect("corpus cases");
@@ -12302,28 +12423,18 @@ mod tests {
                 if matches!(aggregates[0], AggregateExpr::ApproxDistinct { as_count: true, .. })
                     && matches!(**input, LogicalPlan::Scan { .. })
         ));
-        assert_eq!(
-            approximated[0].output_name(),
-            "count_user_id",
-            "the output keeps COUNT's name so the projection binds"
-        );
-        assert_eq!(
-            approximated,
-            vec![
-                AggregateExpr::ApproxDistinct {
-                    expr: Expr::Column("user_id".into()),
-                    as_count: true,
-                },
+        assert_ne!(approximated[0].output_name(), approximated[1].output_name());
+        assert!(matches!(
+            approximated.as_slice(),
+            [
+                AggregateExpr::ApproxDistinct { as_count: true, .. },
                 AggregateExpr::Count {
-                    expr: Expr::Column("user_id".into()),
-                    distinct: false
+                    distinct: false,
+                    ..
                 },
-                AggregateExpr::Sum {
-                    expr: Expr::Column("n".into()),
-                    distinct: true
-                },
+                AggregateExpr::Sum { distinct: true, .. },
             ]
-        );
+        ));
     }
 
     #[test]
@@ -12395,6 +12506,30 @@ mod tests {
             expr,
             Expr::Function { name, args } if name == "ARRAY" && args.len() == 2
         )));
+    }
+
+    #[test]
+    fn derived_column_lists_bind_computed_outputs_by_position() {
+        let plan = sql_to_logical_plan(
+            "SELECT t.a, t.b FROM (SELECT CAST(7 AS BIGINT), 3 AS old_name) t(a,b)",
+        )
+        .unwrap();
+        let LogicalPlan::Project { input, .. } = plan else {
+            panic!("expected outer projection")
+        };
+        let LogicalPlan::Project { columns, .. } = *input else {
+            panic!("expected derived projection")
+        };
+        assert!(
+            matches!(&columns[..], [Expr::Alias { name: a, expr }, Expr::Alias { name: b, .. }]
+            if a == "t.a" && b == "t.b" && matches!(expr.as_ref(), Expr::Cast { .. }))
+        );
+        let error = sql_to_logical_plan("SELECT x FROM (SELECT 1, 2) t(x)").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("alias has 1 columns but the relation has 2")
+        );
     }
 
     #[test]

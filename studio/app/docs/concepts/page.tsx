@@ -116,7 +116,7 @@ SELECT count(*) FROM orders;`}</Code>
       <Diagram
         src="/docs/architecture/kaveon-intelligence-loop.svg"
         alt="Kaveon intelligence loop separating deterministic DLM and analytical compute paths"
-        caption="Natural-language resolution and analytical execution are complementary paths. Engine integration into the shipping Studio request path is target architecture."
+        caption="A supported question can use fresh dataset context or run SQL through the Engine against a registered lake table."
       />
       <p>
         Questions are resolved by the <strong>DLM</strong> — a compiled per-dataset context artifact — not by
@@ -151,7 +151,7 @@ SELECT count(*) FROM orders;`}</Code>
         <strong>Viewer</strong>. Full model in <a href="/docs/auth">Auth &amp; RBAC</a>.
       </p>
 
-      <Pager prev={{ href: "/docs/quickstart", title: "Quickstart" }} next={{ href: "/docs/architecture", title: "Architecture" }} />
+      <Pager prev={{ href: "/docs/quickstart", title: "Quickstart" }} next={{ href: "/docs/installation", title: "Deploy Kaveon" }} />
     </div>
   );
 }

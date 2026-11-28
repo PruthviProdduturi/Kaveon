@@ -34,14 +34,16 @@ mismatch between the definition and the files.
 | **Local disk** | `base_path` | None. | Implemented and qualified (Docker Compose stack, `KAVEON_DATA_DIR`). |
 | **S3** | `bucket`, `region`, `prefix` | The AWS environment provider chain. | Reader and catalog storage type implemented through the shared object-store path; **not qualified** — no live S3 bucket has been read in qualification. |
 
+KaveonDB manages schema and table definitions for every newly registered source. Registration uses the Engine’s `native` adapter automatically. The hosted registration form defaults to ADLS Gen2. Installations running Studio in local mode can also register a directory visible to the Engine. New S3 registrations in Studio are marked **Coming soon** pending a live AWS read. Existing catalog definitions remain editable.
+
 ### Qualification evidence
 
 The current evidence is deliberately format- and environment-specific:
 
-- [ClickBench on AKS](../qualification/clickbench-2026-09-16.md) verifies a
+- ClickBench on AKS verifies a
   14.78 GB Parquet object read from ADLS Gen2 by Kaveon and Trino on the same
   cluster. It does not qualify S3 or Iceberg.
-- [Iceberg local qualification](../qualification/iceberg/local-2026-09-21.md)
+- Iceberg local qualification
   verifies the current snapshot of an Iceberg v2 table on the local Compose
   stack. It does not qualify Iceberg on ADLS Gen2, v1 tables, delete files,
   schema evolution, or S3.

@@ -37,7 +37,7 @@ for (const publicClientEnabled of [false, true]) {
   });
 }
 
-const tenantId = "11111111-2222-3333-4444-555555555555";
+const tenantId = "11111111-1111-4111-8111-111111111111";
 const oid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const clientId = "22222222-2222-4222-8222-222222222222";
 const issuer = `https://login.microsoftonline.com/${tenantId}/v2.0`;
@@ -73,4 +73,22 @@ test("rejects wrong audience, issuer, expired token, scope, and object id", asyn
   ]) {
     assert.equal(await verifyEntraAccessTokenWithKey(jwt, config, getKey), null);
   }
+});
+
+test("uses the highest assigned Kaveon role and drops it on a fresh token after revocation", async () => {
+  for (const role of ["Viewer", "Analyst", "Editor", "Admin"]) {
+    const identity = await verifyEntraAccessTokenWithKey(await token({ roles: [role, "Viewer", "other"] }), config, getKey);
+    assert.equal(identity?.role, role);
+  }
+  for (const roles of [[], ["not-a-Kaveon-role"], "Admin"]) {
+    const identity = await verifyEntraAccessTokenWithKey(await token({ roles }), config, getKey);
+    assert.equal(identity?.role, undefined);
+  }
+});
+
+test("extracts only explicit lake catalog roles from a signed token", async () => {
+  const identity = await verifyEntraAccessTokenWithKey(await token({
+    roles: ["Analyst", "Kaveon.Query.OpenSource", "Kaveon.Query.KaveonDB", "Kaveon.Query.*"]
+  }), config, getKey);
+  assert.deepEqual(identity.catalogs, ["OpenSource"]);
 });

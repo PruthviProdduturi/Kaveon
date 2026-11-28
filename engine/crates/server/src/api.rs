@@ -595,6 +595,8 @@ struct TaskScanMetrics {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct QueryContext {
+    #[serde(default)]
+    trino_protocol: bool,
     engine_version: String,
     environment: String,
     principal: Option<String>,
@@ -1539,6 +1541,9 @@ struct TaskRequest {
     /// for an older coordinator, which gets the collected result as before.
     #[serde(default)]
     stream_result: bool,
+    /// Dialect for legacy task shapes that transport SQL instead of a bound fragment.
+    #[serde(default)]
+    trino_protocol: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -1768,7 +1773,18 @@ async fn execute_owned_task(
         }
         return complete_owned_task(owner, started, result);
     }
-    let mut plan = match sql_to_logical_plan_for_binder(req.query.trim().trim_end_matches(';')) {
+    let sql = req.query.trim().trim_end_matches(';');
+    let plan = if req.trino_protocol {
+        kaveon_sql::logical_plan::trino_logical_plan(
+            sql,
+            &[],
+            &HashMap::new(),
+            req.settings.approximate(),
+        )
+    } else {
+        sql_to_logical_plan_for_binder(sql)
+    };
+    let mut plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
             let message = error.to_string();
@@ -3082,7 +3098,44 @@ fn lifecycle_error_response(message: String) -> Response {
     task_failure_response(StatusCode::SERVICE_UNAVAILABLE, &message)
 }
 
+/// Fragment tasks and their retained outcomes store Arrow errors as Display
+/// strings. Only recognize the original, unwrapped Arrow diagnostic here.
+fn task_arithmetic_code(message: &str) -> Option<&'static str> {
+    if message.starts_with("arrow: Arithmetic overflow: ") {
+        Some("NUMERIC_VALUE_OUT_OF_RANGE")
+    } else if message == "arrow: Divide by zero error" {
+        Some("DIVISION_BY_ZERO")
+    } else {
+        None
+    }
+}
+
+async fn distributed_error_response(query_id: &str, message: &str) -> Response {
+    let (status, code) = match task_arithmetic_code(message) {
+        Some(code) => {
+            note_error_code(query_id, code).await;
+            (StatusCode::BAD_REQUEST, code)
+        }
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DISTRIBUTED_EXECUTION_ERROR",
+        ),
+    };
+    (
+        status,
+        Json(serde_json::json!({"error":message,"code":code})),
+    )
+        .into_response()
+}
+
 fn task_failure_response(status: StatusCode, message: &str) -> Response {
+    if let Some(code) = task_arithmetic_code(message) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"code":code, "error":message})),
+        )
+            .into_response();
+    }
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
@@ -3157,6 +3210,11 @@ fn statement_audit_line(record: &QueryRecord) -> crate::audit::AuditRecord {
     AuditRecord {
         query_id: Some(record.id.clone()),
         principal: record.context.principal.clone(),
+        display_identity: record
+            .context
+            .user
+            .clone()
+            .filter(|name| Some(name) != record.context.principal.as_ref()),
         client: record.context.client.clone(),
         source: record.context.source.clone(),
         client_tags: record.context.client_tags.clone(),
@@ -3689,7 +3747,7 @@ async fn submit_trino_statement_parts(
         }
     };
     let request = StatementRequest {
-        query,
+        query: query.clone(),
         parameters,
         named_parameters: HashMap::new(),
         catalog: trino_header(&headers, "x-trino-catalog"),
@@ -3712,10 +3770,12 @@ async fn submit_trino_statement_parts(
         result_delivery: Some("paged".to_owned()),
         settings: session_settings,
     };
-    let response = run_statement(state, identity, request, Uuid::new_v4().to_string())
+    let query_id = Uuid::new_v4().to_string();
+    let origin = state.config.trino_public_origin.clone();
+    let response = run_statement_dialect(state, identity, request, query_id.clone(), true)
         .await
         .into_response();
-    trino_response_shape(response).await
+    shape_trino_response(response, Some(&query_id), origin.as_deref(), Some(&query)).await
 }
 
 fn trino_header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -3927,16 +3987,9 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .filter(|name| *name != "?" && !name.starts_with('$'))
         .map(|name| (name.clone(), ParameterValue::Scalar(ScalarValue::Null)))
         .collect::<HashMap<_, _>>();
-    let plan = if parameter_names.is_empty() {
-        sql_to_logical_plan_for_binder(query)
-    } else {
-        kaveon_sql::logical_plan::sql_to_logical_plan_for_binder_with_parameter_values(
-            query,
-            &positional,
-            &named,
-        )
-    }
-    .map_err(|error| error.to_string())?;
+    let plan = kaveon_sql::logical_plan::trino_logical_plan(query, &positional, &named, false)
+        .map_err(|error| error.to_string())?;
+    let varchar_bounds = kaveon_sql::trino_varchar::output_bounds(&plan);
     let mut projected = &plan;
     while let Some(input) = match projected {
         LogicalPlan::Limit { input, .. }
@@ -3967,9 +4020,30 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
                 Expr::Function { name, .. } => (expression, false, name.to_lowercase()),
                 _ => (expression, false, format!("_col{index}")),
             };
-            (name, trino_expr_type(expression), aliased)
+            let data_type = varchar_bounds
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"));
+            (name, data_type, aliased)
         })
         .collect())
+}
+
+fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
+    match ty {
+        "tinyint" => Some((3, 0)),
+        "smallint" => Some((5, 0)),
+        "integer" => Some((10, 0)),
+        "bigint" => Some((19, 0)),
+        _ => {
+            let (p, s) = ty
+                .strip_prefix("decimal(")?
+                .strip_suffix(')')?
+                .split_once(',')?;
+            Some((p.trim().parse().ok()?, s.trim().parse().ok()?))
+        }
+    }
 }
 
 fn trino_expr_type(expression: &Expr) -> String {
@@ -4088,6 +4162,9 @@ fn trino_expr_type(expression: &Expr) -> String {
             };
             fields.split(',').nth(index).unwrap_or("unknown").to_owned()
         }
+        Expr::Function { name, args } if name == "TRY_ARITHMETIC" && args.len() == 1 => {
+            trino_expr_type(&args[0])
+        }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_FORMAT") => {
             "varchar".to_owned()
         }
@@ -4102,12 +4179,25 @@ fn trino_expr_type(expression: &Expr) -> String {
             BinaryOp::Plus
             | BinaryOp::Minus
             | BinaryOp::Multiply
+            | BinaryOp::TrinoMultiply
             | BinaryOp::Divide
             | BinaryOp::Modulo => {
                 let left_type = trino_expr_type(left);
                 let right_type = trino_expr_type(right);
+                if *op == BinaryOp::TrinoMultiply
+                    && (left_type.starts_with("decimal(") || right_type.starts_with("decimal("))
+                    && let (Some((lp, ls)), Some((rp, rs))) = (
+                        trino_decimal_operand(&left_type),
+                        trino_decimal_operand(&right_type),
+                    )
+                {
+                    let (p, s) = kaveon_core::expr::trino_product_type(lp, ls, rp, rs);
+                    return format!("decimal({p},{s})");
+                }
                 if left_type == "double" || right_type == "double" {
                     "double".to_owned()
+                } else if left_type == "integer" && right_type == "integer" {
+                    "integer".to_owned()
                 } else if left_type == "bigint" || right_type == "bigint" {
                     "bigint".to_owned()
                 } else {
@@ -5447,7 +5537,88 @@ fn trino_literal_to_json(value: &str) -> Result<serde_json::Value, String> {
     ))
 }
 
+#[cfg(test)]
 async fn trino_response_shape(response: Response) -> Response {
+    shape_trino_response(response, None, None, None).await
+}
+
+/// Describe the actual result type for Trino clients. A physical string has no
+/// declared length, and a decimal keeps the precision and scale of its values.
+fn apply_trino_varchar_bounds(columns: &mut [ColumnInfo], bounds: &[Option<u32>]) {
+    if columns.len() != bounds.len() {
+        return;
+    }
+    for (column, bound) in columns.iter_mut().zip(bounds) {
+        if let Some(n) = bound
+            && matches!(
+                column.data_type.as_str(),
+                "Utf8" | "LargeUtf8" | "Utf8View" | "VARCHAR"
+            )
+        {
+            column.data_type = format!("varchar({n})");
+        }
+    }
+}
+
+fn shape_trino_scalar_column(column: &mut serde_json::Value) {
+    use serde_json::json;
+    let Some(native) = column["type"].as_str() else {
+        return;
+    };
+    if column.get("typeSignature").is_some() {
+        return;
+    }
+    if let Some(n) = native
+        .strip_prefix("varchar(")
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        column["typeSignature"] =
+            json!({"rawType":"varchar","arguments":[{"kind":"LONG","value":n}]});
+        return;
+    }
+    let raw = match native {
+        "Int8" => "tinyint",
+        "Int16" | "UInt8" => "smallint",
+        "Int32" | "UInt16" => "integer",
+        "Int64" | "UInt32" | "BIGINT" => "bigint",
+        "Boolean" | "BOOLEAN" => "boolean",
+        "Float32" => "real",
+        "Float64" => "double",
+        "Date32" | "Date64" => "date",
+        "Null" => "unknown",
+        "Utf8" | "LargeUtf8" | "Utf8View" | "VARCHAR" => "varchar",
+        _ => {
+            let Ok(arrow::datatypes::DataType::Decimal128(precision, scale)) = native.parse()
+            else {
+                return;
+            };
+            if !(1..=38).contains(&precision) || scale < 0 || scale as u8 > precision {
+                return;
+            }
+            column["type"] = json!(format!("decimal({precision}, {scale})"));
+            column["typeSignature"] = json!({"rawType": "decimal", "arguments": [
+                {"kind": "LONG", "value": precision}, {"kind": "LONG", "value": scale}
+            ]});
+            return;
+        }
+    };
+    let arguments = if raw == "varchar" {
+        json!([{"kind": "LONG", "value": i32::MAX}])
+    } else {
+        json!([])
+    };
+    column["type"] = json!(raw);
+    column["typeSignature"] = json!({"rawType": raw, "arguments": arguments});
+}
+
+async fn shape_trino_response(
+    response: Response,
+    submitted_id: Option<&str>,
+    origin: Option<&str>,
+    submitted_sql: Option<&str>,
+) -> Response {
+    let origin = origin.unwrap_or("");
     let status = response.status();
     let bytes = match to_bytes(response.into_body(), 16 * 1024 * 1024).await {
         Ok(bytes) => bytes,
@@ -5465,7 +5636,73 @@ async fn trino_response_shape(response: Response) -> Response {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response();
     };
+    // These codes are emitted after run_statement has accepted the query.
+    // Keep HTTP failures from auth, admission and page retrieval on their own paths.
+    if let (Some(id), Some(message), Some(code)) = (
+        submitted_id,
+        value["error"].as_str(),
+        value["code"].as_str(),
+    ) {
+        let wire_error = match (status, code) {
+            (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE") => {
+                Some((19, "NUMERIC_VALUE_OUT_OF_RANGE", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO") => {
+                Some((8, "DIVISION_BY_ZERO", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND") => {
+                Some((47, "COLUMN_NOT_FOUND", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "SYNTAX_ERROR") => Some((1, "SYNTAX_ERROR", "USER_ERROR")),
+            (StatusCode::BAD_REQUEST, "ANALYSIS_ERROR" | "PLANNING_ERROR") => {
+                Some((0, "GENERIC_USER_ERROR", "USER_ERROR"))
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EXECUTION_ERROR" | "DISTRIBUTED_EXECUTION_ERROR",
+            ) => Some((65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR")),
+            _ => None,
+        };
+        if let Some((number, name, kind)) = wire_error {
+            let mut error = serde_json::json!({
+                "message": message, "errorCode": number, "errorName": name, "errorType": kind
+            });
+            if let Some(position) = value.get("position") {
+                error["errorLocation"] = serde_json::json!({
+                    "lineNumber": position["line"], "columnNumber": position["column"]
+                });
+            }
+            return Json(serde_json::json!({
+                "id": id, "infoUri": format!("{origin}/v1/trino/query/{id}"), "state": "FAILED",
+                "stats": {"state": "FAILED"}, "warnings": [], "code": code, "error": error
+            }))
+            .into_response();
+        }
+    }
     if let Some(object) = value.as_object_mut() {
+        // Statement responses have the submitted SQL; history records carry their
+        // own SQL. Result pages carry data only.
+        let label_changes = object
+            .get("columns")
+            .and_then(serde_json::Value::as_array)
+            .filter(|columns| !columns.is_empty())
+            .zip(submitted_sql.or_else(|| object.get("sql").and_then(serde_json::Value::as_str)))
+            .map(|(columns, sql)| {
+                kaveon_sql::trino_labels::column_label_changes(sql, columns.len())
+            })
+            .unwrap_or_default();
+        if let Some(columns) = object
+            .get_mut("columns")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for (index, label) in label_changes {
+                columns[index]["name"] = match label {
+                    Some(name) => serde_json::json!(name),
+                    None => serde_json::json!(format!("_col{index}")),
+                };
+            }
+            columns.iter_mut().for_each(shape_trino_scalar_column);
+        }
         if let Some(query_id) = object
             .get("id")
             .and_then(serde_json::Value::as_str)
@@ -5475,12 +5712,12 @@ async fn trino_response_shape(response: Response) -> Response {
             // compatibility routes so clients can inspect or cancel a query
             // without knowing Kaveon's native endpoint names.
             object.entry("infoUri".to_owned()).or_insert_with(|| {
-                serde_json::Value::String(format!("/v1/trino/query/{query_id}"))
+                serde_json::Value::String(format!("{origin}/v1/trino/query/{query_id}"))
             });
             object
                 .entry("partialCancelUri".to_owned())
                 .or_insert_with(|| {
-                    serde_json::Value::String(format!("/v1/trino/query/{query_id}"))
+                    serde_json::Value::String(format!("{origin}/v1/trino/query/{query_id}"))
                 });
         }
         if let Some(next_uri) = object.remove("next_uri") {
@@ -5516,8 +5753,17 @@ async fn trino_response_shape(response: Response) -> Response {
                             .into_response();
                     }
                 };
-                object.insert("nextUri".to_owned(), serde_json::Value::String(next_uri));
+                object.insert(
+                    "nextUri".to_owned(),
+                    serde_json::Value::String(format!("{origin}{next_uri}")),
+                );
             }
+        }
+        if let Some(complete) = object.get("complete").and_then(serde_json::Value::as_bool) {
+            let state = if complete { "FINISHED" } else { "RUNNING" };
+            object
+                .entry("stats")
+                .or_insert_with(|| serde_json::json!({ "state": state }));
         }
         if let Some(elapsed_ms) = object.remove("elapsed_ms") {
             object.insert(
@@ -5610,13 +5856,17 @@ fn normalize_trino_next_uri(raw: &str) -> Result<String, String> {
 }
 
 async fn get_trino_query(
+    State(state): State<Arc<AppState>>,
     Path(query_id): Path<String>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
-    trino_response_shape(
+    shape_trino_response(
         get_query(Path(query_id), Extension(identity))
             .await
             .into_response(),
+        None,
+        state.config.trino_public_origin.as_deref(),
+        None,
     )
     .await
 }
@@ -5626,10 +5876,24 @@ async fn get_trino_result_page(
     Path((query_id, page)): Path<(String, usize)>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
-    trino_response_shape(
-        get_result_page(State(state), Path((query_id, page)), Extension(identity)).await,
+    let origin = state.config.trino_public_origin.clone();
+    let response = get_result_page(
+        State(state),
+        Path((query_id.clone(), page)),
+        Extension(identity),
     )
-    .await
+    .await;
+    // Native callers retry HTTP 202. Trino clients follow a nextUri on HTTP 200.
+    let response = if response.status() == StatusCode::ACCEPTED {
+        Json(serde_json::json!({
+            "id": query_id, "complete": false,
+            "next_uri": format!("/v1/query/{query_id}/results/{page}")
+        }))
+        .into_response()
+    } else {
+        response
+    };
+    shape_trino_response(response, None, origin.as_deref(), None).await
 }
 
 async fn cancel_trino_query(
@@ -5890,6 +6154,16 @@ async fn run_statement(
     req: StatementRequest,
     query_id: String,
 ) -> Response {
+    run_statement_dialect(state, identity, req, query_id, false).await
+}
+
+async fn run_statement_dialect(
+    state: Arc<AppState>,
+    identity: Identity,
+    req: StatementRequest,
+    query_id: String,
+    trino: bool,
+) -> Response {
     let _submitted_user = req.user.as_deref();
     if !state.config.coordinator {
         return (
@@ -6057,6 +6331,7 @@ async fn run_statement(
                 .into_response();
         }
         QueryContext {
+            trino_protocol: trino,
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
             environment: state.config.environment.clone(),
             principal: Some(identity.principal.clone()),
@@ -6371,7 +6646,14 @@ async fn run_statement(
     };
     // `settings.approximate`: every plain COUNT(DISTINCT) lowers as a
     // sketch, as APPROX_COUNT_DISTINCT would; the record says so.
-    let lowered = if settings.approximate() {
+    let lowered = if trino {
+        kaveon_sql::logical_plan::trino_logical_plan(
+            &sql,
+            &parameters,
+            &named_parameters,
+            settings.approximate(),
+        )
+    } else if settings.approximate() {
         sql_to_logical_plan_for_binder_approximate_with_parameter_values(
             &sql,
             &parameters,
@@ -6399,13 +6681,18 @@ async fn run_statement(
     let plan = match kaveon_optim::binder::bind(plan, &catalog_snapshot) {
         Ok(plan) => plan,
         Err(error) => {
+            let code = if matches!(error, kaveon_core::KaveonError::ColumnNotFound(_)) {
+                "COLUMN_NOT_FOUND"
+            } else {
+                "ANALYSIS_ERROR"
+            };
             let message = format!("SQL analysis error: {error}");
             finish_failed_query(&query_id, message.clone(), start, None, None, None).await;
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "error": message,
-                    "code": "ANALYSIS_ERROR"
+                    "code": code
                 })),
             )
                 .into_response();
@@ -6431,6 +6718,11 @@ async fn run_statement(
         )
             .into_response();
     }
+    let varchar_bounds = if trino && explain_kind.is_none() {
+        kaveon_sql::trino_varchar::output_bounds(&plan)
+    } else {
+        Vec::new()
+    };
     let approximate = approximate_notes(&plan);
     let analysis_us = elapsed_us(analysis_start);
     let logical_plan = crate::planner::logical_plan_tree(&plan);
@@ -6533,7 +6825,7 @@ async fn run_statement(
         && state.result_cache.enabled()
         && !matches!(explain_kind, Some(ExplainPlanKind::Analyze)))
     .then(|| {
-        crate::result_cache::ResultCacheKey::new(
+        let mut key = crate::result_cache::ResultCacheKey::new(
             &sql,
             &context.catalog,
             &context.schema,
@@ -6543,7 +6835,9 @@ async fn run_statement(
             &planning_source_pins.source_versions,
             &planning_source_pins.delta_versions,
             context.time_zone.as_deref(),
-        )
+        );
+        key.trino = trino;
+        key
     });
     let cache_lookup_start = Instant::now();
     if let Some(hit) = cache_key
@@ -6639,7 +6933,8 @@ async fn run_statement(
     let statistics_answer = context_answer(&plan, &planning_statistics)
         .or_else(|| cube_answer(&plan, &planning_statistics));
     let statistics_bypassed = statistics_answer.is_some() && !settings.use_statistics();
-    if let Some(answer) = statistics_answer.filter(|_| settings.use_statistics()) {
+    if let Some(mut answer) = statistics_answer.filter(|_| settings.use_statistics()) {
+        apply_trino_varchar_bounds(&mut answer.columns, &varchar_bounds);
         let mut data = answer.rows.clone();
         let next_uri = if paged {
             match spool_rows(&state, &query_id, result_writer.take(), &mut data) {
@@ -6771,6 +7066,7 @@ async fn run_statement(
         match distributed {
             Ok((result, stages, planning_us, recovery)) => {
                 let mut result = result;
+                apply_trino_varchar_bounds(&mut result.columns, &varchar_bounds);
                 if matches!(explain_kind, Some(ExplainPlanKind::Analyze)) {
                     render_explain_analyze_result(
                         &mut result,
@@ -6877,11 +7173,7 @@ async fn run_statement(
                 if cancellation.is_cancelled() {
                     return canceled_task_response();
                 }
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": error, "code": "DISTRIBUTED_EXECUTION_ERROR" })),
-                )
-                    .into_response();
+                return distributed_error_response(&query_id, &error).await;
             }
         }
     }
@@ -6904,6 +7196,7 @@ async fn run_statement(
         match distributed {
             Ok((result, stage)) => {
                 let mut result = result;
+                apply_trino_varchar_bounds(&mut result.columns, &varchar_bounds);
                 if matches!(explain_kind, Some(ExplainPlanKind::Analyze)) {
                     render_explain_analyze_result(
                         &mut result,
@@ -7010,11 +7303,7 @@ async fn run_statement(
                 if cancellation.is_cancelled() {
                     return canceled_task_response();
                 }
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": error, "code": "DISTRIBUTED_EXECUTION_ERROR" })),
-                )
-                    .into_response();
+                return distributed_error_response(&query_id, &error).await;
             }
         }
     }
@@ -7033,6 +7322,7 @@ async fn run_statement(
         match distributed {
             Ok((result, stage)) => {
                 let mut result = result;
+                apply_trino_varchar_bounds(&mut result.columns, &varchar_bounds);
                 keep_result(&state, &cache_key, &result, start, &query_id, paged);
                 let next_uri = if paged {
                     match spool_rows(&state, &query_id, result_writer.take(), &mut result.data) {
@@ -7130,11 +7420,7 @@ async fn run_statement(
                 if cancellation.is_cancelled() {
                     return canceled_task_response();
                 }
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": error, "code": "DISTRIBUTED_EXECUTION_ERROR" })),
-                )
-                    .into_response();
+                return distributed_error_response(&query_id, &error).await;
             }
         }
     }
@@ -7231,6 +7517,15 @@ async fn run_statement(
     let batches = match exec_result {
         Ok(b) => b,
         Err(e) => {
+            let (status, code) = match &e {
+                kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(
+                    _,
+                )) => (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE"),
+                kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::DivideByZero) => {
+                    (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO")
+                }
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "EXECUTION_ERROR"),
+            };
             let elapsed = start.elapsed().as_millis() as u64;
             let record = QueryRecord {
                 rows_are_preview: true,
@@ -7251,7 +7546,7 @@ async fn run_statement(
                 rows: vec![],
                 row_count: None,
                 error: Some(format!("{e}")),
-                error_code: None,
+                error_code: Some(code.to_owned()),
                 elapsed_ms: elapsed,
                 submitted_at_ms,
                 completed_at_ms: unix_time_ms(),
@@ -7276,10 +7571,10 @@ async fn run_statement(
                 return canceled_task_response();
             }
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                status,
                 Json(serde_json::json!({
                     "error": format!("execution error: {e}"),
-                    "code": "EXECUTION_ERROR"
+                    "code": code
                 })),
             )
                 .into_response();
@@ -7302,6 +7597,7 @@ async fn run_statement(
         vec![]
     };
 
+    apply_trino_varchar_bounds(&mut columns, &varchar_bounds);
     let serialization_start = Instant::now();
     let mut rows = batches_to_json(&batches);
     if matches!(explain_kind, Some(ExplainPlanKind::Analyze)) {
@@ -11367,14 +11663,14 @@ fn context_answer(plan: &LogicalPlan, planning: &PlanningStatistics) -> Option<C
     for (aggregate, name) in shape.iter().zip(names) {
         let (data_type, value) = match aggregate {
             ContextAggregate::Count => (
-                presented_type(&arrow::datatypes::DataType::UInt64),
-                serde_json::json!(statistics.rows),
+                presented_type(&arrow::datatypes::DataType::Int64),
+                serde_json::json!(i64::try_from(statistics.rows).ok()?),
             ),
             ContextAggregate::ExactDistinct(column) => {
                 let column = statistics_column(column)?;
-                let value = column.distinct_exact?;
+                let value = i64::try_from(column.distinct_exact?).ok()?;
                 (
-                    presented_type(&arrow::datatypes::DataType::UInt64),
+                    presented_type(&arrow::datatypes::DataType::Int64),
                     serde_json::json!(value),
                 )
             }
@@ -13630,6 +13926,18 @@ async fn send_task_request(
             .flatten()
             .map(|chunk| String::from_utf8_lossy(&chunk[..chunk.len().min(8192)]).into_owned())
             .unwrap_or_default();
+        if let Ok(body) = serde_json::from_str::<serde_json::Value>(&message)
+            && let Some(detail) = body["error"].as_str()
+            && let Some(code) = task_arithmetic_code(detail)
+            && (body["code"].as_str() == Some(code) || body.get("code").is_none())
+        {
+            return Err(RemoteTaskFailure {
+                message: detail.to_owned(),
+                retryable: false,
+                rows_delivered: 0,
+                connection_lost: false,
+            });
+        }
         return Err(RemoteTaskFailure {
             message: format!(
                 "worker '{}' failed task with {status}: {message}",
@@ -13798,7 +14106,7 @@ async fn fetch_task_metrics(
                 })));
             }
             StatusCode::ACCEPTED => continue,
-            StatusCode::INTERNAL_SERVER_ERROR => {
+            StatusCode::BAD_REQUEST | StatusCode::INTERNAL_SERVER_ERROR => {
                 return Ok(TaskMetricsAnswer::Failed(
                     body["error"].as_str().unwrap_or("task failed").to_owned(),
                 ));
@@ -13830,6 +14138,14 @@ async fn streamed_task_failure(
         && let Ok(TaskMetricsAnswer::Failed(error)) =
             fetch_task_metrics(client, worker, request, exchange_token).await
     {
+        if task_arithmetic_code(&error).is_some() {
+            return RemoteTaskFailure {
+                message: error,
+                retryable: false,
+                rows_delivered,
+                connection_lost: false,
+            };
+        }
         return RemoteTaskFailure {
             message: format!("worker '{}' failed task: {error}", worker.node_id),
             retryable: true,
@@ -14477,6 +14793,10 @@ async fn execute_distributed_fragments(
                     eprintln!("distributed task {task_id} failed: {}", failure.message);
                     task_failures.push(failure.message.clone());
                     release_dispatch_outputs(&client, &token, &dispatch).await;
+                    if task_arithmetic_code(&failure.message).is_some() {
+                        orchestrator.cancel();
+                        return Some(Err(failure.message));
+                    }
                     // Rows of a streamed root task are already in the pages:
                     // running it again would deliver them twice.
                     if failure.retryable && failure.rows_delivered > 0 {
@@ -14699,6 +15019,7 @@ fn task_request_from_dispatch(dispatch: &TaskDispatch, context: &QueryContext) -
             })
             .collect(),
         stream_result: false,
+        trino_protocol: false,
     }
 }
 
@@ -14839,6 +15160,7 @@ async fn execute_distributed_top_n(
         let schema_name = context.schema.clone();
         let catalog_snapshot_id = context.catalog_snapshot_id.clone();
         let settings = context.settings.clone();
+        let trino_protocol = context.trino_protocol;
         tasks.spawn(async move {
             let mut failures = Vec::new();
             for (attempt, worker) in candidates {
@@ -14858,6 +15180,7 @@ async fn execute_distributed_top_n(
                     exchange_outputs: vec![],
                     settings: settings.clone(),
                     stream_result: false,
+                    trino_protocol,
                 };
                 let task_id = kaveon_core::TaskId {
                     query_id: request.query_id.clone(),
@@ -14885,6 +15208,9 @@ async fn execute_distributed_top_n(
                         return Ok((schema, batches, telemetry));
                     }
                     Err(error) => {
+                        if task_arithmetic_code(&error.message).is_some() {
+                            return Err(error.message);
+                        }
                         failures.push(error.message);
                         if !error.retryable {
                             break;
@@ -15126,6 +15452,7 @@ async fn execute_distributed_aggregate(
         let schema_name = context.schema.clone();
         let catalog_snapshot_id = context.catalog_snapshot_id.clone();
         let settings = context.settings.clone();
+        let trino_protocol = context.trino_protocol;
         tasks.spawn(async move {
             let mut failures = Vec::new();
             for (attempt, worker) in candidates {
@@ -15145,6 +15472,7 @@ async fn execute_distributed_aggregate(
                     exchange_outputs: vec![],
                     settings: settings.clone(),
                     stream_result: false,
+                    trino_protocol,
                 };
                 let task_id = kaveon_core::TaskId {
                     query_id: request.query_id.clone(),
@@ -15179,6 +15507,9 @@ async fn execute_distributed_aggregate(
                         ));
                     }
                     Err(error) => {
+                        if task_arithmetic_code(&error.message).is_some() {
+                            return Err(error.message);
+                        }
                         failures.push(error.message);
                         if !error.retryable {
                             break;
@@ -16161,6 +16492,8 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
             total.rows_emitted += scan.rows_emitted;
             total.compressed_bytes_selected += scan.compressed_bytes_selected;
             total.compressed_bytes_read += scan.compressed_bytes_read;
+            total.remote_bytes_read += scan.remote_bytes_read;
+            total.local_bytes_read += scan.local_bytes_read;
             total.row_filter_rows_examined += scan.row_filter_rows_examined;
             total.row_filter_rows_admitted += scan.row_filter_rows_admitted;
             total.runtime_filters_applied += scan.runtime_filters_applied;
@@ -17254,6 +17587,7 @@ mod tests {
             exchange_outputs: vec![],
             settings,
             stream_result: false,
+            trino_protocol: false,
         };
         let wire = serde_json::to_value(&request).unwrap();
         assert_eq!(
@@ -17577,6 +17911,7 @@ mod tests {
             execution_mode: "distributed".to_owned(),
             execution_detail: Some("fragments".to_owned()),
             context: super::QueryContext {
+                trino_protocol: false,
                 engine_version: "test".into(),
                 environment: "test".into(),
                 principal: Some("analyst@example.com".into()),
@@ -18346,6 +18681,7 @@ mod tests {
         let admin = admin();
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -18823,6 +19159,7 @@ mod tests {
             .unwrap();
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -18896,6 +19233,7 @@ mod tests {
             .unwrap();
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -19006,6 +19344,7 @@ mod tests {
             .unwrap();
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -19145,6 +19484,7 @@ mod tests {
             .unwrap();
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -19247,6 +19587,7 @@ mod tests {
     fn principal(name: &str, role: Role) -> crate::security::Identity {
         crate::security::Identity {
             principal: name.into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role,
         }
@@ -20361,11 +20702,13 @@ mod tests {
         let state = Arc::new(catalog_test_state());
         let admin = crate::security::Identity {
             principal: "admin".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Admin,
         };
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -20476,6 +20819,7 @@ mod tests {
         let (state, _directory) = analyze_test_state().await;
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -20507,6 +20851,7 @@ mod tests {
         // The record a paged statement gets the moment it runs links its
         // first page; a queued record and an inline statement's do not.
         let context = |delivery: Option<&str>| super::QueryContext {
+            trino_protocol: false,
             engine_version: String::new(),
             environment: String::new(),
             principal: None,
@@ -20556,11 +20901,13 @@ mod tests {
         let (state, _directory) = analyze_test_state().await;
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
         let other = crate::security::Identity {
             principal: "other".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -20663,6 +21010,7 @@ mod tests {
         let (state, directory) = analyze_test_state().await;
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -20786,6 +21134,7 @@ mod tests {
         assert_eq!(state.result_cache.stats().entries, 2);
         let admin = crate::security::Identity {
             principal: "admin".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Admin,
         };
@@ -20817,6 +21166,7 @@ mod tests {
         let (state, directory) = analyze_test_state().await;
         let analyst = crate::security::Identity {
             principal: "analyst".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -20859,6 +21209,7 @@ mod tests {
 
     fn analyze_context() -> super::QueryContext {
         super::QueryContext {
+            trino_protocol: false,
             engine_version: "test".into(),
             environment: "test".into(),
             principal: Some("admin".into()),
@@ -20881,6 +21232,7 @@ mod tests {
     fn admin() -> crate::security::Identity {
         crate::security::Identity {
             principal: "admin".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Admin,
         }
@@ -21327,6 +21679,7 @@ mod tests {
         let (state, directory) = analyze_test_state().await;
         let reader = crate::security::Identity {
             principal: "reader".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Reader,
         };
@@ -22776,6 +23129,7 @@ mod tests {
         let (state, directory) = analyze_test_state().await;
         let reader = crate::security::Identity {
             principal: "reader".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Reader,
         };
@@ -22952,6 +23306,7 @@ mod tests {
 
         let other = crate::security::Identity {
             principal: "other-user".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: crate::security::Role::Analyst,
         };
@@ -23252,6 +23607,7 @@ mod tests {
         let state = Arc::new(catalog_test_state());
         let plan = kaveon_sql::logical_plan::sql_to_logical_plan("SELECT id FROM events").unwrap();
         let context = QueryContext {
+            trino_protocol: false,
             engine_version: "test".into(),
             environment: "test".into(),
             principal: None,
@@ -23358,6 +23714,7 @@ mod tests {
             exchange_outputs: vec![],
             settings: crate::settings::QuerySettings::default(),
             stream_result: false,
+            trino_protocol: false,
         };
 
         assert!(
@@ -23496,6 +23853,7 @@ mod tests {
             exchange_outputs: vec![],
         };
         let context = super::QueryContext {
+            trino_protocol: false,
             engine_version: "test".into(),
             environment: "test".into(),
             principal: None,
@@ -23534,6 +23892,7 @@ mod tests {
         .unwrap();
         let identity = crate::security::Identity {
             principal: "entra:tenant:object".into(),
+            catalog_claims: Vec::new(),
             display_identity: Some("ada@example.com".into()),
             role: Role::Analyst,
         };
@@ -23931,6 +24290,8 @@ mod tests {
             rows_selected,
             compressed_bytes_selected: 12,
             compressed_bytes_read: 5,
+            remote_bytes_read: 1,
+            local_bytes_read: 4,
             row_filter_rows_examined: rows_selected,
             row_filter_rows_admitted: rows_emitted,
             runtime_filters_applied: 1,
@@ -23953,6 +24314,8 @@ mod tests {
         assert_eq!(scans[0].rows_emitted, 70);
         assert_eq!(scans[0].rows_selected, 110);
         assert_eq!(scans[0].compressed_bytes_read, 10);
+        assert_eq!(scans[0].remote_bytes_read, 2);
+        assert_eq!(scans[0].local_bytes_read, 8);
         assert_eq!(scans[0].row_filter_rows_examined, 110);
         assert_eq!(scans[0].row_filter_rows_admitted, 70);
         assert_eq!(scans[0].runtime_filters_applied, 2);
@@ -23991,6 +24354,7 @@ mod tests {
             &super::QuerySettings::default(),
             0,
             &super::QueryContext {
+                trino_protocol: false,
                 engine_version: String::new(),
                 environment: String::new(),
                 principal: None,
@@ -24454,6 +24818,7 @@ mod streamed_root_tests {
 
     fn context() -> QueryContext {
         QueryContext {
+            trino_protocol: false,
             engine_version: "test".into(),
             environment: "test".into(),
             principal: None,
@@ -24531,6 +24896,7 @@ mod streamed_root_tests {
             exchange_outputs: vec![],
             settings: QuerySettings::default(),
             stream_result: true,
+            trino_protocol: false,
         }
     }
 
@@ -25050,6 +25416,7 @@ mod streamed_root_tests {
     fn alice() -> Identity {
         Identity {
             principal: "alice".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: crate::security::Role::Analyst,
         }
@@ -25302,6 +25669,7 @@ mod streamed_root_tests {
         let owner = alice();
         let other = Identity {
             principal: "other".into(),
+            catalog_claims: Vec::new(),
             display_identity: None,
             role: Role::Analyst,
         };
@@ -25689,6 +26057,170 @@ mod streamed_root_tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    #[tokio::test]
+    async fn trino_count_and_distinct_count_bind_separately_and_return_bigints() {
+        let directory = std::env::temp_dir().join(format!("kaveon-trino-count-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let sql = "SELECT COUNT(v) AS expr_0, COUNT(DISTINCT v) FROM (VALUES (1),(1),(NULL)) t(v)";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let page = get_trino_result_page(
+            State(state),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["data"], serde_json::json!([[2, 1]]));
+        assert_eq!(statement["columns"].as_array().unwrap().len(), 2);
+        for (column, name) in statement["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(["expr_0", "_col1"])
+        {
+            assert_eq!(column["name"], name);
+            assert_eq!(column["type"], "bigint");
+            assert_eq!(
+                column["typeSignature"],
+                serde_json::json!({"rawType":"bigint","arguments":[]})
+            );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_wire_labels_qualified_columns_by_their_final_identifier() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-qualified-labels-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let sql = "SELECT a.x,b.y FROM (VALUES (1),(2),(2)) a(x) JOIN (VALUES (2,'p'),(2,'q')) b(k,y) ON a.x=b.k ORDER BY a.x,b.y";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(statement["columns"][0]["name"], "x");
+        assert_eq!(statement["columns"][1]["name"], "y");
+
+        let page = get_trino_result_page(
+            State(state),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            result["data"],
+            serde_json::json!([[2, "p"], [2, "p"], [2, "q"], [2, "q"]])
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_integer_arithmetic_returns_typed_results_and_row_local_errors() {
+        let directory = std::env::temp_dir().join(format!("kaveon-trino-int-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        // A native caller can cache a BIGINT result for this same statement.
+        // A Trino session must still evaluate it with INTEGER semantics.
+        let native_request =
+            serde_json::from_value(serde_json::json!({"query":"SELECT 2147483647 + 1"})).unwrap();
+        let native = super::run_statement(
+            state.clone(),
+            alice(),
+            native_request,
+            Uuid::new_v4().to_string(),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(native.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let native: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(native["data"], serde_json::json!([[2147483648_i64]]));
+        assert_eq!(state.result_cache.stats().entries, 1);
+        for (sql, expected_code) in [
+            ("SELECT 2147483647 + 1", 19),
+            ("SELECT 50000 * 50000", 19),
+            ("SELECT 1 / 0", 8),
+        ] {
+            let response = submit_trino_statement_parts(
+                state.clone(),
+                alice(),
+                HeaderMap::new(),
+                Bytes::from(sql),
+            )
+            .await;
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let statement: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                statement["error"]["errorCode"], expected_code,
+                "{sql}: {statement}"
+            );
+        }
+        let sql = "SELECT v, TRY((v+1)*2), CAST(v AS BIGINT)+1 FROM (VALUES (2147483647),(3),(NULL)) t(v) ORDER BY v NULLS LAST";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let statement: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(statement["columns"][0]["type"], "integer", "{statement}");
+        assert_eq!(statement["columns"][1]["type"], "integer");
+        assert_eq!(statement["columns"][2]["type"], "bigint");
+        let page = get_trino_result_page(
+            State(state),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["data"],
+            serde_json::json!([
+                [3, 8, 4],
+                [2147483647, null, 2147483648_i64],
+                [null, null, null]
+            ])
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn trino_prepared_statements_select_named_entry() {
         let mut headers = HeaderMap::new();
@@ -25868,11 +26400,19 @@ mod streamed_root_tests {
             metadata,
             vec![
                 ("id".to_owned(), "bigint".to_owned(), true),
-                ("state".to_owned(), "varchar".to_owned(), true),
+                ("state".to_owned(), "varchar(5)".to_owned(), true),
                 ("total".to_owned(), "bigint".to_owned(), true),
             ]
         );
         assert!(trino_output_metadata("SELECT * FROM orders").is_err());
+        let product = trino_output_metadata(
+            "SELECT CAST(2 AS BIGINT) * CAST(0.01 AS DECIMAL(3,2)) AS scaled",
+        )
+        .unwrap();
+        assert_eq!(
+            product,
+            vec![("scaled".to_owned(), "decimal(22,2)".to_owned(), true)]
+        );
     }
 
     #[test]
@@ -25899,7 +26439,7 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("total".to_owned(), "bigint".to_owned(), true),
+                ("total".to_owned(), "integer".to_owned(), true),
                 ("is_ordered".to_owned(), "boolean".to_owned(), true),
                 ("label".to_owned(), "varchar".to_owned(), true),
             ]
@@ -26277,6 +26817,90 @@ mod streamed_root_tests {
         assert!(value.get("elapsed_ms").is_none());
     }
 
+    #[tokio::test]
+    async fn trino_scalar_result_schema_describes_values_without_narrowing() {
+        use serde_json::json;
+        let native = Json(json!({
+            "columns": [
+                {"name":"i","type":"Int64"}, {"name":"s","type":"Utf8"},
+                {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"}
+            ],
+            "data": [[-1, "abc", "3.0000", u64::MAX]]
+        }))
+        .into_response();
+        let response = trino_response_shape(native).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["columns"],
+            json!([
+                {"name":"i","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}},
+                {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
+                {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
+                {"name":"u","type":"UInt64"}
+            ])
+        );
+        assert_eq!(page["data"], json!([[-1, "abc", "3.0000", u64::MAX]]));
+    }
+
+    #[tokio::test]
+    async fn trino_pending_page_polls_same_index_then_returns_terminal_rows() {
+        let directory = std::env::temp_dir().join(format!("kaveon-trino-poll-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let mut writer = state.results.begin("poll", "alice").unwrap();
+        let fetch = || {
+            get_trino_result_page(
+                State(Arc::clone(&state)),
+                Path(("poll".into(), 0)),
+                Extension(alice()),
+            )
+        };
+        let pending = fetch().await;
+        assert_eq!(pending.status(), StatusCode::OK);
+        let bytes = to_bytes(pending.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["nextUri"], "/v1/trino/query/poll/results/0");
+        assert_eq!(body["stats"]["state"], "RUNNING");
+        writer.push(vec![serde_json::json!(42)]).unwrap();
+        state.results.publish("poll", writer).unwrap();
+        let bytes = to_bytes(fetch().await.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"], serde_json::json!([[42]]));
+        assert_eq!(body["stats"]["state"], "FINISHED");
+        assert!(body["nextUri"].is_null());
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_pages_use_only_the_configured_public_origin() {
+        let native = Json(serde_json::json!({
+            "id": "q1", "complete": false, "next_uri": "http://internal.invalid/v1/query/q1/results/1"
+        }))
+        .into_response();
+        let response =
+            shape_trino_response(native, None, Some("https://engine.example"), None).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["nextUri"],
+            "https://engine.example/v1/trino/query/q1/results/1"
+        );
+        assert_eq!(
+            page["partialCancelUri"],
+            "https://engine.example/v1/trino/query/q1"
+        );
+        assert_eq!(page["infoUri"], "https://engine.example/v1/trino/query/q1");
+        assert_eq!(page["stats"]["state"], "RUNNING");
+    }
+
     #[test]
     fn trino_next_uri_accepts_only_result_pages_and_drops_authority() {
         assert_eq!(
@@ -26320,6 +26944,75 @@ mod streamed_root_tests {
                 .unwrap()
                 .contains("must target /v1/query")
         );
+    }
+
+    #[tokio::test]
+    async fn trino_failed_statement_is_terminal_and_does_not_poison_next_query() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-failed-statement-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let submit = |sql: &'static str| {
+            submit_trino_statement_parts(state.clone(), alice(), HeaderMap::new(), Bytes::from(sql))
+        };
+        let response = submit("SELECT missing_column FROM (SELECT 1 AS known_column) t").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 16384).await.unwrap();
+        let failed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let id = failed["id"].as_str().unwrap();
+        assert!(Uuid::parse_str(id).is_ok());
+        assert_eq!(failed["infoUri"], format!("/v1/trino/query/{id}"));
+        assert_eq!(failed["stats"]["state"], "FAILED");
+        assert!(failed.get("nextUri").is_none());
+        assert_eq!(failed["error"]["errorCode"], 47);
+        assert_eq!(failed["error"]["errorName"], "COLUMN_NOT_FOUND");
+        assert_eq!(failed["error"]["errorType"], "USER_ERROR");
+        assert!(
+            failed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing_column")
+        );
+        let success = submit("SELECT 1 AS ready").await;
+        assert_eq!(success.status(), StatusCode::OK);
+        let body = to_bytes(success.into_body(), 16384).await.unwrap();
+        let success: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(success["error"].is_null());
+        assert_ne!(success["id"], failed["id"]);
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_wire_failure_mapping_requires_an_accepted_statement_and_matching_status() {
+        for (status, id, expected) in [
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("q1"),
+                StatusCode::OK,
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (StatusCode::FORBIDDEN, Some("q1"), StatusCode::FORBIDDEN),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Some("q1"),
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+        ] {
+            let native = (
+                status,
+                Json(serde_json::json!({
+                    "code":"DISTRIBUTED_EXECUTION_ERROR", "error":"worker task failed"
+                })),
+            )
+                .into_response();
+            let response = shape_trino_response(native, id, None, None).await;
+            assert_eq!(response.status(), expected);
+        }
     }
 
     #[tokio::test]

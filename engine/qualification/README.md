@@ -54,6 +54,23 @@ silently omitted. The five initial failures are fixed; the expanded suite curren
 passes 37 SQL cases. The suite also checks authenticated paging and replay. See the
 [readiness evidence and open gates](../../docs/engineering/engine-readiness-qualification.md).
 
+## Trino client result contract
+
+With a running Kaveon coordinator and Trino 483, compare the ten read-only
+statements in [the client corpus](fixtures/trino-client-contract.json).
+They use inline values. Kaveon needs an accessible default catalog and schema.
+For a local Kaveon coordinator on port 8081 and the reference Compose service,
+run this command with the qualification Python environment active.
+
+```powershell
+python engine/qualification/trino_client_contract.py --kaveon http://127.0.0.1:8081 --trino http://127.0.0.1:18080
+```
+
+The runner fetches every result page and compares ordered rows, column names,
+type names and structured signatures. For the missing-column case it checks
+the error name, number and category. A mismatch produces a failing exit code.
+Pass `--output <path>` to save both observations locally.
+
 ## Result-cache SLO
 
 The coordinator cache has a separate fail-closed harness. It compares an
@@ -150,6 +167,13 @@ The six-query million-row workload is an optimization diagnostic. For the broade
 publication gate (count, arithmetic projection, low/medium/high-cardinality groups,
 multiple aggregates and grouped join), use the declared scale and repetitions:
 
+For an exact before/after replay, take the `run` value from a prior report and pass
+it to `--dataset-run` with the same `--rows` and `--customers` values. The runner
+checks both Parquet row counts, reads the existing files without rewriting them,
+and records their SHA-256 hashes. It recreates only that run's disposable Trino
+schema. Keep the before and after reports so both executions can be checked against
+the same fixture bytes.
+
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/same_files.py --docker-image kaveon-engine:qualification --suite extended --rows 5000000 --customers 100000 --warmups 5 --repetitions 30 --local-parallelism 4 --throughput-rounds 6 --throughput-repeats 10 --concurrency 4 --output tmp/qualification-extended
 ```
@@ -170,7 +194,7 @@ docker compose -f engine/qualification/compose.yml stop
 
 For performance work follow the [benchmark protocol](../benches/README.md).
 The proposed 1.90× metric, fail-closed evaluator, cache policy and AKS boundary
-were defined in the 1.90× proposal, now the history section of the [benchmark program](../../docs/qualification/benchmark-program.md#history-the-190-proposal-2026-09-03-to-09-17), which supersedes it for every published number.
+were defined in the 1.90× proposal, now the history section of the benchmark program, which supersedes it for every published number.
 When local Docker/WSL is unavailable, the three-worker AKS path is defined by
 the [resource-matched Trino chart](../../infra/helm/kaveon-trino-benchmark/README.md).
 It builds the same extended fixture, records DuckDB result hashes, verifies the

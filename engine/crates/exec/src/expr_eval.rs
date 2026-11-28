@@ -134,6 +134,47 @@ fn patindex_regex(pattern: &str) -> Result<regex::Regex> {
     compiled_regex_for("PATINDEX", &source)
 }
 
+fn replace_text<O: OffsetSizeTrait>(args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
+    let row_values = |row| -> Result<_> {
+        let source = text_value(&args[0], row)?;
+        let search = text_value(&args[1], row)?;
+        let replacement = match args.get(2) {
+            Some(arg) => text_value(arg, row)?,
+            None => Some(""),
+        };
+        Ok(source.zip(search).zip(replacement))
+    };
+    let bytes = (0..num_rows).try_fold(0usize, |total, row| {
+        let Some(((source, search), replacement)) = row_values(row)? else {
+            return Ok(total);
+        };
+        let size = if search.len() == replacement.len() {
+            Some(source.len())
+        } else {
+            // match_indices also visits each Unicode scalar boundary for an
+            // empty search, including the end of the string.
+            let count = source.match_indices(search).count();
+            let kept = source.len() - count * search.len();
+            count
+                .checked_mul(replacement.len())
+                .and_then(|n| kept.checked_add(n))
+        };
+        size.and_then(|n| total.checked_add(n))
+            .ok_or_else(|| KaveonError::Execution("REPLACE output size overflow".into()))
+    })?;
+    reserve_string_expansion(bytes as u64, num_rows)?;
+    let mut result = GenericStringBuilder::<O>::with_capacity(num_rows, bytes);
+    for row in 0..num_rows {
+        match row_values(row)? {
+            Some(((source, search), replacement)) => {
+                result.append_value(source.replace(search, replacement))
+            }
+            None => result.append_null(),
+        }
+    }
+    Ok(Arc::new(result.finish()))
+}
+
 fn reserve_string_expansion(bytes: u64, rows: usize) -> Result<()> {
     const MAX_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
     if bytes > MAX_EXPANSION_BYTES {
@@ -224,6 +265,11 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
         } => eval_in_list(expr, list, *negated, batch),
         Expr::Cast { expr, data_type } => eval_cast(expr, data_type.clone(), batch),
         Expr::Function { name, args } => {
+            if name == "TRY_ARITHMETIC"
+                && let [argument] = args.as_slice()
+            {
+                return try_arithmetic(argument, batch);
+            }
             if name.eq_ignore_ascii_case("ARRAY_SORT")
                 && args.len() == 2
                 && let Expr::Function {
@@ -1005,6 +1051,7 @@ fn eval_binary_op(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<Arr
         BinaryOp::Ge => Ok(Arc::new(comparison(left, right, CompareKind::Ge)?)),
         BinaryOp::Plus
         | BinaryOp::Minus
+        | BinaryOp::TrinoMultiply
         | BinaryOp::Multiply
         | BinaryOp::Divide
         | BinaryOp::Modulo => arithmetic(left, op, right),
@@ -1337,7 +1384,12 @@ fn arithmetic_with_literal(
     use arrow::array::{Datum, Scalar};
     if !matches!(
         op,
-        BinaryOp::Plus | BinaryOp::Minus | BinaryOp::Multiply | BinaryOp::Divide | BinaryOp::Modulo
+        BinaryOp::Plus
+            | BinaryOp::Minus
+            | BinaryOp::TrinoMultiply
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Modulo
     ) {
         return Ok(None);
     }
@@ -1352,6 +1404,15 @@ fn arithmetic_with_literal(
         _ => return Ok(None),
     };
     let array = decode_dictionary(&evaluate(expression, batch)?)?;
+    if matches!(array.data_type(), DataType::Decimal128(..)) && literal_type == DataType::Int64 {
+        let constant = literal_to_array(literal, array.len())?;
+        return if literal_on_left {
+            arithmetic(&constant, op, &array)
+        } else {
+            arithmetic(&array, op, &constant)
+        }
+        .map(Some);
+    }
     let integer_like =
         |data_type: &DataType| is_integer(data_type) || matches!(data_type, DataType::Date32);
     // The same meeting types as coerce_numeric_pair: integers with an
@@ -1387,7 +1448,7 @@ fn arithmetic_with_literal(
     let result = match op {
         BinaryOp::Plus => compute::kernels::numeric::add(l, r)?,
         BinaryOp::Minus => compute::kernels::numeric::sub(l, r)?,
-        BinaryOp::Multiply => compute::kernels::numeric::mul(l, r)?,
+        BinaryOp::TrinoMultiply | BinaryOp::Multiply => compute::kernels::numeric::mul(l, r)?,
         BinaryOp::Divide => compute::kernels::numeric::div(l, r)?,
         BinaryOp::Modulo => compute::kernels::numeric::rem(l, r)?,
         _ => unreachable!(),
@@ -1395,39 +1456,195 @@ fn arithmetic_with_literal(
     Ok(Some(result))
 }
 
+/// Evaluate operands once, including volatile inputs. TRY masks arithmetic
+/// errors per row while preserving the other rows and their result type.
+fn try_arithmetic(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
+    if let Expr::BinaryOp { left, op, right } = expr
+        && matches!(
+            op,
+            BinaryOp::Plus
+                | BinaryOp::Minus
+                | BinaryOp::TrinoMultiply
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Modulo
+        )
+    {
+        let left = try_arithmetic(left, batch)?;
+        let right = try_arithmetic(right, batch)?;
+        return mask_arithmetic_errors(&left, *op, &right);
+    }
+    evaluate(expr, batch)
+}
+
+fn mask_arithmetic_errors(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
+    match arithmetic(left, op, right) {
+        Err(KaveonError::Arrow(
+            arrow::error::ArrowError::ArithmeticOverflow(_)
+            | arrow::error::ArrowError::DivideByZero,
+        )) if !left.is_empty() => {
+            check_expression_cancelled()?;
+            let (l, r) = coerce_numeric_pair(left, right)?;
+            match l.data_type() {
+                DataType::Int32 => {
+                    return Ok(checked_integer_rows(
+                        l.as_primitive::<Int32Type>(),
+                        op,
+                        r.as_primitive(),
+                    ));
+                }
+                DataType::Int64 => {
+                    return Ok(checked_integer_rows(
+                        l.as_primitive::<Int64Type>(),
+                        op,
+                        r.as_primitive(),
+                    ));
+                }
+                _ => {}
+            }
+            // Decimal kernels derive their result precision and scale. Keep
+            // that derivation even for a batch containing only failing rows.
+            if left.len() == 1 {
+                let empty = arithmetic(&left.slice(0, 0), op, &right.slice(0, 0))?;
+                return Ok(arrow::array::new_null_array(empty.data_type(), 1));
+            }
+            let mid = left.len() / 2;
+            let rest = left.len() - mid;
+            let first = mask_arithmetic_errors(&left.slice(0, mid), op, &right.slice(0, mid))?;
+            let second =
+                mask_arithmetic_errors(&left.slice(mid, rest), op, &right.slice(mid, rest))?;
+            Ok(compute::concat(&[first.as_ref(), second.as_ref()])?)
+        }
+        result => result,
+    }
+}
+
+fn checked_integer_rows<T: ArrowPrimitiveType>(
+    left: &PrimitiveArray<T>,
+    op: BinaryOp,
+    right: &PrimitiveArray<T>,
+) -> ArrayRef
+where
+    T::Native: arrow::array::ArrowNativeTypeOp,
+{
+    use arrow::array::ArrowNativeTypeOp;
+    let checked = match op {
+        BinaryOp::Plus => T::Native::add_checked,
+        BinaryOp::Minus => T::Native::sub_checked,
+        BinaryOp::TrinoMultiply | BinaryOp::Multiply => T::Native::mul_checked,
+        BinaryOp::Divide => T::Native::div_checked,
+        BinaryOp::Modulo => T::Native::mod_checked,
+        _ => unreachable!(),
+    };
+    Arc::new(
+        left.iter()
+            .zip(right.iter())
+            .map(|(l, r)| checked(l?, r?).ok())
+            .collect::<PrimitiveArray<T>>(),
+    )
+}
+
+// Match the full range of the integer type, independently of the values in
+// this particular batch. A signed BIGINT fits into DECIMAL(19,0).
+fn integer_as_decimal(array: &ArrayRef) -> Result<Option<ArrayRef>> {
+    let precision = match array.data_type() {
+        DataType::Int8 | DataType::UInt8 => 3,
+        DataType::Int16 | DataType::UInt16 => 5,
+        DataType::Int32 | DataType::UInt32 => 10,
+        DataType::Int64 => 19,
+        DataType::UInt64 => 20,
+        _ => return Ok(None),
+    };
+    Ok(Some(compute::cast(
+        array,
+        &DataType::Decimal128(precision, 0),
+    )?))
+}
+
+fn mixed_integer_decimal(
+    left: &ArrayRef,
+    right: &ArrayRef,
+) -> Result<Option<(ArrayRef, ArrayRef)>> {
+    if matches!(left.data_type(), DataType::Decimal128(..)) {
+        return Ok(integer_as_decimal(right)?.map(|r| (Arc::clone(left), r)));
+    }
+    if matches!(right.data_type(), DataType::Decimal128(..)) {
+        return Ok(integer_as_decimal(left)?.map(|l| (l, Arc::clone(right))));
+    }
+    Ok(None)
+}
+
+fn trino_decimal_product(
+    left: &ArrayRef,
+    right: &ArrayRef,
+    precision: u8,
+    scale: i8,
+    reduction: i8,
+) -> Result<ArrayRef> {
+    let values = if reduction == 0 {
+        let product = compute::kernels::numeric::mul(left, right)?;
+        product
+            .as_primitive::<arrow::datatypes::Decimal128Type>()
+            .clone()
+    } else {
+        // The reference checks the 128-bit product before rounding it.
+        // Divide once, rounding halfway cases away from zero.
+        let divisor = 10_i128.pow(reduction as u32);
+        let mut out = Decimal128Builder::with_capacity(left.len());
+        let l = left.as_primitive::<arrow::datatypes::Decimal128Type>();
+        let r = right.as_primitive::<arrow::datatypes::Decimal128Type>();
+        for (a, b) in l.iter().zip(r.iter()) {
+            if let (Some(a), Some(b)) = (a, b) {
+                let value = a.checked_mul(b).ok_or_else(|| {
+                    arrow::error::ArrowError::ArithmeticOverflow(
+                        "decimal multiplication overflow".into(),
+                    )
+                })?;
+                let rounded = value / divisor
+                    + if (value % divisor).abs() >= divisor / 2 {
+                        value.signum()
+                    } else {
+                        0
+                    };
+                out.append_value(rounded);
+            } else {
+                out.append_null();
+            }
+        }
+        out.finish()
+    };
+    Ok(Arc::new(values.with_precision_and_scale(precision, scale)?))
+}
+
 fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
-    let (left, right) = coerce_numeric_pair(left, right)?;
+    // Arrow decimal arithmetic uses both declared precisions and scales to
+    // derive the result type. Aligning or widening them here changes it.
+    let (left, right) = if matches!(
+        (left.data_type(), right.data_type()),
+        (DataType::Decimal128(..), DataType::Decimal128(..))
+    ) {
+        (Arc::clone(left), Arc::clone(right))
+    } else if let Some(pair) = mixed_integer_decimal(left, right)? {
+        pair
+    } else {
+        coerce_numeric_pair(left, right)?
+    };
     let result: ArrayRef = match (left.data_type(), right.data_type()) {
-        (DataType::Int64, DataType::Int64) => {
-            let l = left.as_primitive::<Int64Type>();
-            let r = right.as_primitive::<Int64Type>();
-            match op {
-                BinaryOp::Plus => Arc::new(compute::kernels::numeric::add(l, r)?),
-                BinaryOp::Minus => Arc::new(compute::kernels::numeric::sub(l, r)?),
-                BinaryOp::Multiply => Arc::new(compute::kernels::numeric::mul(l, r)?),
-                BinaryOp::Divide => Arc::new(compute::kernels::numeric::div(l, r)?),
-                BinaryOp::Modulo => Arc::new(compute::kernels::numeric::rem(l, r)?),
-                _ => unreachable!(),
-            }
+        (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs))
+            if op == BinaryOp::TrinoMultiply && *ls >= 0 && *rs >= 0 =>
+        {
+            let (precision, scale) = kaveon_core::expr::trino_product_type(*lp, *ls, *rp, *rs);
+            trino_decimal_product(&left, &right, precision, scale, ls + rs - scale)?
         }
-        (DataType::Float64, DataType::Float64) => {
-            let l = left.as_primitive::<Float64Type>();
-            let r = right.as_primitive::<Float64Type>();
-            match op {
-                BinaryOp::Plus => Arc::new(compute::kernels::numeric::add(l, r)?),
-                BinaryOp::Minus => Arc::new(compute::kernels::numeric::sub(l, r)?),
-                BinaryOp::Multiply => Arc::new(compute::kernels::numeric::mul(l, r)?),
-                BinaryOp::Divide => Arc::new(compute::kernels::numeric::div(l, r)?),
-                BinaryOp::Modulo => Arc::new(compute::kernels::numeric::rem(l, r)?),
-                _ => unreachable!(),
-            }
-        }
-        // Decimals stay exact: `0.06 - 0.01` is the decimal 0.05, with the
-        // precision and scale the kernels derive for the operation.
-        (DataType::Decimal128(_, _), DataType::Decimal128(_, _)) => match op {
+        (DataType::Int32, DataType::Int32)
+        | (DataType::Int64, DataType::Int64)
+        | (DataType::Float64, DataType::Float64)
+        | (DataType::Decimal128(_, _), DataType::Decimal128(_, _)) => match op {
             BinaryOp::Plus => compute::kernels::numeric::add(&left, &right)?,
             BinaryOp::Minus => compute::kernels::numeric::sub(&left, &right)?,
-            BinaryOp::Multiply => compute::kernels::numeric::mul(&left, &right)?,
+            BinaryOp::TrinoMultiply | BinaryOp::Multiply => {
+                compute::kernels::numeric::mul(&left, &right)?
+            }
             BinaryOp::Divide => compute::kernels::numeric::div(&left, &right)?,
             BinaryOp::Modulo => compute::kernels::numeric::rem(&left, &right)?,
             _ => unreachable!(),
@@ -1438,6 +1655,14 @@ fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRe
             )));
         }
     };
+    // Arrow checks the signed i128 range. It includes 39-digit numbers
+    // that cannot be represented by a SQL DECIMAL(38,s).
+    if matches!(result.data_type(), DataType::Decimal128(38, _)) {
+        result
+            .as_primitive::<arrow::datatypes::Decimal128Type>()
+            .validate_decimal_precision(38)
+            .map_err(|e| arrow::error::ArrowError::ArithmeticOverflow(e.to_string()))?;
+    }
     Ok(result)
 }
 
@@ -1456,6 +1681,32 @@ fn coerce_numeric_pair(left: &ArrayRef, right: &ArrayRef) -> Result<(ArrayRef, A
     }
     if left.data_type() == right.data_type() {
         return Ok((Arc::clone(left), Arc::clone(right)));
+    }
+    if let Some((l, r)) = mixed_integer_decimal(left, right)? {
+        return coerce_numeric_pair(&l, &r);
+    }
+    // Comparisons need a shared scale, including BETWEEN and IN. Reserve
+    // enough digits for both integer parts before rescaling either side.
+    if let (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs)) =
+        (left.data_type(), right.data_type())
+    {
+        let scale = *ls.max(rs);
+        let integral_digits =
+            (i16::from(*lp) - i16::from(*ls)).max(i16::from(*rp) - i16::from(*rs));
+        let precision = integral_digits + i16::from(scale);
+        let target = match precision {
+            1..=38 => DataType::Decimal128(precision as u8, scale),
+            39..=76 => DataType::Decimal256(precision as u8, scale),
+            _ => {
+                return Err(KaveonError::Execution(format!(
+                    "an exact common decimal at scale {scale} needs {precision} digits"
+                )));
+            }
+        };
+        return Ok((
+            compute::cast(left, &target)?,
+            compute::cast(right, &target)?,
+        ));
     }
     // Text against a day-number date is read as a date, the way SQL
     // coerces `date_col BETWEEN '2026-07-10' AND '2026-07-12'`; text that
@@ -10199,46 +10450,15 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             Ok(Arc::new(builder.finish()))
         }
         "REPLACE" => {
-            check_arity(name, args, 3)?;
-            let bytes = (0..num_rows).try_fold(0_u64, |total, index| {
-                let Some(source) = text_value(&args[0], index)? else {
-                    return Ok(total);
-                };
-                total
-                    .checked_add(source.len() as u64)
-                    .ok_or_else(|| KaveonError::Execution("REPLACE output size overflow".into()))
-            })?;
-            reserve_string_expansion(bytes, num_rows)?;
+            if !(2..=3).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "REPLACE requires 2 or 3 arguments".into(),
+                ));
+            }
             if args[0].data_type() == &DataType::LargeUtf8 {
-                let mut result = LargeStringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    match (
-                        text_value(&args[0], row)?,
-                        text_value(&args[1], row)?,
-                        text_value(&args[2], row)?,
-                    ) {
-                        (Some(source), Some(from), Some(to)) => {
-                            result.append_value(source.replace(from, to))
-                        }
-                        _ => result.append_null(),
-                    }
-                }
-                Ok(Arc::new(result.finish()))
+                replace_text::<i64>(args, num_rows)
             } else {
-                let mut result = StringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    match (
-                        text_value(&args[0], row)?,
-                        text_value(&args[1], row)?,
-                        text_value(&args[2], row)?,
-                    ) {
-                        (Some(source), Some(from), Some(to)) => {
-                            result.append_value(source.replace(from, to))
-                        }
-                        _ => result.append_null(),
-                    }
-                }
-                Ok(Arc::new(result.finish()))
+                replace_text::<i32>(args, num_rows)
             }
         }
         "TRANSLATE" => {
@@ -26654,6 +26874,26 @@ mod tests {
     }
 
     #[test]
+    fn replace_checks_the_expanded_size_and_supports_removal() {
+        let strings = |s: &str| -> ArrayRef { Arc::new(StringArray::from(vec![s])) };
+        let result = replace_text::<i32>(&[strings("é漢漢"), strings("漢")], 1).unwrap();
+        assert_eq!(result.as_string::<i32>().value(0), "é");
+        let args = [
+            strings(&"a".repeat(8193)),
+            strings("a"),
+            strings(&"b".repeat(8192)),
+        ];
+        assert!(
+            replace_text::<i32>(&args, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("output exceeds")
+        );
+        let result = replace_text::<i32>(&[strings("é漢"), strings(""), strings("ab")], 1).unwrap();
+        assert_eq!(result.as_string::<i32>().value(0), "abéab漢ab");
+    }
+
+    #[test]
     fn replace_accepts_large_utf8_values_and_operands() {
         let schema = Arc::new(Schema::new(vec![Field::new(
             "s",
@@ -27116,6 +27356,112 @@ mod tests {
         assert_eq!(
             result.values().iter().collect::<Vec<_>>(),
             vec![false, true, true, false]
+        );
+    }
+
+    #[test]
+    fn trino_product_rounds_both_signs_and_preserves_the_native_product_type() {
+        let decimal = |v, p, s| -> ArrayRef {
+            Arc::new(
+                Decimal128Array::from(v)
+                    .with_precision_and_scale(p, s)
+                    .unwrap(),
+            )
+        };
+        let left = decimal(vec![Some(1_i128), Some(-1), None], 21, 20);
+        let right = decimal(vec![Some(5000_i128); 3], 21, 20);
+        let values = arithmetic(&left, BinaryOp::TrinoMultiply, &right).unwrap();
+        assert_eq!(values.data_type(), &DataType::Decimal128(38, 36));
+        assert_eq!(
+            values
+                .as_primitive::<arrow::datatypes::Decimal128Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(-1), None]
+        );
+        let x = decimal(vec![Some(120_i128)], 5, 2);
+        assert_eq!(
+            arithmetic(&x, BinaryOp::TrinoMultiply, &x)
+                .unwrap()
+                .data_type(),
+            &DataType::Decimal128(10, 4)
+        );
+        assert_eq!(
+            arithmetic(&x, BinaryOp::Multiply, &x).unwrap().data_type(),
+            &DataType::Decimal128(11, 4)
+        );
+    }
+
+    #[test]
+    fn decimal_integer_math_checks_sql_precision_and_preserves_integer_digits() {
+        let integral: ArrayRef = Arc::new(Int64Array::from(vec![9_007_199_254_740_993_i64]));
+        let cent: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![1])
+                .with_precision_and_scale(3, 2)
+                .unwrap(),
+        );
+        let product = arithmetic(&integral, BinaryOp::Multiply, &cent).unwrap();
+        assert_eq!(
+            product
+                .as_primitive::<arrow::datatypes::Decimal128Type>()
+                .value(0),
+            9_007_199_254_740_993
+        );
+        let values: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![5 * 10_i128.pow(37), 12])
+                .with_precision_and_scale(38, 0)
+                .unwrap(),
+        );
+        let twos: ArrayRef = Arc::new(Int32Array::from(vec![2, 2]));
+        assert!(matches!(
+            arithmetic(&values, BinaryOp::Multiply, &twos),
+            Err(KaveonError::Arrow(
+                arrow::error::ArrowError::ArithmeticOverflow(_)
+            ))
+        ));
+        let safe = mask_arithmetic_errors(&values, BinaryOp::Multiply, &twos).unwrap();
+        assert_eq!(
+            safe.as_primitive::<arrow::datatypes::Decimal128Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![None, Some(24)]
+        );
+    }
+
+    #[test]
+    fn mixed_decimal_arithmetic_and_comparisons_preserve_all_digits() {
+        let decimal = |values, precision, scale| -> ArrayRef {
+            Arc::new(
+                Decimal128Array::from(values)
+                    .with_precision_and_scale(precision, scale)
+                    .unwrap(),
+            )
+        };
+        let left = decimal(vec![Some(9_007_199_254_740_993_i128), None], 18, 0);
+        let cent = decimal(vec![Some(1_i128), Some(1)], 3, 2);
+        let sum = arithmetic(&left, BinaryOp::Plus, &cent).unwrap();
+        let sum = sum.as_any().downcast_ref::<Decimal128Array>().unwrap();
+        assert_eq!(
+            sum.iter().collect::<Vec<_>>(),
+            vec![Some(900_719_925_474_099_301_i128), None]
+        );
+        assert_eq!(sum.data_type(), &DataType::Decimal128(21, 2));
+        let adjacent = decimal(vec![Some(9_007_199_254_740_992_i128), Some(0)], 19, 0);
+        assert_eq!(
+            comparison(&left, &adjacent, CompareKind::Eq)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(false), None]
+        );
+        let integral = decimal(vec![Some(10_i128.pow(37)), Some(-1)], 38, 0);
+        let fraction = decimal(vec![Some(1), Some(-1)], 38, 38);
+        assert_eq!(
+            comparison(&integral, &fraction, CompareKind::Gt)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false)]
         );
     }
 
