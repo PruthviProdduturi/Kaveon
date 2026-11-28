@@ -100,8 +100,10 @@ the public address. Do not publish the Engine (:8081) or the API (:8082) — Stu
 is the only front door, and the API trusts the proxy header.
 
 Sizing: two vCPUs and 4 GiB runs the full stack comfortably for a small team.
-The Engine's share is set by `KAVEON_QUERY_MEMORY_LIMIT_BYTES` and the admission
-queue; see [engine settings](../engine/settings.md).
+`KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` is the per-statement reservation;
+`KAVEON_QUERY_MEMORY_LIMIT_BYTES` is the ceiling an explicit SQL request may
+use. The admission pool controls how many such budgets can run together; see
+[engine settings](../engine/settings.md).
 
 ## Day two
 

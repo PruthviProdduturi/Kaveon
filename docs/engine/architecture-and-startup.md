@@ -6,9 +6,10 @@ The coordinator accepts SQL, resolves catalog objects, binds the statement
 against the catalog, builds logical and physical plans, creates a validated
 stage DAG, serializes versioned executable fragments, assigns tasks, and
 collects the root result. Workers advertise routable addresses, execute
-fragments over Arrow `RecordBatch` streams on several threads, stream Arrow
-IPC exchange partitions to the consuming node while the task runs, and
-report measured task results.
+fragments over Arrow `RecordBatch` streams on several threads, publish bounded
+Arrow IPC exchange chunks, and report measured task results. The receiving
+worker currently stores a complete exchange payload before decoding it; direct
+streaming into the consumer is still coming soon.
 
 ```text
 CLI / Studio and DLM through the API bridge
@@ -16,10 +17,10 @@ CLI / Studio and DLM through the API bridge
 Coordinator: catalog -> SQL -> binder -> optimizer -> stages -> scheduler
              |  admission queue, result cache, query history
              v
-Workers: scan lanes -> vector operators -> streamed Arrow exchange -> result
+Workers: scan lanes -> vector operators -> bounded Arrow exchange -> result
              |
-Parquet, Delta (v1 checkpoints) and Iceberg on local disk and ADLS Gen2;
-S3 through the same reader, not qualified
+Parquet, supported Delta and Iceberg snapshots on local disk;
+one live ADLS read verified; S3 not qualified
 ```
 
 ## Crates
@@ -44,17 +45,24 @@ reconstructs the planning snapshot, initializes cluster/lifecycle/exchange
 state and the result cache, and binds HTTP or HTTPS. Readiness on the
 coordinator requires usable catalog state; worker readiness proves process
 health only. Docker Compose supplies one coordinator, two workers, a shared
-exchange token, and persistent coordinator metadata; the AKS chart
-(`infra/helm/kaveon-engine`) supplies one coordinator and three workers with
-TLS, `KAVEON_SECURITY_JSON`, workload identity for ADLS and per-role memory
-and exchange budgets.
+exchange token, and persistent coordinator metadata. The current Helm chart
+(`infra/helm/kaveon-engine`) defaults to one coordinator and four workers,
+with TLS, `KAVEON_SECURITY_JSON`, workload identity configuration, and
+per-role memory and exchange budgets. The public [qualification summary](qualification-evidence.md) states the
+current evidence boundary. Chart defaults, installation-specific values, and
+qualification results are separate facts.
 
-Studio and FastAPI reach the Engine through the API's opt-in HTTPS bridge
-(`KAVEON_ENGINE_URL`, `api/services/engine_bridge.py`), which delegates the
-authenticated user's identity and role with the bridge token: SQL Lab
-statements on Engine catalogs, DLM context builds, catalog registration and
-the Engine console in Studio run on it where it is configured. Root results
-are materialized synchronously unless the client requests paged delivery,
-metadata is single-coordinator, and the Engine's authentication and TLS are
-implemented but not production-qualified (rotation without restart, tenant
-isolation and row/column policies remain gates).
+Studio and FastAPI reach the Engine through the API's HTTPS bridge
+(`KAVEON_ENGINE_URL`, `api/services/engine_bridge.py`). When configured, the
+bridge forwards the authenticated principal and role for SQL Lab statements,
+DLM context builds, catalog registration, and the Engine console. The API-to-
+Engine authentication and TLS must be configured for each installation. Root
+results are materialized inline unless the client requests paged delivery. Engine authentication and TLS are
+implemented; credential rotation, tenant isolation, row/column policies,
+multi-coordinator metadata consistency, and cloud recovery require separate
+qualification.
+
+The Engine catalog described here is coordinator-local SQLite/WAL metadata.
+KaveonDB is the separate transaction authority for product records such as
+datasets, charts, and dashboards. The Engine catalog is not an active-active
+product-state database.

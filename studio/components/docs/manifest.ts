@@ -23,15 +23,15 @@ export type DocsItem = {
 
 export type DocsGroup = {
   label: string;
-  /** Rendered always-open and non-collapsible in the sidebar. */
-  pinned?: boolean;
+  /** Section landing page opened by clicking its name; the adjacent control expands its pages. */
+  href: `/docs${string}`;
   items: readonly DocsItem[];
 };
 
 export const DOCS_NAV: readonly DocsGroup[] = [
   {
     label: "Getting Started",
-    pinned: true,
+    href: "/docs",
     items: [
       { title: "Introduction", href: "/docs", description: "What Kaveon is and where to begin.", keywords: ["overview"], status: "Stable" },
       { title: "Quickstart", href: "/docs/quickstart", description: "Start Docker Compose and run your first SQL query.", keywords: ["install", "start"], status: "Stable" },
@@ -40,6 +40,7 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Deploy & Operate",
+    href: "/docs/installation",
     items: [
       { title: "Deploy Kaveon", href: "/docs/installation", description: "Run locally, provision Azure infrastructure, and bring Studio online. AWS deployment is coming soon.", keywords: ["install", "docker", "helm", "kubernetes", "vm", "azure", "aws"], status: "Reference" },
       { title: "Deployment topology", href: "/docs/deployment", description: "Understand runtime placement, networking, storage, and cutover boundaries.", keywords: ["topology", "azure", "aks"], status: "Stable" },
@@ -52,6 +53,7 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Platform",
+    href: "/docs/architecture",
     items: [
       { title: "Architecture", href: "/docs/architecture", description: "Current platform structure and data flow.", status: "Stable" },
       { title: "API Reference", href: "/docs/api-reference", description: "Find platform and Engine API surfaces.", keywords: ["rest", "endpoint"], status: "Stable" },
@@ -60,6 +62,7 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Studio",
+    href: "/docs/studio",
     items: [
       { title: "Kaveon Studio", href: "/docs/studio", description: "The governed workspace for chat, SQL, catalogs, charts, and dashboards.", keywords: ["studio", "chat", "sql", "catalog"], status: "Stable" },
       { title: "SQL Lab", href: "/docs/sql-lab", description: "Explore data with the query editor.", status: "Stable" },
@@ -71,6 +74,7 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Intelligence",
+    href: "/docs/iq",
     items: [
       { title: "Kaveon Intelligence", href: "/docs/iq", description: "The governed intelligence layer that connects DLM, Engine, and Studio.", keywords: ["intelligence", "context", "agent"], status: "Reference" },
       { title: "Data Language Model", href: "/docs/dlm", description: "Understand Kaveon's compiled semantic layer.", keywords: ["dlm"], status: "Stable" },
@@ -80,18 +84,24 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Engine",
+    href: "/docs/engine",
     items: [
-      { title: "Kaveon Engine", href: "/docs/engine", description: "Run the publicly available local Docker release of the Rust query engine.", keywords: ["rust", "parquet", "cli"], status: "Available" },
-      { title: "Engine Architecture", href: "/docs/engine/architecture", description: "Understand processes, crates, startup, and boundaries in the qualified local release.", keywords: ["coordinator", "worker", "startup"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Engine SQL", href: "/docs/engine/sql", description: "Track committed SQL semantics and integration gates.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Distributed Runtime", href: "/docs/engine/distributed", description: "Follow stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Storage & Catalogs", href: "/docs/engine/storage", description: "Read Parquet/Delta and understand native metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Engine Memory", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "SQL Compatibility", href: "/docs/sql-compatibility", description: "See what the qualified local Engine can execute.", keywords: ["order by", "aggregate", "operator"], status: "Available" },
+      { title: "Overview", href: "/docs/engine", description: "Start here for the Engine architecture, local run instructions, and documentation map.", keywords: ["engine", "overview", "rust", "parquet", "cli"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Capabilities", href: "/docs/engine/capabilities", description: "See available Engine features, tested boundaries, and coming-soon work.", keywords: ["features", "status", "qualification"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Qualification boundaries", href: "/docs/engine/qualification", description: "Understand capability limits and how release-specific qualification is scoped.", keywords: ["release", "scope", "reliability"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Architecture", href: "/docs/engine/architecture", description: "Understand the coordinator, workers, startup, and service boundaries.", keywords: ["coordinator", "worker", "startup"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Query optimization", href: "/docs/engine/optimizer", description: "Understand pushdown, statistics, join choices, plan inspection, and optimizer limits.", keywords: ["optimizer", "statistics", "join order", "explain"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Configuration", href: "/docs/engine/configuration", description: "Configure catalog durability, memory, spill, exchange, cache, storage, and security.", keywords: ["settings", "configuration", "memory", "spill", "cache"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Memory and resource controls", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 22, 2026" },
+      { title: "SQL compatibility", href: "/docs/sql-compatibility", description: "Browse exact query, function, KaveonDB transaction, and metadata boundaries.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "transaction"], status: "Available", lastVerified: "November 28, 2026" },
     ],
   },
   {
     label: "CLI",
+    href: "/docs/cli",
     items: [
       { title: "Overview", href: "/docs/cli", description: "Install, authenticate, query, inspect and automate from a terminal.", keywords: ["cli", "shell", "terminal", "sql"], status: "Beta", lastVerified: "October 9, 2026" },
       { title: "Install & connect", href: "/docs/cli/install", description: "Install the client and connect locally, remotely, or to AKS.", keywords: ["install", "aks", "auth"], status: "Beta" },
@@ -102,12 +112,13 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
   {
     label: "Research",
+    href: "/docs/research",
     items: [
       { title: "Papers & Patents", href: "/docs/research", description: "Read the technical papers and patent disclosure.", keywords: ["whitepaper", "adaptive routing", "curation"], status: "Reference" },
-      { title: "Kaveon vs Trino", href: "/docs/research/trino", description: "Compare architecture, execution maturity, and proof requirements.", keywords: ["trino", "distributed sql", "benchmark"], status: "Reference", lastVerified: "September 4, 2026" },
+      { title: "Kaveon vs Trino", href: "/docs/research/trino", description: "Compare current Engine boundaries, measured scope, and qualification gates.", keywords: ["trino", "distributed sql", "benchmark"], status: "Reference", lastVerified: "November 28, 2026" },
       { title: "Engine vs Fabric SQL", href: "/docs/research/fabric-sql-endpoint", description: "Compare Kaveon Engine with the Fabric Lakehouse SQL analytics endpoint.", keywords: ["fabric", "sql analytics endpoint", "onelake"], status: "Reference", lastVerified: "September 4, 2026" },
       { title: "Kaveon vs HTAP platforms", href: "/docs/research/htap-platforms", description: "Compare Snowflake Unistore, Databricks LTAP, TiDB X, and Fabric on engines, storage authority, licensing, and maturity.", keywords: ["htap", "unistore", "lakebase", "ltap", "tidb", "transactional"], status: "Reference", lastVerified: "September 10, 2026" },
-      { title: "KaveonDB scorecard", href: "/docs/research/scorecard", description: "Per-dimension ratings against Trino and PostgreSQL from measured evidence.", keywords: ["scorecard", "trino", "postgresql", "benchmark", "rating"], status: "Reference", lastVerified: "September 12, 2026" },
+      { title: "Engine qualification status", href: "/docs/research/scorecard", description: "Summarize current local evidence, its limits, and remaining release gates.", keywords: ["qualification", "trino", "benchmark", "evidence"], status: "Reference", lastVerified: "November 28, 2026" },
     ],
   },
 ] as const;

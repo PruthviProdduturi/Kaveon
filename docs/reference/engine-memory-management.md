@@ -1,10 +1,10 @@
 # Engine memory management
 
-**Maturity:** Available in the locally qualified Docker runtime. Every path
-below is implemented and tested; qualification under cloud skew, disk
-exhaustion and sustained load remains a release gate. The variables are listed
-with their defaults and AKS values
-in the [settings reference](../engine/settings.md).
+**Availability:** Memory accounting, admission, and spill mechanisms described
+here are implemented. Test coverage and unqualified conditions are stated per
+section; implementation does not imply every path passed fault, skew, or scale
+qualification. The settings reference lists code defaults and recorded chart
+values, which must not be mistaken for the current live deployment.
 
 Kaveon treats memory limits as execution correctness. An operator must
 reserve memory before retaining state. When a reservation cannot be
@@ -41,8 +41,9 @@ operator reservation leaves accounting unchanged.
 
 The coordinator admits each statement against
 `KAVEON_MEMORY_ADMISSION_LIMIT_BYTES` with its query pool
-(`KAVEON_QUERY_MEMORY_LIMIT_BYTES`, or the request's lower
-`settings.query_memory_limit_bytes`). A statement whose pool does not fit on
+(`KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` by default, or the request's
+lower `settings.query_memory_limit_bytes`, bounded by the configured
+`KAVEON_QUERY_MEMORY_LIMIT_BYTES` ceiling). A statement whose pool does not fit on
 arrival waits in a FIFO queue (`KAVEON_MEMORY_ADMISSION_QUEUE`, default 64)
 for at most `KAVEON_MEMORY_ADMISSION_WAIT_SECONDS` (default 60, or the
 request's lower `settings.admission_wait_seconds`; `0` refuses at once). The
@@ -93,13 +94,16 @@ Compatibility constructors remain available for embedded callers, so this is
 server-runtime enforcement, not a claim that every library embedding is
 bounded.
 
-On the AKS qualification cluster (`infra/helm/kaveon-engine`, values
-`<role>.memory.*`) workers run 3 GiB per query and 4 GiB admission inside a
-6 GiB container, and the coordinator 512 MiB per query and 2 GiB admission
-inside 4 GiB; `KAVEON_PROCESS_MEMORY_LIMIT_BYTES` is deliberately not set so
-the Engine reads the cgroup limit.
+Historical AKS qualification values from an earlier deployment used smaller
+pod and query limits and are not the current chart or live cluster. The live
+deployment observed on 2026-11-28 used 11 GiB pod limits, a 1 GiB coordinator
+query limit with 8 GiB admission, and 640 MiB worker query limits with 1.25
+GiB admission. It ran an older Engine image, so those settings are operational
+observations rather than qualification of the current source. Use the
+[settings reference](../engine/settings.md) and the live Helm values before
+changing a deployment.
 
-## Required production evidence
+## Remaining qualification evidence
 
 - concurrent admission never exceeds the configured process ceiling, and a
   queued arrival is admitted in order once budget is released (unit-tested;
@@ -107,15 +111,15 @@ the Engine reads the cgroup limit.
   queue landed);
 - aggregate and join state remain within their query budget under high
   cardinality and skew, with the hybrid final merge measured on the cluster;
-- cancellation, retry, worker loss, and operator errors return every
-  reservation;
+- bounded Docker worker-loss and cancellation tests pass with cleanup; repeat
+  these checks on the exact cloud image and exercise node/disk failure;
 - spill disk limits and cleanup hold during partial failures;
 - telemetry reports measured current, peak, and spilled bytes without
   deriving values (the final merge's spilled tables and groups are not yet on
   the task metrics);
 - performance tests cover both in-memory and forced-spill execution.
 
-## Evidence and remaining limits (2026-09-10 qualification)
+## Historical evidence and remaining limits (2026-09-10 qualification)
 
 Carried from the memory-and-spill qualification page; the settings it tabulated are in [`../engine/settings.md`](../engine/settings.md). The join spill, the hybrid final merge and the resource groups of 2026-09-18/19 are described above and in `engine/DISTRIBUTED_EXECUTION_STATUS.md`; the evidence below predates them.
 

@@ -1,58 +1,60 @@
 # Distributed runtime
 
-The coordinator builds validated post-order stage DAGs. Exchanges use
-deterministic multi-column hash, broadcast, or round-robin partitioning.
-Executable fragments carry immutable resolved source format, location and
-pinned Delta version so workers do not reinterpret mutable catalog state.
-`engine/DISTRIBUTED_EXECUTION_STATUS.md` is a reviewed capability snapshot. Implementation evidence belongs in the relevant code commit and test results; the parity tracker records only meaningful qualification changes.
+The coordinator plans statements into validated stage DAGs and assigns versioned fragments to workers. Workers
+scan pinned inputs, run vectorized Arrow operators, and exchange bounded partitions. The capability boundaries
+below distinguish implemented behavior from deployment and production qualification.
 
-## Shapes
+## Execution shapes
 
-| Shape | Evidence |
-|---|---|
-| Scan/filter/project | Cluster-verified (ADLS decoder lanes, typed comparisons on the lanes, dictionary columns end to end) |
-| Grouped and global aggregates | Cluster-verified: columnar partials on several threads that flush their groups to the exchange on memory pressure, a hybrid final merge that spills sub-partitions instead of replaying (the hybrid merge is on `dev`, measured locally, not yet on the cluster) |
-| Exact `COUNT(DISTINCT)` and `DISTINCT` | Cluster-verified: hash-partitioned distinct rows across the workers, several threads per stage |
-| Sort/TopN/limit/offset | Cluster-verified: partial/final TopN, `OFFSET n LIMIT m` as a top-N keeping n + m rows per partition, a TopN over the final aggregate inside each merge thread |
-| Equi-join | Cluster-verified: hash repartition of both sides or broadcast of the small side chosen from exact statistics; forced worker loss retried the join on another worker with the exact result (2026-09-10) |
-| Semi/anti join | Distributed: the subquery side broadcasts into the probe stage |
-| Outer joins | Distributed; local semantics tested, distributed equivalence covered by the differential sweep on the shapes it has |
-| UNION / INTERSECT / EXCEPT | `UNION ALL` round-robins each input across workers; matching projected `INTERSECT`/`EXCEPT` keys use hash exchange with per-partition duplicate and multiplicity handling; distinct or identity-ambiguous inputs retain a single merge |
-| Window functions | Distributed |
+| Shape | Runtime behavior | Evidence boundary |
+|---|---|---|
+| Scan, filter, project | Deterministic file and row-group partitions; projection and conservative predicate pruning where metadata permits. | Local and multi-worker correctness cases. Provider identity, object visibility, and throughput require deployment-specific qualification. |
+| Grouped and global aggregates | Workers build partial aggregate states; final stages merge supported states. Partitioned paths can spill within configured limits. | Local and multi-worker correctness cases. Skew, disk exhaustion, and prolonged pressure remain open qualification areas. |
+| Exact distinct | Supported distinct keys are repartitioned so equal values meet at the same worker before final aggregation. | Focused local and multi-worker cases; scale and skew limits are not implied. |
+| Joins | Supported equality joins use hash repartition or bounded broadcast plans. Semi/anti, outer, and residual forms follow narrower planner rules. | Representative multi-worker cases exist. High-skew, high-cardinality, and sustained-load behavior needs broader qualification. |
+| Sort and TopN | Partial and final operators reduce data before global ordering; bounded external runs are available when spill is configured. | Operator and distributed correctness cases. Cloud disk-pressure behavior remains unqualified. |
+| Windows and set operations | Supported partitioned windows and set-operation shapes are distributed when the planner can preserve their semantics. | Feature-specific local and multi-worker coverage; not every mixed-key or fully parallel shape is covered. |
 
-## Exchange
+## Stage and exchange model
 
-Arrow IPC exchange envelopes identify query, exchange, stage, attempt and
-output partition and carry version, bounds and checksums. A task's output
-streams while it runs: one lane per (partition, destination), 4 MiB chunks
-in a bounded channel, four uploads in flight, up to 8 GiB per partition
-(2048 chunks); chunks carry an open count and the last one the final count.
-Where the consumer's node spools (`KAVEON_WORKER_EXCHANGE_SPOOL`, the AKS
-configuration) producers upload straight to it and the coordinator relays
-nothing; otherwise the coordinator's disk store is the hub
-(`KAVEON_COORDINATOR_EXCHANGE_SPOOL`, the default) or workers hold payloads
-in memory. Stores enforce byte and count ceilings and idempotency; retry
-rotates attempts, stale attempts fail closed, cancellation propagates,
-finishing a query cancels its orphaned tasks, and terminal cleanup releases
-exchange and lifecycle state. Consumers download a whole payload to disk
-before decoding it, and decode each producer's payload on a thread of its
-own; streaming decode is the next exchange item.
+The coordinator resolves a catalog snapshot, pins storage versions where supported, and builds a validated stage graph.
+Workers execute immutable fragments. Exchanges partition Arrow batches by join or grouping keys, or use broadcast
+and round-robin delivery for supported plans. A bounded broadcast is selected only when the build side fits its
+configured memory contract.
 
-## Memory
+Arrow IPC exchange envelopes identify the query, stage, attempt, and partition. Stores enforce configured byte and
+count limits and idempotent writes; retries use a new attempt identity so stale output is not consumed. Producer
+outputs stream in bounded chunks. The receiving side currently stores a complete payload before decoding it in
+Arrow batches; streaming directly into the decoder remains open work.
 
-Every node runs a counting allocator under its cgroup memory limit with a
-headroom of max(256 MiB, 15 %); reservations fail closed against live
-bytes before the query budget. Statements and tasks are admitted through a
-FIFO queue (64 deep, 60 s wait on the coordinator) rather than refused on
-arrival. Hash aggregate, join, Sort and TopN spill through partitioned
-paths when `KAVEON_HASH_SPILL_ROOT` is set. See the [memory
-reference](../reference/engine-memory-management.md) and the [settings
-reference](settings.md).
+The Helm chart's current defaults enable the coordinator exchange spool and disable worker exchange spooling.
+Effective values can override these defaults. Compose and other deployment profiles may differ; inspect the
+rendered configuration for the deployment being qualified.
 
-## Open gates
+## Retry, cancellation, and cleanup
 
-Streaming decode on the exchange consumer; aggregate and join spill
-qualified under skew; the final-merge rate on near-unique keys measured on
-the cluster; dynamic filtering; cost-based partition choices beyond exact
-statistics; a sustained mixed-workload soak; backup/restore and upgrade
-rehearsal; five-worker evidence.
+Task retries and bounded stage re-execution can recover supported worker-loss cases while at least one eligible
+worker remains. Cancellation propagates to active tasks, and terminal query cleanup releases its exchange and
+lifecycle state. These mechanisms do not recover a coordinator failure or guarantee that rows already delivered
+to a client can be replayed without duplication.
+
+Local Docker checks cover worker-loss retry and cancellation cleanup. Candidate cloud qualification covers a limited distributed query and an ADLS read. These checks do not establish recovery from cloud node or disk failure, rolling upgrades, sustained mixed workloads, or multi-coordinator failure. See the [qualification summary](qualification-evidence.md) for tested scope and limits.
+
+## Memory and admission
+
+Statements and tasks pass through bounded admission queues. Query and operator reservations fail closed against
+configured budgets. Supported aggregates, joins, sorting, and TopN can spill when a spill root is configured.
+Spill and exchange limits are per node and per query as documented in the [settings reference](settings.md).
+
+Worst-case skew, disk exhaustion, hard process-RSS guarantees, and sustained shared-load behavior require broader
+qualification. A passing operator test alone does not establish those properties.
+
+## Remaining work
+
+- Extend the existing runtime-filter path and cost-based planning across more query shapes.
+- Stream received exchange data into consumers without first spooling the complete payload.
+- Qualify aggregate and join spill under skew, disk exhaustion, and sustained multi-worker pressure; the mechanisms exist, but these operating conditions are not yet qualified.
+- Qualify storage identity, node and disk faults, upgrades, backup/restore, and rollback in each target cloud.
+- Design durable metadata consistency and recovery before supporting multiple active coordinators.
+
+\n

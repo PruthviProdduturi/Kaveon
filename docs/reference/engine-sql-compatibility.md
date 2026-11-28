@@ -1,68 +1,60 @@
 # Engine SQL Compatibility
 
-Status: **Locally release-qualified, bounded compatibility**. This page describes the standalone Rust Engine, not SQL sent by
-Studio to registered databases. Registered-source SQL compatibility is determined
-by the selected database and Kaveon's API guardrails.
-
-The **Alpha** state in the feature matrix is deliberately feature-scoped: it
-marks a bounded SQL surface or an edge still under qualification, not the
-availability of the Engine release. The Engine itself is publicly available
-for the qualified local Docker scope; unsupported syntax is rejected explicitly.
+This page describes the standalone Kaveon Engine, not SQL sent by Studio to
+registered external databases. The feature list is deliberately bounded: each
+row names the supported forms and notes important type, semantic, or execution
+limits. “Available · bounded” means the listed form is implemented; it does
+not imply that every combination works across every type, provider, or deployment. See the [Engine qualification boundaries](../engine/qualification-evidence.md) for how deployment claims are scoped.
 
 ## Current Engine support
 
-| SQL feature | State | Notes |
+| SQL feature | Availability | Notes |
 |---|---|---|
-| `SELECT` | Alpha | Local and object-store Parquet, Delta, and Iceberg tables resolved through the Engine catalog |
-| `EXPLAIN` | Alpha | Plan-only logical, optimized, and distributed/physical views through the native and Trino statement routes; optimized and physical `Scan` nodes expose pinned source row/byte estimates, source provenance, and source identity when available. Row-preserving operators, joins, and set operations expose conservative bounded output caps derived from child estimates; these are upper bounds, not selectivity estimates. `TYPE IO` returns the physical-plan projection because runtime IO statistics are not available before execution. `EXPLAIN ANALYZE` executes the statement once and returns the optimized plan plus measured output-row, analysis, planning, and execution timings, followed by observed per-stage task, row, byte, and elapsed summaries. The estimate-diagnostics endpoint additionally reports exact `stage_boundaries` for measured fragment roots and final aggregate/TopN shortcut results when a physical-root estimate is available, with actual-row scope explicit (`stage_output_rows`, `query_result`, or bounded `derived_row_preserving` attribution through `Window`/`Project`/`Sort`). Unsupported output formats are rejected explicitly; plan-only forms do not start scans or worker tasks |
-| `ANALYZE catalog.schema.table` | Alpha | Admin-only on the coordinator; publishes exact metadata row counts bound to the catalog and immutable storage-source identity through the ADLS catalog head |
-| Catalog DDL: `CREATE CATALOG`, `CREATE SCHEMA`, `CREATE TABLE … WITH (location, format [, partitioned_by])`, `CALL system.register_table`, `ALTER TABLE … SET LOCATION`, `DROP CATALOG|SCHEMA|TABLE`, `SHOW CREATE TABLE`, `DESCRIBE`, `SHOW CATALOGS|SCHEMAS|TABLES` | Alpha | Registers existing Parquet, Delta and Iceberg tables in the durable catalog under the principal's role (admin for catalogs, analyst or admin for schemas and tables) and its [catalog access](../engine/governance.md#catalog-access) (`manage` on the catalog for schema and table changes; the metadata statements answer for granted catalogs only); columns are read from the source when omitted; a table is activated only after a metadata-only probe of its location. See the [API reference](api.md#catalog-statements) |
-| Column projection and aliases | Alpha | Projection is strict; unknown or duplicate requested columns fail |
-| `WHERE` comparisons and boolean expressions | Alpha | Row-level filter operator is implemented |
-| `GROUP BY` | Alpha | Local and distributed columnar hash aggregation: partials on several threads that flush on memory pressure, a hybrid final merge that spills sub-partitions; `GROUP BY` without an aggregate is DISTINCT over the keys |
-| `SUM`, `COUNT`, `COUNT_BIG`, `AVG`, `MIN`, `MAX`, `COUNT(DISTINCT ...)` | Alpha | `COUNT_BIG` is canonicalized to Kaveon's 64-bit `COUNT`; weighted AVG and exact DISTINCT states are mergeable across workers |
-| `LIMIT`, `OFFSET`, `FETCH FIRST/NEXT … ROWS [PERCENT] [WITH TIES]` | Alpha | Physical limit and offset operators; `LIMIT ALL` is an explicit no-limit form; ordinary `FETCH` plans as bounded TopN, `PERCENT` lowers through a full-row-count window and ceiling threshold, and `WITH TIES` lowers through a global `RANK()` boundary and preserves offset semantics; literal percentages are validated in the inclusive 0–100 range and conflicting `LIMIT`/`FETCH` forms are rejected explicitly |
-| Qualified table names | Alpha | `catalog.schema.table` resolution is supported by the catalog |
-| `ORDER BY`, `NULLS FIRST/LAST`, TopN | Alpha | Local/distributed execution; Sort/TopN support bounded external merge runs |
-| Equi joins | Alpha | INNER/LEFT/RIGHT/FULL locally and distributed (hash repartition or broadcast of the small side from exact statistics); typed INT32, INT64, UInt64, Date32, UTF-8, and LargeUtf8 keys use exact single-key hash indexes, while other supported key types use the typed composite path; comma joins with WHERE equalities become hash joins through the binder; ON conditions route like WHERE and an outer join filters its non-preserved side by single-side conjuncts |
-| Residual outer joins | Alpha | LEFT/RIGHT/FULL joins evaluate additional `ON` predicates before null extension, preserving SQL TRUE/FALSE/UNKNOWN semantics; equality-key joins use distributed hash candidates, while residual-only joins use an explicit broadcast candidate path and are not claimed as repartitioned joins |
-| Cross joins | Alpha | Local Cartesian semantics and distributed broadcast-build path |
-| Semi/anti joins | Alpha | `IN`/`NOT IN`/`EXISTS`/`NOT EXISTS` subqueries, locally and distributed; equality-key forms hash-partition both sides and emit only the matching (semi) or non-matching (anti) left rows, with a bounded broadcast fallback when a key cannot be resolved; correlated `EXISTS`/`NOT EXISTS` on one equality are decorrelated by the binder |
-| Scalar subqueries | Alpha | Uncorrelated scalar subqueries in WHERE/HAVING (an ungrouped aggregate, as a single-row cross join); correlated scalar aggregates, including `COUNT`, on one or two equalities; `COUNT` uses a left join and zero-fills unmatched keys; a bounded non-aggregate scalar `OFFSET n LIMIT 1` with equality-only correlations is decorrelated with per-key `ROW_NUMBER()` paging. Residual correlations, offset-only scalars, multi-row limits, and bounded derived `CROSS APPLY`/`OUTER APPLY` plus scalar correlated `VALUES` APPLY are qualified; table-valued functions and arbitrary correlated APPLY remain rejected explicitly |
-| Prepared statements | Alpha | Principal-owned `POST /v1/prepare`, describe, execute, and close lifecycle; execution reuses typed positional/named parameter binding and the normal query path. The Trino route also supports SQL-level `PREPARE`, `EXECUTE`, `DEALLOCATE`, `DESCRIBE INPUT`, and `DESCRIBE OUTPUT`; input metadata reports discovered positions/names, infers explicit `CAST` and PostgreSQL-style `::type` annotations, and leaves unresolved types as `unknown`, while output metadata reports projection names plus planner-inferred or explicit types |
-| CTEs and derived tables | Alpha | Non-recursive CTEs; derived tables in FROM and joined with commas |
-| Arithmetic expressions | Alpha | Compatible numeric coercion for supported primitive numeric types |
-| `HAVING` | Alpha | Post-aggregation filter |
-| Aggregate `FILTER (WHERE ...)` | Alpha | Supported on aggregate functions, including `COUNT`, `SUM`, and `COUNT_IF`; the predicate is evaluated with SQL three-valued semantics before the aggregate state is updated |
-| Window functions | Alpha | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, and `NTH_VALUE`, plus aggregates with `OVER (PARTITION BY … ORDER BY …)` and `ROWS`/`RANGE`/`GROUPS` frames. Value windows support the qualified `IGNORE NULLS` forms; partitioned and unpartitioned shapes have exact local/three-worker coverage (see the value-window, NTILE, and percent-rank/CUME_DIST gates), while remaining mixed-key and fully parallel window shapes stay bounded/qualified separately |
-| `QUALIFY` | Alpha | Filters supported window results after window evaluation; partitioned `ROW_NUMBER` shapes are qualified across local and distributed execution |
-| Set operations | Alpha | `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `INTERSECT ALL`, and `EXCEPT ALL`; distributed exact duplicate-count semantics are covered by the differential sweep |
-| Date/time | Alpha | `EXTRACT`, `DATE_TRUNC` over DATE calendar units and second/millisecond/microsecond/nanosecond timestamps with unit and timezone preservation, `DATE_PART`/`DATEPART`, `DATE_DIFF`/`DATEDIFF`/`DATEDIFF_BIG` from nanoseconds through weeks plus calendar month/quarter/year boundaries, `DATE_ADD`/`DATEADD` (including SQL Server datepart abbreviations through microseconds and nanoseconds), bounded `DATE_BUCKET` using the SQL Server default origin, typed literal origin, or bounded row-local DATE/TIMESTAMP origin with literal or bounded row-local BIGINT widths (invalid dynamic widths return typed NULL; millisecond and microsecond buckets are qualified for timestamp inputs; nanosecond buckets remain rejected because execution timestamps are microsecond precision; unsupported origin shapes remain rejected), bounded `CONVERT`/`TRY_CONVERT` DATE styles `0`, `1`, `23`, `101`, `102`, `103`, `104`, `105`, `106`, `107`, `110`, `111`, `112`, `20`, `21`, `120`, `121`, and `126` over text columns, plus runtime timestamp style `113` (`dd mon yyyy hh:mi:ss:mmm`), bounded fixed-offset SQL Server `AT TIME ZONE` for `UTC`, `Z`, and `±HH:MM` offsets (naive DATE/timestamp values are interpreted in that offset and normalized to UTC; zoned inputs preserve their instant; NULLs remain NULL; named zones, DST rules, and dynamic/mixed zone expressions are rejected), `DATEFROMPARTS`, `DATETIMEFROMPARTS`, bounded `DATETIME2FROMPARTS` precisions `0`–`6`, bounded UTC-normalized `DATETIMEOFFSETFROMPARTS` precisions `0`–`6`, bounded `TIMEFROMPARTS` precisions `0`–`6`, `SMALLDATETIMEFROMPARTS`, `TO_CHAR`/`FORMAT` for temporal values with invariant date/time patterns, bounded invariant numeric `FORMAT` (`N0`–`N6`, `F0`–`F6`, and fixed decimal patterns), `FROM_UNIXTIME`, `TO_UNIXTIME`, `NOW`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `DATE '…'` and `TIMESTAMP '…'` literals, typed timestamp `± INTERVAL 'n'` HOUR/MINUTE/SECOND and typed `DATE`/timestamp `± INTERVAL 'n'` DAY/WEEK/MONTH/QUARTER/YEAR; month/year shifts use calendar arithmetic and clamp month-end days. SQL Server `DATEPART(dw|weekday|w, ...)` uses the explicit default `DATEFIRST 7` numbering (Sunday=1 through Saturday=7). The common `SET DATEFIRST 7;` prefix is accepted as a no-op, and bounded `SET DATEFIRST 1` through `7` is carried immutably through local and distributed planning. General mutable session state remains outside the contract. See DATEFIRST qualification and custom DATEFIRST qualification |
-| Conditional, comparison and strings | Alpha | `CASE`, `IF`/`IIF`, `COALESCE`/`ISNULL`, `GREATEST`, `LEAST`, `NULLIF`, `BETWEEN`, `IN`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`, `LIKE`/`ILIKE` (Arrow kernels), `REGEXP_REPLACE`, `REGEXP_COUNT`, `REGEXP_EXTRACT`, `REGEXP_EXTRACT_ALL`, `REGEXP_SPLIT`, `CHR`, `CODEPOINT`, `STRPOS`, SQL Server `CHARINDEX`, bounded SQL Server `PATINDEX`, `CAST`, `TRY_CAST` for bounded numeric, DATE, TIME, DATETIME, SMALLDATETIME, and DATETIME2/TIMESTAMP targets with safe NULL-on-error semantics, bounded invariant SQL Server `PARSE` for strict numeric and temporal casts, bounded invariant SQL Server `TRY_PARSE` for numeric, DATE, TIME, DATETIME2, and DATETIMEOFFSET targets, `TRY(CAST(...))`, `TRY(JSON_PARSE(...))`, `CONCAT_WS`, `TRANSLATE`, concatenation, `UPPER`/`LOWER`/`LENGTH`/`LEN`/`TRIM`/`SUBSTR`/`SPLIT`/`SPLIT_PART`/`REVERSE`/`REPEAT`/SQL Server `REPLICATE`/`REPLACE`/`LPAD`/`RPAD`; SQL Server `TRIM` supports qualified BOTH, LEADING, and TRAILING character sets with NULL-preserving Unicode scalar semantics; SQL Server `LEN` counts Unicode characters and excludes trailing U+0020 spaces; `CHARINDEX` uses SQL Server's needle/value argument order, optional one-based start location, Unicode scalar positions, and returns zero when absent; bounded `PATINDEX` supports `%` and `_` wildcards, removes leading `%` before calculating the one-based Unicode position, propagates NULL, and rejects bracket classes; `LEFT`, `RIGHT`, `LPAD`, `RPAD`, `REVERSE`, `REPEAT`, `STARTS_WITH`, and `ENDS_WITH` preserve nullable `LargeUtf8` columns and count Unicode scalars; `CHR` and `CODEPOINT` operate on Unicode code points and preserve NULLs; `CODEPOINT` rejects values containing anything other than one code point; `STRPOS` and `POSITION` accept Utf8/LargeUtf8 inputs, support Unicode character positions, and `STRPOS` supports positive and negative occurrence indexes; zero occurrences fail explicitly; `CONCAT_WS` skips NULL value arguments and returns NULL for a NULL separator; `TRANSLATE` maps Unicode code points by position, keeps unmapped source characters, and removes source characters without a corresponding target; `SPLIT` returns a typed text array (preserving LargeUtf8 input width), preserves NULL inputs, supports a positive limit whose final element contains the remainder, and splits into characters for an empty delimiter; `REGEXP_COUNT` counts non-overlapping matches and preserves NULL inputs; `REGEXP_EXTRACT_ALL` returns a typed text array of non-overlapping matches, or capture group 1 when present, and preserves NULL inputs; `REGEXP_SPLIT` returns a typed text array and preserves trailing empty fields; `SPLIT_PART` preserves LargeUtf8 input width, uses one-based indexes, returns NULL out of range, and rejects non-positive indexes; `GREATEST` and `LEAST` preserve the common input type and return NULL when any argument is NULL; `REGEXP_EXTRACT(string, pattern[, group])` returns capture group 0 by default or the requested zero-based group, and returns NULL for a non-match or missing capture; SQL Server `LOG`, two-argument `LOG`, `LOG10`, and `EXP` support bounded numeric inputs with NULL propagation and non-finite results rejected |
+| `SELECT` | Available · bounded | Local and object-store Parquet, Delta, and Iceberg tables resolved through the Engine catalog |
+| `EXPLAIN` | Available · bounded | Plan-only logical, optimized, and distributed/physical views through the Engine statement endpoints; optimized and physical `Scan` nodes expose pinned source row/byte estimates, source provenance, and source identity when available. Row-preserving operators, joins, and set operations expose conservative bounded output caps derived from child estimates; these are upper bounds, not selectivity estimates. `TYPE IO` returns the physical-plan projection because runtime IO statistics are not available before execution. `EXPLAIN ANALYZE` executes the statement once and returns the optimized plan plus measured output-row, analysis, planning, and execution timings, followed by observed per-stage task, row, byte, and elapsed summaries. The estimate-diagnostics endpoint additionally reports exact `stage_boundaries` for measured fragment roots and final aggregate/TopN shortcut results when a physical-root estimate is available, with actual-row scope explicit (`stage_output_rows`, `query_result`, or bounded `derived_row_preserving` attribution through `Window`/`Project`/`Sort`). Unsupported output formats are rejected explicitly; plan-only forms do not start scans or worker tasks |
+| `ANALYZE catalog.schema.table` | Available · bounded | Admin-only on the coordinator; stores exact metadata row counts in the coordinator's SQLite catalog, bound to the catalog and immutable storage-source identity |
+| Catalog DDL: `CREATE CATALOG`, `CREATE SCHEMA`, `CREATE TABLE … WITH (location, format [, partitioned_by])`, `CALL system.register_table`, `ALTER TABLE … SET LOCATION`, `DROP CATALOG|SCHEMA|TABLE`, `SHOW CREATE TABLE`, `DESCRIBE`, `SHOW CATALOGS|SCHEMAS|TABLES` | Available · bounded | Registers existing Parquet, Delta and Iceberg tables in the durable catalog under the principal's role (admin for catalogs, analyst or admin for schemas and tables) and its [catalog access](../engine/governance.md#catalog-access) (`manage` on the catalog for schema and table changes; the metadata statements answer for granted catalogs only); columns are read from the source when omitted; a table is activated only after a metadata-only probe of its location. See the [API reference](api.md#catalog-statements) |
+| Column projection and aliases | Available · bounded | Projection is strict; unknown or duplicate requested columns fail |
+| `WHERE` comparisons and boolean expressions | Available · bounded | Row-level filter operator is implemented |
+| `GROUP BY` | Available · bounded | Local and distributed columnar hash aggregation: partials on several threads that flush on memory pressure, a hybrid final merge that spills sub-partitions; `GROUP BY` without an aggregate is DISTINCT over the keys |
+| `SUM`, `COUNT`, `COUNT_BIG`, `AVG`, `MIN`, `MAX`, `COUNT(DISTINCT ...)` | Available · bounded | `COUNT_BIG` is canonicalized to Kaveon's 64-bit `COUNT`; weighted AVG and exact DISTINCT states are mergeable across workers |
+| `LIMIT`, `OFFSET`, `FETCH FIRST/NEXT … ROWS [PERCENT] [WITH TIES]` | Available · bounded | Physical limit and offset operators; `LIMIT ALL` is an explicit no-limit form; ordinary `FETCH` plans as bounded TopN, `PERCENT` lowers through a full-row-count window and ceiling threshold, and `WITH TIES` lowers through a global `RANK()` boundary and preserves offset semantics; literal percentages are validated in the inclusive 0–100 range and conflicting `LIMIT`/`FETCH` forms are rejected explicitly |
+| Qualified table names | Available · bounded | `catalog.schema.table` resolution is supported by the catalog |
+| `ORDER BY`, `NULLS FIRST/LAST`, TopN | Available · bounded | Local/distributed execution; Sort/TopN support bounded external merge runs |
+| Equi joins | Available · bounded | INNER/LEFT/RIGHT/FULL locally and distributed (hash repartition or broadcast of the small side from exact statistics); typed INT32, INT64, UInt64, Date32, UTF-8, and LargeUtf8 keys use exact single-key hash indexes, while other supported key types use the typed composite path; comma joins with WHERE equalities become hash joins through the binder; ON conditions route like WHERE and an outer join filters its non-preserved side by single-side conjuncts |
+| Residual outer joins | Available · bounded | The physical path evaluates supported residual `ON` predicates before null extension, preserving SQL TRUE/FALSE/UNKNOWN semantics. SQL binding accepts only the documented residual forms; cross-side residual predicates that cannot be safely bound are refused. Equality-key joins use distributed hash candidates, while residual-only joins use an explicit broadcast candidate path and are not claimed as repartitioned joins |
+| Cross joins | Available · bounded | Local Cartesian semantics and distributed broadcast-build path |
+| Semi/anti joins | Available · bounded | `IN`/`NOT IN`/`EXISTS`/`NOT EXISTS` subqueries, locally and distributed; equality-key forms hash-partition both sides and emit only the matching (semi) or non-matching (anti) left rows, with a bounded broadcast fallback when a key cannot be resolved; correlated `EXISTS`/`NOT EXISTS` on one equality are decorrelated by the binder |
+| Scalar subqueries | Available · bounded | Uncorrelated scalar subqueries in WHERE/HAVING (an ungrouped aggregate, as a single-row cross join); correlated scalar aggregates, including `COUNT`, on one or two equalities; `COUNT` uses a left join and zero-fills unmatched keys; a bounded non-aggregate scalar `OFFSET n LIMIT 1` with equality-only correlations is decorrelated with per-key `ROW_NUMBER()` paging. Residual correlations, offset-only scalars, multi-row limits, and bounded derived `CROSS APPLY`/`OUTER APPLY` plus scalar correlated `VALUES` APPLY are qualified; table-valued functions and arbitrary correlated APPLY remain rejected explicitly |
+| Prepared statements | Available · bounded | Principal-owned `POST /v1/prepare`, describe, execute, and close lifecycle; execution reuses typed positional/named parameter binding and the normal query path. The statement protocol also supports SQL-level `PREPARE`, `EXECUTE`, `DEALLOCATE`, `DESCRIBE INPUT`, and `DESCRIBE OUTPUT`; input metadata reports discovered positions/names, infers explicit `CAST` and double-colon type annotations, and leaves unresolved types as `unknown`, while output metadata reports projection names plus planner-inferred or explicit types |
+| CTEs and derived tables | Available · bounded | Non-recursive CTEs plus a bounded single-column monotonic integer `WITH RECURSIVE` form with a finite bound, lowered to a sequence; general recursive graphs remain unsupported. Derived tables in `FROM` are supported |
+| Arithmetic expressions | Available · bounded | Compatible numeric coercion for supported primitive numeric types |
+| `HAVING` | Available · bounded | Post-aggregation filter |
+| Aggregate `FILTER (WHERE ...)` | Available · bounded | Supported on aggregate functions, including `COUNT`, `SUM`, and `COUNT_IF`; the predicate is evaluated with SQL three-valued semantics before the aggregate state is updated |
+| Window functions | Available · bounded | `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, and `NTH_VALUE`, plus aggregates with `OVER (PARTITION BY … ORDER BY …)` and `ROWS`/`RANGE`/`GROUPS` frames. Value windows support documented `IGNORE NULLS` forms. Mixed-key and fully parallel window shapes remain bounded |
+| `QUALIFY` | Available · bounded | Filters supported window results after window evaluation; partitioned `ROW_NUMBER` shapes are available in local and distributed plans |
+| Set operations | Available · bounded | `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `INTERSECT ALL`, and `EXCEPT ALL` with documented duplicate-count semantics |
+| Date/time | Available · bounded | `EXTRACT`, `DATE_TRUNC` over DATE calendar units and second/millisecond/microsecond/nanosecond timestamps with unit and timezone preservation, `DATE_PART`/`DATEPART`, `DATE_DIFF`/`DATEDIFF`/`DATEDIFF_BIG` from nanoseconds through weeks plus calendar month/quarter/year boundaries, `DATE_ADD`/`DATEADD` (including SQL Server datepart abbreviations through microseconds and nanoseconds), bounded `DATE_BUCKET` using the SQL Server default origin, typed literal origin, or bounded row-local DATE/TIMESTAMP origin with literal or bounded row-local BIGINT widths (invalid dynamic widths return typed NULL; millisecond and microsecond buckets are qualified for timestamp inputs; nanosecond buckets remain rejected because execution timestamps are microsecond precision; unsupported origin shapes remain rejected), bounded `CONVERT`/`TRY_CONVERT` DATE styles `0`, `1`, `23`, `101`, `102`, `103`, `104`, `105`, `106`, `107`, `110`, `111`, `112`, `20`, `21`, `120`, `121`, and `126` over text columns, plus runtime timestamp style `113` (`dd mon yyyy hh:mi:ss:mmm`), bounded fixed-offset SQL Server `AT TIME ZONE` for `UTC`, `Z`, and `±HH:MM` offsets (naive DATE/timestamp values are interpreted in that offset and normalized to UTC; zoned inputs preserve their instant; NULLs remain NULL; named zones, DST rules, and dynamic/mixed zone expressions are rejected), `DATEFROMPARTS`, `DATETIMEFROMPARTS`, bounded `DATETIME2FROMPARTS` precisions `0`–`6`, bounded UTC-normalized `DATETIMEOFFSETFROMPARTS` precisions `0`–`6`, bounded `TIMEFROMPARTS` precisions `0`–`6`, `SMALLDATETIMEFROMPARTS`, `TO_CHAR`/`FORMAT` for temporal values with invariant date/time patterns, bounded invariant numeric `FORMAT` (`N0`–`N6`, `F0`–`F6`, and fixed decimal patterns), `FROM_UNIXTIME`, `TO_UNIXTIME`, `NOW`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `DATE '…'` and `TIMESTAMP '…'` literals, typed timestamp `± INTERVAL 'n'` HOUR/MINUTE/SECOND and typed `DATE`/timestamp `± INTERVAL 'n'` DAY/WEEK/MONTH/QUARTER/YEAR; month/year shifts use calendar arithmetic and clamp month-end days. SQL Server `DATEPART(dw|weekday|w, ...)` uses the explicit default `DATEFIRST 7` numbering (Sunday=1 through Saturday=7). The common `SET DATEFIRST 7;` prefix is accepted as a no-op, and bounded `SET DATEFIRST 1` through `7` is carried immutably through local and distributed planning. General mutable session state remains outside the contract. See DATEFIRST qualification and custom DATEFIRST qualification |
+| Conditional, comparison and strings | Available · bounded | `CASE`, `IF`/`IIF`, `COALESCE`/`ISNULL`, `GREATEST`, `LEAST`, `NULLIF`, `BETWEEN`, `IN`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`, `LIKE`/`ILIKE` (Arrow kernels), `REGEXP_REPLACE`, `REGEXP_COUNT`, `REGEXP_EXTRACT`, `REGEXP_EXTRACT_ALL`, `REGEXP_SPLIT`, `CHR`, `CODEPOINT`, `STRPOS`, SQL Server `CHARINDEX`, bounded SQL Server `PATINDEX`, `CAST`, `TRY_CAST` for bounded numeric, DATE, TIME, DATETIME, SMALLDATETIME, and DATETIME2/TIMESTAMP targets with safe NULL-on-error semantics, bounded invariant SQL Server `PARSE` for strict numeric and temporal casts, bounded invariant SQL Server `TRY_PARSE` for numeric, DATE, TIME, DATETIME2, and DATETIMEOFFSET targets, `TRY(CAST(...))`, `TRY(JSON_PARSE(...))`, `CONCAT_WS`, `TRANSLATE`, concatenation, `UPPER`/`LOWER`/`LENGTH`/`LEN`/`TRIM`/`SUBSTR`/`SPLIT`/`SPLIT_PART`/`REVERSE`/`REPEAT`/SQL Server `REPLICATE`/`REPLACE`/`LPAD`/`RPAD`; SQL Server `TRIM` supports qualified BOTH, LEADING, and TRAILING character sets with NULL-preserving Unicode scalar semantics; SQL Server `LEN` counts Unicode characters and excludes trailing U+0020 spaces; `CHARINDEX` uses SQL Server's needle/value argument order, optional one-based start location, Unicode scalar positions, and returns zero when absent; bounded `PATINDEX` supports `%` and `_` wildcards, removes leading `%` before calculating the one-based Unicode position, propagates NULL, and rejects bracket classes; `LEFT`, `RIGHT`, `LPAD`, `RPAD`, `REVERSE`, `REPEAT`, `STARTS_WITH`, and `ENDS_WITH` preserve nullable `LargeUtf8` columns and count Unicode scalars; `CHR` and `CODEPOINT` operate on Unicode code points and preserve NULLs; `CODEPOINT` rejects values containing anything other than one code point; `STRPOS` and `POSITION` accept Utf8/LargeUtf8 inputs, support Unicode character positions, and `STRPOS` supports positive and negative occurrence indexes; zero occurrences fail explicitly; `CONCAT_WS` skips NULL value arguments and returns NULL for a NULL separator; `TRANSLATE` maps Unicode code points by position, keeps unmapped source characters, and removes source characters without a corresponding target; `SPLIT` returns a typed text array (preserving LargeUtf8 input width), preserves NULL inputs, supports a positive limit whose final element contains the remainder, and splits into characters for an empty delimiter; `REGEXP_COUNT` counts non-overlapping matches and preserves NULL inputs; `REGEXP_EXTRACT_ALL` returns a typed text array of non-overlapping matches, or capture group 1 when present, and preserves NULL inputs; `REGEXP_SPLIT` returns a typed text array and preserves trailing empty fields; `SPLIT_PART` preserves LargeUtf8 input width, uses one-based indexes, returns NULL out of range, and rejects non-positive indexes; `GREATEST` and `LEAST` preserve the common input type and return NULL when any argument is NULL; `REGEXP_EXTRACT(string, pattern[, group])` returns capture group 0 by default or the requested zero-based group, and returns NULL for a non-match or missing capture; SQL Server `LOG`, two-argument `LOG`, `LOG10`, and `EXP` support bounded numeric inputs with NULL propagation and non-finite results rejected |
 The bounded invariant SQL Server `TRY_PARSE` and `TRY_CAST` surface also includes
 `TIME`, `DATETIME`, and `SMALLDATETIME`, in addition to `DATETIMEOFFSET`. Time
 and timestamp text use the Engine's microsecond-precision representation;
 `SMALLDATETIME` does not emulate SQL Server minute rounding. Fixed-offset text is normalized to a UTC instant with a
 `+00:00` timezone marker; invalid or NULL input returns NULL, and locale-aware
-`USING` forms remain rejected. See
-TRY_PARSE qualification
-and TIME qualification.
-Bounded `TRY_CAST(... AS DECIMAL(p,s))` is also qualified with typed NULL on
-malformed or overflowing input; see the decimal `TRY_CAST` qualification.
-Strict invariant `PARSE` targets use the same typed cast boundary and are
-qualified locally and across three workers; culture-aware `USING` forms remain
-rejected. See the PARSE qualification.
+`USING` forms remain rejected. Bounded `TRY_CAST(... AS DECIMAL(p,s))` returns
+typed NULL on malformed or overflowing input. Strict invariant `PARSE` targets
+use the same typed cast boundary; culture-aware `USING` forms remain rejected.
 
-SQL Server `DATENAME` millisecond, microsecond, and nanosecond parts are also
-qualified for typed timestamp expressions. The nanosecond spelling follows the
+SQL Server `DATENAME` millisecond, microsecond, and nanosecond parts are
+available for typed timestamp expressions. The nanosecond spelling follows the
 Engine's microsecond execution precision and is not a claim of 100-nanosecond
-`datetime2` storage; see the subsecond DATENAME qualification.
+`datetime2` storage.
 
-| `ROW(...)`, `MAP(...)`, and `MAP_FROM_ENTRIES(...)` constructors | Alpha | Produces typed Arrow `StructArray`/`MapArray` values from list inputs with null-preserving child values; `MAP_FROM_ENTRIES` accepts `ARRAY[ROW(key, value)]`, preserves NULL outer rows, and rejects NULL or duplicate keys; `SPLIT_TO_MAP` parses delimited text into typed text maps, rejects empty delimiters and duplicate keys, and preserves NULL rows; `SPLIT_TO_MULTIMAP` groups repeated keys into ordered text arrays; 32-bit and 64-bit-offset list arrays, including mixed-offset comparisons, share the same semantics; `ROW(...).field`, row equality and lexicographic ordering, null-preserving element-wise array equality/inequality and lexicographic ordering, order-independent map equality, map subscript lookup, `MAP_KEYS`, `MAP_VALUES`, and Trino-compatible `MAP_CONTAINS_KEY(map, key)` (plus the legacy `CONTAINS_KEY` alias) expose typed projections; ordered map comparison remains open |
-| Array and map functions/subscripts | Alpha | Numeric, text, and boolean `ARRAY[...]` literals preserve typed elements, including signed and unsigned 8/16/32/64-bit integers, `Float32`, and microsecond/nanosecond `TIME`; `SEQUENCE` builds bounded BIGINT ranges with inferred or explicit direction; `ZIP` builds typed row arrays and pads shorter inputs with NULL; `ARRAY_FIRST` and `ARRAY_LAST` return typed elements or NULL for empty/NULL arrays; `FLATTEN` concatenates nested typed arrays and preserves outer NULLs; `TRIM_ARRAY` removes a validated non-negative suffix count; `ARRAY_REPEAT` repeats typed numeric, text, boolean, date, and time scalars with a bounded non-negative count and preserves NULL elements; `ARRAY_UNION`, `ARRAY_INTERSECT`, and `ARRAY_EXCEPT` deduplicate typed values with Trino-compatible NULL equality and preserve list offsets; `ARRAY_CONCAT` accepts two or more matching typed lists; `CARDINALITY` over arrays and maps, `CONTAINS`, `ARRAYS_OVERLAP`, `ARRAY_POSITION`, `ARRAY_JOIN`, `ARRAY_APPEND`, `ARRAY_PREPEND`, `ARRAY_REMOVE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_REVERSE`, positive and negative-stride array slices, and one-based/negative `ELEMENT_AT` over numeric, text, and boolean lists/maps; `ARRAY_HISTOGRAM` preserves integer, floating-point, decimal, date, timezone-less timestamp, boolean, and UTF-8 key types with deterministic ordering and null-element omission; 64-bit-offset lists are normalized for the supported scalar functions when their offsets fit the 32-bit execution representation; date, decimal, and second/millisecond/microsecond/nanosecond timestamp arrays preserve their element types with qualified `CARDINALITY`/`ARRAY_POSITION` coverage; broader element types and function combinations remain open |
-| Literals against columns | Alpha | Integer literals push down to narrow integer and Date32 columns; integer and decimal literals meet double columns; text literals against Date32 columns are coerced on every reader |
-| `SUM(DISTINCT)`, `AVG(DISTINCT)` | Alpha | Exact mergeable distinct state |
-| `APPROX_COUNT_DISTINCT` (`APPROX_DISTINCT`), `APPROX_PERCENTILE` | Alpha | Sketch-answered estimates with the error stated on the query record; from the table's statistics without a scan when they carry sketches at the pinned version, else computed over the rows. See [Approximate aggregates](#approximate-aggregates) |
+| `ROW(...)`, `MAP(...)`, and `MAP_FROM_ENTRIES(...)` constructors | Available · bounded | Produces typed Arrow `StructArray`/`MapArray` values from list inputs with null-preserving child values; `MAP_FROM_ENTRIES` accepts `ARRAY[ROW(key, value)]`, preserves NULL outer rows, and rejects NULL or duplicate keys; `SPLIT_TO_MAP` parses delimited text into typed text maps, rejects empty delimiters and duplicate keys, and preserves NULL rows; `SPLIT_TO_MULTIMAP` groups repeated keys into ordered text arrays; 32-bit and 64-bit-offset list arrays, including mixed-offset comparisons, share the same semantics; `ROW(...).field`, row equality and lexicographic ordering, null-preserving element-wise array equality/inequality and lexicographic ordering, order-independent map equality, map subscript lookup, `MAP_KEYS`, `MAP_VALUES`, and SQL-compatible `MAP_CONTAINS_KEY(map, key)` (plus the legacy `CONTAINS_KEY` alias) expose typed projections; ordered map comparison remains open |
+| Array and map functions/subscripts | Available · bounded | Numeric, text, and boolean `ARRAY[...]` literals preserve typed elements, including signed and unsigned 8/16/32/64-bit integers, `Float32`, and microsecond/nanosecond `TIME`; `SEQUENCE` builds bounded BIGINT ranges with inferred or explicit direction; `ZIP` builds typed row arrays and pads shorter inputs with NULL; `ARRAY_FIRST` and `ARRAY_LAST` return typed elements or NULL for empty/NULL arrays; `FLATTEN` concatenates nested typed arrays and preserves outer NULLs; `TRIM_ARRAY` removes a validated non-negative suffix count; `ARRAY_REPEAT` repeats typed numeric, text, boolean, date, and time scalars with a bounded non-negative count and preserves NULL elements; `ARRAY_UNION`, `ARRAY_INTERSECT`, and `ARRAY_EXCEPT` deduplicate typed values with SQL NULL equality and preserve list offsets; `ARRAY_CONCAT` accepts two or more matching typed lists; `CARDINALITY` over arrays and maps, `CONTAINS`, `ARRAYS_OVERLAP`, `ARRAY_POSITION`, `ARRAY_JOIN`, `ARRAY_APPEND`, `ARRAY_PREPEND`, `ARRAY_REMOVE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_REVERSE`, positive and negative-stride array slices, and one-based/negative `ELEMENT_AT` over numeric, text, and boolean lists/maps; `ARRAY_HISTOGRAM` preserves integer, floating-point, decimal, date, timezone-less timestamp, boolean, and UTF-8 key types with deterministic ordering and null-element omission; 64-bit-offset lists are normalized for the supported scalar functions when their offsets fit the 32-bit execution representation; date, decimal, and second/millisecond/microsecond/nanosecond timestamp arrays preserve their element types with qualified `CARDINALITY`/`ARRAY_POSITION` coverage; broader element types and function combinations remain open |
+| Literals against columns | Available · bounded | Integer literals push down to narrow integer and Date32 columns; integer and decimal literals meet double columns; text literals against Date32 columns are coerced on every reader |
+| `SUM(DISTINCT)`, `AVG(DISTINCT)` | Available · bounded | Exact mergeable distinct state |
+| `APPROX_COUNT_DISTINCT` (`APPROX_DISTINCT`), `APPROX_PERCENTILE` | Available · bounded | Sketch-answered estimates with the error stated on the query record; from the table's statistics without a scan when they carry sketches at the pinned version, else computed over the rows. See [Approximate aggregates](#approximate-aggregates) |
 
 General lake-table index and constraint DDL is intentionally fail-closed:
 `CREATE INDEX`, `CREATE UNIQUE INDEX`, `DROP INDEX`, and
@@ -73,24 +65,21 @@ typed-row contract; broader constraint/index DDL requires durable catalog
 metadata, writer enforcement, snapshot-replacement semantics, and restart /
 distributed qualification before it can be advertised.
 
-`REGEXP_LIKE(value, pattern)` is qualified for literal-pattern text-column
-predicates with SQL NULL propagation and exact local/three-worker results;
-see `track2-regexp-like-column-2026-11-03.md`.
+`REGEXP_LIKE(value, pattern)` supports literal-pattern text-column predicates
+with SQL NULL propagation.
 
 Result values preserve logical text at the client boundary: Arrow `Utf8View`
 values serialize as ordinary strings in direct rows and nested values, and
-`Utf8View` map keys retain their string keys. This is qualified separately from
-SQL planning and execution in
-`track5-utf8view-result-serialization-2026-11-02.md`.
+`Utf8View` map keys retain their string keys. This result-serialization behavior is part of the Engine client contract.
 
 The bounded `DATE_BUCKET` surface also accepts `week` as a seven-day unit and
 normalizes wider calendar widths before arithmetic (for example, two weeks is
 fourteen days and two years is twenty-four months). Typed custom origins are
 advanced by the complete bucket offset. Calendar buckets normalize typed
 TIMESTAMP origins to the DATE arithmetic domain; time-of-day buckets retain
-timestamp precision. Exact local/three-worker qualification is recorded in
-`docs/qualification/track2-tsql-date-bucket-week-2026-10-30.md` and
-`docs/qualification/track2-tsql-date-bucket-width-origin-2026-11-03.md`.
+timestamp precision. Focused regression cases live in the tracked SQL planner
+and server differential tests; the published release boundary is in the
+[qualification summary](../engine/qualification-evidence.md).
 
 `JSON_ARRAY_CONTAINS(json_array, value)` supports boolean, integer,
 floating-point, and text needles. It preserves NULL inputs, returns NULL for
@@ -98,25 +87,20 @@ malformed JSON, and returns `false` for valid non-array JSON values.
 
 The SQL Server/Fabric trigonometric scalar spellings `SIN`, `COS`, `TAN`,
 `ASIN`, `ACOS`, `ATAN`, `DEGREES`, `RADIANS`, and `PI` are qualified for the
-bounded finite numeric contract with NULL propagation; see the
-`track2-tsql-trigonometric-2026-11-03.md`
-qualification record.
+bounded finite numeric contract with NULL propagation.
 
-SQL Server's `ATN2(y, x)` spelling is also qualified through the same typed
-two-argument arctangent path; `ATAN2` remains the generic Trino-compatible
-name. See `track2-tsql-atn2-2026-11-03.md`.
+SQL Server's `ATN2(y, x)` spelling uses the same typed two-argument arctangent
+path; `ATAN2` remains the generic SQL-compatible name.
 
 `DATEPART(week|wk|ww, value)` uses SQL Server's default `DATEFIRST 7`
 Sunday-first week-one numbering unless a bounded `SET DATEFIRST 1..7`
 prefix is supplied. The selected value is encoded in the immutable plan so
 local and distributed workers share the same weekday/week semantics; invalid
-values remain explicitly rejected. Evidence is in
-`track2-tsql-datepart-week-2026-11-03.md`.
+values remain explicitly rejected.
 
-`DATEPART(tzoffset, value)` is qualified for timestamp values carrying a
+`DATEPART(tzoffset, value)` supports timestamp values carrying a
 fixed `UTC`, `Z`, or `±HH:MM` offset and returns signed minutes. Naive values,
-named zones, and malformed or out-of-range offsets fail closed; see
-`track2-tsql-datepart-tzoffset-2026-11-03.md`.
+named zones, and malformed or out-of-range offsets fail closed.
 
 `JSON_ARRAY(...)` constructs a JSON array from scalar arguments and preserves
 SQL NULL arguments as JSON `null`; its bounded `ABSENT ON NULL` form omits
@@ -133,7 +117,7 @@ and `JSON_EXTRACT_SCALAR` return only scalar values and therefore return NULL
 for object, array, or wildcard-array results. `JSON_EXISTS` reports whether a
 supported path resolves, including a path that resolves to JSON null. Full
 SQL/JSON coercion, error/empty clauses, recursive descent, and the broader
-Trino path grammar remain outside the qualified surface.
+external path grammar remain outside the qualified surface.
 SQL Server `ISJSON(text[, type_constraint])` is qualified for the `VALUE`,
 `ARRAY`, `OBJECT`, and `SCALAR` constraints: it returns integer `1` when the
 document matches, `0` for invalid/non-matching input, and NULL for NULL text.
@@ -150,7 +134,7 @@ unchanged; nothing is approximated unless the statement writes an
 
 | Function | Result | Sketch | Error stated |
 |---|---|---|---|
-| `APPROX_COUNT_DISTINCT(col)` — `APPROX_DISTINCT(col)` is Trino's name for the same function | `BIGINT` (`UInt64`): the estimated number of distinct non-null values | HyperLogLog, p = 12 (4 096 six-bit registers; the DLM's register layout and Kaveon's self-contained PostgreSQL-compatible `hash_bytes_extended` implementation over canonical text, so a sketch built here merges with a stored one without a PostgreSQL runtime dependency) | `error_kind: relative_standard_error`, 1.04 / √4096 = 1.6 % of the true count (one standard error) |
+| `APPROX_COUNT_DISTINCT(col)` — `APPROX_DISTINCT(col)` is an alias for the same function | `BIGINT` (`UInt64`): the estimated number of distinct non-null values | HyperLogLog, p = 12 (4 096 six-bit registers; the DLM's register layout and Kaveon's self-contained stable extended byte-hash implementation over canonical text, so sketches built on the same values can be merged without a runtime dependency) | `error_kind: relative_standard_error`, 1.04 / √4096 = 1.6 % of the true count (one standard error) |
 | `APPROX_PERCENTILE(col, p)` | `DOUBLE`: the value at fraction `p` of the column's distribution | KLL, k = 200 | `error_kind: rank_error`, 2.446 / k^0.9433 = 1.65 %: the value returned has a true rank within this of `p`, with about 99 % confidence |
 | `APPROX_PERCENTILE(col, ARRAY[p, …])` | `List(Float64)`: one value per fraction, in the order written (a JSON array inline; an Arrow list on a page) | KLL, k = 200 | As above, per value |
 | `APPROX_COUNT_DISTINCT_STATE(col)` | `VARCHAR`: the HyperLogLog sketch itself — its compact bytes, base64, the encoding the statistics document stores — so a client merges it with others (register-wise maximum; merges are exact, whatever the partitioning) | HyperLogLog, p = 12 | None: the state is exact; its estimate carries the error above |
@@ -304,8 +288,7 @@ NULL propagation and explicit
 rejection of invalid calendar dates or unsupported arities.
 `DATETRUNC(datepart, value)` is a qualified SQL Server alias for the same
 typed `DATE_TRUNC` path, with the identical supported datepart and precision
-boundary. See
-`track2-tsql-datetrunc-2026-10-30.md`.
+boundary.
 SQL `CAST`/`TRY_CAST` and SQL Server `CONVERT`/`TRY_CONVERT` to `TIME` are
 qualified for UTF-8 text and existing Arrow time values at microsecond
 precision. Strict casts reject malformed values; safe forms return typed NULL
@@ -333,9 +316,7 @@ inputs; numeric values are not interpreted as epoch dates.
 text accepted by the safe numeric cast; locale-specific currency parsing is
 not claimed.
 Runtime `TRY_CONVERT(DATE, text, style)` for styles `0`, `1`, `23`, `101`, `102`, `103`, `104`, `105`, `106`, `107`, `110`, `111`, `112`, `20`, `21`, `120`, `121`, and `126`
-is qualified across local and three-worker Parquet execution; malformed and
-NULL inputs remain NULL. See
-`track2-tsql-convert-runtime-styles-2026-10-29.md`.
+returns NULL for malformed and NULL inputs.
 `CONVERT(VARCHAR, expression)` and `TRY_CONVERT(VARCHAR, expression)` are
 also qualified, as is `TRY_CAST(expression AS VARCHAR)`; unbounded
 `NVARCHAR` uses the same Engine UTF-8 text representation at the planner
@@ -346,8 +327,7 @@ forms truncate without padding, and `CHAR(n)` truncates then pads with U+0020.
 The contract is deliberately not a SQL Server code-page or UTF-16 storage
 emulation; binary-style, locale-sensitive, and unbounded expansion semantics
 remain outside the boundary. Lengths above 1,000,000 scalars and sized text
-`CONVERT` style codes fail closed. See
-`track2-tsql-convert-varchar-2026-11-03.md`.
+`CONVERT` style codes fail closed.
 Unstyled `TRY_CONVERT(DATETIMEOFFSET, expression)` is qualified for invariant
 fixed-offset text inputs, with malformed and NULL values returning NULL through
 the safe-cast path. Strict `CONVERT(DATETIMEOFFSET, expression)` uses the same
@@ -358,19 +338,13 @@ have local vectorized evaluator coverage for ISO styles `20`, `21`, `120`,
 `121`, and `126`, date-only styles through `112`, and SQL Server style `113`
 (`dd mon yyyy hh:mi:ss:mmm`) with invariant English month names, with
 `TRY_CONVERT` NULL/error behavior. Styles `20`, `21`, `120`, `121`, `126`,
-`101`, and `113` are qualified across the local and three-worker differential. See
-`track2-tsql-convert-timestamp-literals-2026-10-29.md`.
-See the dedicated strict conversion qualification for the unstyled form:
-`track2-tsql-convert-datetimeoffset-2026-11-03.md`.
-`LEFT` and `RIGHT` are qualified for bounded Unicode scalar text lengths and
-preserve NULLs across local and three-worker execution.
-`REVERSE` is qualified for the same Unicode scalar and NULL-preserving path.
-Arrow `Utf8View` inputs are accepted and return ordinary `VARCHAR` output;
-the focused executor boundary is recorded in
-`track2-utf8view-reverse-2026-11-03.md`.
+`101`, and `113` are covered by the documented timestamp conversion boundary.
+`LEFT` and `RIGHT` support bounded Unicode scalar text lengths and preserve
+NULLs. `REVERSE` uses the same Unicode scalar and NULL-preserving behavior.
+Arrow `Utf8View` inputs are accepted and return ordinary `VARCHAR` output.
 `TRIM`, `LTRIM`, and `RTRIM` are qualified for ASCII-space boundary trimming
 with NULL preservation.
-`TRANSLATE` is qualified for Unicode scalar position mapping, SQL Server's
+`TRANSLATE` supports Unicode scalar position mapping, SQL Server's
 first-match behavior, unmapped-character preservation, source-only removal,
 and NULL propagation.
 `STRING_ESCAPE(value, 'json')` is qualified for UTF-8 text with SQL Server
@@ -387,9 +361,7 @@ outside the qualified contract.
 
 `PIVOT` and `UNPIVOT` have bounded lowerings for derived sources with simple
 columns and static `IN` lists of at most 128 values. `PIVOT` lowers to
-conditional aggregation and `UNPIVOT` to `UNION ALL`; both have exact local
-and three-worker differential evidence in
-`docs/qualification/track2-tsql-pivot-unpivot-distributed-2026-10-28.md`.
+conditional aggregation and `UNPIVOT` to `UNION ALL`.
 An outer `ORDER BY` is preserved by both lowerings. Ordered PIVOT is qualified
 across layouts and workers. Ordered UNPIVOT is qualified when the ordering keys
 define a total order; ties remain subject to normal SQL ordering semantics.
@@ -397,13 +369,10 @@ The bounded `PIVOT(COUNT(*))` form is also accepted; direct-table, join-backed,
 dynamic-column, and unbounded forms remain explicitly rejected.
 Bounded `CROSS APPLY` over a parenthesized `SELECT` or `VALUES` derived
 relation lowers to the existing lateral-join path, including scalar correlated
-`VALUES` expressions, with exact local and
-three-worker evidence in
-`docs/qualification/track2-tsql-apply-distributed-2026-10-28.md`.
+`VALUES` expressions.
 Bounded `OUTER APPLY` over the same derived forms lowers to a left-lateral join
-and preserves NULL extension for an empty derived result through local and
-three-worker execution; scalar correlated `VALUES` expressions are qualified
-on the same path. Unbounded forms, arbitrary correlated derived `SELECT`
+and preserves NULL extension for an empty derived result; scalar correlated
+`VALUES` expressions use the same path. Unbounded forms, arbitrary correlated derived `SELECT`
 forms, and table-valued APPLY are recognized and rejected with rewrite
 guidance rather than being treated as generic syntax failures.
 The unordered `STRING_AGG(value, literal_separator)` form is qualified: NULL
@@ -416,21 +385,29 @@ order is unspecified, matching SQL Server's unordered form. The bounded
 retain value strings, merge them under a 1,000,000-value/16 MiB per-group
 bound, and sort once during finalization. Independent or multiple order keys,
 explicit NULL placement, and dynamic separators remain explicitly rejected.
-SQL-standard/Trino `LISTAGG(value[, literal_separator]) WITHIN GROUP (ORDER BY
+SQL-standard `LISTAGG(value[, literal_separator]) WITHIN GROUP (ORDER BY
 value [ASC|DESC])` is also qualified when the separator is a literal (or
 omitted, which defaults to the empty string) and there is one value-order key.
 It reuses the same bounded mergeable state. `ON OVERFLOW`, dynamic separators,
 multiple order keys, explicit NULL-placement clauses, and other unbounded
-forms fail closed until separately qualified. `STRING_AGG(DISTINCT value, literal_separator)` is qualified through an exact
+forms fail closed. `STRING_AGG(DISTINCT value, literal_separator)` uses an exact
 distinct projection over grouping keys and the value before the existing
 mergeable state; mixed aggregate lists and expression-valued forms remain
-rejected. Focused planner, state round-trip, and three-worker differential
-evidence is recorded in
-`docs/qualification/track2-tsql-string-agg-within-group-2026-11-02.md` and
-`docs/qualification/track2-tsql-string-agg-distinct-2026-11-03.md`.
+rejected.
 The embedded/local CLI planner uses the same bounded aggregate state and
 separator validation, so local and server execution share this declared
 surface; the same ordered boundary is enforced in both paths.
+
+Ordered `ARRAY_AGG(value ORDER BY key [ASC|DESC] [NULLS FIRST|LAST])`
+preserves NULL values and returns a typed array for BOOLEAN, INTEGER, BIGINT,
+DECIMAL up to precision 38, DOUBLE, and VARCHAR values and ordering keys. Each
+key retains its own direction and NULL placement, including across partial and
+distributed merges; there is no fixed 16-key ceiling. `DISTINCT` is supported
+when each ordering expression matches the aggregated value. Ties across all
+specified keys have unspecified order. Each group is limited to 1,000,000
+items and a conservative 16 MiB retained-state estimate; exceeding either
+limit fails explicitly rather than truncating the result. Unsupported
+item/order types remain unsupported.
 
 - Correlated subqueries beyond the qualified bounded forms: residual
   correlations inside scalar `OFFSET`/`LIMIT` forms, `LIMIT`/set operations
@@ -439,11 +416,13 @@ surface; the same ordered boundary is enforced in both paths.
   `IN` outside the keyed membership contract are refused by name. Residual
   non-equality predicates are qualified for bounded `EXISTS`/`NOT EXISTS`
   semi/anti joins, including the TPC-H Q21 shape
-  (`l2.l_suppkey <> l1.l_suppkey`); see
-  `docs/qualification/tpch/coverage.md`.
+  (`l2.l_suppkey <> l1.l_suppkey`); this does not establish full TPC-H or
+  workload-scale qualification.
 - Residual outer joins are supported for the qualified local and distributed
-  shapes described above; unqualified outer join forms outside that binder
-  surface, recursive CTEs, ordered map and JSON comparison remain unsupported.
+  shapes described above; cross-side residual forms the binder cannot safely
+  qualify remain unsupported. General recursive CTE graphs, ordered map and
+  JSON comparison also remain unsupported; the documented bounded linear
+  integer recursive CTE is supported.
   Column-key `GROUPING SETS`, `CUBE`, and
   `ROLLUP` (including the grand-total `GROUPING SETS (())` form) lower to typed
   `UNION ALL` aggregate branches; grouping metadata
@@ -454,8 +433,8 @@ surface; the same ordered boundary is enforced in both paths.
   silently treated as a plain `GROUP BY`. SQL Server/ClickHouse modifier
   spellings `GROUP BY a, b WITH ROLLUP` and `GROUP BY a, b WITH CUBE` lower to
   the same explicit branches; `WITH TOTALS` and mixed modifier forms remain
-  explicit rejections. See
-  `docs/qualification/track2-tsql-group-by-modifiers-2026-11-02.md`;
+  explicit rejections. The supported forms have tracked parser and execution
+  regression cases;
   typed numeric, text, and boolean `ARRAY[...]` literals support `CARDINALITY`,
   `CONTAINS`, `ARRAY_POSITION`, `ARRAY_DISTINCT`, `ARRAY_SORT`,
   `ARRAY_REVERSE`, `ELEMENT_AT`, and positive or negative-stride slices;
@@ -480,12 +459,12 @@ surface; the same ordered boundary is enforced in both paths.
   source-version-bound statistics document with exact metadata, sketches,
   quantiles, and bounded numeric histograms; the planner still falls back
   conservatively when a shape or source lacks a usable summary.
-- Dynamic filtering beyond the qualified scan paths. Build-side keys are
-  propagated for supported single-key and composite-key joins into Parquet,
-  Delta, Iceberg, and object-store readers before decode; exact-result local
-  and distributed regressions cover those paths. A representative cloud
-  dataset with measurable file or row-group pruning, broader type/exchange
-  coverage, and cross-coordinator snapshot qualification remain open.
+- Dynamic filtering is available for documented join shapes and storage
+  predicates: build-side keys are propagated for supported single-key and
+  composite-key joins into Parquet, Delta, Iceberg, and object-store readers
+  before decode. Exact-result local and distributed regressions cover these
+  paths. Broader type/exchange coverage, measured cloud pruning, and
+  cross-coordinator snapshot qualification remain open.
 - `DATE_DIFF` is supported for fixed units from nanoseconds through weeks and
   for calendar month, quarter, and year boundaries over DATE and all supported
   timestamp units. Month-family differences count complete calendar boundaries
@@ -494,8 +473,8 @@ surface; the same ordered boundary is enforced in both paths.
 ## Transaction API boundary
 
 The Engine exposes an authenticated transaction API at `/v1/transaction`.
-This is a deliberately bounded product-metadata contract, not a PostgreSQL
-server or a general row-store protocol.
+This is a deliberately bounded product-metadata contract, not a general
+purpose row-store protocol.
 
 | Existing operation | Behavior |
 |---|---|
@@ -547,8 +526,9 @@ matched-update-only, matched-delete-only, or unmatched-insert-only forms.
 For an unaliased target, the base table name is the only accepted qualifier.
 Matched updates and not-matched inserts may also use the direct typed source assignment
 `CAST(source.document_json AS JSON)`; this is syntax-only and does not permit
-arbitrary JSON expressions or non-direct casts. Evidence is recorded in
-`../qualification/track2-native-dml-merge-json-typed-source-2026-11-03.md`.
+arbitrary JSON expressions or non-direct casts. This remains a bounded product
+transaction API feature, separate from Engine lake-row DML; see the product
+transaction tests for its execution contract.
 Source scans, non-id predicates, arbitrary assignments, and other `MERGE` clause
 orderings remain rejected. `OUTPUT inserted.id`, `OUTPUT inserted.revision`,
 `OUTPUT inserted.document_json`, and `OUTPUT inserted.*` are accepted on the
@@ -585,27 +565,27 @@ or extra positional and named values fail before execution. Nested arrays and
 null array elements lower to typed
 `ARRAY[...]` expressions; JSON objects with string keys lower to typed `MAP`
 values (duplicate keys and malformed values are rejected before planning).
-The Trino adapter also accepts scalar and `ARRAY[...]` `EXECUTE name USING`
+The SQL statement adapter also accepts scalar and `ARRAY[...]` `EXECUTE name USING`
 values carried by
-`X-Trino-Prepared-Statement`, including validated `DATE 'YYYY-MM-DD'` literals
+`the prepared-statement request header`, including validated `DATE 'YYYY-MM-DD'` literals
 that remain text until the target column's Date32 coercion. Compound values
-are still limited to the supported array forms. The raw Trino statement route
+are still limited to the supported array forms. The raw SQL statement route
 also accepts owner-scoped SQL `PREPARE name FROM ...`, `EXECUTE name`, and
 `DEALLOCATE PREPARE name`; prepared SQL still passes through the normal parser
 and typed binder. `SHOW SESSION` on that route returns the Engine's supported
 session settings (`query_memory_limit_bytes`, `admission_wait_seconds`,
-`result_cache`, `approximate`, and `use_statistics`) in Trino's tabular
+`result_cache`, `approximate`, and `use_statistics`) in the tabular
 metadata shape. `SHOW SESSION LIKE 'pattern'` applies the same wildcard
 filtering to session settings. `SHOW FUNCTIONS` and `SHOW FUNCTIONS LIKE 'pattern'` return
-the Engine's supported scalar and aggregate function metadata in Trino's
+the Engine's supported scalar and aggregate function metadata in the SQL interface's
 standard six-column shape. Compound values beyond arrays,
 timestamps, intervals, and the complete prepare/describe/bind wire lifecycle
 remain explicitly unsupported. `EXECUTE IMMEDIATE 'sql' USING ...` is supported
 for a quoted SQL literal with the same typed binder. `USE catalog.schema` and
-`USE schema` emit Trino's session-update response headers.
-The current product transaction contract
-does not provide PostgreSQL MVCC isolation, row-level indexes, foreign-key
-enforcement, or crash-recovery parity.
+`USE schema` emit the session-update response headers.
+The product transaction API does not provide general row-level indexes,
+foreign-key enforcement, or recovery semantics beyond its documented
+contract.
 
 ## CLI metadata surface
 
@@ -613,12 +593,11 @@ The native CLI provides metadata commands over the Engine HTTP API:
 `SHOW CATALOGS`, `SHOW SCHEMAS [IN catalog]`, `SHOW TABLES [IN schema]`,
 `SHOW COLUMNS FROM table`, `DESCRIBE table`, `USE [catalog.]schema`, and
 single-quoted `LIKE` filters. These commands resolve catalog definitions and
-are not emulations of PostgreSQL's `pg_catalog` or `information_schema`.
+are Engine metadata operations, not a general external database system catalog.
 The coordinator answers the same `SHOW` and `DESCRIBE` statements on
 `POST /v1/statement`, and `kaveon catalog|schema|table …` submits the catalog
 DDL from the command line ([CLI guide](../guides/engine-cli.md#catalog-administration)).
-The CLI currently has no PostgreSQL wire-protocol, JDBC, or ODBC compatibility
-claim.
+The CLI currently exposes its native HTTP-backed command surface.
 
 Every metadata statement is answered for the session's identity against
 the catalogs it was granted ([catalog access](../engine/governance.md#catalog-access)):
@@ -637,7 +616,7 @@ logical planning, and physical operator construction.
 
 ## Current execution semantics
 
-`POST /v1/statement` returns synchronously and materializes the root result before JSON serialization unless the client requests paged delivery. A statement is admitted through the memory admission queue, bound against the catalog, and, where the stage planner can express the shape, run as dependency-gated stages with versioned worker fragments and streamed Arrow IPC exchanges; otherwise the coordinator runs it and records why (`execution.detail`). A statement whose normalized text, catalog snapshot, pinned Delta versions and time zone match a cached result is served from the coordinator's result cache unless the request sets `settings.result_cache = false`. Query IDs identify retained records; cancellation removes a queued statement or propagates to active worker tasks; history remains process-local. Native `ANALYZE` returns the qualified table and exact row count; capability discovery reports it only when the coordinator has a durable product-catalog authority configured. Coverage records: `../qualification/tpch/coverage.md` (22 of 22) and `../qualification/clickbench-2026-09-16.md`.
+`POST /v1/statement` returns synchronously and materializes the root result before JSON serialization unless the client requests paged delivery. A statement is admitted through the memory admission queue, bound against the catalog, and, where the stage planner can express the shape, run as dependency-gated stages with versioned worker fragments and streamed Arrow IPC exchanges; otherwise the coordinator runs it and records why (`execution.detail`). A statement whose normalized text, catalog snapshot, pinned Delta versions and time zone match a cached result is served from the coordinator's result cache unless the request sets `settings.result_cache = false`. Query IDs identify retained records; cancellation removes a queued statement or propagates to active worker tasks; history is retained in a bounded local coordinator journal. Native `ANALYZE` returns the qualified table and exact row count; capability discovery reports it only when the coordinator has a durable product-catalog authority configured. Historical TPC-H and ClickBench reports are local qualification artifacts, not current release claims. The repository qualification guide contains repeatable procedures; public claims follow the scope in the [Engine qualification summary](../engine/qualification-evidence.md).
 
 The result cache is an analytical execution cache, not the source of truth for
 product state. It stores complete finished coordinator results with bounded

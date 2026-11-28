@@ -54,6 +54,7 @@ function excerpt(text: string, query: string) {
 
 export function DocsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const previousPathname = useRef(pathname);
   const contentRef = useRef<HTMLDivElement>(null);
   const indexRef = useRef<Section[]>([]);
   const [toc, setToc] = useState<{ id: string; text: string; level: number }[]>([]);
@@ -96,7 +97,17 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
     }).catch((error: unknown) => { if (!(error instanceof DOMException && error.name === "AbortError")) setIndexState("error"); });
   }, [query, indexState]);
 
-  useEffect(() => { setMobileOpen(false); setQuery(""); }, [pathname]);
+  useEffect(() => {
+    setMobileOpen(false);
+    setQuery("");
+    // A route change should start at the new page title instead of retaining
+    // the old document's scroll offset. Keep fragment navigation intact.
+    const changedPath = previousPathname.current !== pathname;
+    previousPathname.current = pathname;
+    if (changedPath && !window.location.hash) {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+  }, [pathname]);
 
   const results = useMemo(() => {
     const term = query.trim().toLowerCase(); if (!term || indexState !== "ready") return [];
@@ -135,15 +146,12 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
   // pathname so following a link into a closed group opens it.
   const Nav = () => <nav aria-label="Documentation">{DOCS_NAV.map((group) => {
     const holdsCurrent = group.items.some((item) => item.href === pathname);
-    const links = group.items.map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
-    // A pinned group is a plain block, not a <details> -- "always expanded" has to
-    // mean it cannot be closed, and an open <details> is still closeable.
-    if (group.pinned) return <div className="docs-navgroup docs-navgroup-pinned" key={group.label}>
-      <div className="docs-navgroup-label">{group.label}</div>
-      {links}
-    </div>;
-    return <details className="docs-navgroup" key={`${group.label}-${pathname}`} open={holdsCurrent}>
-      <summary className="docs-navgroup-label">{group.label}</summary>
+    // The section name opens its landing page. The adjacent disclosure opens its
+    // child pages; don't repeat the landing page as a second "Overview" link.
+    const links = group.items.filter((item) => item.href !== group.href).map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
+    return <details className="docs-navgroup docs-navgroup-linked" key={`${group.label}-${pathname}`} open={holdsCurrent}>
+      <summary className="docs-navgroup-label docs-navgroup-toggle" aria-label={`Expand or collapse ${group.label} pages`} />
+      <Link href={group.href} className="docs-navgroup-label docs-navgroup-link" aria-current={pathname === group.href ? "page" : undefined}>{group.label}</Link>
       {links}
     </details>;
   })}</nav>;

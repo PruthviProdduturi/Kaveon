@@ -130,9 +130,9 @@ the digest.
 **Sketches** (`core/src/sketch.rs`). The distinct-count sketch is
 HyperLogLog at p = 12 (4 096 six-bit registers, Ertl's improved estimator,
 relative standard error 1.04 / √4096 = 1.6 %), hashing each value's
-canonical text with a port of PostgreSQL's `hash_bytes_extended` — the
-register layout and hash the DLM's sketch cuboids use, so two sketches at
-one precision merge. The quantile sketch is KLL at k = 200; its stated
+canonical text with a stable extended byte hash — the register layout and
+hash the DLM's sketch cuboids use, so two sketches at one precision merge.
+The quantile sketch is KLL at k = 200; its stated
 error is the normalized rank error 2.446 / k^0.9433 = 1.65 %, holding with
 about 99 % confidence.
 
@@ -446,10 +446,6 @@ Stated as target, not as the product:
   column for the whole table, so a grouped-by-partition-column or
   partition-predicate `APPROX_*` computes; per-partition sketches are what
   a grouped statistics answer needs.
-- **Distributed file skipping by the record.** A distributed directory
-  scan lists on each worker and does not carry the coordinator's pruned
-  listing; carrying the listing (or the split assignment) in the task
-  belongs to the split-assignment workstream.
 - **Iceberg row-group pruning inside the files read**, beyond the
   manifest-level file skipping.
 

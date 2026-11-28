@@ -73,12 +73,15 @@ it is running. The Engine HTTP API does not currently publish an OpenAPI documen
 - [Kaveon and Trino: architectural comparison](research/kaveon-vs-trino.md)
 - [Kaveon Engine and Fabric SQL analytics endpoint](research/kaveon-engine-vs-fabric-sql-analytics-endpoint.md)
 - [Kaveon and unified transactional/analytical platforms](research/kaveon-vs-htap-platforms.md)
-- [Where KaveonDB stands: a rated comparison with Trino and PostgreSQL](research/kaveondb-scorecard-trino-postgresql.md)
 
 White papers and the patent draft contain research descriptions and historical
 measurements. They are not substitutes for current capability status. Performance
 numbers require their original dataset, hardware, cache state, version, and date
 before they can be treated as reproducible benchmarks.
+
+The former KaveonDB scorecard is a historical assessment and is not linked as a
+current product position. Use the live [Engine qualification status](/docs/research/scorecard)
+and [Kaveon vs Trino comparison](/docs/research/trino) for current scope.
 
 ## Archive
 

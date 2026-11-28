@@ -8,7 +8,7 @@ export default function DocsIntro() {
       <PageHeader
         eyebrow="Introduction"
         title="Kaveon documentation"
-        lead="Kaveon is a unified data intelligence platform: Kaveon Intelligence brings together KaveonDB transactional records, a distributed columnar query engine, a deterministic Data Language Model, and a complete analytics studio — built as one system over data that stays in storage you own."
+        lead="Kaveon is a unified data intelligence platform built from three connected pillars: the Data Language Model, Kaveon Engine, and Kaveon Studio. KaveonDB provides transactional product state; the Engine analyzes governed lake data in place."
       />
 
       <h2>The idea</h2>
@@ -18,8 +18,9 @@ export default function DocsIntro() {
         place where cost, latency, and correctness leak.
       </p>
       <p>
-        Kaveon Intelligence is built as <strong>one system with three connected pillars</strong>. The engine is ours, so query
-        execution is not rented. The language layer is deterministic, so a question resolves through
+        Kaveon Intelligence is built as <strong>one system with three connected pillars</strong>. The Engine provides
+        distributed analytical execution, the language layer resolves supported questions deterministically, and the Studio
+        brings those capabilities into one product experience. A question resolves through
         inspectable rules rather than a model&rsquo;s guess. The studio is the surface over both, not the
         product boundary.
       </p>
@@ -32,7 +33,7 @@ export default function DocsIntro() {
         <tbody>
           <tr>
             <td><strong><a href="/docs/engine">Kaveon Engine</a></strong></td>
-            <td>A vectorized columnar query engine in Rust, over Arrow. Its own SQL parser, planner, optimizer, and distributed runtime — no DuckDB, Trino, or Spark embedded inside it.</td>
+            <td>A distributed, vectorized SQL engine in Rust over Arrow, with its own parser, planner, optimizer, storage readers, and worker runtime.</td>
             <td>Available · local qualified</td>
           </tr>
           <tr>
@@ -52,8 +53,8 @@ export default function DocsIntro() {
       <p>
         <strong>Deterministic language, not a model call.</strong> Ask &ldquo;active users by plan last
         quarter&rdquo; and the DLM routes it to a dataset, resolves the entities, and either answers from
-        precomputed context or assembles SQL. The same question yields the same query every time, at no
-        token cost and with no model latency. Generative approaches cover broader phrasing; this one is
+        precomputed context or assembles SQL. Given the same dataset context, supported questions resolve
+        reproducibly, without a hosted-model call or model latency on that path. Generative approaches cover broader phrasing; this one is
         reproducible and auditable. See <a href="/docs/nl-to-sql">DLM · NL→SQL</a>.
       </p>
       <p>
@@ -65,13 +66,13 @@ export default function DocsIntro() {
       <p>
         <strong>Your data stays where it is.</strong> The direction is the Live Lake Path — Engine reads
         Parquet and Delta in your storage without a mandatory import step. Today that means the local filesystem
-        and ADLS Gen2; S3 and broader Iceberg qualification remain target work, tracked honestly in{" "}
+        and ADLS Gen2; S3 object-store support is implemented, while live-provider qualification and broader Iceberg coverage remain staged. See{" "}
         <a href="/docs/engine/storage">Storage &amp; Catalogs</a>.
       </p>
 
       <Callout type="note">
-        Kaveon is open source under MIT and self-hosted. Nothing phones home: the question path is
-        deterministic and there is no hosted-model integration anywhere in the product.
+        Kaveon is open source under MIT and self-hosted. The supported DLM question path resolves against
+        compiled dataset context and does not require a hosted model.
       </Callout>
 
       <h2>Where the project actually is</h2>
@@ -119,7 +120,7 @@ export default function DocsIntro() {
         <li><strong>Platform</strong> — architecture, the API surface, and the connector matrix.</li>
         <li><strong>Studio</strong> — SQL Lab, charts, dashboards, semantic datasets, and data sources.</li>
         <li><strong>Intelligence</strong> — Kaveon Intelligence, the Data Language Model, NL→SQL, and freshness-based routing.</li>
-        <li><strong>Engine</strong> — the Rust engine manual: architecture, SQL, distributed runtime, storage, and memory.</li>
+        <li><strong>Engine</strong> — architecture, SQL, query optimization, distributed execution, storage, memory, and qualification boundaries.</li>
         <li><strong>CLI</strong> — installation, authenticated connections, interactive commands, catalog administration, and automation.</li>
         <li><strong>Research</strong> — technical papers, the patent disclosure, and comparisons with other engines.</li>
       </ul>

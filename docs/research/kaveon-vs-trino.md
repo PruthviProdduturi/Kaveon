@@ -1,90 +1,74 @@
-# Kaveon and Trino: Architectural Comparison
+# Kaveon Engine and Trino: comparison scope
 
-> Written September 4, 2026 and revised September 17, 2026 against `dev` at `2dd11b7`. This is an engineering comparison, not a benchmark claim; the measured comparisons are the records under `docs/qualification/` (matched harness 1.45× over five rounds on 2026-09-15, scale suite ahead on 9 of 13 statements on 2026-09-16, ClickBench 1.39× geometric mean over 42 statements on the `8d15fd3` pass, TPC-H 21 of 22 planned and executed), none of which has completed the rounds `benchmark-program.md` requires for a published claim. Trino behavior is referenced to the Trino 483 documentation.
+> Status checked 2026-11-28. This is an evidence-bounded engineering comparison, not a claim that Kaveon is a general Trino replacement or faster overall. These are local candidate results, not release qualification. SQL/client reports identify the executable but do not attest clean source provenance; the 504M performance report records a dirty worktree.
 
-## Executive position
+## Executive summary
 
-Trino is the mature reference for distributed SQL federation. Kaveon is building a narrower integrated data-intelligence platform: a native Rust analytical engine, deterministic Data Language Model (DLM), and BI Studio delivered as one product. They overlap at distributed analytical SQL, but their product boundaries and maturity are different.
+Trino is a mature distributed SQL engine with a broad connector ecosystem, a detailed SQL and function surface, and established deployment and operational documentation. Kaveon Engine is a Rust and Arrow analytical engine integrated with Kaveon Studio and the deterministic Data Language Model. The Engine implements distributed execution and a bounded SQL surface, but the scope and qualification of those capabilities are narrower than Trino's.
 
-Kaveon should not claim to outperform Trino until the identical-data, identical-hardware, concurrency-controlled campaign in `docs/qualification/benchmark-program.md` completes its rounds; the one-pass records so far show Kaveon ahead on scans, filters, TopN and low-cardinality aggregates and behind on the final merge over near-unique keys. The near-term engineering objective is more precise: match the correctness and operational properties required for lakehouse SQL while reducing layers between customer-owned data, deterministic semantic context, and visualization.
+The current declared local SQL corpus passes against Trino 483, and the bounded client-result corpus passes through the Trino Python client. These passes prove only the cases in those fixtures. On the matched 504-million-row Delta input, the measured grouped-sum query is exact but materially slower in Kaveon coordinator mode. There is no overall performance win claim.
 
-## System boundary
+## Product and engine boundaries
 
-| Dimension | Kaveon `dev` | Trino 483 |
+| Area | Kaveon Engine | Trino |
 |---|---|---|
-| Product boundary | Engine + deterministic DLM + Studio | Distributed SQL query engine |
-| Runtime | Rust, Arrow `RecordBatch`, Axum control plane | JVM coordinator and workers |
-| Primary data path | Direct Parquet, Delta (v1 checkpoints) and Iceberg reads on local disk and ADLS Gen2; S3 implemented, unqualified | Connector-defined access to many systems |
-| Catalog | Native durable single-coordinator catalog; external adapters are contracts only | Connector catalogs, commonly backed by external metastores/catalog services |
-| Query entry | Remote-first CLI, HTTP coordinator with per-request settings and `SET SESSION`, the API bridge for Studio | CLI, JDBC, HTTP protocol, and ecosystem clients |
-| BI experience | Native Kaveon Studio | External BI tools |
-| NL→SQL | Deterministic DLM; no hosted LLM required | Outside Trino's engine boundary |
-| SQL surface | Joins, CTEs, derived tables, HAVING, DISTINCT, window functions with frames and named windows, set operations, bounded GROUPING SETS/CUBE/ROLLUP, CASE/LIKE/REGEXP, decorrelated EXISTS and scalar subqueries, bounded arrays/maps/rows/JSON, approximate aggregates, and prepared statements; broader correlated/lateral shapes remain open (`docs/reference/engine-sql-compatibility.md`) | Substantially broader production SQL surface: lateral joins, hundreds of scalar functions, table functions, and mature connector-specific SQL |
+| Product boundary | Analytical Engine is one component of Kaveon Studio and DLM; those product layers are outside engine-to-engine performance measurements. | Distributed SQL engine; BI and conversational intelligence are separate products or integrations. |
+| Runtime | Rust coordinator and workers; Arrow columnar operators and exchange. | JVM coordinator and workers; connector-provided splits and distributed execution. |
+| Client surface | Kaveon HTTP statement API and native CLI. A finite Trino Python client result contract is tested; full protocol or driver compatibility is not established. | HTTP client protocol, CLI, JDBC, and a broad client ecosystem. |
+| SQL surface | Broad but explicitly bounded. Exact syntax, types, result behavior, and limits are listed in the [compatibility reference](../reference/engine-sql-compatibility.md). | Much broader SQL language and function documentation; support can vary by connector and type. |
+| Optimization | Projection and predicate pruning, source statistics, bounded cost-based join choices/reordering, and selected runtime filters. These are query-shape dependent. | Cost-based planning, connector pushdown, and dynamic filtering with behavior dependent on connectors and configuration. |
+| Storage | Native readers for the documented Parquet, Delta, and Iceberg scope. Provider/format support and qualification are tracked separately; implementation is not equivalent to production qualification. | Connector architecture for many data systems, with connector-specific semantics and capabilities. |
+| Distributed recovery | Bounded task retry, stage retry, cancellation, and spill paths exist; the tested fault and workload boundaries are explicit in the qualification material. | Mature operational features including optional fault-tolerant execution; behavior depends on configuration and connector support. |
+| Metadata authority | Durable single-coordinator Engine catalog. Shared multi-coordinator catalog consistency and failover are not available. | Catalog and connector services are designed for distributed deployments; topology depends on the installation. |
 
-## Distributed execution
+The Kaveon DLM is not an Engine optimization or a substitute for SQL compatibility. It resolves supported natural-language questions against compiled context and may avoid a live scan for eligible answers. DLM context answers must be measured separately from Engine execution when comparing query engines.
 
-Both systems decompose a query into stages, tasks, splits, operators, and exchanges. Trino has a long-established production implementation: its coordinator plans and schedules work; workers fetch connector splits and exchange intermediate data. Kaveon now has the corresponding foundational contracts and a locally qualified executable path:
+## Current local evidence
 
-- versioned executable fragments with pinned Delta versions;
-- coordinator dependency-gated stage scheduling and a FIFO memory admission queue;
-- deterministic Parquet row-group and Delta active-file splits, parallel decoder lanes;
-- Arrow IPC exchange, authenticated, streamed while the task runs, spooled on the consuming worker's disk;
-- hash, single, round-robin, and broadcast partitioning;
-- columnar partial/final aggregates that flush on pressure and spill sub-partitions on the final merge, distributed DISTINCT, Sort/TopN, repartitioned/broadcast joins, semi/anti joins and set operations;
-- task attempts, alternate-worker retry (exercised with forced worker loss on AKS), cancellation propagation, orphan-task cleanup.
+These are development results, not release or production qualification:
 
-Kaveon's path is not yet equivalent to Trino's operational maturity. Streaming decode on the exchange consumer, spill qualified under skew, live per-operator metrics, autoscaling evidence, and sustained failure testing remain gates. Trino's fault-tolerant execution can spool exchange data and retry queries or tasks when enabled; it is deliberately configurable and connector-dependent.
+- **SQL and client behavior:** 86/86 declared SQL/function differential cases and 38/38 declared Trino Python client result-contract cases matched local Trino 483. The reports identify the tested Kaveon executable but do not attest its clean source provenance. Neither corpus establishes complete SQL or protocol compatibility.
+- **504M-row grouped scan:** on the same 126 active Parquet files and a pinned Delta snapshot, with both containers limited to 4 CPUs and 8 GiB, `SELECT country, SUM(actions) ... GROUP BY country ORDER BY a DESC LIMIT 50` returned the same 50 rows, schema, and result hash. Five warm samples at the default one-reader setting had medians of 41.19 seconds for Kaveon and 2.88 seconds for Trino 483. An opt-in four-reader run measured 26.06 seconds vs 2.64 seconds; eight readers measured 26.95 seconds vs 2.89 seconds. All ran in coordinator mode with no distributed stages. These sequential local runs are filesystem-cache sensitive and came from a dirty source tree; they are not a release or distributed-scale claim.
+- **Other workload shapes:** a separate exact-distinct case has shown a Kaveon win, but it does not offset the grouped-scan result or establish a general advantage.
 
-## Optimization and storage
+The raw per-run reports, logs, local endpoints, and machine paths remain in maintainer evidence. This paper publishes only the result summary and the limitations needed to interpret it.
 
-| Area | Kaveon `dev` | Trino 483 |
-|---|---|---|
-| Projection pruning | Implemented | Connector/optimizer dependent and mature |
-| Static filter pushdown | Implemented conservatively with residual evaluation | Broad connector pushdown framework |
-| Parquet row-group pruning | Implemented, including byte-array statistics writers mark inexact | Supported by relevant connectors |
-| Dynamic filtering | Implemented for supported single/composite-key Parquet, Delta, Iceberg and object-store scans; cloud pruning qualification remains open | Runtime join filters can reach scans and split enumeration |
-| Cost-based optimization | Exact-statistics broadcast choice only; no join reordering | Join enumeration/distribution use connector statistics |
-| Delta protocol | JSON commits and v1 checkpoints, pinned version; reader protocol v2 (column mapping, deletion vectors) and time travel refused | Mature Delta connector with a broader protocol surface |
-| Cloud object storage | ADLS Gen2 with workload identity, qualified on AKS; S3 through the same reader, unqualified | Mature object-storage support through connectors |
-| Result cache | Coordinator result cache keyed by statement, catalog snapshot and Delta versions | Not built in |
+## What is implemented and what remains to prove
 
-Kaveon's advantage is potential control over a compact native hot path. Trino's advantage is the breadth and operational learning encoded in its optimizer, connectors, security model, and production deployments. Rust alone is not a performance result.
+### SQL and client compatibility
 
-## Governance and security
+The SQL reference lists supported forms and explicit rejection boundaries. The differential corpus compares decoded rows, names, types, structured signatures, and selected error identities. Remaining work is to expand combinations across types, coercions, NULLs, overflow, error behavior, nested values, and relational shapes; qualify broader client lifecycle behavior; and bind each result to a clean release artifact.
 
-Kaveon's platform uses Entra identity at the Studio/API boundary. The Engine authenticates principals with roles, validates Entra bearer tokens, accepts delegated identity from the API bridge, serves native TLS, and applies per-principal limits, resource groups and memory admission; rotation without restart, tenant isolation, row/column policies and durable audit are open. Catalog definitions persist credential references rather than secrets.
+### Query optimization
 
-Trino centralizes cluster access through the coordinator and supports pluggable authentication, system access control, column restrictions, row filters, column masking, secrets management, and secured internal communication. Kaveon must close these gaps before an enterprise comparison can be favorable.
+Kaveon has real optimization mechanisms: column projection, predicate and partition/row-group pruning, statistics-aware estimates, bounded join ordering/distribution, and selected runtime filters. The optimizer does not yet have broad adaptive re-planning or dynamic-filter coverage across all query shapes, formats, and providers. A changed plan is not an improvement until repeated matched runs show lower end-to-end cost with exact results.
 
-## Where Kaveon is intentionally different
+### Performance and scalability
 
-1. **One product surface.** Studio, DLM, and Engine share a product contract rather than requiring a separate BI product and semantic/NL layer.
-2. **Deterministic language layer.** DLM compiles dataset context and routes supported questions without a hosted generative model.
-3. **Customer-owned lake path.** The default architecture reads registered lake data in place; optimized ingest remains optional and writes back to customer-controlled storage.
-4. **Native catalog direction.** Hive is not mandatory. Interoperability adapters remain optional boundaries.
-5. **Evidence discipline.** Unsupported metrics and capabilities remain unavailable/target instead of being inferred.
+The 504M grouped-sum result exposes a large gap on a representative full scan. Instrumentation points to an I/O-wait-heavy coordinator scan with low CPU utilization; it does not yet prove a single root cause. Four-reader read-ahead materially improves this shape over the default serial reader in one local batch, but eight readers did not improve over four. Keep the default unchanged until the default/four-reader comparison is repeated in randomized order on a clean immutable build. A measured local result must not be described as distributed scaling: the current 504M query used no worker stages.
 
-## Decision guide
+A performance claim requires a pinned Kaveon artifact and Trino version, identical immutable inputs and query, matched resources, separated cold/warm and result-cache states, alternating repeated runs, exact result/schema checks, end-to-end result delivery timing, throughput under defined concurrency, failure rates, resource use, and a stated cost basis.
 
-Choose Trino today when connector breadth, production-proven federation, mature security, cost-based planning, dynamic filtering, and established large-cluster operations are mandatory.
+### Reliability and operations
 
-Evaluate Kaveon when the required sources are supported and the value comes from the integrated Engine + DLM + Studio workflow, deterministic conversational analytics, or control of a focused lakehouse execution path. Production adoption still requires workload-specific correctness, scale, failure, and security qualification.
+Local multi-worker tests cover selected query, worker-loss, cancellation, and cleanup paths. They do not establish coordinator high availability, recovery from arbitrary object-store or disk faults, prolonged mixed-load behavior, multi-coordinator metadata consistency, or a production availability target. Those require explicit fault-injection and sustained-load gates tied to the release and deployment topology.
 
-## Required proof before comparative performance claims
+## Qualification gates before a broad replacement claim
 
-- identical immutable Parquet/Delta snapshots and query results;
-- identical compute, memory, storage, and network limits;
-- documented warm/cold cache state and table statistics;
-- single-user latency and controlled concurrency throughput;
-- scan, join, aggregation, Sort/TopN, skew, spill, and worker-loss cases;
-- p50, p95, variance, resource use, and cost per completed workload;
-- published versions, configuration, SQL, harness, and raw results.
+1. Close the declared SQL and client compatibility corpus with exact results, schema, and error behavior; keep unsupported combinations explicit.
+2. Repeat the default/four-reader 504M comparison in randomized order on a clean immutable build, improve the grouped-scan path, and separately run it across worker counts while verifying that workers actually execute the work.
+3. Measure representative query families, cold and warm latency distributions, concurrency throughput, failures, CPU, memory, bytes read, exchange, spill, and cost.
+4. Qualify skewed joins/aggregates, resource exhaustion, cancellation, worker and coordinator faults, storage faults, restart, upgrade, backup/restore, and rollback.
+5. Compare Fabric Warehouse SQL separately using its own supported workload and service/resource contract. Do not transfer a Trino result to Fabric.
 
-## Primary references
+Until those gates pass, the accurate product statement is that Kaveon Engine is a distributed analytical SQL engine with a documented, bounded feature surface—not that it is broadly faster than or interchangeable with Trino.
 
-- [Trino concepts and distributed architecture](https://trino.io/docs/current/overview/concepts.html)
-- [Trino dynamic filtering](https://trino.io/docs/current/admin/dynamic-filtering.html)
-- [Trino cost-based optimization](https://trino.io/docs/current/optimizer/cost-based-optimizations.html)
-- [Trino fault-tolerant execution](https://trino.io/docs/current/admin/fault-tolerant-execution.html)
-- [Trino security overview](https://trino.io/docs/current/security/overview.html)
-- Kaveon implementation truth: `ARCHITECTURE.md`, `STATUS.md`, `HANDSHAKE.md`, and `engine/DISTRIBUTED_EXECUTION_STATUS.md`
+## Trino references
+
+- [Overview and concepts](https://trino.io/docs/current/overview.html)
+- [Clients and client protocol](https://trino.io/docs/current/client.html)
+- [Security](https://trino.io/docs/current/security/overview.html)
+- [Administration and fault-tolerant execution](https://trino.io/docs/current/admin/fault-tolerant-execution.html)
+- [Query optimizer](https://trino.io/docs/current/optimizer.html)
+- [Connectors](https://trino.io/docs/current/connector.html)
+- [SQL language and statement support](https://trino.io/docs/current/language.html)
