@@ -1,0 +1,447 @@
+[
+  {
+    "name": "nullable cast and TRY_CAST",
+    "sql": "SELECT TRY_CAST('bad' AS BIGINT) AS invalid_value, TRY_CAST('42' AS BIGINT) AS valid_value"
+  },
+  {
+    "name": "ARRAY_AGG ordered BIGINT values, nulls, and independent key",
+    "sql": "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS LAST) AS agg_result FROM (VALUES (CAST(2 AS BIGINT), CAST(2 AS BIGINT)), (CAST(NULL AS BIGINT), CAST(1 AS BIGINT)), (CAST(2 AS BIGINT), CAST(3 AS BIGINT)), (CAST(3 AS BIGINT), CAST(4 AS BIGINT)), (CAST(9 AS BIGINT), CAST(NULL AS BIGINT))) AS t(x, y)"
+  },
+  {
+    "name": "ARRAY_AGG orders by multiple keys with mixed direction and null placement",
+    "sql": "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS LAST, z DESC NULLS FIRST) AS agg_result FROM (VALUES (CAST(10 AS BIGINT), CAST(1 AS BIGINT), CAST(2 AS BIGINT)), (CAST(20 AS BIGINT), CAST(1 AS BIGINT), CAST(3 AS BIGINT)), (CAST(NULL AS BIGINT), CAST(1 AS BIGINT), CAST(NULL AS BIGINT)), (CAST(40 AS BIGINT), CAST(2 AS BIGINT), CAST(NULL AS BIGINT)), (CAST(50 AS BIGINT), CAST(2 AS BIGINT), CAST(1 AS BIGINT)), (CAST(60 AS BIGINT), CAST(NULL AS BIGINT), CAST(9 AS BIGINT))) AS t(x, y, z)"
+  },
+  {
+    "name": "ARRAY_AGG DISTINCT deduplicates values and NULL",
+    "sql": "SELECT ARRAY_AGG(DISTINCT x ORDER BY x) AS agg_result FROM (VALUES (CAST(2 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT)), (CAST(1 AS BIGINT))) AS t(x)"
+  },
+  {
+    "name": "ARRAY_AGG FILTER retains included NULL and leaves sibling aggregate unfiltered",
+    "sql": "SELECT ARRAY_AGG(x ORDER BY ordinal) FILTER (WHERE keep) AS filtered_values, ARRAY_AGG(x ORDER BY ordinal) AS all_values FROM (VALUES (1, CAST(1 AS BIGINT), TRUE), (2, CAST(NULL AS BIGINT), TRUE), (3, CAST(2 AS BIGINT), FALSE), (4, CAST(3 AS BIGINT), CAST(NULL AS BOOLEAN)), (5, CAST(4 AS BIGINT), TRUE)) AS t(ordinal, x, keep)",
+    "expected_trino": {
+      "columns": [
+        {
+          "name": "filtered_values",
+          "type": "array(bigint)",
+          "typeSignature": {
+            "rawType": "array",
+            "arguments": [
+              {
+                "kind": "TYPE",
+                "value": {
+                  "rawType": "bigint",
+                  "arguments": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "all_values",
+          "type": "array(bigint)",
+          "typeSignature": {
+            "rawType": "array",
+            "arguments": [
+              {
+                "kind": "TYPE",
+                "value": {
+                  "rawType": "bigint",
+                  "arguments": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "rows": [
+        [
+          [
+            1,
+            null,
+            4
+          ],
+          [
+            1,
+            null,
+            2,
+            3,
+            4
+          ]
+        ]
+      ]
+    }
+  },
+  {
+    "name": "ARRAY_AGG FILTER with identical values and predicate keeps distinct orderings",
+    "sql": "SELECT ARRAY_AGG(v ORDER BY a) FILTER (WHERE keep) AS by_a, ARRAY_AGG(v ORDER BY b) FILTER (WHERE keep) AS by_b FROM (VALUES (CAST(20 AS BIGINT), 1, 2, TRUE), (CAST(10 AS BIGINT), 2, 1, TRUE), (CAST(30 AS BIGINT), 0, 0, FALSE)) AS t(v, a, b, keep)",
+    "expected_trino": {
+      "columns": [
+        {
+          "name": "by_a",
+          "type": "array(bigint)",
+          "typeSignature": {
+            "rawType": "array",
+            "arguments": [
+              {
+                "kind": "TYPE",
+                "value": {
+                  "rawType": "bigint",
+                  "arguments": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "by_b",
+          "type": "array(bigint)",
+          "typeSignature": {
+            "rawType": "array",
+            "arguments": [
+              {
+                "kind": "TYPE",
+                "value": {
+                  "rawType": "bigint",
+                  "arguments": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "rows": [
+        [
+          [
+            20,
+            10
+          ],
+          [
+            10,
+            20
+          ]
+        ]
+      ]
+    }
+  },
+  {
+    "name": "strict cast error identity",
+    "sql": "SELECT CAST('bad' AS BIGINT) AS invalid_value"
+  },
+  {
+    "name": "decimal arithmetic and scale",
+    "sql": "SELECT CAST(1.20 AS DECIMAL(5,2)) * CAST(2.50 AS DECIMAL(5,2)) AS amount"
+  },
+  {
+    "name": "math scalar overloads and negative remainder",
+    "sql": "SELECT LOG(2, 8) AS logarithm, MOD(-7, 3) AS remainder"
+  },
+  {
+    "name": "regex extraction and Unicode text",
+    "sql": "SELECT REGEXP_EXTRACT('caf\u00e9-42', '([0-9]+)', 1) AS digits, REPLACE('caf\u00e9', '\u00e9', '\u00f8') AS text_value"
+  },
+  {
+    "name": "URL encoding, decoding, Unicode, and replacement",
+    "sql": "SELECT URL_ENCODE('a b+c&\u65e5\u672c') AS encoded, URL_DECODE('a+b%2Bc%26%E6%97%A5%E6%9C%AC') AS decoded, URL_DECODE('%FF') AS invalid_utf8_replacement"
+  },
+  {
+    "name": "URL decoder malformed escape error identity",
+    "sql": "SELECT URL_DECODE('%GG') AS invalid"
+  },
+  {
+    "name": "date and timestamp functions",
+    "sql": "SELECT DATE_DIFF('day', DATE '2024-01-31', DATE '2024-03-01') AS days, DATE_TRUNC('month', TIMESTAMP '2024-03-31 23:10:11.123') AS month_start"
+  },
+  {
+    "name": "last day of month date and timestamp overloads",
+    "sql": "SELECT LAST_DAY_OF_MONTH(DATE '2024-02-10') AS leap_month_end, LAST_DAY_OF_MONTH(DATE '1900-02-01') AS century_month_end, LAST_DAY_OF_MONTH(TIMESTAMP '2024-02-10 23:45:12.123456') AS timestamp_month_end, LAST_DAY_OF_MONTH(CAST(NULL AS DATE)) AS null_month_end"
+  },
+  {
+    "name": "aggregate FILTER with exact DISTINCT",
+    "sql": "SELECT k, COUNT(DISTINCT v) FILTER (WHERE v > 0) AS distinct_positive FROM (VALUES ('a', 1), ('a', 1), ('a', -1), ('b', CAST(NULL AS BIGINT))) AS t(k, v) GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "GROUPING SETS and GROUPING",
+    "sql": "SELECT k, COUNT(*) AS n, GROUPING(k) AS grouping_level FROM (VALUES ('a'), ('a'), ('b')) AS t(k) GROUP BY GROUPING SETS ((k), ()) ORDER BY grouping_level, k"
+  },
+  {
+    "name": "reused CTE self join",
+    "sql": "WITH sample(x) AS (VALUES (1), (2)) SELECT a.x AS left_x, b.x AS right_x FROM sample AS a CROSS JOIN sample AS b ORDER BY left_x, right_x"
+  },
+  {
+    "name": "correlated EXISTS",
+    "sql": "SELECT l.x FROM (VALUES (1), (2), (3)) AS l(x) WHERE EXISTS (SELECT 1 FROM (VALUES (2), (3)) AS r(x) WHERE r.x = l.x) ORDER BY l.x"
+  },
+  {
+    "name": "window peer ranks",
+    "sql": "SELECT x, RANK() OVER (ORDER BY x) AS r, DENSE_RANK() OVER (ORDER BY x) AS d FROM (VALUES (2), (1), (2), (NULL)) AS t(x) ORDER BY x NULLS FIRST"
+  },
+  {
+    "name": "window LAG IGNORE NULLS",
+    "sql": "SELECT row_n, x, LAG(x) IGNORE NULLS OVER (ORDER BY row_n) AS previous_value FROM (VALUES (1, 10), (2, CAST(NULL AS BIGINT)), (3, 20)) AS t(row_n, x) ORDER BY row_n"
+  },
+  {
+    "name": "value windows IGNORE NULLS all-null frames",
+    "sql": "SELECT id, FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_x, LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS last_x, NTH_VALUE(x, 2) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS second_x FROM (VALUES (1, CAST(NULL AS BIGINT)), (2, CAST(NULL AS BIGINT))) AS t(id, x) ORDER BY id"
+  },
+  {
+    "name": "value windows IGNORE NULLS peer range frame",
+    "sql": "SELECT id, x, FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_x, LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS last_x, NTH_VALUE(x, 2) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS second_x FROM (VALUES (1, CAST(NULL AS BIGINT)), (1, CAST(10 AS BIGINT)), (2, CAST(NULL AS BIGINT)), (2, CAST(20 AS BIGINT))) AS t(id, x) ORDER BY id, x NULLS FIRST"
+  },
+  {
+    "name": "array cardinality and sorting",
+    "sql": "SELECT CARDINALITY(ARRAY[1, 2, NULL]) AS total, ARRAY_SORT(ARRAY[3, 1, 2]) AS sorted_values"
+  },
+  {
+    "name": "Trino NGRAMS spelling",
+    "sql": "SELECT NGRAMS(ARRAY[1, 2, 3, 4], 2) AS ngrams"
+  },
+  {
+    "name": "UNNEST ordinality",
+    "sql": "SELECT element, ordinality FROM UNNEST(ARRAY[10, 20]) WITH ORDINALITY AS t(element, ordinality) ORDER BY ordinality"
+  },
+  {
+    "name": "map lookup and row result types",
+    "sql": "SELECT MAP(ARRAY['a', 'b'], ARRAY[1, 2])['b'] AS selected, ROW(1, 'ready') AS state"
+  },
+  {
+    "name": "JSON_VALUE numeric return type",
+    "sql": "SELECT JSON_VALUE('{\"id\":17}', 'lax $.id' RETURNING BIGINT) AS id"
+  },
+  {
+    "name": "boolean aggregates preserve null and every semantics",
+    "sql": "SELECT k, BOOL_AND(v) AS all_true, BOOL_OR(v) AS any_true, EVERY(v) AS every_true FROM (VALUES ('east', FALSE), ('east', FALSE), ('null_only', CAST(NULL AS BOOLEAN)), ('west', TRUE), ('west', CAST(NULL AS BOOLEAN))) AS t(k, v) GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "array distinct preserves one null and first occurrence order",
+    "sql": "SELECT ARRAY_DISTINCT(ARRAY[2, NULL, 1, 2, NULL]) AS result_array"
+  },
+  {
+    "name": "typed empty array cardinality",
+    "sql": "SELECT CARDINALITY(CAST(ARRAY[] AS ARRAY(INTEGER))) AS empty_length"
+  },
+  {
+    "name": "descending array comparator overload",
+    "sql": "SELECT ARRAY_SORT(ARRAY[3, 1, 2], (x, y) -> IF(x < y, 1, IF(x = y, 0, -1))) AS result_array"
+  },
+  {
+    "name": "base64 and hexadecimal binary codecs",
+    "sql": "SELECT TO_BASE64(FROM_HEX('4B6176656F6E20E29C93')) AS encoded, TO_HEX(FROM_BASE64('S2F2ZW9uIOKckw==')) AS hexadecimal, FROM_BASE64('') AS empty_base64, FROM_HEX('') AS empty_hex"
+  },
+  {
+    "name": "Trino bit_count signed-width semantics",
+    "sql": "SELECT bit_count(7, 64) AS positive_64, bit_count(-1, 64) AS all_bits_64, bit_count(-7, 8) AS negative_8, bit_count(-128, 8) AS minimum_signed_8"
+  },
+  {
+    "name": "base64 malformed padding error identity",
+    "sql": "SELECT FROM_BASE64('YQ=') AS invalid"
+  },
+  {
+    "name": "hex malformed digit error identity",
+    "sql": "SELECT FROM_HEX('0G') AS invalid"
+  },
+  {
+    "name": "map filter with null values",
+    "sql": "SELECT MAP_FILTER(MAP(ARRAY['a', 'b', 'c'], ARRAY[1, NULL, 3]), (k, v) -> v IS NOT NULL) AS filtered"
+  },
+  {
+    "name": "JSON_VALUE empty and error actions",
+    "sql": "SELECT JSON_VALUE('{\"id\":17}', 'lax $.missing' RETURNING BIGINT NULL ON EMPTY ERROR ON ERROR) AS missing_value, JSON_VALUE('{\"id\":\"bad\"}', 'lax $.id' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) AS invalid_value"
+  },
+  {
+    "name": "JSON_QUERY nested object",
+    "sql": "SELECT JSON_QUERY('{\"customer\":{\"id\":17}}', 'lax $.customer') AS customer"
+  },
+  {
+    "name": "month arithmetic at month end",
+    "sql": "SELECT DATE_ADD('month', 1, DATE '2024-01-31') AS next_month, DATE_DIFF('month', DATE '2024-01-31', DATE '2024-03-01') AS month_delta"
+  },
+  {
+    "name": "Unicode string length and substring",
+    "sql": "SELECT LENGTH('caf\u00e9\ud83d\ude42') AS character_count, SUBSTRING('caf\u00e9\ud83d\ude42', 2, 3) AS excerpt, REGEXP_EXTRACT_ALL('a1b22', '[0-9]+') AS digits"
+  },
+  {
+    "name": "named window over VALUES source",
+    "sql": "SELECT x, SUM(x) OVER w FROM (VALUES (1),(2)) t(x) WINDOW w AS (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+  },
+  {
+    "name": "unordered result multiset preserves duplicates",
+    "ordered": false,
+    "sql": "SELECT x FROM (VALUES (2), (1), (2), (NULL)) AS t(x)"
+  },
+  {
+    "name": "EXCEPT ALL preserves duplicate and null multiplicity",
+    "sql": "SELECT value FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT)), (2)) AS left_values(value) EXCEPT ALL SELECT value FROM (VALUES (1), (CAST(NULL AS BIGINT)), (3)) AS right_values(value) ORDER BY value NULLS LAST"
+  },
+  {
+    "name": "inner equijoin preserves duplicate-key fanout and null nonmatches",
+    "sql": "SELECT l.k, l.v, r.v FROM (VALUES (1, 'a'), (1, 'b'), (2, 'x'), (CAST(NULL AS INTEGER), 'null-left')) AS l(k, v) JOIN (VALUES (1, 'r1'), (1, 'r2'), (CAST(NULL AS INTEGER), 'null-right'), (3, 'z')) AS r(k, v) ON l.k = r.k ORDER BY l.k, l.v, r.v"
+  },
+  {
+    "name": "multi-key equijoin matches the complete key",
+    "sql": "SELECT l.a, l.b, l.label, r.label FROM (VALUES (1, 'x', 'left-x'), (1, 'y', 'left-y'), (2, 'x', 'left-2x'), (1, 'x', 'left-x2')) AS l(a, b, label) JOIN (VALUES (1, 'x', 'right-x'), (1, 'y', 'right-y'), (2, 'y', 'right-2y')) AS r(a, b, label) ON l.a = r.a AND l.b = r.b ORDER BY l.a, l.b, l.label, r.label"
+  },
+  {
+    "name": "left outer join preserves unmatched and null-key left rows",
+    "sql": "SELECT l.k, l.v, r.v FROM (VALUES (1, 'a'), (1, 'b'), (2, 'x'), (CAST(NULL AS INTEGER), 'null-left')) AS l(k, v) LEFT JOIN (VALUES (1, 'r1'), (1, 'r2'), (CAST(NULL AS INTEGER), 'null-right')) AS r(k, v) ON l.k = r.k ORDER BY l.k NULLS LAST, l.v, r.v"
+  },
+  {
+    "name": "full outer join preserves unmatched rows on both sides",
+    "sql": "SELECT l.k, l.v, r.k, r.v FROM (VALUES (1, 'left-1'), (2, 'left-2'), (CAST(NULL AS INTEGER), 'left-null')) AS l(k, v) FULL OUTER JOIN (VALUES (1, 'right-1'), (3, 'right-3'), (CAST(NULL AS INTEGER), 'right-null')) AS r(k, v) ON l.k = r.k ORDER BY l.k NULLS LAST, r.k NULLS LAST, l.v NULLS LAST, r.v NULLS LAST"
+  },
+  {
+    "name": "inner join applies residual predicate after key match",
+    "sql": "SELECT l.k, l.value, r.value FROM (VALUES (1, 2), (1, 5), (1, 9), (2, 7)) AS l(k, value) JOIN (VALUES (1, 3), (1, 6), (2, 6), (2, 10)) AS r(k, value) ON l.k = r.k AND l.value < r.value ORDER BY l.k, l.value, r.value"
+  },
+  {
+    "name": "empty scalar subquery returns null",
+    "sql": "SELECT (SELECT x FROM (VALUES (1)) AS inner_values(x) WHERE x = 2) AS scalar_value"
+  },
+  {
+    "name": "correlated scalar limit preserves outer row on no match",
+    "sql": "SELECT outer_values.x, (SELECT inner_values.x FROM (VALUES (1)) AS inner_values(x) WHERE inner_values.x = outer_values.x LIMIT 1) AS scalar_value FROM (VALUES (1), (2)) AS outer_values(x) ORDER BY outer_values.x"
+  },
+  {
+    "name": "uncorrelated scalar multiple rows has Trino cardinality error",
+    "sql": "SELECT (SELECT x FROM (VALUES (1), (2)) AS inner_values(x)) AS scalar_value"
+  },
+  {
+    "name": "correlated scalar multiple matches has Trino cardinality error",
+    "sql": "SELECT outer_values.x, (SELECT inner_values.x FROM (VALUES (1), (2)) AS inner_values(x) WHERE inner_values.x <= outer_values.x) AS scalar_value FROM (VALUES (0), (1), (2)) AS outer_values(x)"
+  },
+  {
+    "name": "JSON_VALUE and JSON_QUERY nested selections",
+    "sql": "SELECT JSON_VALUE('{\"customer\":{\"items\":[{\"id\":3},{\"id\":8}]}}', 'lax $.customer.items[1].id' RETURNING BIGINT) AS nested_id, JSON_QUERY('{\"customer\":{\"items\":[{\"id\":3},{\"id\":8}]}}', 'lax $.customer.items' RETURNING VARCHAR) AS items"
+  },
+  {
+    "name": "JSON_QUERY empty and scalar shape",
+    "sql": "SELECT JSON_QUERY('{}', 'lax $.missing' RETURNING VARCHAR NULL ON EMPTY NULL ON ERROR) AS absent, JSON_QUERY('{\"v\":1}', 'lax $.v' RETURNING VARCHAR NULL ON EMPTY NULL ON ERROR) AS scalar"
+  },
+  {
+    "name": "JSON_VALUE returning coercion and defaults",
+    "sql": "SELECT JSON_VALUE('{\"n\":\"12.50\"}', 'lax $.n' RETURNING DECIMAL(6,2)) AS decimal_value, JSON_VALUE('{}', 'lax $.n' RETURNING BIGINT DEFAULT 9 ON EMPTY DEFAULT 0 ON ERROR) AS empty_default, JSON_VALUE('{\"n\":\"bad\"}', 'lax $.n' RETURNING BIGINT DEFAULT 9 ON EMPTY DEFAULT 0 ON ERROR) AS error_default"
+  },
+  {
+    "name": "JSON_VALUE JSON null missing and non-scalar actions",
+    "sql": "SELECT JSON_VALUE('{\"n\":null}', 'lax $.n' RETURNING VARCHAR NULL ON EMPTY NULL ON ERROR) AS explicit_null, JSON_VALUE('{}', 'lax $.n' RETURNING VARCHAR NULL ON EMPTY NULL ON ERROR) AS absent, JSON_VALUE('{\"n\":[1]}', 'lax $.n' RETURNING VARCHAR NULL ON EMPTY NULL ON ERROR) AS non_scalar"
+  },
+  {
+    "name": "JSON_EXISTS null missing and malformed actions",
+    "sql": "SELECT JSON_EXISTS('{\"n\":null}', 'lax $.n') AS json_null_exists, JSON_EXISTS('{}', 'lax $.n') AS missing_exists, JSON_EXISTS('{bad', 'lax $.n' UNKNOWN ON ERROR) AS malformed_unknown"
+  },
+  {
+    "name": "JSON_ARRAY explicit null inclusion and omission",
+    "sql": "SELECT JSON_ARRAY(1, CAST(NULL AS INTEGER), 'x' NULL ON NULL) AS keep_null, JSON_ARRAY(1, CAST(NULL AS INTEGER), 'x' ABSENT ON NULL) AS omit_null"
+  },
+  {
+    "name": "JSON_OBJECT explicit null inclusion and omission",
+    "sql": "SELECT JSON_EXISTS(JSON_OBJECT('present' VALUE CAST(NULL AS INTEGER) NULL ON NULL), 'lax $.present') AS kept, JSON_EXISTS(JSON_OBJECT('present' VALUE CAST(NULL AS INTEGER) ABSENT ON NULL), 'lax $.present') AS omitted"
+  },
+  {
+    "name": "JSON_VALUE ON ERROR error identity",
+    "sql": "SELECT JSON_VALUE('{\"a\":[1]}', 'lax $.a' RETURNING BIGINT NULL ON EMPTY ERROR ON ERROR) AS invalid"
+  },
+  {
+    "name": "JSON_VALUE malformed input error identity",
+    "sql": "SELECT JSON_VALUE('{bad', 'lax $.a' RETURNING BIGINT NULL ON EMPTY ERROR ON ERROR) AS invalid"
+  },
+  {
+    "name": "JSON_VALUE malformed path syntax error identity",
+    "sql": "SELECT JSON_VALUE('{\"a\":1}', 'lax $.a[' RETURNING BIGINT NULL ON EMPTY ERROR ON ERROR) AS invalid"
+  },
+  {
+    "name": "IS_JSON_SCALAR roots",
+    "sql": "SELECT IS_JSON_SCALAR('\"text\"') AS string_root, IS_JSON_SCALAR('42') AS number_root, IS_JSON_SCALAR('true') AS boolean_root, IS_JSON_SCALAR('null') AS json_null_root, IS_JSON_SCALAR('[1]') AS array_root, IS_JSON_SCALAR('{\"x\":1}') AS object_root"
+  },
+  {
+    "name": "IS_JSON_SCALAR preserves SQL NULL",
+    "sql": "SELECT IS_JSON_SCALAR(CAST(NULL AS VARCHAR)) AS null_input"
+  },
+  {
+    "name": "IS_JSON_SCALAR malformed JSON error identity",
+    "sql": "SELECT IS_JSON_SCALAR('not-json') AS invalid"
+  },
+  {
+    "name": "IS_JSON_SCALAR rejects unsupported argument overload",
+    "sql": "SELECT IS_JSON_SCALAR(42) AS invalid"
+  },
+  {
+    "name": "IS_JSON_SCALAR rejects typed numeric column overload",
+    "sql": "SELECT IS_JSON_SCALAR(value) AS invalid FROM (VALUES (CAST(42 AS INTEGER))) AS t(value)"
+  },
+  {
+    "name": "REAL numeric aggregates preserve Trino result type",
+    "sql": "SELECT SUM(value) AS total, AVG(value) AS mean, MIN(value) AS smallest, MAX(value) AS largest FROM (VALUES (CAST(1.25 AS REAL)), (CAST(2.5 AS REAL)), (CAST(NULL AS REAL))) AS t(value)"
+  },
+  {
+    "name": "COUNT_IF three-valued truth and FILTER",
+    "sql": "SELECT COUNT_IF(v), COUNT_IF(v IS NULL), COUNT_IF(v) FILTER (WHERE k = 'a') FROM (VALUES (true, 'a'), (false, 'a'), (CAST(NULL AS BOOLEAN), 'b'), (true, 'b')) AS t(v,k)"
+  },
+  {
+    "name": "INTERSECT distinct with null",
+    "sql": "SELECT x FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (2)) a(x) INTERSECT SELECT x FROM (VALUES (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT)), (3)) b(x) ORDER BY x NULLS FIRST"
+  },
+  {
+    "name": "INTERSECT ALL duplicate and null multiplicity",
+    "sql": "SELECT x FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (2)) a(x) INTERSECT ALL SELECT x FROM (VALUES (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT)), (3)) b(x) ORDER BY x NULLS FIRST"
+  },
+  {
+    "name": "EXCEPT distinct null equality",
+    "sql": "SELECT x FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (2)) a(x) EXCEPT SELECT x FROM (VALUES (1), (CAST(NULL AS BIGINT))) b(x) ORDER BY x NULLS FIRST"
+  },
+  {
+    "name": "NTILE PERCENT_RANK and CUME_DIST peer and null semantics",
+    "sql": "SELECT x, NTILE(3) OVER (ORDER BY x) AS bucket, PERCENT_RANK() OVER (ORDER BY x) AS pr, CUME_DIST() OVER (ORDER BY x) AS cd FROM (VALUES (1), (2), (2), (NULL)) t(x) ORDER BY x NULLS FIRST"
+  },
+  {
+    "name": "JSON_PARSE and JSON_FORMAT round trip",
+    "sql": "SELECT JSON_FORMAT(JSON_PARSE('{\"x\": 1}')) AS rendered"
+  },
+  {
+    "name": "ARRAY_JOIN null replacement",
+    "sql": "SELECT ARRAY_JOIN(ARRAY['a', NULL, 'b'], '/', '?') AS joined"
+  },
+  {
+    "name": "APPROX_DISTINCT returns Trino BIGINT",
+    "sql": "SELECT APPROX_DISTINCT(x) AS n FROM (VALUES (1), (1), (2), (3), (CAST(NULL AS INTEGER))) t(x)"
+  },
+  {
+    "name": "MAP_CONCAT unifies bounded and unbounded key widths",
+    "sql": "SELECT MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['b'], ARRAY[2])) AS same_width, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['bb'], ARRAY[2])) AS widest, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY[CAST('bb' AS VARCHAR)], ARRAY[2])) AS unbounded"
+  },
+  {
+    "name": "STDDEV and VAR aliases with sample and population semantics",
+    "sql": "SELECT STDDEV_POP(x), STDDEV_SAMP(x), VAR_POP(x), VAR_SAMP(x), STDDEV(x), VARIANCE(x) FROM (VALUES (1.0), (2.0), (3.0)) t(x)"
+  },
+  {
+    "name": "STDDEV and VAR DISTINCT deduplicate values and ignore NULL",
+    "sql": "SELECT STDDEV_SAMP(DISTINCT x), VAR_POP(DISTINCT x) FROM (VALUES (1.0), (1.0), (2.0), (3.0), (CAST(NULL AS DOUBLE))) t(x)"
+  },
+  {
+    "name": "ARRAY_AGG FILTER excludes false and NULL while retaining included NULL",
+    "sql": "SELECT ARRAY_AGG(v ORDER BY ord) FILTER (WHERE keep) AS kept FROM (VALUES (CAST(1 AS BIGINT), CAST(true AS BOOLEAN), 1), (CAST(NULL AS BIGINT), CAST(true AS BOOLEAN), 2), (CAST(2 AS BIGINT), CAST(false AS BOOLEAN), 3), (CAST(NULL AS BIGINT), CAST(false AS BOOLEAN), 4), (CAST(3 AS BIGINT), CAST(NULL AS BOOLEAN), 5)) AS t(v, keep, ord)"
+  },
+  {
+    "name": "filtered and unfiltered ARRAY_AGG of the same argument remain distinct",
+    "sql": "SELECT ARRAY_AGG(v ORDER BY ord) AS all_values, ARRAY_AGG(v ORDER BY ord) FILTER (WHERE keep) AS kept_values FROM (VALUES (CAST(1 AS BIGINT), CAST(true AS BOOLEAN), 1), (CAST(NULL AS BIGINT), CAST(true AS BOOLEAN), 2), (CAST(2 AS BIGINT), CAST(false AS BOOLEAN), 3), (CAST(NULL AS BIGINT), CAST(false AS BOOLEAN), 4), (CAST(3 AS BIGINT), CAST(NULL AS BOOLEAN), 5)) AS t(v, keep, ord)"
+  },
+  {
+    "name": "TRANSFORM preserves null array elements and bigint result type",
+    "sql": "SELECT TRANSFORM(ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT), CAST(3 AS BIGINT)], x -> x * 2) AS doubled"
+  },
+  {
+    "name": "FILTER lambda uses three-valued predicate semantics",
+    "sql": "SELECT FILTER(ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT), CAST(2 AS BIGINT), CAST(3 AS BIGINT)], x -> x > 1) AS greater_than_one"
+  },
+  {
+    "name": "REDUCE lambda handles null elements explicitly",
+    "sql": "SELECT REDUCE(ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT), CAST(3 AS BIGINT)], CAST(0 AS BIGINT), (state, x) -> state + COALESCE(x, CAST(0 AS BIGINT)), state -> state) AS total"
+  },
+  {
+    "name": "ZIP_WITH pads the shorter array with null",
+    "sql": "SELECT ZIP_WITH(ARRAY[1, 2], ARRAY[10], (left_value, right_value) -> COALESCE(left_value, 0) + COALESCE(right_value, 0)) AS sums"
+  },
+  {
+    "name": "ARRAY_AGG accepts 17 mixed ordering keys",
+    "sql": "SELECT ARRAY_AGG(v ORDER BY k1 ASC NULLS LAST, k2 DESC NULLS FIRST, k3 ASC NULLS FIRST, k4 DESC NULLS LAST, k5 ASC NULLS FIRST, k6 DESC NULLS LAST, k7 ASC NULLS FIRST, k8 DESC NULLS LAST, k9 ASC NULLS FIRST, k10 DESC NULLS LAST, k11 ASC NULLS FIRST, k12 DESC NULLS LAST, k13 ASC NULLS FIRST, k14 DESC NULLS LAST, k15 ASC NULLS FIRST, k16 DESC NULLS LAST, k17 DESC NULLS LAST) AS result FROM (VALUES (CAST(20 AS BIGINT), 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(10 AS BIGINT), 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(30 AS BIGINT), CAST(NULL AS INTEGER), 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(40 AS BIGINT), 1, CAST(NULL AS INTEGER), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(50 AS BIGINT), 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)) AS t(v, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17)"
+  }
+]

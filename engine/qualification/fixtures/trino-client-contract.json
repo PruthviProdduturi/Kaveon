@@ -36,6 +36,102 @@
     "sql": "SELECT replace('café','é','ø')"
   },
   {
+    "name": "integer widths",
+    "sql": "SELECT 1 AS narrow, 2147483648 AS wide"
+  },
+  {
+    "name": "array and null element",
+    "sql": "SELECT ARRAY[1, 2, NULL] AS ids"
+  },
+  {
+    "name": "map and bounded key type",
+    "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key"
+  },
+  {
+    "name": "row and bounded text field",
+    "sql": "SELECT ROW(1, 'ready') AS state"
+  },
+  {
+    "name": "JSON value type",
+    "sql": "SELECT JSON_PARSE('{\"x\":1}') AS document"
+  },
+  {
+    "name": "date and timestamp precision",
+    "sql": "SELECT DATE '2026-10-13' AS day, TIMESTAMP '2026-10-13 12:34:56.123' AS moment"
+  },
+  {
+    "name": "time precision",
+    "sql": "SELECT TIME '12:34:56.789' AS local_time"
+  },
+  {
+    "name": "timestamp with time zone",
+    "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123Z' AS zoned_moment"
+  },
+  {
+    "name": "REAL non-finite values",
+    "sql": "SELECT CAST('NaN' AS REAL) AS not_a_number, CAST('Infinity' AS REAL) AS positive_infinity, CAST('-Infinity' AS REAL) AS negative_infinity"
+  },
+  {
+    "name": "BOOLEAN result and NULL",
+    "sql": "SELECT CAST(TRUE AS BOOLEAN) AS enabled, CAST(FALSE AS BOOLEAN) AS disabled, CAST(NULL AS BOOLEAN) AS unknown_value"
+  },
+  {
+    "name": "DOUBLE finite and non-finite values",
+    "sql": "SELECT CAST(1.25 AS DOUBLE) AS finite_value, CAST('NaN' AS DOUBLE) AS not_a_number, CAST('Infinity' AS DOUBLE) AS positive_infinity, CAST('-Infinity' AS DOUBLE) AS negative_infinity"
+  },
+  {
+    "name": "untyped NULL result",
+    "sql": "SELECT NULL AS unknown_value"
+  },
+  {
+    "name": "nested map row and array result",
+    "sql": "SELECT MAP(ARRAY['nested'], ARRAY[ROW(ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)])]) AS nested_value"
+  },
+  {
+    "name": "VARBINARY empty and bytes",
+    "sql": "SELECT FROM_HEX('') AS empty_bytes, FROM_HEX('00ff80') AS payload"
+  },
+  {
+    "name": "timestamp with time zone offset precision",
+    "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment"
+  },
+  {
+    "name": "nested nullable arrays",
+    "sql": "SELECT ARRAY[ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)], ARRAY[CAST(3 AS BIGINT), CAST(4 AS BIGINT)]] AS nested"
+  },
+  {
+    "name": "empty and null containers",
+    "sql": "SELECT CAST(ARRAY[] AS ARRAY(VARCHAR)) AS empty_array, CAST(NULL AS ARRAY(BIGINT)) AS null_array, CAST(MAP(ARRAY['a','b'], ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)]) AS MAP(VARCHAR, BIGINT)) AS nullable_map"
+  },
+  {
+    "name": "time with time zone",
+    "sql": "SELECT TIME '12:34:56.789 +05:30' AS offset_time"
+  },
+  {
+    "name": "interval year to month",
+    "sql": "SELECT INTERVAL '2-3' YEAR TO MONTH AS months"
+  },
+  {
+    "name": "interval day to second",
+    "sql": "SELECT INTERVAL '3 04:05:06.789' DAY TO SECOND AS duration"
+  },
+  {
+    "name": "UUID result type",
+    "sql": "SELECT UUID '123e4567-e89b-12d3-a456-426614174000' AS id"
+  },
+  {
+    "name": "IPADDRESS result type",
+    "sql": "SELECT IPADDRESS '192.0.2.1' AS address"
+  },
+  {
+    "name": "HyperLogLog result type",
+    "sql": "SELECT APPROX_SET(x) AS sketch FROM (VALUES (1),(2),(2)) t(x)"
+  },
+  {
+    "name": "Geometry result type",
+    "sql": "SELECT ST_GeometryFromText('POINT (1 2)') AS shape"
+  },
+  {
     "name": "decimal multiplication",
     "sql": "SELECT CAST(1.20 AS DECIMAL(5,2))*CAST(2.50 AS DECIMAL(5,2))"
   },
@@ -54,6 +150,16 @@
       "name": "COLUMN_NOT_FOUND",
       "code": 47,
       "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "division by zero",
+    "sql": "SELECT x / y FROM (VALUES (CAST(1 AS BIGINT), CAST(0 AS BIGINT))) AS t(x, y)",
+    "expected_error": {
+      "name": "DIVISION_BY_ZERO",
+      "code": 8,
+      "type": "USER_ERROR",
+      "message_normalized": "division by zero"
     }
   }
 ]

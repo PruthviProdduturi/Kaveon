@@ -1,0 +1,289 @@
+"""Run a small, pinned Trino/Kaveon SQL semantics differential on loopback only."""
+
+import argparse
+from contextlib import closing
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
+import hashlib
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+from urllib.parse import urlsplit
+
+import requests
+import trino
+from trino.auth import JWTAuthentication
+from trino.dbapi import connect
+from trino.exceptions import HttpError, TrinoDataError, TrinoQueryError
+
+try:
+    from .artifact_identity import image_id
+except ImportError:
+    from artifact_identity import image_id
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "trino-sql-parity.json"
+KNOWN_GAPS_FIXTURE = Path(__file__).parent / "fixtures" / "trino-sql-known-gaps.json"
+PINNED_TRINO_VERSION = "483"
+
+
+def local_endpoint(value):
+    """Parse a loopback-only coordinator origin; never resolve arbitrary hosts."""
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise argparse.ArgumentTypeError("Use a local HTTP(S) coordinator origin.")
+    if parsed.path not in {"", "/"} or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise argparse.ArgumentTypeError("The origin may contain only a local host and optional port.")
+    host = parsed.hostname.lower()
+    if host != "localhost":
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                raise argparse.ArgumentTypeError("Only loopback endpoints are allowed; cloud hosts are rejected.")
+        except ValueError as error:
+            raise argparse.ArgumentTypeError("Only localhost or a loopback IP address is allowed.") from error
+    return parsed
+
+
+def normalize_value(value):
+    """Convert Trino DB-API values to deterministic JSON-compatible values."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, Decimal):
+        return {"decimal": str(value)}
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            value = value.astimezone(timezone.utc)
+            return {"timestamp_tz_utc": value.isoformat()}
+        return {"timestamp": value.isoformat()}
+    if isinstance(value, date):
+        return {"date": value.isoformat()}
+    if isinstance(value, time):
+        return {"time": value.isoformat()}
+    if isinstance(value, float):
+        if math.isnan(value):
+            return {"float": "NaN"}
+        if math.isinf(value):
+            return {"float": "Infinity" if value > 0 else "-Infinity"}
+        return value
+    if isinstance(value, dict):
+        entries = [(normalize_value(key), normalize_value(item)) for key, item in value.items()]
+        entries.sort(key=lambda pair: canonical_json(pair[0]))
+        return {"map_entries": entries}
+    if isinstance(value, (list, tuple)):
+        return [normalize_value(item) for item in value]
+    if isinstance(value, bytes):
+        return {"binary_hex": value.hex()}
+    raise TypeError(f"Unsupported Trino client result value: {type(value).__name__}")
+
+
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def normalize_columns(columns):
+    return [
+        {
+            "name": column.get("name"),
+            "type": column.get("type"),
+            "typeSignature": normalize_value(column.get("typeSignature")),
+        }
+        for column in columns
+    ]
+
+
+def normalize_success(rows, columns, *, ordered=True):
+    normalized_rows = [[normalize_value(value) for value in row] for row in rows]
+    if not ordered:
+        normalized_rows.sort(key=canonical_json)
+    return {"columns": normalize_columns(columns), "rows": normalized_rows}
+
+
+def normalize_error(error):
+    """Keep stable server error identity; omit free-form text and query IDs."""
+    return {
+        "error": {
+            "name": getattr(error, "error_name", type(error).__name__),
+            "type": getattr(error, "error_type", None),
+            "code": getattr(error, "error_code", None),
+        }
+    }
+
+
+def compare_outcomes(reference, candidate):
+    """Exact comparison of normalized success schemas/values or error identity."""
+    return reference == candidate
+
+
+def origin_address(origin):
+    return origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80)
+
+
+def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, schema=None):
+    scheme, host, port = origin_address(origin)
+    options = {
+        "host": host,
+        "port": port,
+        "http_scheme": scheme,
+        "user": "local-trino-parity",
+        "source": "kaveon-local-trino-parity",
+        "request_timeout": 60,
+    }
+    if kaveon:
+        options["session_properties"] = {"result_cache": "false"}
+        # Some deployments intentionally have no default catalog. Supplying
+        # one here lets the same inline-only differential run against those
+        # installations without weakening the loopback endpoint guard.
+        if catalog:
+            options["catalog"] = catalog
+        if schema:
+            options["schema"] = schema
+        if token:
+            options["auth"] = JWTAuthentication(token)
+    with closing(connect(**options)) as connection:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(sql)
+            rows = cursor.fetchall()
+            columns = cursor._query.columns
+            return normalize_success(rows, columns, ordered=ordered)
+        except TrinoQueryError as error:
+            return normalize_error(error)
+        except HttpError as error:
+            # Preserve the case as a sanitized failure so one server-side HTTP
+            # response cannot abort the remaining differential corpus.
+            match = re.search(r"\berror\s+(\d{3})\b", str(error))
+            return {"client_http_error": {
+                "name": type(error).__name__,
+                "status": int(match.group(1)) if match else None,
+            }}
+        except (TrinoDataError, KeyError, TypeError, ValueError) as error:
+            # A malformed Trino wire schema/result is a compatibility failure
+            # for this case, not a reason to abandon the remaining corpus.
+            return {"client_protocol_error": {"name": type(error).__name__, "message": str(error)}}
+        finally:
+            # Closing a cursor after malformed metadata may attempt to cancel
+            # through the same invalid nextUri that caused the decode failure.
+            # Preserve the original per-case result and let the next case run.
+            try:
+                cursor.close()
+            except Exception:
+                pass
+
+
+def verify_trino_version(origin):
+    return verify_reference_version(origin, PINNED_TRINO_VERSION)
+
+
+def verify_reference_version(origin, expected_version=PINNED_TRINO_VERSION):
+    """Fail closed unless the loopback reference matches the requested Trino version."""
+    response = requests.get(origin.geturl().rstrip("/") + "/v1/info", timeout=10)
+    response.raise_for_status()
+    version = str(response.json()["nodeVersion"]["version"])
+    if version != expected_version:
+        raise ValueError(f"Expected local Trino {expected_version}, found {version}.")
+    return version
+
+
+def sha256_file(path):
+    """Fingerprint a local Engine executable without loading it all at once."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_cases(path=FIXTURE):
+    cases = json.loads(Path(path).read_text(encoding="utf-8"))
+    names = [case["name"] for case in cases]
+    if len(names) != len(set(names)):
+        raise ValueError("The SQL parity fixture contains duplicate case names.")
+    return cases
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kaveon", required=True, type=local_endpoint, help="Loopback Kaveon coordinator origin.")
+    parser.add_argument("--trino", required=True, type=local_endpoint, help="Loopback Trino coordinator origin.")
+    parser.add_argument(
+        "--expected-reference-version", "--reference-version",
+        dest="expected_reference_version", default=PINNED_TRINO_VERSION,
+        help=f"Require this Trino reference version (default: {PINNED_TRINO_VERSION}).",
+    )
+    parser.add_argument("--fixture", type=Path, default=FIXTURE,
+                        help="Optional local JSON fixture snapshot; defaults to the checked-in corpus.")
+    parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
+    parser.add_argument("--kaveon-catalog", help="Optional catalog for Kaveon endpoints with no default catalog.")
+    parser.add_argument("--kaveon-schema", help="Optional schema paired with --kaveon-catalog.")
+    artifact = parser.add_mutually_exclusive_group()
+    artifact.add_argument(
+        "--kaveon-binary",
+        type=Path,
+        help="Optional local Engine executable; its SHA-256 is recorded in the report.",
+    )
+    artifact.add_argument(
+        "--kaveon-image-id",
+        type=image_id,
+        help="Full immutable Docker image ID serving --kaveon, as returned by docker image inspect.",
+    )
+    parser.add_argument("--output", type=Path, help="Optional local JSON report path.")
+    args = parser.parse_args(argv)
+    if origin_address(args.kaveon) == origin_address(args.trino):
+        parser.error("Two distinct loopback coordinators are required.")
+
+    try:
+        reference_version = verify_reference_version(args.trino, args.expected_reference_version)
+    except (requests.RequestException, KeyError, ValueError) as error:
+        parser.error(str(error))
+
+    token = os.environ.get(args.kaveon_token_env)
+    report = {
+        "schema_version": 1,
+        "qualification": "local Trino SQL/function differential; not a full-parity claim",
+        "reference": {"engine": "Trino", "version": reference_version},
+        "client_version": trino.__version__,
+        "endpoints": {"kaveon": args.kaveon.geturl(), "trino": args.trino.geturl()},
+        "fixture_sha256": hashlib.sha256(args.fixture.read_bytes()).hexdigest(),
+        "kaveon_binary_sha256": sha256_file(args.kaveon_binary) if args.kaveon_binary else None,
+        "kaveon_image_id": args.kaveon_image_id,
+        "cases": [],
+    }
+    cases = load_cases(args.fixture)
+    for case in cases:
+        ordered = case.get("ordered", True)
+        reference = run_query(args.trino, case["sql"], kaveon=False, ordered=ordered)
+        candidate = run_query(
+            args.kaveon,
+            case["sql"],
+            kaveon=True,
+            token=token,
+            ordered=ordered,
+            catalog=args.kaveon_catalog,
+            schema=args.kaveon_schema,
+        )
+        exact = compare_outcomes(reference, candidate)
+        row = {
+            "name": case["name"],
+            "sql": case["sql"],
+            "outcome": "exact" if exact else "mismatch",
+            "reference": reference,
+            "kaveon": candidate,
+        }
+        report["cases"].append(row)
+        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
+
+    passed = sum(case["outcome"] == "exact" for case in report["cases"])
+    report["passed"] = passed
+    report["total"] = len(report["cases"])
+    print(f"{passed}/{len(report['cases'])} exact against local Trino {reference_version}")
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0 if passed == len(report["cases"]) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
