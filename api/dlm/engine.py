@@ -2476,9 +2476,27 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
     # the same data in a different shape, so the conversation's dataset is the
     # answer and the router's opinion about its wording is not.
     redraw = _asks_only_to_redraw(question)
+    # A follow-up cue continues the conversation; it does not overrule a router
+    # that named a different dataset.
+    #
+    # `_FOLLOW_UP_RE` matches "that", "those", "these", "it" and "them"
+    # anywhere in a sentence, which is weak evidence of continuity and was
+    # enough to pin the answer to the previous dataset. "energy consumption by
+    # country and how it varies", asked after a question about COVID, was
+    # answered from the COVID dataset -- the router had scored the energy
+    # dataset outright and a mid-sentence pronoun discarded that. Answering one
+    # dataset's question from another is the same failure as answering with the
+    # wrong measure, one level up.
+    #
+    # So the cue only decides when the router has no competing opinion: it
+    # found nothing, or it agrees with the conversation. A redraw stays a
+    # follow-up whatever the router thinks, because "show that as a bar chart"
+    # is explicitly about the answer already on screen.
+    continues = bool(_FOLLOW_UP_RE.search(question)) or redraw
+    router_elsewhere = bool(routed) and str(routed[0]["dataset_id"]) != str((frame or {}).get("dataset_id"))
     follow_up = bool(frame and frame.get("dataset_id")) and (
         not routed or str(routed[0]["dataset_id"]) == str(frame["dataset_id"])
-        or bool(_FOLLOW_UP_RE.search(question)) or redraw)
+        or redraw or (continues and not router_elsewhere))
     if not routed and not follow_up:
         # A vague-but-answerable question ("what is current usage", "how are we
         # doing") names nothing the router can score. It is still answerable
@@ -2500,8 +2518,11 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
                 return {"ok": False, "reason": "out_of_scope", "datasets": _dataset_names(),
                         "duration_ms": round((_time_mod.monotonic() - t0) * 1000, 1)}
             return {"ok": False, "reason": "no_dataset"}
+    # Same rule as above, so the dataset that answers is the dataset the
+    # follow-up decision was made about: a cue cannot pin the answer to the
+    # conversation while the router is pointing somewhere else.
     dataset_id = (str(frame["dataset_id"])
-                  if (follow_up and (not routed or bool(_FOLLOW_UP_RE.search(question)) or redraw))
+                  if (follow_up and (not routed or redraw or (continues and not router_elsewhere)))
                   else str(routed[0]["dataset_id"]))
     routed_entry = routed[0] if routed and str(routed[0]["dataset_id"]) == dataset_id else {"dataset_id": dataset_id, "score": 1.0}
     ds = _dataset_by_id(dataset_id)
