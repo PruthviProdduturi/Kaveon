@@ -22,12 +22,12 @@ export default function KaveonVsTrinoDocs() {
     </tbody></table>
 
     <h2>Current measured boundary</h2>
-    <p>On the same pinned 504M-row Delta snapshot and matched 4-CPU/8-GiB containers, Kaveon and Trino returned the same grouped-sum result and schema. Across two warm samples, Kaveon took 23.742 seconds and Trino 483 took 2.473 seconds. Kaveon used coordinator execution with no distributed stages. This is a local candidate result from a dirty source tree, not a release claim or a distributed-scale comparison.</p>
+    <p>On the same pinned 504M-row Delta snapshot and matched 4-CPU/8-GiB containers, Kaveon and Trino returned the same grouped-sum result and schema. Five warm samples at the default one-reader setting had medians of 41.19 seconds for Kaveon and 2.88 seconds for Trino 483. An opt-in four-reader run measured 26.06 seconds for Kaveon and 2.64 seconds for Trino; eight readers measured 26.95 seconds and 2.89 seconds. All runs used coordinator execution with no distributed stages. The results are local candidates from a dirty source tree and vary with host filesystem-cache state; they are not release claims or a distributed-scale comparison.</p>
 
     <h2>What Kaveon must still prove</h2>
     <ul>
       <li>Broader SQL/client semantics across type combinations, nulls, errors, and complete result-delivery behavior.</li>
-      <li>Faster 504M grouped-scan execution, then repeated cold/warm latency and throughput results on clean builds.</li>
+      <li>Repeat default and four-reader 504M runs in randomized order on a clean immutable build, then improve the grouped scan and qualify distributed execution separately.</li>
       <li>Matched multi-worker scaling, skewed joins and aggregates, spill limits, and sustained mixed workloads.</li>
       <li>Coordinator, worker, storage, restart, upgrade, backup/restore, and rollback fault qualification for a named deployment.</li>
       <li>A separate Fabric Warehouse SQL and transactional-workflow comparison; Trino evidence does not transfer to Fabric.</li>

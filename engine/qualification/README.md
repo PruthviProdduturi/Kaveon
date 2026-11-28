@@ -272,25 +272,30 @@ improves without material read amplification or memory regression.
 ### Local Delta read-ahead concurrency
 
 For the narrow direct local-Delta grouped-SUM path, `--local-delta-parallel-readers`
-opts into at most eight source-reader threads. The reader cap is independent of
+opts into at most four source-reader threads. The reader cap is independent of
 `--local-parallelism`: readers can block on local I/O while aggregate CPU lanes
 remain at their separately configured limit. Every queued Arrow batch reserves
 from the query memory pool, and scan telemetry records the actual maximum
 overlap. The override applies only to eligible direct scans of 2–256 files; it
 does not change distributed worker task parallelism or enable other query shapes.
 
-Compare cap 4 and cap 8 by changing only this setting, keeping the same image,
+Compare cap 1 and cap 4 by changing only this setting, keeping the same image,
 snapshot, query, batch size, Parquet buffer, CPU/memory limits, and cache policy.
-For example:
+On the current local 504M-row grouped-SUM run, five warm samples had medians of
+41.19 s at cap 1 and 26.06 s at cap 4, with exact result and schema parity.
+Cap 8 measured 26.95 s in a separate five-sample batch, so it did not justify
+raising the supported maximum. These runs are local candidate evidence from a
+dirty source tree; they are coordinator-only and filesystem-cache sensitive,
+not a distributed or release-performance claim. For example:
 
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/scale_504m.py `
   --docker-image kaveon-engine:range-reader-current-source `
   --query-id sum_by_country `
   --warmups 1 --repetitions 3 `
-  --local-parallelism 4 --local-delta-parallel-readers 8 `
+  --local-parallelism 4 --local-delta-parallel-readers 4 `
   --delta-batch-size 8192 --local-parquet-buffer-capacity 8192 `
-  --output tmp/qualification-matched/local-delta-readers-8
+  --output tmp/qualification-matched/local-delta-readers-4
 ```
 
 This is an experiment, not a production default. Retain exact result/schema

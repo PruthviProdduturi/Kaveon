@@ -28,7 +28,7 @@ The Kaveon DLM is not an Engine optimization or a substitute for SQL compatibili
 These are development results, not release or production qualification:
 
 - **SQL and client behavior:** 86/86 declared SQL/function differential cases and 38/38 declared Trino Python client result-contract cases matched local Trino 483. The reports identify the tested Kaveon executable but do not attest its clean source provenance. Neither corpus establishes complete SQL or protocol compatibility.
-- **504M-row grouped scan:** on the same 126 active Parquet files and a pinned Delta snapshot, with both containers limited to 4 CPUs and 8 GiB, `SELECT country, SUM(actions) ... GROUP BY country ORDER BY a DESC LIMIT 50` returned the same 50 rows, schema, and result hash. Across two warm samples the medians were 23.742 seconds for Kaveon and 2.473 seconds for Trino. Kaveon ran in coordinator mode with no distributed stages. This is one workload-specific loss, not a general ranking or distributed scale test.
+- **504M-row grouped scan:** on the same 126 active Parquet files and a pinned Delta snapshot, with both containers limited to 4 CPUs and 8 GiB, `SELECT country, SUM(actions) ... GROUP BY country ORDER BY a DESC LIMIT 50` returned the same 50 rows, schema, and result hash. Five warm samples at the default one-reader setting had medians of 41.19 seconds for Kaveon and 2.88 seconds for Trino 483. An opt-in four-reader run measured 26.06 seconds vs 2.64 seconds; eight readers measured 26.95 seconds vs 2.89 seconds. All ran in coordinator mode with no distributed stages. These sequential local runs are filesystem-cache sensitive and came from a dirty source tree; they are not a release or distributed-scale claim.
 - **Other workload shapes:** a separate exact-distinct case has shown a Kaveon win, but it does not offset the grouped-scan result or establish a general advantage.
 
 The raw per-run reports, logs, local endpoints, and machine paths remain in maintainer evidence. This paper publishes only the result summary and the limitations needed to interpret it.
@@ -45,7 +45,7 @@ Kaveon has real optimization mechanisms: column projection, predicate and partit
 
 ### Performance and scalability
 
-The 504M grouped-sum result exposes a large gap on a representative full scan. Instrumentation points to an I/O-wait-heavy coordinator scan with low CPU utilization; it does not yet prove a single root cause. The next experiment is to test a bounded I/O reader concurrency above the current four-reader cap, preserving memory bounds and exact results. A measured local result must not be described as distributed scaling: the current 504M query used no worker stages.
+The 504M grouped-sum result exposes a large gap on a representative full scan. Instrumentation points to an I/O-wait-heavy coordinator scan with low CPU utilization; it does not yet prove a single root cause. Four-reader read-ahead materially improves this shape over the default serial reader in one local batch, but eight readers did not improve over four. Keep the default unchanged until the default/four-reader comparison is repeated in randomized order on a clean immutable build. A measured local result must not be described as distributed scaling: the current 504M query used no worker stages.
 
 A performance claim requires a pinned Kaveon artifact and Trino version, identical immutable inputs and query, matched resources, separated cold/warm and result-cache states, alternating repeated runs, exact result/schema checks, end-to-end result delivery timing, throughput under defined concurrency, failure rates, resource use, and a stated cost basis.
 
@@ -56,7 +56,7 @@ Local multi-worker tests cover selected query, worker-loss, cancellation, and cl
 ## Qualification gates before a broad replacement claim
 
 1. Close the declared SQL and client compatibility corpus with exact results, schema, and error behavior; keep unsupported combinations explicit.
-2. Improve the 504M grouped-scan path and repeat the matched test on a clean, immutable build. Separately run it across worker counts and verify that workers actually execute the work.
+2. Repeat the default/four-reader 504M comparison in randomized order on a clean immutable build, improve the grouped-scan path, and separately run it across worker counts while verifying that workers actually execute the work.
 3. Measure representative query families, cold and warm latency distributions, concurrency throughput, failures, CPU, memory, bytes read, exchange, spill, and cost.
 4. Qualify skewed joins/aggregates, resource exhaustion, cancellation, worker and coordinator faults, storage faults, restart, upgrade, backup/restore, and rollback.
 5. Compare Fabric Warehouse SQL separately using its own supported workload and service/resource contract. Do not transfer a Trino result to Fabric.
