@@ -1,6 +1,6 @@
 # Kaveon CLI
 
-Status: **Beta** for the remote shell; embedded `--local` mode is **alpha**.
+Status: **Available** for remote and embedded use within the documented command and storage boundaries.
 
 `kaveon` is the terminal client for a Kaveon Engine coordinator. It connects
 over HTTPS, runs SQL through `POST /v1/statement`, answers catalog questions
@@ -12,8 +12,8 @@ results described below.
 
 This page is the client reference. The [local stack guide](local-stack.md)
 starts a coordinator and two workers on your machine; the
-[compatibility checkpoint](../engineering/cli-compatibility.md) lists what is
-and is not covered relative to the Trino CLI.
+[CLI scope notes](../engineering/cli-compatibility.md) list supported
+commands and remaining client limitations.
 
 ## Install
 
@@ -32,9 +32,8 @@ not checksummed. The release procedure is in
 Not needed, and not published. The release assets include a rendered winget
 manifest and a Homebrew formula so either can be submitted later — winget
 through a pull request to `microsoft/winget-pkgs`, Homebrew through
-homebrew-core once the project qualifies — but the install scripts and the
-release archives are the supported paths, the way Trino ships its client as
-a downloadable executable rather than through a package manager it runs.
+homebrew-core once the project qualifies — the install scripts and release
+archives are the supported installation paths today.
 
 ### Install scripts
 
@@ -654,7 +653,7 @@ registered dataset and answers in one of four shapes:
   the session to that catalog and schema and runs the SQL on the coordinator
   as any statement, with progress, the result table and the summary. When
   the dataset is served by the platform through a registered external source
-  (for example PostgreSQL or Fabric), the SQL is shown to run in SQL Lab.
+  (for example, a registered external database), the SQL is shown to run in SQL Lab.
 - **From context**: the rows answered from the DLM's precomputed context
   without a scan, marked `from context · no scan` (`≈ approximate` for a
   sketch-backed distinct count).
@@ -678,8 +677,7 @@ session. Without `--api` the command explains where the DLM runs.
 ## Catalog administration
 
 `kaveon catalog|schema|table …` registers catalogs, schemas and tables from
-the command line, the way `trino --execute "CREATE TABLE …"` or the
-`register_table` procedure would. Each command is one catalog statement
+the command line, using the same catalog statements available in SQL. Each command is one catalog statement
 submitted to the coordinator through `POST /v1/statement` with the same
 connection options as the shell (`--server`, `--catalog`, `--schema`,
 `--auth`, `--access-token` or `KAVEON_ACCESS_TOKEN`, `--ca-cert`,
@@ -787,7 +785,7 @@ returns one row — the object and `created`, `exists`, `dropped`, `absent`,
 
 `--output-format` (scripts) and `--output-format-interactive` / `.format`
 (shell) accept the legacy lowercase names `table`, `csv`, `tsv` and `json`,
-which keep their existing serialisation, and the uppercase Trino-style names:
+which keep their existing serialisation, and the additional uppercase formats:
 
 ```text
 ALIGNED  VERTICAL  AUTO  MARKDOWN
@@ -797,9 +795,8 @@ TSV  TSV_HEADER  JSON  NULL
 
 `JSON` emits one JSON object per row; `NULL` discards rows (the summary is
 not printed for machine formats); `AUTO` honours `COLUMNS` and otherwise
-assumes 120 columns before choosing aligned or vertical output. The names
-cover the everyday Trino CLI workflows and are not a claim of byte-for-byte
-formatter parity.
+assumes 120 columns before choosing aligned or vertical output. These formats are Kaveon CLI output options; their serialization is defined
+by the examples and behaviors documented here.
 
 ## Scripts
 
@@ -874,7 +871,7 @@ incomplete history is refused rather than read partially, and reader
 protocol v2 features (column mapping, deletion vectors) and v2 checkpoint
 sidecars are refused by name.
 
-For several catalogs, use the Trino-like layout:
+For several catalogs, use this TOML catalog layout:
 
 ```text
 ~/.kaveon/

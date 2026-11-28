@@ -43,7 +43,7 @@ The current PostgreSQL/Fabric authority-language audit is recorded in
 - [x] Classify every case as accepted, translated, or fail-closed with an
   actionable diagnostic.
 - [x] Add exact local and distributed result tests for accepted translations.
-  The current 199-case corpus has planner coverage and focused exact
+  The current 201-case corpus has planner coverage and focused exact
   three-worker differential evidence; the versioned corpus and distributed
   evidence are retained in
   `docs/qualification/tsql-read-compatibility-distributed-2026-10-28.md`,
@@ -274,6 +274,16 @@ Bounded SQL Server `STRING_SPLIT` now lowers to the existing typed `SPLIT` and
 `UNNEST` path for scalar inputs; optional literal ordinal mode `0`/`1`, alias
 columns, row-local lateral inputs, the bounded `CROSS APPLY` spelling, and the lateral boundary are qualified in
 `docs/qualification/track2-tsql-string-split-2026-10-29.md`.
+Runtime now validates literal and row-varying separators as one non-NUL
+Unicode character; generic `SPLIT` retains its broader delimiter behavior.
+`ORDER BY ALL` expands to projected expressions in projection order, with the
+documented default ASC and NULL ordering, and passes exact local/three-worker
+tests. Bounded `GROUP BY ALL` groups direct projected columns and supports
+direct aggregate calls; computed and wildcard projections fail closed. Its
+NULL-containing exact result passes locally and on three workers. `SELECT INTO` is explicitly rejected until transactional create-and-load
+semantics are implemented, preventing it from being misread as a read-only
+query. These additions have local evidence only and await the next committed
+corpus pin and a live Fabric comparison.
 Native SQL Server/Fabric `JSON_VALUE` and `JSON_QUERY` text forms are also
 qualified, including scalar-versus-container NULL behavior and canonical
 container rendering (`docs/qualification/track2-tsql-json-text-functions-2026-11-02.md`).

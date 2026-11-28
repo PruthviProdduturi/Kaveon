@@ -1,68 +1,65 @@
 import { Callout, PageHeader, Pager } from "../../../../components/docs/prose";
 
-export const metadata = { title: "KaveonDB scorecard" };
+export const metadata = { title: "Engine qualification status" };
 
-const analytics: [string, number, string][] = [
-  ["Throughput, matched corpus", 7, "1.45× Trino on the rebuilt cluster (2.30 vs 1.58 QPS, five rounds, 2026-09-15); faster on 9 of 12 shapes, slower on high-cardinality grouping; the 1.90× gate is not met"],
-  ["Scale at 504M rows", 4, "Measured alone on the same nodes, Trino 483 answers the thirteen live corpus questions 5× faster (geomean; 1.6–21×): row-group pruning, decode throughput and string keys. Context answers hide most of it; the live path does not"],
-  ["SQL surface", 6, "CTEs, HAVING, CASE, window functions, WHERE subqueries, set operations; correlated subqueries, GROUPING SETS and approximate aggregates absent"],
-  ["Storage and formats", 5, "Parquet and Delta reads locally and on declared ADLS datasets, including supported Delta checkpoints; Iceberg has local qualification and live S3 remains unqualified"],
-  ["Federation", 1, "No connectors; the Engine reads lake files. Out of scope by design"],
-  ["Distributed execution", 6, "Retry to an alternate worker, cancellation, restart reconciliation verified on AKS; aggregate and join spill still open"],
-  ["Memory and admission", 5, "Bounded by design; a 504M-row table found a leak on one digest, closed on the next"],
-  ["Optimizer", 4, "Pushdown, pruning, exact-statistics broadcast; no cost-based reordering or dynamic filtering"],
-  ["Clients and ecosystem", 2, "HTTP statement API and CLI only; no JDBC/ODBC or wire compatibility"],
-  ["Security", 6, "Entra identity, TLS, owner-bound records, revision conflicts; no row filters or column masks"],
-  ["Operability", 5, "Reproducible images, Helm, console, telemetry; no backup/restore or upgrade qualification"],
-];
+export default function EngineQualificationStatusDocs() {
+  return <div className="docs-prose">
+    <PageHeader
+      eyebrow="Research"
+      title="Engine qualification status"
+      lead="A scoped view of what Kaveon Engine has demonstrated locally and what still needs release-level evidence."
+    />
+    <Callout type="warn">
+      <strong>No overall performance win is established.</strong> These local results are not release qualification.
+      The SQL/client reports identify the tested executable but do not attest clean source provenance; the 504M
+      performance report explicitly records a dirty worktree.
+    </Callout>
 
-const transactions: [string, number, string][] = [
-  ["ACID for product records", 6, "CAS head publication, snapshot-bound reads, conflict proofs; no cross-kind transactions"],
-  ["General relational DML", 1, "Record kinds only, by design"],
-  ["Constraints and indexes", 2, "Key uniqueness and reference validation only"],
-  ["Isolation and concurrency", 4, "Snapshot reads and revision conflicts; one statement per request"],
-  ["Durability and recovery", 4, "Object-storage durability; head recovery and restore not yet qualified"],
-  ["Query over records", 5, "Bounded typed reads through the Engine"],
-  ["OLTP-shaped latency", 3, "A publication is an ADLS conditional write"],
-  ["Ecosystem", 1, "No wire protocol or drivers"],
-  ["Operational maturity", 3, "Retained snapshots and a fail-closed migration; the Engine catalog is still host-local"],
-];
-
-function Scores({ rows }: { rows: [string, number, string][] }) {
-  return (
+    <h2>Current evidence</h2>
     <table>
-      <thead><tr><th>Dimension</th><th>Score</th><th>Evidence and gap</th></tr></thead>
+      <thead><tr><th>Area</th><th>Evidence and boundary</th><th>Next gate</th></tr></thead>
       <tbody>
-        {rows.map(([name, score, why]) => (
-          <tr key={name}><td>{name}</td><td><strong>{score}</strong> / 10</td><td>{why}</td></tr>
-        ))}
+        <tr>
+          <td>SQL semantics</td>
+          <td>86 of 86 declared SQL/function differential cases matched local Trino 483, including checked results, schema, and selected errors. The finite corpus does not establish complete SQL compatibility or release provenance.</td>
+          <td>Expand type, coercion, NULL, overflow, error, and relational-shape combinations; bind the pass to a clean release artifact.</td>
+        </tr>
+        <tr>
+          <td>Client results</td>
+          <td>38 of 38 declared Trino Python client result-contract cases matched. This does not establish full client-protocol or driver compatibility, or release provenance.</td>
+          <td>Broaden protocol lifecycle, paging, cancellation, authentication, and error-contract coverage.</td>
+        </tr>
+        <tr>
+          <td>504M-row grouped scan</td>
+          <td>On the same pinned Delta snapshot and matched 4-CPU/8-GiB containers, Kaveon returned the exact same result and schema. Across two warm samples, Kaveon took 23.742 s and Trino 483 took 2.473 s. Kaveon used coordinator execution with no distributed stages.</td>
+          <td>Improve the full-scan path, repeat on a clean immutable build, and separately prove worker-scale behavior.</td>
+        </tr>
+        <tr>
+          <td>Optimizer</td>
+          <td>Projection and predicate pruning, source statistics, bounded join choices/reordering, and selected runtime filters are implemented. Coverage is query-shape dependent; broad adaptive planning is not established.</td>
+          <td>Expand plan/result differential cases and measure each rewrite under matched conditions.</td>
+        </tr>
+        <tr>
+          <td>Distributed reliability</td>
+          <td>Selected local multi-worker execution, worker-loss retry, cancellation, and cleanup paths have been exercised. These do not prove coordinator HA or arbitrary storage/node fault recovery.</td>
+          <td>Qualify skew, spill exhaustion, storage faults, coordinator restart, sustained mixed load, and upgrade/restore/rollback.</td>
+        </tr>
+        <tr>
+          <td>Fabric Warehouse SQL</td>
+          <td>No matched Fabric performance or complete transactional-workflow result is published here.</td>
+          <td>Run a separate pinned-version comparison with an agreed SQL and transaction corpus and comparable service/resource conditions.</td>
+        </tr>
       </tbody>
     </table>
-  );
-}
 
-export default function KaveonDbScorecardDocs() {
-  return <div className="docs-prose">
-    <PageHeader eyebrow="Research" title="KaveonDB scorecard" lead="Where KaveonDB stands against Trino for analytics and against PostgreSQL for the product's record store, rated per dimension from measured evidence." />
-    <Callout type="note">Scores are relative to the reference system doing that job in production today, assessed September 12, 2026. Every measurement is recorded in the coordination log with a query ID. The two axes are not averaged: an average would hide the dimensions that decide whether the product ships.</Callout>
+    <h2>How to read this page</h2>
+    <p>These numbers summarize local candidate runs; raw per-run reports, logs, and machine-specific details remain in the maintainer evidence store. A pass applies only to the named corpus and conditions. Read the <a href="/docs/engine/qualification">qualification protocol</a> before interpreting a comparison, and use the <a href="/docs/research/trino">Kaveon and Trino comparison</a> for architecture and the full set of open gates.</p>
 
-    <h2>Analytics — against Trino 483</h2>
-    <Scores rows={analytics} />
-    <p><strong>Standing.</strong> On the workload it was built for, KaveonDB completes more exact queries per second than Trino on matched resources, with exact statistics and fail-closed semantics Trino does not have. Outside that workload — federation, SQL breadth, ecosystem, optimizer — Trino is years ahead.</p>
+    <h2>Claim boundary</h2>
+    <p>Kaveon Engine is a distributed analytical SQL engine with a documented, bounded feature surface. Current evidence does not support a general claim that Kaveon is faster than, or a drop-in replacement for, Trino. Fabric Warehouse requires its own separate qualification.</p>
 
-    <h2>Transactions — compared with PostgreSQL 18</h2>
-    <Scores rows={transactions} />
-    <p><strong>Standing.</strong> KaveonDB is a typed product-record protocol on object storage, not a relational database, and does not claim to be one. PostgreSQL is a comparison baseline only; it is not a Kaveon runtime dependency. The measured dimensions below identify the remaining work before KaveonDB should claim general-purpose relational parity.</p>
-
-    <h2>What may be claimed</h2>
-    <ul>
-      <li>26% more exact queries per second than Trino 483 on the declared corpus at matched resources — with the workload stated.</li>
-      <li>An exact grouped aggregate over 504 million rows in about 20 seconds on three small workers — not &ldquo;interactive.&rdquo;</li>
-      <li>Not 1.9× Trino, and not a category of one.</li>
-    </ul>
-
-    <h2>Canonical paper</h2>
-    <p>The full assessment, per-dimension evidence, and the five changes that move the scores live in <a href="https://github.com/PruthviProdduturi/Kaveon/blob/dev/docs/research/kaveondb-scorecard-trino-postgresql.md">Where KaveonDB stands</a>.</p>
+    <h2>Full comparison</h2>
+    <p>See <a href="https://github.com/PruthviProdduturi/Kaveon/blob/dev/docs/research/kaveon-vs-trino.md">Kaveon Engine and Trino: comparison scope</a> for detailed boundaries, current measurements, and release gates.</p>
     <Pager prev={{ href: "/docs/research/htap-platforms", title: "Kaveon vs HTAP platforms" }} />
   </div>;
 }

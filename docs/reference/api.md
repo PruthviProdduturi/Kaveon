@@ -167,6 +167,14 @@ holds no state of its own: a second replica serves the same routes.
 | `GET` | `/api/v1/lab/query/{id}/results/{n}` | Page `n`, with the coordinator's status and body passed through: `200` `{"id", "data", "next_uri", "row_count", "complete"}`, `202` with `Retry-After: 1` and `{"id", "row_count", "complete": false}` while page `n` is not yet written, `404` past the end or for another owner's, `410 Gone` once the statement failed or was cancelled |
 | `DELETE` | `/api/v1/lab/query/{id}` | Cancels; `204`, or `404` when the coordinator no longer knows the statement or it is another owner's. Cancelling releases the statement's pages |
 
+The coordinator retains at most 100 result entries. When the bound is reached,
+the oldest completed result is evicted to admit a new statement; in-progress
+results are never evicted. If all entries are active, submission fails with
+HTTP `429` `RESULT_RETENTION_LIMIT`. A result evicted before its 900-second TTL
+can no longer be fetched (`404`), though its query-history record remains.
+Disk-quota or filesystem failures return HTTP `507`
+`RESULT_STORAGE_UNAVAILABLE`.
+
 The background thread that holds the statement's `POST /v1/statement`
 writes the query-history row when it returns: `status` `success`, `error`
 or `cancelled` from the record's final state, `duration_ms` from its
@@ -667,7 +675,7 @@ unknown key, or a value outside its bound, is refused with HTTP 400 and code
 
 | Key | Type | Bound | Effect |
 |---|---|---|---|
-| `query_memory_limit_bytes` | unsigned integer | 1 to `KAVEON_QUERY_MEMORY_LIMIT_BYTES` on the coordinator | The statement's query memory pool on the coordinator, and the limit every task of the statement is admitted with on the workers (each worker also caps it at its own configured limit). |
+| `query_memory_limit_bytes` | unsigned integer | 1 to `KAVEON_QUERY_MEMORY_LIMIT_BYTES` on the coordinator | Overrides the statement's default memory budget for this request. The coordinator and each worker admit the statement/task with this value, capped by each node's configured ceiling. |
 | `local_parallelism` | unsigned integer | 1 to the coordinator's configured parallelism (`KAVEON_LOCAL_PARALLELISM`) | Aggregator threads per task for the statement's partial aggregates, DISTINCT and final merges, on every node. Carried in the task request; each worker caps it at its own configured value. |
 | `result_cache` | boolean | — | `false` bypasses the coordinator's result cache for this statement: no lookup, no insertion. See the settings reference. |
 | `admission_wait_seconds` | unsigned integer | 0 to `KAVEON_MEMORY_ADMISSION_WAIT_SECONDS` on the coordinator | How long the statement waits for memory admission before HTTP 429; `0` refuses at once when its memory pool does not fit on arrival. See [Memory admission](#memory-admission). |
@@ -791,8 +799,9 @@ for the ledger's use; both are omitted when absent.
 
 Every statement is admitted against the coordinator's memory admission
 limit (`KAVEON_MEMORY_ADMISSION_LIMIT_BYTES`) with its query memory pool
-(`KAVEON_QUERY_MEMORY_LIMIT_BYTES`, or the request's
-`query_memory_limit_bytes`). A statement whose pool fits on arrival, whose
+(`KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` when the request has no explicit
+`query_memory_limit_bytes`, otherwise that request setting). The configured
+`KAVEON_QUERY_MEMORY_LIMIT_BYTES` is the ceiling for an explicit request. A statement whose pool fits on arrival, whose
 group has a running slot and room in its share, runs at once. One that
 does not waits in its group's queue (`KAVEON_MEMORY_ADMISSION_QUEUE`,
 default 64, bounds every group together) until running statements release

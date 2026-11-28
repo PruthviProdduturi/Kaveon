@@ -175,7 +175,7 @@ fresh = (not data_modified) or score >= 0.5`}</Code>
         precomputed context or from a query that has just run.
       </p>
 
-      <Pager prev={{ href: "/docs/nl-to-sql", title: "DLM · NL→SQL" }} next={{ href: "/docs/engine", title: "Kaveon Engine" }} />
+      <Pager prev={{ href: "/docs/nl-to-sql", title: "DLM · NL→SQL" }} next={{ href: "/docs/engine", title: "Engine overview" }} />
     </div>
   );
 }

@@ -19,19 +19,33 @@ Create existing TLS Secret `kaveon-engine-tls` with `tls.crt`, `tls.key` and `ca
 
 The engine's default reqwest transport uses native TLS/OpenSSL. The chart points `SSL_CERT_FILE` to the mounted CA bundle; certificate verification stays enabled. Validate worker heartbeats and a distributed query after deployment: HTTPS Kubernetes probes do not verify server certificates and therefore cannot prove internal TLS trust. Azure workload identity injects its projected token and Azure environment variables through the labeled pods and annotated ServiceAccount. An actual ADLS read must pass before declaring this integration ready.
 
+The coordinator uses the configured public origin for result, query-information,
+and cancellation links. The chart's `trinoPublicOrigin` value defaults to the
+certificate-covered in-cluster origin
+`https://kaveon-coordinator.kaveon.svc.cluster.local:8080`. Override it when
+clients reach the Engine through a different TLS endpoint; that hostname must be
+covered by the endpoint certificate and reachable from the client.
+
 Containers run as numeric UID/GID 10001 with a read-only root filesystem, no Linux capabilities, writable `/tmp`, and group-writable state volumes. The coordinator's SQLite catalog persists across pod replacements; running queries do not resume and this is not HA. Worker state, exchange spools and spills are ephemeral. Each chart pod owns its `/state/exchange` root; `exchange.reclaimOnStart` removes abandoned exchange directories after a process restart before traffic is accepted. Do not enable that setting on a root shared by multiple live Engine processes. Coordinator readiness uses `/ready`, which requires an initialized catalog; bootstrap through pod-local access before the coordinator Service has ready endpoints. Worker readiness uses `/health`, proving process health only: workers execute shipped fragments without a synchronized local catalog, so catalog-dependent `/ready` would prevent their headless DNS endpoints from being published. Probes do not demonstrate worker registration, ADLS authorization or query correctness; verify these separately with a distributed query. Drain queries before upgrades; the grace period alone does not provide draining.
 
 ## Deploying
 
-`.github/workflows/deploy-aks-engine.yml` deploys this chart to `kaveon-aks`. Do not apply it by hand: anything this chart also manages must reach the cluster through a `helm upgrade`, or Helm refuses to adopt it afterwards and every later deploy fails on `missing app.kubernetes.io/managed-by` (defect D-30).
+`.github/workflows/deploy-aks-engine.yml` defaults to the historical target
+`kaveon-rg/kaveon-aks` and registry `kaveonacr`. The current dev clusters use
+different names. Verify the workflow variables and target subscription before
+dispatch; do not assume its defaults identify the current deployment. The
+workflow refuses apply unless `mode=apply` and the current-month budget check
+has been reviewed and `budget_approved=true` is supplied. Do not apply the
+chart by hand to a Helm-owned release: all managed changes must pass through a
+`helm upgrade` or the next workflow run can refuse ownership.
 
-A push to `dev` touching this chart renders it, lints it `--strict`, verifies that every object it names is already owned by release `kaveon`, and prints what would change. **It does not touch the cluster.** Applying is a `workflow_dispatch` with `mode: apply`, because rolling the Engine is not a side effect anyone should get from editing a chart: the coordinator is one replica with the catalog on a PVC, it is not HA, running queries do not resume across a restart, and the same cluster hosts the benchmark campaign and long maintenance jobs.
+A push to `dev` touching this chart renders it, lints it `--strict`, verifies that every object it names is already owned by release `kaveon`, and prints what would change. **It does not touch the cluster.** Applying is a `workflow_dispatch` with `mode: apply` and the explicit budget approval input because rolling the Engine restarts a single-coordinator catalog service; running queries do not resume across a restart.
 
 What the workflow reads back from the cluster rather than deciding for itself:
 
 | Value | Why |
 |---|---|
-| `coordinator.replicas`, `workers.replicas` | A round measuring node-equal runs three workers and the availability guard holds a floor of one. The live count is preserved (clamped up to the floor); `coordinator_replicas` / `worker_replicas` set it deliberately. |
+| `coordinator.replicas`, `workers.replicas` | The workflow reads live counts and preserves them (subject to the configured floor); `coordinator_replicas` / `worker_replicas` set them deliberately. Chart defaults are one coordinator and four workers. |
 | `image.repository`, `image.digest` | A chart-only deploy must change no image, so the digest the coordinator is running is re-pinned. `image_digest` rolls a new one. |
 | `productTransactions.account`, `.container`, `.prefix` | A prefix one segment short of the catalog is indistinguishable from a new installation. A change to any of them is refused unless `allow_product_catalog_change` is given. |
 | `workloadIdentity.clientId` | Read from the `kaveon-engine` ServiceAccount annotation, so it cannot drift from the federated subject. |
@@ -56,9 +70,10 @@ Every memory and disk budget the Engine reads from the environment is a chart va
 
 | Value | Env var | Coordinator | Worker |
 |---|---|---|---|
-| `<role>.memory.queryLimitBytes` | `KAVEON_QUERY_MEMORY_LIMIT_BYTES` | 512 MiB | 3 GiB |
-| `<role>.memory.admissionLimitBytes` | `KAVEON_MEMORY_ADMISSION_LIMIT_BYTES` | 2 GiB | 4 GiB |
-| `<role>.exchange.spool` | `KAVEON_COORDINATOR_EXCHANGE_SPOOL` / `KAVEON_WORKER_EXCHANGE_SPOOL` | `false` | `true` |
+| `<role>.memory.defaultQueryLimitBytes` | `KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` | 1 GiB | 1 GiB |
+| `<role>.memory.queryLimitBytes` | `KAVEON_QUERY_MEMORY_LIMIT_BYTES` | 4 GiB | 6 GiB |
+| `<role>.memory.admissionLimitBytes` | `KAVEON_MEMORY_ADMISSION_LIMIT_BYTES` | 8 GiB | 8 GiB |
+| `<role>.exchange.spool` | `KAVEON_COORDINATOR_EXCHANGE_SPOOL` / `KAVEON_WORKER_EXCHANGE_SPOOL` | `true` | `false` |
 | `<role>.exchange.diskLimitBytes` | `KAVEON_EXCHANGE_DISK_LIMIT_BYTES` | 24 GiB | 8 GiB |
 | `<role>.exchange.queryDiskLimitBytes` | `KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES` | 16 GiB | 6 GiB |
 | `workers.stateSizeLimit` | `/state` emptyDir `sizeLimit` | 32 GiB PVC | 16Gi |

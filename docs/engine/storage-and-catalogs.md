@@ -27,8 +27,8 @@ and throughput.
 ## Directory Parquet tables
 
 A `Parquet` table's location may be one object or file, or a directory of
-Parquet files — the Hive/Spark layout, and what Trino writes (`sf100/region/`
-holding N files). The reader decides at open time: a `HEAD` that finds an
+Parquet files — the common Hive-style layout (for example,
+`sf100/region/` holding multiple files). The reader decides at open time: a `HEAD` that finds an
 object reads that object as before; ADLS answers a directory `HEAD` with
 `x-ms-resource-type: directory` (surfaced as not-found) and S3 has no object
 at a prefix, and either is followed by one recursive listing of the prefix.
@@ -39,7 +39,7 @@ A local path that is a directory is listed the same way through the
   begins with `_` or `.` (`_SUCCESS`, `_delta_log/…`, `_temporary/…`,
   `.part-….crc`). A zero-byte object holds no rows and is skipped too.
 - Data: every other object whose name ends in `.parquet` (any case) or has
-  no extension at all (Trino's file names).
+  no extension at all.
 - Anything else (`README.md`, `part-0.orc`) is an error naming the object, so
   a stray file is neither read as data nor silently dropped from the table.
 - The listing is sorted by path. Every directory between the root and a
@@ -55,8 +55,8 @@ is an error naming both files. No file is cast to another's schema.
 
 ### Partition columns
 
-A Hive-partitioned directory (`sales/dt=2026-09-01/region=eu/part-0.parquet`,
-what Hive, Spark and Trino write) carries columns in its paths. The rule,
+A Hive-partitioned directory (`sales/dt=2026-09-01/region=eu/part-0.parquet`)
+carries columns in its paths. The rule,
 applied while listing, before any file is opened:
 
 - Every directory between the root and a data file is one `key=value`
@@ -131,7 +131,7 @@ What `OPTIMIZE` writes (`kaveon_storage::clustered_writer`), and why:
 | Property | Value | What it buys |
 |---|---|---|
 | Row order | sorted by the clustering columns, ascending, NULLs last, within every file; the writer verifies the order row by row and refuses an out-of-order batch | a row group's min/max span a narrow key range, so the statistics pruning every reader already does drops the groups a point or range filter cannot touch |
-| Row groups | closed at 128 MiB of encoded bytes or 1 M rows, whichever first (`OPTIMIZE … WITH (row_group_bytes = …, row_group_rows = …)`) | the unit the readers prune by; Spark's and Trino's size, so a rewritten table is no worse for another engine |
+| Row groups | closed at 128 MiB of encoded bytes or 1 M rows, whichever first (`OPTIMIZE … WITH (row_group_bytes = …, row_group_rows = …)`) | the unit the readers prune by; the layout stays Parquet-compatible for other readers |
 | Files | closed at the first row-group boundary past 1 GiB (`file_bytes = …`); a single-file table stays one file under its name | whole files spread over scan partitions by size |
 | Page index | column index and offset index on every column, pages of 20 000 rows or 1 MiB | a row filter reads only the pages the selection touches; over an object store the offset index is what late materialisation fetches by |
 | Bloom filters | one per row group on every clustering column and every `bloom` column, false-positive rate 0.01, sized for the row-group row cap | a point lookup (`=`, `IN`) on a column the statistics cannot narrow — a high-cardinality key scattered over the file — rejects the row groups that do not hold the value |

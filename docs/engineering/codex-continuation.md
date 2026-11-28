@@ -151,7 +151,7 @@ Windows may warn that Cargo incremental hard links are unavailable and copy file
 
 - `MemoryAdmissionController` atomically reserves a complete query budget against a process ceiling and releases it through RAII.
 - Server settings:
-  - `KAVEON_QUERY_MEMORY_LIMIT_BYTES`, default 512 MiB.
+  - `KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` controls the ordinary statement budget; `KAVEON_QUERY_MEMORY_LIMIT_BYTES` is its hard ceiling (512 MiB by default).
   - `KAVEON_MEMORY_ADMISSION_LIMIT_BYTES`, default 4 GiB.
 - Coordinator statement submission queued a statement whose budget does not fit on arrival since 2026-09-17 (`KAVEON_MEMORY_ADMISSION_QUEUE`, default 64, `KAVEON_MEMORY_ADMISSION_WAIT_SECONDS`, default 60; per request `settings.admission_wait_seconds`); HTTP 429 `MEMORY_ADMISSION_REJECTED` is returned only when the queue is full on arrival, the request asked not to wait, or the wait expired, and carries `admission_wait_ms`. Before that date the coordinator refused on arrival. Workers queue tasks the same way. Every node also answers to its cgroup limit through the process memory guard (`KAVEON_PROCESS_MEMORY_LIMIT_BYTES` overrides; headroom max(256 MiB, 15 %)).
 - Coordinator-local physical plans propagate a `QueryMemoryPool` into hash aggregate and hash join.

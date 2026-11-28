@@ -7,129 +7,61 @@ export default function EngineSqlDocs() {
     <PageHeader
       eyebrow="Engine"
       title="SQL and execution"
-      lead="What Kaveon Engine SQL can execute today, with the standard it holds itself to: a feature counts only when parsing, semantics, physical execution, distributed fragments, tests, and documentation all agree."
+      lead="Kaveon Engine runs a bounded, explicitly documented SQL surface. Support means the statement can be planned and executed; parser acceptance alone is not enough."
     />
 
     <Callout type="note">
-      This page describes the <strong>standalone Engine</strong>. SQL that Studio sends to a registered
-      PostgreSQL, Fabric, or MySQL source is governed by that database, not by this page — see{" "}
-      <a href="/docs/connectors">Connector Matrix</a>.
+      This page describes SQL executed by Kaveon Engine over registered lake tables. A statement routed to an
+      external database follows that database&apos;s own SQL behavior. Catalog commands manage Engine metadata and
+      do not imply general table DML.
     </Callout>
 
-    <h2>Queries and projection</h2>
-    <p>
-      Projection is strict: unknown or duplicated columns are an error rather than a silent pass-through.
-      Tables resolve as <code>catalog.schema.table</code>, or unqualified against the session default.
-    </p>
-    <Code lang="sql">{`SELECT region, plan, total
-FROM   warehouse.default.orders
-WHERE  total > 500 AND region <> 'Asia'
-ORDER  BY total DESC NULLS LAST
-LIMIT  20;`}</Code>
-    <p>
-      <code>ORDER BY</code> supports multiple keys, per-key direction, and explicit null placement. A{" "}
-      <code>LIMIT</code> directly above a sort is fused into a TopN operator rather than sorting the whole
-      input.
-    </p>
-
-    <h2>Aggregation</h2>
-    <Code lang="sql">{`SELECT   region,
-         count(*)                AS orders,
-         sum(total)              AS revenue,
-         avg(total)              AS avg_order,
-         count(DISTINCT plan)    AS plans,
-         sum(DISTINCT total)     AS distinct_total
-FROM     orders
-GROUP    BY region
-HAVING   sum(total) > 1000
-ORDER    BY revenue DESC;`}</Code>
-    <p>
-      <code>SUM</code>, <code>COUNT</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code> and{" "}
-      <code>COUNT(DISTINCT …)</code> all execute, locally and distributed. Distributed aggregation is
-      partial/final: workers emit partial states that the coordinator merges, so <code>AVG</code> is carried
-      as a weighted state and <code>DISTINCT</code> as an exact mergeable state rather than being recomputed.
-    </p>
-
-    <h2>Joins</h2>
-    <Code lang="sql">{`SELECT c.region, count(*) AS orders
-FROM   orders o
-JOIN   customers c ON o.customer_id = c.id
-GROUP  BY c.region;`}</Code>
-    <p>
-      <code>INNER</code>, <code>LEFT</code>, <code>RIGHT</code>, <code>FULL</code> and <code>CROSS</code>{" "}
-      joins execute locally with qualified relation aliases. Distributed <code>INNER</code> equi-joins
-      repartition both sides by hash; a broadcast build side is used when the planner selects it. Broader
-      representative distributed evidence for outer and cross joins now passes; broader skew and failure
-      qualification remains a cloud qualification gate. Join conditions must be
-      equalities — general predicates are not yet supported as join conditions, though they work in{" "}
-      <code>WHERE</code>.
-    </p>
-
-    <h2>Window functions</h2>
-    <Code lang="sql">{`SELECT region,
-       plan,
-       total,
-       row_number() OVER (PARTITION BY region ORDER BY total DESC) AS rank_in_region,
-       lag(total)   OVER (PARTITION BY region ORDER BY ordered)    AS prev_total,
-       sum(total)   OVER (PARTITION BY region)                     AS region_total
-FROM   orders;`}</Code>
-    <p>
-      <code>ROW_NUMBER</code>, <code>RANK</code>, <code>DENSE_RANK</code>, <code>LAG</code> and{" "}
-      <code>LEAD</code> are available, as is any supported aggregate used with <code>OVER</code>, with{" "}
-      <code>PARTITION BY</code> and <code>ORDER BY</code>.
-    </p>
-
-    <h2>Set operations</h2>
-    <Code lang="sql">{`SELECT region FROM orders_2025
-UNION ALL
-SELECT region FROM orders_2026;
-
-SELECT region FROM orders INTERSECT SELECT region FROM targets;
-SELECT region FROM orders EXCEPT    SELECT region FROM excluded;`}</Code>
-
-    <h2>Expressions and functions</h2>
+    <h2>Available query shapes</h2>
     <table>
-      <thead><tr><th>Group</th><th>Available</th></tr></thead>
+      <thead><tr><th>Area</th><th>Available scope</th></tr></thead>
       <tbody>
-        <tr><td>Conditional</td><td><code>CASE WHEN … THEN … ELSE … END</code>, <code>COALESCE</code></td></tr>
-        <tr><td>Comparison</td><td><code>BETWEEN</code>, <code>IN (…)</code>, <code>LIKE</code>, <code>ILIKE</code>, <code>IS [NOT] NULL</code></td></tr>
-        <tr><td>Numeric</td><td>arithmetic with numeric coercion, <code>ROUND</code>, <code>ABS</code></td></tr>
-        <tr><td>String</td><td><code>UPPER</code>, <code>LOWER</code>, <code>SUBSTRING</code>, concatenation</td></tr>
-        <tr><td>Date and time</td><td><code>EXTRACT</code>, <code>DATE_TRUNC</code>, <code>DATE_PART</code>, <code>TO_CHAR</code>, <code>NOW</code>, <code>CURRENT_DATE</code>, <code>CURRENT_TIMESTAMP</code></td></tr>
-        <tr><td>Casting</td><td><code>CAST(x AS type)</code></td></tr>
+        <tr><td>Read queries</td><td><code>SELECT</code>, strict column projection, aliases, filters, grouping, <code>HAVING</code>, ordering, null placement, <code>LIMIT</code>, <code>OFFSET</code>, and bounded <code>FETCH</code> forms.</td></tr>
+        <tr><td>Aggregates</td><td><code>COUNT</code>, <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code>, exact distinct aggregates, aggregate filters, and documented approximate statistics functions.</td></tr>
+        <tr><td>Joins</td><td>Inner, left, right, full, cross, semi, and anti joins. Equality-key joins can repartition or broadcast; bounded residual and correlated forms have narrower rules.</td></tr>
+        <tr><td>Nested queries</td><td>CTEs, derived tables, uncorrelated scalar subqueries, and selected decorrelated scalar, membership, and existence forms. A bounded linear integer recursive CTE is supported; general recursive graphs are not.</td></tr>
+        <tr><td>Windows and sets</td><td>Ranking, value, and aggregate windows with supported frames; <code>QUALIFY</code>; <code>UNION</code>, <code>INTERSECT</code>, and <code>EXCEPT</code> including documented multiplicity forms.</td></tr>
+        <tr><td>Expressions and types</td><td>Conditional, comparison, numeric, string, date/time, array, map, row, and JSON expressions for the types and combinations listed in the compatibility reference.</td></tr>
+        <tr><td>Plans and metadata</td><td><code>EXPLAIN</code>, measured <code>EXPLAIN ANALYZE</code>, catalog DDL, <code>DESCRIBE</code>, and metadata discovery through the supported Engine interfaces.</td></tr>
       </tbody>
     </table>
-    <Code lang="sql">{`SELECT date_trunc('month', ordered) AS month,
-       extract(year FROM ordered)   AS yr,
-       upper(region)                AS region,
-       CASE WHEN total > 500 THEN 'large' ELSE 'small' END AS bucket
-FROM   orders
-WHERE  ordered >= current_date - 90;`}</Code>
+    <p>Each entry has a finite semantic boundary. For exact functions, types, null behavior, and rejected forms, see the <a href="/docs/sql-compatibility">SQL compatibility reference</a>.</p>
 
-    <h2>Not generally executable yet</h2>
+    <h2>Example</h2>
+    <Code lang="sql">{`SELECT region,
+       count(*) AS orders,
+       sum(total) AS revenue,
+       row_number() OVER (ORDER BY sum(total) DESC) AS rank
+FROM warehouse.sales.orders
+WHERE ordered >= DATE '2026-01-01'
+GROUP BY region
+HAVING sum(total) > 1000
+ORDER BY revenue DESC NULLS LAST
+LIMIT 20;`}</Code>
+
+    <h2>Distributed execution</h2>
+    <p>
+      The planner turns supported query shapes into stages. Workers scan and process Arrow batches; partial
+      aggregate states, join inputs, and sorted partitions move through bounded exchanges. Shapes without a
+      distributed plan run on the coordinator or fail explicitly when they cannot satisfy a safety boundary.
+      The plan and query record identify the selected execution path.
+    </p>
+
+    <h2>Explicit boundaries</h2>
     <ul>
-      <li>Arbitrary scalar and correlated subqueries; supported decorrelated forms are limited to the tested binder paths.</li>
-      <li>Non-equality join conditions.</li>
-      <li>Data-changing DML such as <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, and <code>MERGE</code>. Catalog DDL is supported through the Engine catalog surface.</li>
-      <li>Comprehensive decimal and date/time edge-case behavior.</li>
+      <li>General table-changing SQL such as <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, and <code>MERGE</code> is not part of the analytical SQL surface. Product-record writes use KaveonDB&apos;s transaction API.</li>
+      <li>General recursive CTE graphs, arbitrary correlated subqueries, table-valued functions, and unrestricted <code>APPLY</code> remain unsupported; only listed bounded forms execute.</li>
+      <li>Non-equality predicates can be evaluated for supported inner joins, but outer-join residual predicates have narrower binding rules. See the compatibility reference before relying on a complex <code>ON</code> clause.</li>
+      <li>Some mixed-key and parallel window shapes, complex-type combinations, decimal edges, and date/time edge cases remain outside the qualified surface.</li>
     </ul>
     <Callout type="warn">
-      Treat unsupported syntax as unsupported even when the upstream parser accepts it. The executable
-      contract is the intersection of parsing, logical planning, and physical operator construction — a
-      statement that parses can still fail at planning.
+      A documented statement form does not imply every type combination or workload is supported. Unsupported syntax is rejected
+      rather than treated as available because it parses.
     </Callout>
-
-    <h2>How capability is claimed</h2>
-    <p>
-      Kaveon does not publish an ANSI SQL conformance percentage, because it has no conformance corpus to
-      back one. A feature is listed here only once its parser, operator, and distributed-fragment path pass
-      together on <code>dev</code>. Work in progress in a branch is not a capability claim.
-    </p>
-    <p>
-      To check what your build actually does rather than trusting this page, run the statement — a planning
-      failure is explicit:
-    </p>
-    <Code lang="bash">{`kaveon --local --data-dir /data/warehouse -e "SELECT row_number() OVER (ORDER BY total) FROM orders LIMIT 1"`}</Code>
 
     <Pager prev={{ href: "/docs/engine/architecture", title: "Engine Architecture" }} next={{ href: "/docs/engine/distributed", title: "Distributed Runtime" }} />
   </div>;

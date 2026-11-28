@@ -2,9 +2,9 @@
 
 Which catalogs a principal may reach and how far, what a principal may use
 of the coordinator, decided at admission by a named policy, and a durable
-record of who did what. Grants live in the KaveonDB transaction authority;
-the rest lives on the coordinator's own store — the configuration file,
-the state directory — never in PostgreSQL. Sources:
+record of who did what. Explicit catalog grants live in the KaveonDB
+transaction authority; coordinator policy/configuration and the Engine audit
+ledger live in the coordinator's own state. Sources:
 `engine/crates/server/src/catalog_access.rs` (the evaluator and the
 store), `engine/crates/server/src/catalog_access_api.rs`,
 `engine/crates/server/src/resource_groups.rs`,
@@ -20,15 +20,14 @@ not in a statement. An administrator reaches every catalog by role; that
 access is not a grant and no grant or revoke can reduce it, so the last
 administrator cannot be locked out.
 
-### The grant
+### Direct catalog grants
 
-A grant is one row of the `catalog_grants` typed family in the KaveonDB
+A direct grant is one row of the `catalog_grants` typed family in the KaveonDB
 product transaction authority — the same store, commit protocol and
 revision discipline as every product record: one conditional publication
 per change, a revision on every row that an update or revoke must send
-back (a mismatch is a conflict), an audit line naming the actor. Nothing
-about a grant is written to PostgreSQL or to the coordinator's SQLite
-catalog. The generic transaction API refuses to stage a change naming the
+back (a mismatch is a conflict), an audit line naming the actor. Direct grants
+are not copied into the Engine's SQLite catalog. The generic transaction API refuses to stage a change naming the
 family, so a session cannot record a grant for its owner; only the catalog
 access routes, administrators only, write it.
 
@@ -40,13 +39,29 @@ access routes, administrators only, write it.
 | `granted_by`, `granted_at_ms` | string, integer | The administrator and the time. |
 | revision | integer | Starts at 1; advances by one per change; the primary key is `<catalog>/<principal>`. |
 
-The coordinator loads the family at start, republishes it after every
-change it makes, and re-reads it on the 30-second maintenance loop for a
+The coordinator loads direct grants at start, republishes them after every
+change it makes, and re-reads them on the 30-second maintenance loop for a
 change another coordinator committed; a failed re-read keeps the last
 family rather than widening anything. Without a configured authority
-(`KAVEON_PRODUCT_TRANSACTIONS_ENABLED` off) no grant can exist: catalogs
+(`KAVEON_PRODUCT_TRANSACTIONS_ENABLED` off) no direct grant can exist: catalogs
 are visible to administrators only, and the routes answer 503
 `ACCESS_STORE_DISABLED`.
+
+### Entra app roles, direct grants, and role ceilings
+
+For Microsoft Entra deployments, catalog query access can also come from a
+validated app-role claim in the signed token. The configured role name is
+`Kaveon.Query.<catalog>`; the Engine maps that claim to `query` access and
+still applies the Engine role ceiling. Entra administrators manage people and
+groups by assigning them to the application role in Entra. Kaveon consumes
+the resulting token claim; it does not administer Entra group membership.
+
+Direct KaveonDB grants remain available for standalone deployments and
+catalog-specific exceptions. They are an additional access path, not a
+second mandatory onboarding step for users already granted access through an
+Entra app role. Revoking access in Entra takes effect when a newly issued
+token no longer carries the role claim; validate token lifetime and revocation
+behavior in the deployment's identity configuration.
 
 ### Levels and roles
 

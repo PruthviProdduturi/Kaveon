@@ -1,8 +1,8 @@
 # Distributed Execution Status
 
-This file is a reviewed capability snapshot for Kaveon's distributed analytical engine. It records verified behavior and release gates at meaningful qualification boundaries. It is not an activity log and must not be appended for every commit; use the code commit, its tests, and the parity tracker for day-to-day evidence.
+This file preserves a point-in-time distributed-runtime engineering record. Workstream labels and cluster observations below refer to the dated evidence that produced them; they do not establish the currently deployed image or qualify later source changes. For current product scope and public evidence, use the [Engine manual](../docs/engine/README.md) and its [qualification summary](../docs/engine/qualification-evidence.md). This file is historical context, not a live status tracker.
 
-## Current baseline
+## Published local baseline (2026-11-22)
 
 ### Release qualification (2026-11-22)
 
@@ -27,7 +27,7 @@ cloud run and are not implied by local results.
 - Memory admission (2026-09-17): a FIFO queue on both roles instead of an immediate refusal. A statement whose budget does not fit waits in the coordinator's queue (`KAVEON_MEMORY_ADMISSION_QUEUE`, default 64; `KAVEON_MEMORY_ADMISSION_WAIT_SECONDS`, default 60; per request `settings.admission_wait_seconds`), visible as `QUEUED` and cancellable by ID; the head is admitted first and only when its whole budget fits. Workers queue tasks the same way, bounded by cancellation and the task timeout. HTTP 429 `MEMORY_ADMISSION_REJECTED` remains for a full queue or an expired wait and carries `admission_wait_ms`; query records carry `admission_wait_ms`; `/v1/node` and `/v1/cluster` report the queue depth and the admitted/queued/rejected/withdrawn counters. Verified by 12 focused tests on a 684-test workspace; not yet measured on AKS
 - Resource groups and the audit ledger (2026-09-19): the coordinator admits every statement through a named resource group (share of the pool, running slots, queue and wait, thread cap, default settings; ordered selectors by principal, prefix, role, client tag) under the core controller's per-group FIFO with a weighted-fair order across groups (lowest `admitted_bytes / weight` first, the pool held for it until its head fits, a group at its own limit skipped); `KAVEON_RESOURCE_GROUPS` / `[resource_groups]` / `PUT /v1/admin/resource-groups` (durable in `<state dir>/resource-groups.json`); 429 `RESOURCE_GROUP_REJECTED` names the group and the limit; per-group counters on `/v1/node`. The audit ledger (`audit.rs`) keeps statements, catalog mutations, settings changes and refused sign-ins as JSONL segments under `<state dir>/audit`, rotated by size, retained 90 days, fsync per batch, drained on graceful shutdown, read through `GET /v1/audit` with paging and JSONL export. Workers unchanged (one implicit group, no ledger). Verified by 19 new tests on a 966-test workspace and on the real binary; not measured on AKS
 
-This is a functioning distributed slice, not yet a Trino-class distributed runtime. The missing capabilities below remain explicit release gates.
+This snapshot qualifies a defined distributed SQL scope; it does not establish broad production readiness. The remaining capabilities and deployment gates below must be read with their dated evidence boundaries.
 
 ## Eight-workstream program
 
@@ -55,7 +55,7 @@ Every workstream must land with:
 7. Correctness comparison against the local executor for identical SQL and data.
 8. Criterion or repeatable release-build measurements that report data volume, rows, worker count, warmup, sample count, and memory. Single runs are never published as benchmark claims.
 
-### Latest verification — 2026-09-04
+### Initial verification record — 2026-09-04
 
 - `cargo fmt --check`: passed
 - Strict Clippy for `kaveon-core`, `kaveon-exec`, and `kaveon-server`, including all targets: passed
@@ -109,7 +109,7 @@ correctness but regressing an exact 120-query probe to 2.765291 QPS from the
 decoded-batch state must consume an already-pinned identity rather than adding
 per-query network validation.
 
-## Continuation point
+## Historical implementation record
 
 Items 1, 2, 4 (spill), 5 (streamed output), 6 (admission queue, resource groups) and 8 (ADLS reads) of the original round are done and recorded below and in the HANDSHAKE Log; what remains, in order:
 

@@ -1,0 +1,89 @@
+import { Callout, Code, PageHeader, Pager } from "../../../../components/docs/prose";
+
+export const metadata = { title: "Query optimization" };
+
+export default function EngineOptimizerDocs() {
+  return <div className="docs-prose">
+    <PageHeader
+      eyebrow="Kaveon Engine"
+      title="Query optimization"
+      lead="How Kaveon Engine reduces scan work, chooses supported join plans, and exposes enough evidence to inspect the result. Every rewrite is bounded by SQL semantics and the statistics available for the pinned source."
+    />
+
+    <Callout type="note">
+      <strong>Optimization is shape-dependent.</strong> Kaveon has rule-based pushdown and pruning, source-aware
+      statistics, bounded cost-based join choices, and selected exact runtime filters. It does not yet have a
+      general adaptive optimizer or broad dynamic-filter coverage. A plan improvement is not a performance claim
+      until matched runs measure it.
+    </Callout>
+
+    <h2>Planning sequence</h2>
+    <ol>
+      <li><strong>Bind.</strong> Resolve names, types, scopes, and supported correlated forms against the caller-visible catalog snapshot.</li>
+      <li><strong>Rewrite safely.</strong> Push supported filters toward scans and remove columns that are not needed by the result or intervening operators.</li>
+      <li><strong>Use source facts.</strong> Read row counts, bytes, and current column statistics when the source identity matches the pinned table version.</li>
+      <li><strong>Choose a physical shape.</strong> Select supported local or distributed operators, join distribution, and bounded worker stages.</li>
+      <li><strong>Execute and measure.</strong> Record observed stage and task details; estimates remain estimates and are not substituted for runtime measurements.</li>
+    </ol>
+
+    <h2>Implemented optimization rules</h2>
+    <table>
+      <thead><tr><th>Rule</th><th>Behavior</th><th>Boundary</th></tr></thead>
+      <tbody>
+        <tr><td>Filter pushdown</td><td>Moves supported predicates toward scans and translates eligible expressions into storage predicates. Direct typed range filters can cross selected inner equijoins when the source key types are identical.</td><td>Unsupported expressions remain in the logical plan. Range propagation avoids outer joins, ambiguous joins, and coercions whose comparison semantics could differ.</td></tr>
+        <tr><td>Projection pruning</td><td>Tracks columns required by projections, filters, grouping keys, aggregates, ordering, and joins so scans can request a narrower schema.</td><td>Operators that require all input columns retain them. Pruning does not imply every storage reader or file layout can avoid all bytes.</td></tr>
+        <tr><td>File and row-group pruning</td><td>Uses partition values and available Parquet metadata to skip data that cannot satisfy supported predicates. Parquet Bloom filters can rule out row groups for supported probes.</td><td>Pruning depends on the predicate form and metadata written into the files. Missing or inconclusive metadata means the data is read.</td></tr>
+        <tr><td>Statistics-based selectivity</td><td>Uses current table statistics such as row counts, null fractions, distinct counts, bounds, and quantiles for supported estimates.</td><td>Unknown predicates and stale statistics fall back conservatively. Estimates can be wrong and are not runtime observations.</td></tr>
+        <tr><td>Join ordering</td><td>For eligible connected inner equijoin trees, compares bounded alternatives using source row/byte facts and available key distinct counts. The subset search is limited to four through eight plain scans in a tree-shaped join graph; narrower three-way rewrites also exist.</td><td>Outer joins, USING joins, residual/non-equality edges, derived relations, unavailable current statistics, and unsupported graph shapes do not enter the bounded reorder search.</td></tr>
+        <tr><td>Build-side and distribution choice</td><td>Can broadcast a small right-side build for supported inner and left joins when the configured planner guards are met; otherwise it uses partitioned hash exchange. The current guards cap the build at 1,000,000 rows and 256 MiB, and require at least a 4:1 probe/build row ratio.</td><td>These are planner safety thresholds, not user-facing SLAs or guarantees that a broadcast will be fastest. Unknown or unsafe estimates select the conservative partitioned path.</td></tr>
+        <tr><td>Exact runtime filters</td><td>Selected join plans can pass exact build-side key values to supported scan readers to avoid reading nonmatching data.</td><td>This is a bounded path, not generalized dynamic filtering across all joins, workers, formats, and storage providers.</td></tr>
+        <tr><td>Result cache</td><td>Can reuse a prior result when the normalized statement, catalog snapshot, pinned source versions, and session time zone match.</td><td>This avoids recomputation; it is not a plan rewrite or a substitute for a cold-query measurement. See <a href="/docs/engine/configuration#result-cache">result cache settings</a>.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Statistics and freshness</h2>
+    <p><code>ANALYZE</code> stores table and column statistics against a source identity. The optimizer accepts column statistics only when they still match the identity of the pinned source; stale statistics are not used to make a current join build appear safer. Local Parquet, Delta, and Iceberg metadata can also supply exact source row and byte facts where that reader exposes them.</p>
+    <p>Refresh statistics after a source changes when the table needs statistics-driven estimates. Do not run <code>ANALYZE</code> as a generic response to every slow query: first compare the plan, the source version, and the observed work.</p>
+
+    <h2>Inspect a plan</h2>
+    <Code lang="sql">{`-- Replace catalog.schema.events and its columns with your table.
+-- Plan only: logical tree
+EXPLAIN (TYPE LOGICAL)
+SELECT region, COUNT(*) AS events
+FROM catalog.schema.events
+WHERE event_date >= DATE '2026-01-01'
+GROUP BY region;
+
+-- Plan only: distributed physical plan
+EXPLAIN (TYPE DISTRIBUTED)
+SELECT region, COUNT(*) AS events
+FROM catalog.schema.events
+WHERE event_date >= DATE '2026-01-01'
+GROUP BY region;
+
+-- Execute once and report observed timings and stage/task counters
+EXPLAIN ANALYZE
+SELECT region, COUNT(*) AS events
+FROM catalog.schema.events
+WHERE event_date >= DATE '2026-01-01'
+GROUP BY region;`}</Code>
+    <p><code>TYPE LOGICAL</code> is plan-only. <code>TYPE DISTRIBUTED</code> shows the physical/distributed plan. <code>EXPLAIN ANALYZE</code> executes the statement once and reports measured analysis, planning, execution, and stage information. It is not a dry run; use a read-only statement if execution must not mutate state.</p>
+
+    <h2>How to validate a change</h2>
+    <ol>
+      <li>Keep the exact SQL, parameters, source snapshot, and statistics version.</li>
+      <li>Compare logical and distributed plans; note scan columns, filters, join order, distribution, and estimated bounds.</li>
+      <li>Run equivalent cold and warm cases with the result cache explicitly controlled. Repeat at the same worker count and resource limits.</li>
+      <li>Compare exact results and client-visible types as well as elapsed time, rows/bytes scanned, task count, exchange, spill, and memory.</li>
+      <li>Keep the rewrite only if repeated comparable runs improve the workload without changing results or exceeding resource limits.</li>
+    </ol>
+    <Callout type="warn">
+      A single faster run does not establish an optimizer win. Cache state, object-store latency, file layout, worker
+      pressure, and result delivery can all change elapsed time. Record the image digest and workload conditions
+      with every performance result.
+    </Callout>
+
+    <p>See the <a href="/docs/engine/sql">SQL and execution guide</a> for supported query forms, the <a href="/docs/engine/storage">storage guide</a> for file pruning and table layout, and <a href="/docs/engine/qualification">qualification boundaries</a> for interpreting performance and reliability claims.</p>
+    <Pager prev={{ href: "/docs/engine/sql", title: "SQL and execution" }} next={{ href: "/docs/engine/distributed", title: "Distributed runtime" }} />
+  </div>;
+}

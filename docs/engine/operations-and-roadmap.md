@@ -1,60 +1,36 @@
 # Operations and roadmap
 
-The Engine exposes health/readiness, statement (with per-request settings
-and `SET SESSION` prefixes), query history and cancellation, cluster/node
-(memory, admission and result-cache counters), catalog, cache, transaction,
-task/exchange, and `/ui` operational surfaces; the [HTTP API
-reference](../reference/api.md) lists them. Terminal query history is retained
-in a bounded, locally durable coordinator journal across restarts; the journal
-restores history without pretending that old plans, task telemetry, or preview
-rows survived. Metrics remain optional where not measured; Kaveon never
-fabricates operator CPU, memory, blocked, network, or spill values.
+This page separates shipped runtime mechanisms from the evidence still needed for broader cloud and production claims. A feature can be available while its scale, failure, or deployment envelope remains unqualified.
 
-Internal exchange uses a separate bearer token. The Engine authenticates
-principals with roles, validates Entra bearer tokens, serves native TLS, and
-applies per-principal, resource-group and memory admission limits; the AKS
-test deployment enables all of them. The CLI reuses Azure login, and the
-Engine UI shows the client and authenticated user while retaining the
-immutable principal for ownership. Production qualification still requires
-reviewed tenant isolation, credential and certificate rotation without
-restart, network controls and operational recovery.
+## Operational surfaces
 
-Every memory, disk and parallelism bound is a setting with a default from
-the code and a value on the AKS cluster, listed in the [settings
-reference](settings.md). The chart `infra/helm/kaveon-engine` renders those
-values per role, so `helm upgrade` reproduces the running StatefulSets.
+The coordinator exposes health/readiness, statement execution, bounded query history, query state and cancellation, cluster/node status, catalog metadata, cache and transaction details, task/exchange information, metrics, and the Engine UI. See the [HTTP API reference](../reference/api.md) and [settings reference](settings.md).
 
-## Production gates
+Query history uses a bounded local coordinator journal and can be restored across a coordinator restart. Historical task telemetry, execution plans, and result rows are not recreated from a history record. Result caching is coordinator-local and follows the configured cache policy.
 
-1. Measure the hybrid final merge and the exchange changes on the cluster
-   and complete the five-round ClickBench and TPC-H SF100 records under
-   `docs/qualification/benchmark-program.md`.
-2. Stream exchange decode on the consumer; qualify aggregate and join spill
-   under skew and disk exhaustion.
-3. Qualify a sustained mixed-workload soak, backup/restore of the catalog
-   and an upgrade/rollback on the current image.
-4. Extend storage coverage: plain Parquet directory tables (in progress),
-   Delta reader protocol v2 features, S3 against a live bucket.
-5. Close the remaining SQL refusals that matter to analysts, starting with
-   residual semi joins (TPC-H Q21).
-6. Qualify identity rotation, tenant isolation and the platform bridge for
-   production.
-7. Complete the troubleshooting surface: task-level CPU, queue, exchange,
-   memory, spill and scan-cache counters are recorded when workers report
-   them; the Studio detail view exposes those measured hotspots. Object-store
-   reads now report `remote_bytes_read`; local-reader bytes remain explicitly
-   unavailable until measured by the local reader. Remaining work is live
-   operator attribution for in-flight tasks and richer historical percentile
-   comparisons across comparable query runs.
+Internal worker traffic uses a separate exchange credential. The Engine has authenticated principals, role checks, TLS, memory admission, resource groups, cancellation, retries, and bounded spill paths. These mechanisms do not by themselves prove credential rotation, tenant isolation, cloud disk-failure recovery, or high-availability catalog consistency.
 
-See the [validation checkpoint](../engineering/checkpoint-2026-09-08.md),
-[AKS deployment record](../engineering/aks-test-deployment.md),
-[readiness rubric](../engineering/engine-readiness-qualification.md),
-[CLI guide](../guides/engine-cli.md) and
-[remaining CLI compatibility gaps](../engineering/cli-compatibility.md).
+## Implemented capabilities with broader qualification still open
 
-The Engine is locally release-qualified for its declared distributed lakehouse
-scope, with the evidence recorded under `docs/qualification/`. It is not yet
-cloud-production-qualified: AKS/ADLS identity rotation, node/disk failure,
-backup/restore, upgrade/rollback, multi-coordinator consistency, and sustained
-cloud soak remain release gates.
+| Area | Current position | Remaining evidence |
+|---|---|---|
+| Parquet directory tables | Local directory listing, partition-column handling, and pruning are implemented and have focused regression coverage. | Live cloud listing, authorization, visibility, and throughput for each target provider. |
+| Semi/anti joins | Supported keyed and residual forms include the documented Q21 shape; correctness coverage reaches TPC-H Q21. | SF100 resource pressure, spill, and sustained execution behavior. |
+| Aggregate/join spill | Spill paths and focused correctness/cleanup tests exist. | Skew, disk exhaustion, interruption, and prolonged multi-worker workloads on the target deployment. |
+| Distributed execution | Multi-worker Docker execution and injected worker-loss/cancellation cases are covered on recorded images. | Current-release image evidence, cloud node/disk faults, rolling upgrades, and long mixed-workload runs. |
+| Engine catalog | Durable SQLite/WAL metadata for a single coordinator. | Cross-coordinator ordering, invalidation, conflicts, and recovery are not implemented as an HA metadata service. |
+| Authentication and transport | Principal/role checks and TLS are implemented and used by deployments. | Rotation/revocation, tenant-isolation, policy, and end-to-end recovery tests on the target identity setup. |
+
+## Development areas
+
+- Broaden dynamic-filter integration and planner coverage; the current runtime-filter path is limited to selected join and scan shapes. Expand cost-based/adaptive planning beyond those bounded choices.
+- Streaming exchange into consumers without first spooling the full payload.
+- Broader SQL/type/function combinations and larger reproducible scale workloads.
+- Multi-coordinator catalog consistency and high-availability recovery.
+- Live qualification of additional storage-provider and format combinations.
+
+## Release evidence
+
+Qualification records are tied to a specific source revision or immutable image, workload, storage identity, and worker topology. The public [qualification summary](qualification-evidence.md) describes the current scope; maintainer records hold exact image identifiers and run reports. Do not extend a result to a different build or deployment without rerunning the relevant gates.
+
+Production qualification requires a named image, workload, worker topology, storage identity, and reports for correctness, concurrency, faults, security, backup/restore, upgrade, and rollback. The [Engine guide](/docs/engine) summarizes the maturity boundary; the [readiness rubric](../engineering/engine-readiness-qualification.md) defines the release gates.
