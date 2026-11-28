@@ -2698,6 +2698,20 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
                                      f'{_dataset_label(ds)}.',
                                  closest=_closest_questions(spec, dim_names, metrics),
                                  examples=_index_examples(dataset_id, limit=4))
+    if metric is None and not spec.get("default_metric"):
+        # The question named no measure and the statistics did not identify one
+        # as this dataset's subject. There is nothing left to answer it with
+        # except an arbitrary pick, which is the thing the derived headline
+        # exists to remove -- so ask, the way a tie between named measures asks.
+        additive = [m for m in metrics
+                    if (m.get("expression") or "").upper().strip() not in ("COUNT(*)", "COUNT(1)")
+                    and "DISTINCT" not in (m.get("expression") or "").upper()]
+        if len(additive) > 1:
+            return _clarify("metric", "Which measure did you mean?",
+                            [{"id": m.get("name") or m.get("metric_name"),
+                              "label": m.get("name") or m.get("metric_name"),
+                              "description": m.get("expression") or ""} for m in additive],
+                            original_question, choices, dataset_id, ds, t0)
     if metric is None:
         metric = _match_metric(qset, metrics, m_alias, spec.get("default_metric"))
 
@@ -6776,7 +6790,11 @@ def _merge_spec(suggested: dict, curated: dict) -> dict:
             if v.get("default"):
                 dflt = k
                 break
-    out["default_metric"] = dflt or (next(iter(out["metrics"]), None))
+    # No last-resort "first metric". Position says nothing about which measure a
+    # dataset is about, and a derived spec deliberately leaves this unset when
+    # its statistics do not separate the candidates -- crowning the first one
+    # here would put the arbitrary answer back after the derivation removed it.
+    out["default_metric"] = dflt
     return out
 
 

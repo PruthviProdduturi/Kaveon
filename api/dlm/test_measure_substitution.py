@@ -225,7 +225,12 @@ class SalesHarness(ExitStack):
 
     def __enter__(self):
         super().__enter__()
-        spec = engine._suggest_spec(SALES_DATASET["columns"], SALES_DATASET["metrics"])
+        # Merged, as `_effective_spec` returns it in production. A raw suggested
+        # spec carries no `default_metric` at all -- only `_merge_spec` resolves
+        # the flag into that field -- so patching the unmerged one made every
+        # dataset here look like one whose statistics chose no headline measure.
+        spec = engine._merge_spec(
+            engine._suggest_spec(SALES_DATASET["columns"], SALES_DATASET["metrics"]), {})
         self.statements = []
 
         def answer(*args, **kwargs):
