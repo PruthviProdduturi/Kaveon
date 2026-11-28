@@ -266,8 +266,15 @@ capacity, checks the active-file
 manifest, exact Trino 483 rows/schema, and records local read calls/bytes/time,
 Parquet CPU/residual, and container resource samples. It rotates the first
 capacity to reduce order bias. Treat all larger
-capacities as experiments only; keep the 8 KiB default unless repeated timing
-improves without material read amplification or memory regression.
+capacities with the same image, snapshot and query. On the current local 504M
+grouped-SUM experiment (three warm samples per capacity, rotated order), the
+medians were 27.40 s at 8 KiB, 20.22 s at 16 KiB, 18.74 s at 32 KiB and 29.97 s
+at 64 KiB. Exact result/schema checks passed. The 32 KiB setting reduced local
+read calls from about 121k to 51.6k without a material memory increase; 64 KiB
+was slower. The runtime default is 32 KiB for local Parquet reads. These are
+local candidate measurements from a dirty source tree and one query shape; they
+do not establish a general or distributed performance claim. Requalify on a
+clean immutable build before broadening the claim.
 
 ### Local Delta read-ahead concurrency
 
@@ -281,12 +288,12 @@ does not change distributed worker task parallelism or enable other query shapes
 
 Compare cap 1 and cap 4 by changing only this setting, keeping the same image,
 snapshot, query, batch size, Parquet buffer, CPU/memory limits, and cache policy.
-On the current local 504M-row grouped-SUM run, five warm samples had medians of
-41.19 s at cap 1 and 26.06 s at cap 4, with exact result and schema parity.
-Cap 8 measured 26.95 s in a separate five-sample batch, so it did not justify
-raising the supported maximum. These runs are local candidate evidence from a
-dirty source tree; they are coordinator-only and filesystem-cache sensitive,
-not a distributed or release-performance claim. For example:
+On the current local 504M-row grouped-SUM run with the 32 KiB default read
+buffer, three warm samples had medians of 33.14 s at cap 1 and 18.55 s at cap 4,
+with exact result and schema parity. Cap 8 did not improve over cap 4 and is no
+longer supported. These runs are local candidate evidence from a dirty source
+tree; they are coordinator-only and filesystem-cache sensitive, not a
+distributed or release-performance claim. For example:
 
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/scale_504m.py `

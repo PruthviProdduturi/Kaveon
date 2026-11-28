@@ -31,7 +31,7 @@ export default function EngineQualificationStatusDocs() {
         </tr>
         <tr>
           <td>504M-row grouped scan</td>
-          <td>On the same pinned Delta snapshot and matched 4-CPU/8-GiB containers, the exact result and schema matched. Five warm samples at the default one-reader setting had medians of 41.19 s for Kaveon and 2.88 s for Trino 483. An opt-in four-reader run measured 26.06 s vs 2.64 s; eight readers measured 26.95 s vs 2.89 s. All ran on the coordinator with no distributed stages. These local runs are filesystem-cache sensitive and from a dirty source tree.</td>
+          <td>On the same pinned Delta snapshot, immutable Engine image, and matched 4-CPU/8-GiB containers, the exact result and schema matched. With the new 32 KiB local read buffer, three warm samples at the default one-reader setting had medians of 33.14 s for Kaveon and 2.60 s for Trino 483. An opt-in four-reader run measured 18.55 s vs 2.48 s. Both ran on the coordinator with no distributed stages. These local runs are filesystem-cache sensitive and from a dirty source tree.</td>
           <td>Repeat randomized default/four-reader runs on a clean immutable build; improve the full-scan path and separately prove worker-scale behavior.</td>
         </tr>
         <tr>
