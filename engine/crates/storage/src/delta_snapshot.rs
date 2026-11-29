@@ -219,6 +219,12 @@ impl SnapshotState {
 }
 
 fn parse_schema(text: &str) -> Result<SchemaRef> {
+    // Delta's logical strings must match the representation requested from
+    // the Parquet reader; otherwise Utf8View batches fail schema validation.
+    parse_schema_with_utf8_view(text, std::env::var_os("KAVEON_USE_UTF8_VIEW").is_some())
+}
+
+fn parse_schema_with_utf8_view(text: &str, use_utf8_view: bool) -> Result<SchemaRef> {
     let value: Value = serde_json::from_str(text).map_err(storage_error)?;
     if value.get("type").and_then(Value::as_str) != Some("struct") {
         return Err(error("Delta schema must be a struct"));
@@ -251,6 +257,7 @@ fn parse_schema(text: &str) -> Result<SchemaRef> {
                 "float" => DataType::Float32,
                 "double" => DataType::Float64,
                 "boolean" => DataType::Boolean,
+                "string" if use_utf8_view => DataType::Utf8View,
                 "string" => DataType::Utf8,
                 "binary" => DataType::Binary,
                 "date" => DataType::Date32,
@@ -493,6 +500,26 @@ pub(crate) fn blocking<T: Send + 'static>(
 mod tests {
     use super::*;
     use object_store::memory::InMemory;
+
+    #[test]
+    fn delta_string_schema_matches_configured_parquet_utf8_representation() {
+        let schema = r#"{"type":"struct","fields":[{"name":"label","type":"string","nullable":true,"metadata":{}}]}"#;
+        let utf8 = parse_schema_with_utf8_view(schema, false).unwrap();
+        let utf8_view = parse_schema_with_utf8_view(schema, true).unwrap();
+        let physical_utf8 = Arc::new(Schema::new(vec![Field::new("label", DataType::Utf8, true)]));
+        let physical_utf8_view = Arc::new(Schema::new(vec![Field::new(
+            "label",
+            DataType::Utf8View,
+            true,
+        )]));
+
+        assert_eq!(utf8.field(0).data_type(), &DataType::Utf8);
+        assert_eq!(utf8_view.field(0).data_type(), &DataType::Utf8View);
+        assert!(validate_physical_schema(&utf8, &physical_utf8).is_ok());
+        assert!(validate_physical_schema(&utf8_view, &physical_utf8_view).is_ok());
+        assert!(validate_physical_schema(&utf8, &physical_utf8_view).is_err());
+    }
+
     #[test]
     fn checkpoint_tombstones_do_not_replay_as_ordered_removals() {
         let mut state = SnapshotState::default();
