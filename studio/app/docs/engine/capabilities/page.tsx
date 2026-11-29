@@ -32,7 +32,7 @@ export default function EngineCapabilitiesDocs() {
       <thead><tr><th>Feature</th><th>What is available</th><th>Feature guide</th></tr></thead>
       <tbody>
         <tr><td>Memory and admission</td><td>Process and query budgets, bounded admission queues, resource groups, and configured spill and exchange limits constrain work.</td><td><a href="/docs/memory">Memory and resource controls</a></td></tr>
-        <tr><td>Identity and transport</td><td>Engine endpoints can require configured authentication and TLS. Studio requests reach the Engine through FastAPI's configured bridge.</td><td><a href="/docs/auth">Authentication and access</a> · <a href="/docs/api-reference">API reference</a></td></tr>
+        <tr><td>Identity and transport</td><td>Engine endpoints can require configured authentication and TLS. Studio requests reach the Engine through FastAPI&apos;s configured bridge.</td><td><a href="/docs/auth">Authentication and access</a> · <a href="/docs/api-reference">API reference</a></td></tr>
         <tr><td>Catalog metadata</td><td>Catalog definitions and related Engine metadata persist in a coordinator-local SQLite/WAL store.</td><td><a href="/docs/engine/storage#engine-catalog">Engine catalog</a> · <a href="/docs/engine/configuration">Configuration</a></td></tr>
         <tr><td>Client and query inspection</td><td>The remote CLI and HTTP query lifecycle support submission, result retrieval, cancellation, and query/worker inspection within the documented API.</td><td><a href="/docs/cli">Kaveon CLI</a> · <a href="/docs/api-reference">API reference</a></td></tr>
       </tbody>

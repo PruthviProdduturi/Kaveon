@@ -21,12 +21,12 @@ export default function EngineArchitectureDocs() {
     <table>
       <thead><tr><th>Component</th><th>Owns</th><th>Boundary</th></tr></thead>
       <tbody>
-        <tr><td>SQL clients</td><td>Kaveon CLI and supported HTTP clients submit SQL directly to the Engine endpoint. Studio uses the platform API and its Engine bridge.</td><td>The bridge forwards the signed-in principal and role when configured. Direct clients use the Engine's configured authentication and transport settings.</td></tr>
+        <tr><td>SQL clients</td><td>Kaveon CLI and supported HTTP clients submit SQL directly to the Engine endpoint. Studio uses the platform API and its Engine bridge.</td><td>The bridge forwards the signed-in principal and role when configured. Direct clients use the Engine&apos;s configured authentication and transport settings.</td></tr>
         <tr><td>Coordinator</td><td>Catalog resolution, parsing and binding, optimization, stage construction, admission, scheduling, cancellation, query history, result cache, and root-result delivery.</td><td>One coordinator owns its catalog metadata. Multiple coordinators do not share a consistent catalog or provide active-active failover.</td></tr>
         <tr><td>Workers</td><td>Validate executable fragments, scan assigned splits, run physical operators, exchange partitions, and report task results and metrics.</td><td>Workers execute the plan; they do not own the SQL session or product metadata.</td></tr>
         <tr><td>Lake storage</td><td>Customer-owned Parquet files and supported table-format snapshots, read in place through a registered Engine catalog.</td><td>Format features and provider qualification vary. See <a href="/docs/engine/storage">Storage and catalogs</a>.</td></tr>
-        <tr><td>Engine catalog</td><td>Catalog, schema, table definitions and Engine metadata persisted in coordinator-local SQLite/WAL.</td><td>It is not a shared multi-coordinator metastore or KaveonDB's transactional product-record store.</td></tr>
-        <tr><td>KaveonDB</td><td>Transactional Studio records such as datasets, charts, dashboards, and other product objects.</td><td>A separate authority and service boundary; it is not used as the Engine's SQL catalog.</td></tr>
+        <tr><td>Engine catalog</td><td>Catalog, schema, table definitions and Engine metadata persisted in coordinator-local SQLite/WAL.</td><td>It is not a shared multi-coordinator metastore or KaveonDB&apos;s transactional product-record store.</td></tr>
+        <tr><td>KaveonDB</td><td>Transactional Studio records such as datasets, charts, dashboards, and other product objects.</td><td>A separate authority and service boundary; it is not used as the Engine&apos;s SQL catalog.</td></tr>
       </tbody>
     </table>
 
@@ -49,7 +49,7 @@ export default function EngineArchitectureDocs() {
 
     <h2>Request paths</h2>
     <h3>Direct SQL</h3>
-    <p>The CLI or a supported SQL client connects to the Engine coordinator. The coordinator's SQL endpoint owns the query lifecycle; the CLI is a client and does not run the distributed plan locally unless its explicit embedded mode is selected.</p>
+    <p>The CLI or a supported SQL client connects to the Engine coordinator. The coordinator&apos;s SQL endpoint owns the query lifecycle; the CLI is a client and does not run the distributed plan locally unless its explicit embedded mode is selected.</p>
     <Code lang="text">{`SQL client / Kaveon CLI
         │ SQL + session context
         ▼

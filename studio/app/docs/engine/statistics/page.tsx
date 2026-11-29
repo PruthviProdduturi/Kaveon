@@ -32,7 +32,7 @@ ANALYZE lake.analytics.events WITH (cube = true);`}</Code>
       <li>The default form reads supported metadata and file footers; it does not scan data pages.</li>
       <li><code>sketches = true</code> reads the table to build HyperLogLog distinct estimates, KLL quantile sketches, and supported numeric summaries. When the distributed scan path is available, workers perform the read; otherwise the Engine uses its coordinator path.</li>
       <li><code>distinct = true</code> records exact distinct counts for all columns. <code>columns = ARRAY[…]</code> selects columns. Exact distinct counts require reading the selected values.</li>
-      <li><code>cube = true</code> builds bounded grouped summaries for the table's declared shape. It is not an arbitrary materialized view; only query shapes compatible with that cube can use it.</li>
+      <li><code>cube = true</code> builds bounded grouped summaries for the table&apos;s declared shape. It is not an arbitrary materialized view; only query shapes compatible with that cube can use it.</li>
     </ul>
     <p>For the full statistics schema, refresh behavior, supported cube shape, resource use, and SQL details, see the <a href="https://github.com/PruthviProdduturi/Kaveon/blob/dev/docs/engine/statistics-and-precomputed-answers.md">statistics reference</a> and <a href="/docs/engine/configuration">Engine settings</a>.</p>
 
@@ -58,7 +58,7 @@ ANALYZE lake.analytics.events WITH (cube = true);`}</Code>
       <li>The Engine identifies the source snapshot for the query and the source version described by the statistics.</li>
       <li>It answers from statistics only when the source identity matches and the required statistic is present.</li>
       <li>If statistics are stale, incomplete, or lack exact bounds/counts, the query follows its computed path.</li>
-      <li>The query record identifies a statistics or cube answer with <code>execution.mode = "context"</code>; a computed scan records its execution path and scan metrics.</li>
+      <li>The query record identifies a statistics or cube answer with <code>execution.mode = &quot;context&quot;</code>; a computed scan records its execution path and scan metrics.</li>
     </ol>
     <p>To measure scan performance, control both statistics answers and result caching for the comparison. <code>use_statistics = false</code> bypasses the supported statistics-answer path; <code>result_cache = false</code> prevents a prior result from hiding execution work. These settings do not make unlike source versions or cache states comparable.</p>
 
