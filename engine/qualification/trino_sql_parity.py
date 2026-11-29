@@ -26,6 +26,8 @@ except ImportError:
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trino-sql-parity.json"
+RELATIONAL_FIXTURE = Path(__file__).parent / "fixtures" / "trino-relational-parity.json"
+DEFAULT_FIXTURES = (FIXTURE, RELATIONAL_FIXTURE)
 KNOWN_GAPS_FIXTURE = Path(__file__).parent / "fixtures" / "trino-sql-known-gaps.json"
 PINNED_TRINO_VERSION = "483"
 
@@ -204,6 +206,30 @@ def load_cases(path=FIXTURE):
     return cases
 
 
+def load_fixture_set(paths):
+    """Load fixtures as one corpus and reject ambiguous case names."""
+    cases = []
+    manifest = []
+    names = set()
+    for path in paths:
+        path = Path(path)
+        fixture_cases = load_cases(path)
+        duplicate_names = names.intersection(case["name"] for case in fixture_cases)
+        if duplicate_names:
+            duplicate = sorted(duplicate_names)[0]
+            raise ValueError(f"Duplicate SQL parity case name across fixtures: {duplicate!r}.")
+        names.update(case["name"] for case in fixture_cases)
+        manifest.append({
+            "name": path.name,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "cases": len(fixture_cases),
+        })
+        cases.extend(fixture_cases)
+    if not cases:
+        raise ValueError("At least one SQL parity fixture must contain cases.")
+    return cases, manifest
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kaveon", required=True, type=local_endpoint, help="Loopback Kaveon coordinator origin.")
@@ -213,8 +239,10 @@ def main(argv=None):
         dest="expected_reference_version", default=PINNED_TRINO_VERSION,
         help=f"Require this Trino reference version (default: {PINNED_TRINO_VERSION}).",
     )
-    parser.add_argument("--fixture", type=Path, default=FIXTURE,
-                        help="Optional local JSON fixture snapshot; defaults to the checked-in corpus.")
+    parser.add_argument(
+        "--fixture", type=Path, action="append", dest="fixtures",
+        help="Local JSON fixture to run. Repeat to combine suites; defaults to the checked-in SQL corpus.",
+    )
     parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
     parser.add_argument("--kaveon-catalog", help="Optional catalog for Kaveon endpoints with no default catalog.")
     parser.add_argument("--kaveon-schema", help="Optional schema paired with --kaveon-catalog.")
@@ -239,19 +267,29 @@ def main(argv=None):
     except (requests.RequestException, KeyError, ValueError) as error:
         parser.error(str(error))
 
+    fixture_paths = args.fixtures or DEFAULT_FIXTURES
+    try:
+        cases, fixture_manifest = load_fixture_set(fixture_paths)
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        parser.error(f"Invalid SQL parity fixture set: {error}")
+
     token = os.environ.get(args.kaveon_token_env)
+    fixture_digest = (
+        fixture_manifest[0]["sha256"] if len(fixture_manifest) == 1
+        else hashlib.sha256(canonical_json(fixture_manifest).encode("utf-8")).hexdigest()
+    )
     report = {
         "schema_version": 1,
         "qualification": "local Trino SQL/function differential; not a full-parity claim",
         "reference": {"engine": "Trino", "version": reference_version},
         "client_version": trino.__version__,
         "endpoints": {"kaveon": args.kaveon.geturl(), "trino": args.trino.geturl()},
-        "fixture_sha256": hashlib.sha256(args.fixture.read_bytes()).hexdigest(),
+        "fixture_sha256": fixture_digest,
+        "fixtures": fixture_manifest,
         "kaveon_binary_sha256": sha256_file(args.kaveon_binary) if args.kaveon_binary else None,
         "kaveon_image_id": args.kaveon_image_id,
         "cases": [],
     }
-    cases = load_cases(args.fixture)
     for case in cases:
         ordered = case.get("ordered", True)
         reference = run_query(args.trino, case["sql"], kaveon=False, ordered=ordered)

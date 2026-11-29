@@ -207,6 +207,39 @@ class TrinoSqlParityTests(unittest.TestCase):
             fixture.write_text(json.dumps(cases), encoding="utf-8")
             self.assertEqual(parity.load_cases(fixture), cases)
 
+    def test_fixture_set_combines_cases_and_records_each_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.json"
+            second = Path(directory) / "second.json"
+            first.write_text(json.dumps([{"name": "one", "sql": "SELECT 1"}]), encoding="utf-8")
+            second.write_text(json.dumps([{"name": "two", "sql": "SELECT 2"}]), encoding="utf-8")
+
+            cases, manifest = parity.load_fixture_set([first, second])
+
+        self.assertEqual([case["name"] for case in cases], ["one", "two"])
+        self.assertEqual([item["name"] for item in manifest], ["first.json", "second.json"])
+        self.assertEqual([item["cases"] for item in manifest], [1, 1])
+        self.assertTrue(all(len(item["sha256"]) == 64 for item in manifest))
+
+    def test_fixture_set_rejects_duplicate_case_names_across_suites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.json"
+            second = Path(directory) / "second.json"
+            first.write_text(json.dumps([{"name": "duplicate", "sql": "SELECT 1"}]), encoding="utf-8")
+            second.write_text(json.dumps([{"name": "duplicate", "sql": "SELECT 2"}]), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "Duplicate SQL parity case name across fixtures"):
+                parity.load_fixture_set([first, second])
+
+    def test_default_differential_includes_relational_suite(self):
+        self.assertEqual(
+            [path.name for path in parity.DEFAULT_FIXTURES],
+            ["trino-sql-parity.json", "trino-relational-parity.json"],
+        )
+        cases, manifest = parity.load_fixture_set(parity.DEFAULT_FIXTURES)
+        self.assertEqual(len(cases), 137)
+        self.assertEqual([item["cases"] for item in manifest], [86, 51])
+
     def test_relational_fixture_is_bounded_named_and_read_only(self):
         fixture = Path(__file__).parent / "fixtures" / "trino-relational-parity.json"
         cases = parity.load_cases(fixture)

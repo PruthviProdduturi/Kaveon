@@ -97,12 +97,15 @@ client contract corpus, not broad Trino SQL compatibility qualification.
 
 ## Trino SQL and function differential
 
-The separate SQL corpus compares supported expressions, functions, joins,
-aggregates, windows, JSON behavior, and stable error identities through the
-Trino protocol. Both endpoints must be loopback; the runner expects Trino 483
-by default and uses read-only inline-value queries. It checks exact decoded
-rows and ordered column names, types, and structured signatures. Zoned
-timestamps compare as instants after client decoding, so this does not qualify
+The SQL corpus compares supported expressions, functions, joins, aggregates,
+windows, JSON behavior, and stable error identities through the Trino protocol.
+By default the runner includes both `trino-sql-parity.json` and
+`trino-relational-parity.json`; explicit `--fixture` arguments replace that
+default and can be repeated to select a deliberate fixture set. Both endpoints
+must be loopback; the runner expects Trino 483 by default and uses read-only
+inline-value queries. It checks exact decoded rows, ordered column names and
+types, and structured signatures. Zoned timestamps compare as instants after
+client decoding, so this does not qualify
 preservation of the original offset in display formatting.
 
 ```powershell
@@ -112,6 +115,24 @@ python engine/qualification/trino_sql_parity.py `
   --kaveon-image-id sha256:<64-lowercase-hex-digits> `
   --output tmp/qualification-trino-sql-parity/report.json
 ```
+
+The report records each fixture name, digest, and case count. To run the full
+checked-in corpus, the default command above is sufficient; the equivalent
+explicit fixture list is:
+
+```powershell
+python engine/qualification/trino_sql_parity.py `
+  --kaveon http://127.0.0.1:8081 `
+  --trino http://127.0.0.1:18080 `
+  --fixture engine/qualification/fixtures/trino-sql-parity.json `
+  --fixture engine/qualification/fixtures/trino-relational-parity.json `
+  --kaveon-image-id sha256:<64-lowercase-hex-digits> `
+  --output tmp/qualification-trino-sql-parity/full-sql-parity.json
+```
+
+Case names must be unique across the selected fixtures. Use the default set or
+the repeated explicit form for release evidence; a single `--fixture` is a
+deliberately narrower run and its report identifies that narrower scope.
 
 Use `--expected-reference-version 484` to run the same corpus against a local
 Trino 484 image while retaining 483 as the default compatibility baseline.
