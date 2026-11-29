@@ -139,6 +139,65 @@ Tie-break: narrowest dataset (fewest columns) wins.`}</Code>
         metrics for generic &ldquo;how many&rdquo; questions.
       </Callout>
 
+      <h4>Answered or declined, never substituted</h4>
+      <p>
+        A measure the question did not ask for is the one answer a deterministic router must never give, so three
+        rules stand between a question and the wrong measure.
+      </p>
+      <ul>
+        <li>
+          <strong>A match is anchored.</strong> Question and metric are both expanded through the synonym lexicon,
+          but the shared word has to be one the question said or one the metric is named or defined by. Intersecting
+          two expansions alone made any shared synonym a match: &ldquo;churn&rdquo; reached a{" "}
+          <code>revenue</code> measure because both expand to &ldquo;turnover&rdquo;, though neither says the
+          other&apos;s word. An honest synonym still matches — &ldquo;sales&rdquo; reaches <code>revenue</code>,
+          because the question said &ldquo;sales&rdquo; and the metric expands to it.
+        </li>
+        <li>
+          <strong>The breakdown is not scored as a measure.</strong> The words that name the grouping say how to
+          split the answer, not what to measure, so &ldquo;revenue by region&rdquo; cannot resolve to a metric
+          called <code>Regions</code>. Which side of &ldquo;by&rdquo; holds the breakdown is identified, not
+          assumed: in &ldquo;top 5 countries by total deaths&rdquo; the phrase after the cue is the measure, and the
+          dimension in front of it is the breakdown. A word the question uses on both sides keeps its say.
+        </li>
+        <li>
+          <strong>A measure this dataset does not have refuses.</strong> Scoring nothing is the right reading of a
+          question that names no measure — &ldquo;what is the total&rdquo; wants the headline one — but a question
+          that named a measure the dataset lacks is a different question. The word is named back rather than
+          answered around: <code>&quot;churn&quot; is not a measure, a dimension or a value of COVID global</code>.
+        </li>
+      </ul>
+      <p>
+        Two measures a question genuinely does not separate still tie, and a tie is a clarification rather than a
+        coin flip. A quantifier breaks a tie it cannot win on its own: &ldquo;total deaths&rdquo; against{" "}
+        <code>total_deaths</code> and <code>new_deaths</code> ties on &ldquo;deaths&rdquo;, and the discarded word is
+        exactly the one that chooses.
+      </p>
+
+      <h4>The vocabulary queue</h4>
+      <p>
+        Everything structural about a dataset is derived when it is created. The one thing no statistic can supply is
+        the vocabulary of the organisation reading it — that a column is &ldquo;the number&rdquo;, that
+        &ldquo;churn&rdquo; here means cancelled accounts, the product names, the acronyms. Aliases otherwise come
+        only from a seed lexicon of generic business English.
+      </p>
+      <p>
+        So a refused word is collected rather than discarded. <code>GET /dlm/vocabulary-gaps</code> is the queue:
+        one row per word per dataset, most asked first, with how many people asked, an example question, and the
+        measures and dimensions it could be mapped to.{" "}
+        <code>POST /dlm/vocabulary-gaps/resolve</code> answers one — mapping it writes an alias on that element, the
+        same curation the context editor writes, so the next question using the word is answered. Dismissing records
+        it as noise and stops the queue asking again; it does not make the word answerable.{" "}
+        <strong>Settings → Maintenance</strong> renders it.
+      </p>
+      <Callout type="note">
+        Curation driven by demand rather than modelled in advance: a gap only appears once a real reader has asked a
+        real question it blocked. Two honest limits. The observations are held in the API process and are lost on a
+        restart — the words return as people ask again, while mappings and dismissals are durable. And a word is
+        recorded against the dataset its question routed to, so a question that routes nowhere leaves no entry: there
+        is no element to map it onto, which makes it a missing dataset rather than a missing word.
+      </Callout>
+
       <h3>Entity filter resolution</h3>
       <p>
         The value index resolves entity references in the question to column filters. &ldquo;in the US&rdquo; becomes{" "}

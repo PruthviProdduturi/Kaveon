@@ -53,6 +53,17 @@ MAX_INDEXED_DISTINCT = 1_000
 MAX_DERIVED_DIMENSION_DISTINCT = 5_000
 # The deepest the value index goes for one dimension.
 MAX_TOP_N = 500
+# A measure present on fewer than this share of rows is not the table's subject
+# — it is a column that applies to some rows. `new_cases` over a table that
+# carries one row per country per day is the shape: real, useful, and not what
+# "how many" means without further words.
+HEADLINE_MIN_COVERAGE = 0.5
+# A measure whose distinct count sits within this factor of a dimension's is
+# read as an attribute of that dimension rather than a fact about the row:
+# `population` repeats once per country, so it has a country's cardinality, not
+# a row's. Summing it across a date range is meaningless, and it must never be
+# what a dataset answers by default.
+ATTRIBUTE_DISTINCT_TOLERANCE = 1.2
 # Quantiles asked of the KLL sketch: an outlier-safe floor, the middle, and an
 # outlier-safe ceiling. A generated range uses p01..p99, not min..max, because
 # one bad row must not set a dataset's default scale.
@@ -477,7 +488,7 @@ def derive(columns: Sequence[dict], metrics: Sequence[dict], facts: TableFacts,
                 ranges[name] = column_range
 
     measures: Dict[str, Any] = {}
-    for index, metric in enumerate(metrics):
+    for metric in metrics:
         name = metric.get("name") or metric.get("metric_name")
         if not name:
             continue
@@ -488,7 +499,9 @@ def derive(columns: Sequence[dict], metrics: Sequence[dict], facts: TableFacts,
             "display_name": name,
             "aliases": sorted(set(synonyms(name))),
             "additive": additive,
-            "default": (index == 0),
+            # Decided below, from the statistics rather than from this loop's
+            # position.
+            "default": False,
         }
         if engine and distinct:
             entry["approximate"] = True
@@ -503,6 +516,18 @@ def derive(columns: Sequence[dict], metrics: Sequence[dict], facts: TableFacts,
                 {"statistic": "metric expression", "source": "dataset"}
         measures[name] = entry
 
+    # Which measure the dataset is about, from its statistics. A tie leaves it
+    # without one, and the router then asks rather than answering a vague
+    # question with whichever measure happened to be declared first.
+    expressions = {(m.get("name") or m.get("metric_name")): (m.get("expression") or "")
+                   for m in metrics if (m.get("name") or m.get("metric_name"))}
+    headline, headline_evidence = headline_measure(measures, dimensions, facts, expressions)
+    if headline:
+        measures[headline]["default"] = True
+        measures[headline]["default_evidence"] = {
+            **facts.evidence("columns[].null_count + columns[].distinct", "derived headline measure"),
+            **headline_evidence,
+        }
     spec: Dict[str, Any] = {
         "metrics": measures,
         "dimensions": dimensions,
@@ -527,6 +552,99 @@ def derive(columns: Sequence[dict], metrics: Sequence[dict], facts: TableFacts,
 
 
 _METRIC_COLUMN = re.compile(r"\(\s*(?:DISTINCT\s+)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*\)", re.I)
+
+
+def headline_measure(measures: Dict[str, Any], dimensions: Dict[str, Any],
+                     facts: TableFacts,
+                     expressions: Dict[str, str]) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Which measure a dataset is *about*, decided from its statistics.
+
+    A question that names no measure has to be answered by one, and which one
+    was decided by position: `default: index == 0`. For an Engine-onboarded
+    dataset that is always `Rows`, because `engine_datasets.py` prepends
+    `COUNT(*)` before every derived measure — so "what is the total" over a
+    table of cases and deaths answered with the number of rows in it. Position
+    carries no information about subject matter, and the Engine's record
+    carries plenty.
+
+    Four facts decide it, each already on the record:
+
+    * **Coverage.** `null_count` against `rows`. A measure most rows do not
+      carry is a measure about some rows, not about the table.
+    * **Fact, not attribute.** A measure whose distinct count matches a
+      dimension's is that dimension's attribute, repeated down the rows —
+      `population` has one value per country. Summing it over a date range
+      produces a number that means nothing, so it can never be the default.
+    * **Not the row count.** `COUNT(*)` describes the table rather than its
+      subject. It stays available and stops being the answer to a vague
+      question.
+    * **Additivity.** An additive measure answers totals, breakdowns and
+      rankings; a distinct count or an average answers fewer shapes and is
+      rarely what a bare question wants.
+
+    `expressions` maps each measure to its SQL, which is what names the column
+    to look up. It is passed rather than read off the spec entries because the
+    spec does not carry expressions: smuggling one in and deleting it again
+    afterwards left this function quietly wrong when called on a spec that had
+    already been derived, answering "no subject measure" for every table.
+
+    Returns the name and the evidence for it, or `(None, …)` when the
+    statistics do not separate the candidates — a tie is not a coin flip here
+    any more than it is in the router, and `_merge_spec` leaves the dataset
+    without a default so the caller asks.
+    """
+    rows = facts.rows
+    dimension_cardinalities = [d.get("cardinality") for d in dimensions.values()
+                               if isinstance(d.get("cardinality"), int) and d["cardinality"] > 1]
+    scored: List[Tuple[float, str, Dict[str, Any]]] = []
+    for name, entry in measures.items():
+        column = _metric_column(expressions.get(name) or "")
+        why: List[str] = []
+        # `COUNT(*)` has no column, which is exactly what makes it the table's
+        # own measure rather than one of its subjects.
+        if column is None:
+            scored.append((0.0, name, {"reason": "row count", "basis": "expression"}))
+            continue
+        distinct = facts.distinct(column)
+        null_count = facts.null_count(column)
+        coverage = 1.0
+        if rows and rows > 0 and isinstance(null_count, int):
+            coverage = max(0.0, 1.0 - (null_count / rows))
+        score = coverage
+        why.append(f"present on {coverage:.0%} of rows")
+        if coverage < HEADLINE_MIN_COVERAGE:
+            score *= 0.1
+            why.append("below the coverage a subject measure carries")
+        if isinstance(distinct, int):
+            if distinct <= 1:
+                score *= 0.05
+                why.append("one distinct value" if distinct == 1 else "no values")
+            elif rows and any(distinct <= c * ATTRIBUTE_DISTINCT_TOLERANCE
+                              for c in dimension_cardinalities) and distinct * 4 < rows:
+                # As many values as a dimension has members, far fewer than the
+                # table has rows: an attribute of that dimension.
+                score *= 0.1
+                why.append("as many distinct values as a dimension has members, "
+                           "so it is that dimension's attribute rather than a fact per row")
+        if not entry.get("additive", True):
+            score *= 0.6
+            why.append("not additive, so it answers fewer shapes")
+        scored.append((score, name, {"reason": "; ".join(why), "basis": "columns[].null_count, "
+                                     "columns[].distinct, rows"}))
+    if not scored:
+        return None, {}
+    scored.sort(key=lambda row: (-row[0], row[1]))
+    best, runner_up = scored[0], (scored[1] if len(scored) > 1 else None)
+    if best[0] <= 0.0:
+        # Nothing but the row count, or nothing the statistics liked: leave the
+        # dataset without a default rather than crowning the only candidate.
+        return None, {"reason": "no measure the statistics identify as the subject"}
+    if runner_up is not None and abs(best[0] - runner_up[0]) < 1e-9:
+        return None, {"reason": f"{best[1]} and {runner_up[1]} are equally central; "
+                                "the statistics do not choose between them"}
+    evidence = dict(best[2])
+    evidence["runner_up"] = runner_up[1] if runner_up else None
+    return best[1], evidence
 
 
 def _metric_column(expression: str) -> Optional[str]:

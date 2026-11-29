@@ -4,7 +4,7 @@
 usage and showcase relations are defined separately under `Kaveon.usage` in the
 curated catalog manifests. Registering that manifest and rebinding live product
 datasets still require the rollout and qualification steps in
-[the catalog restore guide](register-engine-catalog.md#restore-after-a-cluster-rebuild).
+[the catalog registration guide](register-engine-catalog.md).
 
 The first AKS run completed in 5 minutes 10 seconds. All 11 tables passed exact
 Engine row-count checks. It loaded 3,523,552 original taxi rows, retained

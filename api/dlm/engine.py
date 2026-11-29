@@ -48,6 +48,7 @@ import dlm.engine_dialect as dialects
 import services.datasets as datasets_svc
 import dlm.hll as hll
 import dlm.curation as auto_curation
+from dlm import vocabulary_gaps
 import dlm.classes as classes
 from services import engine_cube_rewrite
 from services import revalidating_cache
@@ -2030,16 +2031,91 @@ def _fuzzy_question(question: str, vocab: set) -> str:
     return re.sub(r"[A-Za-z][A-Za-z_]+", fix, question)
 
 
+def _implicit_measures(columns: List[dict], named: List[dict]) -> List[dict]:
+    """`SUM(col)` for each measure column no named metric already covers.
+
+    A dataset declares its measures twice over: once as columns carrying
+    `is_metric`, and again — optionally — as named metrics with expressions.
+    Only the named ones reached the router, so a question naming a measure the
+    dataset genuinely has, but nobody had named, matched nothing and fell
+    through to whichever metric the fallback preferred. That is how "total
+    deaths by country" came back as `COUNT(DISTINCT country)`: a wrong answer
+    rather than a declined one, which is the failure this product exists not
+    to make.
+
+    A column already summed by a named metric is skipped, so curation keeps
+    precedence and nothing is offered twice. The name is the column itself,
+    which is what the question said and what the clarification will echo back.
+    """
+    covered = set()
+    for metric in named:
+        expression = (metric.get("expression") or "").upper()
+        for match in re.finditer(r"\b(?:SUM|AVG|MIN|MAX|COUNT)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)",
+                                 expression):
+            covered.add(match.group(1).lower())
+    implicit, seen = [], set()
+    for column in columns:
+        if not column.get("is_metric"):
+            continue
+        name = str(column.get("column_name") or column.get("name") or "")
+        key = name.lower()
+        if not name or key in covered or key in seen:
+            continue
+        seen.add(key)
+        implicit.append({"name": name, "expression": f"SUM({name})",
+                         "metric_type": "sum", "implicit": True})
+    return implicit
+
+
 def _rank_metrics(qset: set, metrics: List[dict], extra: Optional[Dict[str, List[str]]] = None) -> List[tuple]:
-    """Every metric with its overlap score, best first, stable in dataset order."""
+    """Every metric with its overlap score, best first, stable in dataset order.
+
+    The distinctive overlap decides, because a question's quantifier words say
+    nothing about which measure it wants -- "total" appears in half of them.
+    But when two measures tie on the distinctive words, the quantifier is the
+    only thing left that separates them: "total deaths" ties `total_deaths`
+    against `new_deaths` on "deaths" alone, and the discarded word is exactly
+    the one that chooses. So the full overlap is carried as a lower-order term
+    -- it orders a tie without ever outranking a distinctive match, and it is
+    only counted once the metric matched something distinctive, so a bare
+    "total" still resolves to the default rather than to whichever measure
+    happens to be called "Total something".
+
+    A pair the question gives nothing to separate still scores equal, and the
+    caller still asks which was meant.
+
+    A match has to be anchored on one side or the other: the shared word must
+    be one the question actually said, or one the metric is actually named or
+    defined by. Both sides were being expanded through the seed lexicon and
+    then intersected, so any two unrelated concepts sharing a single synonym
+    matched — "churn by region" over a dataset of `revenue` and `orders`
+    answered revenue, because `churn` expands to `turnover` and so does
+    `revenue`. Neither side ever says the other's word, and a dataset without
+    a churn measure must decline rather than substitute one. An honest synonym
+    still matches: "sales by region" reaches `revenue` because the question
+    said "sales" and the metric expands to it.
+    """
     q = _distinctive(qset)
+    q_own = {t for t in (qset | {_stem(t) for t in qset}) if t not in _GENERIC_METRIC_TOKENS}
     ranked = []
     for m in metrics:
         name = m.get("name") or m.get("metric_name") or ""
-        toks = _distinctive(set(_tokenize(name)) | set(_tokenize(m.get("expression") or "")) | set(_syn(name, extra)))
-        ranked.append((m, len(q & toks)))
+        own = _name_tokens(name, extra) | set(_tokenize(m.get("expression") or ""))
+        own |= {_stem(t) for t in own}
+        words = set(_tokenize(name)) | set(_tokenize(m.get("expression") or "")) | set(_syn(name, extra))
+        expanded = _distinctive(words)
+        m_own = {t for t in own if t not in _GENERIC_METRIC_TOKENS}
+        anchored = (q_own & expanded) | (q & m_own)
+        distinctive = len(anchored)
+        score = distinctive * _RANK_TIE_BREAK + (len(qset & words) if distinctive else 0)
+        ranked.append((m, score))
     ranked.sort(key=lambda t: -t[1])
     return ranked
+
+
+# Wide enough that a quantifier overlap can never climb past one more
+# distinctive word: no question carries this many tokens.
+_RANK_TIE_BREAK = 1000
 
 
 # "divided by" and "multiplied by" are arithmetic: the "by" belongs to the
@@ -2064,6 +2140,69 @@ def _by_phrase(question: str) -> Optional[str]:
     wants the answer broken down by, or ordered by."""
     m = _BY_PHRASE_RE.search(question)
     return m.group(1) if m else None
+
+
+def _dimension_naming_tokens(tokens: set, dims: List[dict]) -> set:
+    """Of these tokens, the ones that name a dimension of this dataset outright.
+
+    Stems on the question's side only, so "countries" reaches `country`
+    without `country` reaching anything it is merely near. A multi-word column
+    counts only when every word of it is present, which is the same subset
+    test the grouping resolution trusts.
+    """
+    stems = {t: _stem(t) for t in tokens}
+    naming: set = set()
+    for d in dims:
+        own = set(_tokenize(d.get("column_name") or d.get("name") or ""))
+        if not own:
+            continue
+        matched = {t for t, s in stems.items() if t in own or s in own}
+        if own <= {stems[t] for t in matched} | matched:
+            naming |= matched
+    return naming
+
+
+def _grouping_only_tokens(question: str, dims: List[dict],
+                          metrics: Optional[List[dict]] = None,
+                          m_alias: Optional[Dict[str, List[str]]] = None) -> set:
+    """Tokens whose only job in the question is to name the grouping dimension.
+
+    Every word of a question was scored against its measures, the breakdown
+    included, so "revenue by region" put "region" in front of a metric called
+    `Regions` — `COUNT(DISTINCT region)` — and answered the count of regions
+    rather than the revenue. A breakdown says how to split the answer, never
+    what to measure.
+
+    Which side of the cue holds the breakdown depends on the question. "revenue
+    by region" measures before "by" and groups after it; "top 5 countries by
+    total deaths" does the reverse, and there the phrase after "by" *is* the
+    measure. So the breakdown is identified rather than assumed: the side that
+    names a dimension of this dataset outright is the grouping, and when the
+    phrase after the cue names a measure outright the head is read as the
+    grouping instead.
+
+    A word the question uses on both sides of the cue is left alone — in
+    "orders by order date" the question says "order" about the measure too.
+    """
+    phrase = _by_phrase(question)
+    if not phrase:
+        return set()
+    phrase_tokens = set(_tokenize(phrase))
+    head_tokens = set(_tokenize(question[:question.lower().rindex(phrase.lower())]))
+    # Stems on the other side too: "orders by order date" says the measure's
+    # word as a plural, and a literal comparison would not notice.
+    head_said = head_tokens | {_stem(t) for t in head_tokens}
+    phrase_said = phrase_tokens | {_stem(t) for t in phrase_tokens}
+    grouping = _dimension_naming_tokens(phrase_tokens, dims)
+    if grouping:
+        return {t for t in grouping if t not in head_said and _stem(t) not in head_said}
+    # "top 5 regions by revenue": the measure is after the cue, so the
+    # dimension in front of it is the breakdown and says nothing about which
+    # measure was asked for.
+    if metrics and _names_metric(phrase_tokens, metrics, m_alias):
+        return {t for t in _dimension_naming_tokens(head_tokens, dims)
+                if t not in phrase_said and _stem(t) not in phrase_said}
+    return set()
 
 
 def _name_tokens(name: str, extra: Optional[Dict[str, List[str]]] = None) -> set:
@@ -2337,9 +2476,27 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
     # the same data in a different shape, so the conversation's dataset is the
     # answer and the router's opinion about its wording is not.
     redraw = _asks_only_to_redraw(question)
+    # A follow-up cue continues the conversation; it does not overrule a router
+    # that named a different dataset.
+    #
+    # `_FOLLOW_UP_RE` matches "that", "those", "these", "it" and "them"
+    # anywhere in a sentence, which is weak evidence of continuity and was
+    # enough to pin the answer to the previous dataset. "energy consumption by
+    # country and how it varies", asked after a question about COVID, was
+    # answered from the COVID dataset -- the router had scored the energy
+    # dataset outright and a mid-sentence pronoun discarded that. Answering one
+    # dataset's question from another is the same failure as answering with the
+    # wrong measure, one level up.
+    #
+    # So the cue only decides when the router has no competing opinion: it
+    # found nothing, or it agrees with the conversation. A redraw stays a
+    # follow-up whatever the router thinks, because "show that as a bar chart"
+    # is explicitly about the answer already on screen.
+    continues = bool(_FOLLOW_UP_RE.search(question)) or redraw
+    router_elsewhere = bool(routed) and str(routed[0]["dataset_id"]) != str((frame or {}).get("dataset_id"))
     follow_up = bool(frame and frame.get("dataset_id")) and (
         not routed or str(routed[0]["dataset_id"]) == str(frame["dataset_id"])
-        or bool(_FOLLOW_UP_RE.search(question)) or redraw)
+        or redraw or (continues and not router_elsewhere))
     if not routed and not follow_up:
         # A vague-but-answerable question ("what is current usage", "how are we
         # doing") names nothing the router can score. It is still answerable
@@ -2361,8 +2518,11 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
                 return {"ok": False, "reason": "out_of_scope", "datasets": _dataset_names(),
                         "duration_ms": round((_time_mod.monotonic() - t0) * 1000, 1)}
             return {"ok": False, "reason": "no_dataset"}
+    # Same rule as above, so the dataset that answers is the dataset the
+    # follow-up decision was made about: a cue cannot pin the answer to the
+    # conversation while the router is pointing somewhere else.
     dataset_id = (str(frame["dataset_id"])
-                  if (follow_up and (not routed or bool(_FOLLOW_UP_RE.search(question)) or redraw))
+                  if (follow_up and (not routed or redraw or (continues and not router_elsewhere)))
                   else str(routed[0]["dataset_id"]))
     routed_entry = routed[0] if routed and str(routed[0]["dataset_id"]) == dataset_id else {"dataset_id": dataset_id, "score": 1.0}
     ds = _dataset_by_id(dataset_id)
@@ -2384,6 +2544,15 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
     m_alias = _alias_index(spec, "metrics")
     d_alias = _alias_index(spec, "dimensions")
     _mspec, _dspec = spec.get("metrics") or {}, spec.get("dimensions") or {}
+    # A column the dataset marks `is_metric` is a measure whether or not anyone
+    # wrote a named metric over it. Without this the router could only choose
+    # among named metrics, so a question naming a real measure column matched
+    # nothing and fell through to an unrelated metric: "total deaths by
+    # country" over a dataset with `total_deaths` declared but unnamed answered
+    # `COUNT(DISTINCT country)`, confidently and wrongly. Summing is the right
+    # default for an undeclared measure, and a named metric over the same
+    # column always wins because it is added first and matched by name.
+    metrics = list(metrics) + _implicit_measures(columns, metrics)
     metrics = [m for m in metrics
                if not _mspec.get(m.get("name") or m.get("metric_name"), {}).get("hidden")]
     dims = [d for d in dims
@@ -2491,15 +2660,19 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
                             [{"id": name, "label": name, "description": ""} for name in dimension_options],
                             original_question, choices, dataset_id, ds, t0)
         sample = _index_examples(dataset_id, limit=4)
+        vocabulary_gaps.record(dataset_id, term, original_question, actor or principal)
         return _unanswerable(dataset_id, ds, original_question, t0,
                              why=f'"{term}" is not a value, a measure or a dimension of '
                                  f'{_dataset_label(ds)}.',
                              closest=_closest_questions(spec, dim_names, metrics),
                              examples=sample)
 
-    # 2) metric — curated aliases + default metric; generic quantifier words ignored.
+    # 2) metric — curated aliases + default metric; generic quantifier words
+    #    ignored, and so is a breakdown that names a dimension outright: the
+    #    words after "by" say how to split the answer, not what to measure.
     #    A tie between named metrics is a question for the user, not a coin flip.
-    ranked = _rank_metrics(qset, metrics, m_alias)
+    ranked = _rank_metrics(
+        qset - _grouping_only_tokens(question, dims, metrics, m_alias), metrics, m_alias)
     top_score = ranked[0][1] if ranked else 0
     pinned = choices.get("metric")
     metric = None
@@ -2515,6 +2688,51 @@ def ask(question: str, limit: int = 50, choices: Optional[Dict[str, str]] = None
         metric = tied[0]
     if metric is None and follow_up and frame and frame.get("metric"):
         metric = next((m for m in metrics if (m.get("name") or m.get("metric_name")) == frame["metric"]), None)
+    if metric is None and top_score == 0 and not pinned:
+        # Nothing in the question named a measure, and the default is about to
+        # answer it. That is right for "what is the total", where the question
+        # names no measure because it wants the headline one — and wrong for
+        # "churn by region" over a dataset of revenue and orders, where the
+        # question named a measure this dataset does not have. The default
+        # would answer a question nobody asked. The words that look like a
+        # filter are already checked above; this is the one at the head of the
+        # sentence, which no shape there examines.
+        for term in _unplaced_content_words(
+                _strip_scope_phrases(_strip_presentation_phrases(_strip_time_phrases(question))),
+                vocabulary, consumed, grammar=classes.GRAMMAR_WORDS):
+            options = _near_names(term, [m.get("name") or m.get("metric_name") for m in metrics], m_alias)
+            if options:
+                return _clarify("metric",
+                                f'"{term}" is not a measure of {_dataset_label(ds)} — '
+                                f'did you mean {", ".join(options)}?',
+                                [{"id": name, "label": name, "description": ""} for name in options],
+                                original_question, choices, dataset_id, ds, t0)
+            # The word is the curation this dataset is missing, and a reader
+            # just supplied it in a real question. Noted so the vocabulary
+            # queue is driven by demand rather than modelled in advance.
+            # `actor` is None on the re-entered call: `ask` installs the
+            # identity as serving state and forwards it as `principal`, so the
+            # asker's name is there rather than here.
+            vocabulary_gaps.record(dataset_id, term, original_question, actor or principal)
+            return _unanswerable(dataset_id, ds, original_question, t0,
+                                 why=f'"{term}" is not a measure, a dimension or a value of '
+                                     f'{_dataset_label(ds)}.',
+                                 closest=_closest_questions(spec, dim_names, metrics),
+                                 examples=_index_examples(dataset_id, limit=4))
+    if metric is None and not spec.get("default_metric"):
+        # The question named no measure and the statistics did not identify one
+        # as this dataset's subject. There is nothing left to answer it with
+        # except an arbitrary pick, which is the thing the derived headline
+        # exists to remove -- so ask, the way a tie between named measures asks.
+        additive = [m for m in metrics
+                    if (m.get("expression") or "").upper().strip() not in ("COUNT(*)", "COUNT(1)")
+                    and "DISTINCT" not in (m.get("expression") or "").upper()]
+        if len(additive) > 1:
+            return _clarify("metric", "Which measure did you mean?",
+                            [{"id": m.get("name") or m.get("metric_name"),
+                              "label": m.get("name") or m.get("metric_name"),
+                              "description": m.get("expression") or ""} for m in additive],
+                            original_question, choices, dataset_id, ds, t0)
     if metric is None:
         metric = _match_metric(qset, metrics, m_alias, spec.get("default_metric"))
 
@@ -3835,7 +4053,62 @@ def maybe_auto_rebuild(dataset_id: str, actor: Optional[str] = None,
     return _trigger_background_rebuild(dataset_id, actor)
 
 
-_SWEEP_INTERVAL_SECONDS = 1800.0  # 30 minutes
+def freshness_status(actor: Optional[str] = None,
+                     role: str = "Viewer") -> Dict[str, Any]:
+    """Every compiled context's freshness, changing none of them.
+
+    `freshness_sweep` was the only thing that could see the whole fleet, and it
+    rebuilds whatever it finds stale — so there was no way to look at freshness
+    without acting on it, and between sweeps nothing to look at. This reads the
+    same artifacts and reports.
+
+    `rebuilding` is the field a score cannot supply, and the one that decides
+    whether a stale context needs a human: stale with a rebuild in flight is
+    the system working, stale with none is the system waiting. Both read as
+    `recommendation: rebuild`.
+
+    Worst first — a status list nobody can triage is a status list nobody
+    reads.
+    """
+    if not actor:
+        return {"checked": 0, "stale": 0, "rebuilding": 0, "uncompiled": 0,
+                "datasets": [],
+                "skipped": "a PostgreSQL-free read needs a caller identity"}
+    if _RETIREMENT_SERVING.get() is None:
+        return _with_serving_identity(actor, role,
+                                      lambda: freshness_status(actor, role))
+    with _REBUILD_LOCK:
+        in_flight = set(_REBUILD_ACTIVE)
+    rows: List[Dict[str, Any]] = []
+    for artifact in _serving_artifacts():
+        dataset_id = str((artifact or {}).get("dataset_id") or "")
+        if not dataset_id:
+            continue
+        freshness = check_freshness(dataset_id)
+        manifest = _loads((artifact or {}).get("manifest")) or {}
+        rows.append({
+            "dataset_id": dataset_id,
+            "fact_table": manifest.get("fact_table"),
+            "status": (artifact or {}).get("status"),
+            "built_at": freshness.get("computed_at"),
+            "score": freshness["score"],
+            "fresh": freshness["fresh"],
+            "recommendation": freshness["recommendation"],
+            "data_modified": freshness["data_modified"],
+            "signal": freshness.get("signal"),
+            "rebuilding": dataset_id in in_flight,
+        })
+    # A context that cannot answer at all outranks one answering from older
+    # data, and within either the lowest score is the most urgent.
+    order = {"no_context": 0, "rebuild": 1, "use_context": 2}
+    rows.sort(key=lambda row: (order.get(row["recommendation"], 3), row["score"]))
+    return {
+        "checked": len(rows),
+        "stale": sum(1 for row in rows if row["recommendation"] == "rebuild"),
+        "rebuilding": sum(1 for row in rows if row["rebuilding"]),
+        "uncompiled": sum(1 for row in rows if row["recommendation"] == "no_context"),
+        "datasets": rows,
+    }
 
 
 def freshness_sweep(actor: Optional[str] = None, role: str = "Admin") -> Dict[str, Any]:
@@ -5358,6 +5631,48 @@ def _unresolved_terms(question: str, consumed: set, vocabulary: set,
     return found
 
 
+def _unplaced_content_words(question: str, vocabulary: set, consumed: set,
+                            grammar: Optional[set] = None) -> List[str]:
+    """Words the dataset cannot account for at all, in question order.
+
+    `_unresolved_terms` looks at the two shapes a stray filter takes — the
+    object of a preposition, and a qualifier in front of a measure's name. A
+    word at the head of the sentence is neither, so "churn by region" over a
+    dataset of revenue and orders passed through unexamined and the default
+    measure answered it.
+
+    This is only consulted where the question named no measure at all, so its
+    job is narrow: name the word that made the question unanswerable instead
+    of letting the default answer a different one. The accounting is the same
+    as `_unresolved_terms` uses — a value the index matched, a metric,
+    dimension or column name, a stem or prefix of one, a stopword, a
+    quantifier, a ranking word, grammar — and a seed synonym of a measure
+    counts too, so "sales" over a dataset of `revenue` is a question this
+    dataset can answer rather than a word it cannot place.
+
+    That allowance runs one way only: the dataset's words are expanded and the
+    question's word must land in the result. Expanding both sides and
+    intersecting is what let `churn` reach `revenue` through the shared synonym
+    `turnover` in the first place, and it would have let it straight back in
+    here.
+    """
+    known = (set(consumed) | vocabulary | _STOPWORDS | _GENERIC_METRIC_TOKENS
+             | _RANKING_WORDS | set(grammar or ()))
+    known |= {t for word in vocabulary for t in _expand_tokens({word})}
+    known_stems = {_stem(t) for t in known}
+    heads = [t for t in vocabulary if len(t) >= 3]
+    out: List[str] = []
+    for word in re.findall(r"[A-Za-z][A-Za-z&.\-]*", question):
+        w = _normalize(word)
+        if (not w or len(w) < 4 or w in known or _stem(w) in known_stems
+                or any(w in c.split() for c in consumed)
+                or any(w.startswith(h) for h in heads)):
+            continue
+        if w not in out:
+            out.append(w)
+    return out
+
+
 def _distinctive(tokens: set) -> set:
     """Tokens that can tell one metric from another: aggregate words are
     dropped before synonym expansion as well as after, so "total" in a
@@ -6496,7 +6811,11 @@ def _merge_spec(suggested: dict, curated: dict) -> dict:
             if v.get("default"):
                 dflt = k
                 break
-    out["default_metric"] = dflt or (next(iter(out["metrics"]), None))
+    # No last-resort "first metric". Position says nothing about which measure a
+    # dataset is about, and a derived spec deliberately leaves this unset when
+    # its statistics do not separate the candidates -- crowning the first one
+    # here would put the arbitrary answer back after the derivation removed it.
+    out["default_metric"] = dflt
     return out
 
 
@@ -6566,10 +6885,116 @@ def get_context_spec(dataset_id: str, actor: Optional[str] = None,
             "effective": _merge_spec(suggested, curation)}
 
 
-def save_curation(dataset_id: str, curation: Any, actor: Optional[str] = None) -> Dict[str, Any]:
+def vocabulary_queue(actor: Optional[str] = None, role: str = "Viewer") -> Dict[str, Any]:
+    """The words readers asked that their dataset could not place, with what
+    each one could be mapped to.
+
+    One row per word per dataset, most asked first, carrying the measures and
+    dimensions it might mean so a curator can answer it without leaving the
+    page. Only datasets the caller can see, and only words no one has already
+    dismissed.
+    """
+    if not actor:
+        return {"terms": 0, "datasets": 0, "gaps": [],
+                "skipped": "a PostgreSQL-free read needs a caller identity"}
+    if _RETIREMENT_SERVING.get() is None:
+        return _with_serving_identity(actor, role, lambda: vocabulary_queue(actor, role))
+    visible: Dict[str, dict] = {}
+    dismissed: Dict[str, List[str]] = {}
+    for artifact in _serving_artifacts():
+        dataset_id = str((artifact or {}).get("dataset_id") or "")
+        if not dataset_id:
+            continue
+        visible[dataset_id] = artifact or {}
+        curation = ((artifact or {}).get("compiled_context") or {}).get("curation") or {}
+        dismissed[dataset_id] = list(curation.get("dismissed_terms") or [])
+    rows = vocabulary_gaps.gaps(visible.keys(), dismissed)
+    for row in rows:
+        artifact = visible.get(row["dataset_id"]) or {}
+        manifest = artifact.get("manifest") or {}
+        row["dataset_name"] = manifest.get("name")
+        spec = _merge_spec(manifest.get("context_spec") or {},
+                           (artifact.get("compiled_context") or {}).get("curation") or {})
+        # What this word could be mapped to. Offered in full rather than
+        # guessed at: a word the router could not place is exactly the word no
+        # automatic suggestion should be trusted on.
+        row["measures"] = sorted((spec.get("metrics") or {}).keys())
+        row["dimensions"] = sorted((spec.get("dimensions") or {}).keys())
+        row["closest"] = _near_names(row["term"], row["measures"] + row["dimensions"], None)
+    return {"terms": len(rows), "datasets": len({r["dataset_id"] for r in rows}),
+            "gaps": rows,
+            "note": "Observations are held in this API process and are lost on a restart; "
+                    "a mapping or a dismissal is durable."}
+
+
+def resolve_vocabulary_gap(dataset_id: str, term: str, kind: Optional[str] = None,
+                           name: Optional[str] = None, dismiss: bool = False,
+                           actor: Optional[str] = None,
+                           role: str = "Analyst") -> Dict[str, Any]:
+    """Answer one word of the queue, durably.
+
+    A mapping is an alias on the element it names -- the same curation a human
+    would type on the context page, written the same way, so it needs no new
+    storage and takes effect on the next question: an alias joins the
+    dataset's vocabulary, which is both what the router matches against and
+    what decides whether a word can be placed at all.
+
+    A dismissal records the word as judged rather than deleting it, because the
+    observation ledger does not survive a restart and the judgement must.
+    Dismissing does not make the word answerable -- a question using it is
+    still refused, which is correct; it only stops the queue asking again.
+    """
+    term = str(term or "").strip().lower()
+    if not term:
+        return {"ok": False, "reason": "no_term"}
+    if not actor:
+        return {"ok": False, "reason": "no_identity"}
+    spec = get_context_spec(str(dataset_id), actor, role)
+    if not spec.get("ok"):
+        return {"ok": False, "reason": spec.get("reason", "no_artifact")}
+    curation = dict(spec.get("curation") or {})
+    if dismiss:
+        existing = [str(t) for t in (curation.get("dismissed_terms") or [])]
+        curation["dismissed_terms"] = sorted(set(existing) | {term})
+    else:
+        if kind not in ("metric", "dimension") or not name:
+            return {"ok": False, "reason": "no_target"}
+        group = "metrics" if kind == "metric" else "dimensions"
+        effective = (spec.get("effective") or {}).get(group) or {}
+        if name not in effective:
+            return {"ok": False, "reason": "unknown_target", "target": name}
+        elements = dict(curation.get(group) or {})
+        element = dict(elements.get(name) or {})
+        # The aliases already in force, not only the curated ones: curation
+        # replaces rather than extends, so writing back just the curated set
+        # would silently drop the derived synonyms.
+        aliases = list((effective.get(name) or {}).get("aliases") or [])
+        element["aliases"] = sorted({a.lower() for a in aliases} | {term})
+        elements[name] = element
+        curation[group] = elements
+    saved = save_curation(str(dataset_id), curation, actor, role)
+    if not saved.get("ok"):
+        return saved
+    vocabulary_gaps.forget(dataset_id, term)
+    return {"ok": True, "dataset_id": str(dataset_id), "term": term,
+            "dismissed": bool(dismiss),
+            "mapped_to": None if dismiss else {"kind": kind, "name": name},
+            "needs_regenerate": saved.get("needs_regenerate", False)}
+
+
+def save_curation(dataset_id: str, curation: Any, actor: Optional[str] = None,
+                  role: str = "Viewer") -> Dict[str, Any]:
     """Persist human curation overrides. Alias / display / default / value-alias edits
     take effect immediately (caches invalidated). Breakdown / depth edits change what
-    is precomputed, so those need a regenerate — flagged as ``needs_regenerate``."""
+    is precomputed, so those need a regenerate — flagged as ``needs_regenerate``.
+
+    The caller's `role` is carried through to the publish, which allows an
+    Admin to curate a dataset they do not own. Without it every curation
+    published as a Viewer, and a seeded dataset -- owned by `system`, which
+    nobody can sign in as -- could not be curated by anyone at all: the save
+    failed with "Only the dataset owner or an Admin can publish its DLM
+    generation", on the context editor as well as here.
+    """
     if not actor:
         raise RuntimeError("PostgreSQL-free DLM curation requires actor identity")
     artifact = get_dlm(str(dataset_id), actor, "Admin")
@@ -6580,11 +7005,19 @@ def save_curation(dataset_id: str, curation: Any, actor: Optional[str] = None) -
         raise RuntimeError("Compiled DLM context is unavailable for curation")
     clean = _sanitize_curation(curation)
     previous = context.get("curation") or {}
+    # Curation replaces rather than merges, which is what makes the editor
+    # WYSIWYG -- a suggested alias it did not send back is one the curator
+    # removed. Dismissed words are the exception: no editor shows them, so an
+    # editor save carrying none of them means "I was not asked about these",
+    # not "clear them". A caller that means to clear them sends an empty list.
+    if "dismissed_terms" not in (curation if isinstance(curation, dict) else {}):
+        if previous.get("dismissed_terms"):
+            clean["dismissed_terms"] = list(previous["dismissed_terms"])
     from services import dlm_generation_cutover
     next_payload = {key: value for key, value in artifact.items() if key != "version"}
     next_payload["built_at"] = _now_iso()
     next_payload["compiled_context"] = {**context, "curation": clean}
-    dlm_generation_cutover.publish(next_payload, actor)
+    dlm_generation_cutover.publish(next_payload, actor, role)
     suggested = (artifact.get("manifest") or {}).get("context_spec") or {}
     _SPEC_CACHE.pop(str(dataset_id), None)
     return {"ok": True, "dataset_id": str(dataset_id),
@@ -6631,6 +7064,13 @@ def _sanitize_curation(c: Any) -> Dict[str, Any]:
         out["default_metric"] = str(c["default_metric"])
     if c.get("freshness_policy") in ("cached", "live"):
         out["freshness_policy"] = c["freshness_policy"]
+    # Words a curator judged to be noise rather than missing vocabulary. A
+    # judgement, so it is curation and survives a regenerate; bounded, because
+    # it is fed by whatever readers typed.
+    if isinstance(c.get("dismissed_terms"), list):
+        terms = sorted({str(t).strip().lower() for t in c["dismissed_terms"] if str(t).strip()})
+        if terms:
+            out["dismissed_terms"] = terms[:500]
     return out
 
 
