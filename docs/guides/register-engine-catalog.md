@@ -72,3 +72,16 @@ Catalog visibility and query permission are separate decisions. In a Microsoft E
 ## Keep product records distinct
 
 The Engine catalog stores query-side catalog and table definitions in coordinator-local SQLite/WAL metadata. Datasets, charts, dashboards, and other Kaveon product records are stored through KaveonDB. Registering a lake catalog does not create datasets or dashboards; those product objects are managed in Studio.
+
+## Restore after a cluster rebuild
+
+The Engine's catalog and table definitions are coordinator metadata; the files
+in the lake remain in their registered storage location. Keep the catalog source
+manifest and the coordinator metadata volume backed up with the deployment.
+After a rebuild, first restore the coordinator metadata volume and verify the
+catalog definitions with `SHOW CATALOGS` and `SHOW TABLES`. If that metadata was
+not preserved, recreate the catalog and table registrations from the deployment
+manifest, then verify each location with a bounded query before reconnecting
+Studio datasets. Re-registration restores references to existing data; it does
+not restore deleted or changed lake files. See [deployment storage and backup
+guidance](self-hosting.md#replacing-the-host).

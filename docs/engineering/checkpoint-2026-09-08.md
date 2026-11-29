@@ -70,5 +70,5 @@ provisioned or deployed.
    coverage must not be inferred from local fixtures.
 
 See [readiness evidence](engine-readiness-qualification.md),
-[memory and spill](../reference/engine-memory-management.md#evidence-and-remaining-limits-2026-09-10-qualification), and
+[memory and spill](../reference/engine-memory-management.md#historical-evidence-and-remaining-limits-2026-09-10-qualification), and
 [security/integration](engine-security-integration.md).

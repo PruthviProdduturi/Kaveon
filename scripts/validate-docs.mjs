@@ -20,6 +20,10 @@ const markdownLinkPattern = /\[[^\]]+\]\(([^)\s]+)\)/g;
 const docsRoutePattern = /href:\s*"(\/docs[^"]*)"/g;
 const failures = [];
 
+const manifestPath = join(repositoryRoot, "studio/components/docs/manifest.ts");
+const manifest = readFileSync(manifestPath, "utf8");
+const routes = [...manifest.matchAll(docsRoutePattern)].map((match) => match[1]);
+
 function collectFiles(directory, extension) {
   const files = [];
   for (const entry of readdirSync(directory)) {
@@ -64,6 +68,12 @@ for (const file of markdownFiles) {
     const link = match[1];
     if (/^(?:https?:|mailto:)/.test(link)) continue;
     const [pathPart, fragment] = link.split("#", 2);
+    if (pathPart.startsWith("/docs/")) {
+      if (!routes.includes(pathPart)) {
+        failures.push(`${relative(repositoryRoot, file)}: missing documentation route ${pathPart}`);
+      }
+      continue;
+    }
     const target = pathPart ? resolve(dirname(file), decodeURIComponent(pathPart)) : file;
     if (!existsSync(target)) {
       failures.push(`${relative(repositoryRoot, file)}: missing link target ${link}`);
@@ -78,9 +88,6 @@ for (const file of markdownFiles) {
   }
 }
 
-const manifestPath = join(repositoryRoot, "studio/components/docs/manifest.ts");
-const manifest = readFileSync(manifestPath, "utf8");
-const routes = [...manifest.matchAll(docsRoutePattern)].map((match) => match[1]);
 for (const route of routes) {
   const suffix = route.slice("/docs".length).replace(/^\//, "");
   const page = join(repositoryRoot, "studio/app/docs", suffix, "page.tsx");
