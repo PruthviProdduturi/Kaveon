@@ -3348,6 +3348,156 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_utf8_sum_uses_logical_keys_across_dictionary_domains() {
+        // Dictionary codes are batch-local. Group identity must be based on
+        // the decoded value even when a later row group reverses the codebook.
+        // This also pins the null-key and null-SUM behavior of the columnar
+        // path used by grouped SUM queries.
+        let dictionary_type =
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let mut groups = ColumnarGroups::new(
+            &[dictionary_type],
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .unwrap();
+        let dictionary = |codes: Vec<Option<i32>>, values: Vec<&str>| -> ArrayRef {
+            Arc::new(DictionaryArray::<Int32Type>::new(
+                Int32Array::from(codes),
+                Arc::new(StringArray::from(values)),
+            ))
+        };
+        let first_keys = dictionary(vec![Some(0), Some(1), None, Some(0)], vec!["alpha", "beta"]);
+        let first_sums: ArrayRef =
+            Arc::new(Int64Array::from(vec![Some(10), None, Some(5), Some(3)]));
+        let (created, _) = groups
+            .push_batch(&[first_keys], &[Some(&first_sums)], 4)
+            .unwrap();
+        assert_eq!(created, 3);
+
+        let second_keys = dictionary(vec![Some(1), Some(0), Some(1), None], vec!["beta", "alpha"]);
+        let second_sums: ArrayRef = Arc::new(Int64Array::from(vec![Some(11), Some(7), None, None]));
+        let (created, _) = groups
+            .push_batch(&[second_keys], &[Some(&second_sums)], 4)
+            .unwrap();
+        assert_eq!(created, 0);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups.group(0),
+            (
+                vec![GroupKey::Utf8(Arc::from("alpha"))],
+                vec![AggregateState::IntegerSum { sum: 24, count: 3 }]
+            )
+        );
+        assert_eq!(
+            groups.group(1),
+            (
+                vec![GroupKey::Utf8(Arc::from("beta"))],
+                vec![AggregateState::IntegerSum { sum: 7, count: 1 }]
+            )
+        );
+        assert_eq!(
+            groups.group(2),
+            (
+                vec![GroupKey::Null],
+                vec![AggregateState::IntegerSum { sum: 5, count: 1 }]
+            )
+        );
+
+        let keys = groups.key_arrays();
+        let outputs = groups.output_arrays(&[DataType::Int64]).unwrap();
+        assert_eq!(keys[0].data_type(), &DataType::Utf8);
+        assert_eq!(outputs[0].data_type(), &DataType::Int64);
+        assert_eq!(keys[0].as_string::<i32>().value(0), "alpha");
+        assert_eq!(keys[0].as_string::<i32>().value(1), "beta");
+        assert!(keys[0].is_null(2));
+        assert_eq!(outputs[0].as_primitive::<Int64Type>().value(0), 24);
+        assert_eq!(outputs[0].as_primitive::<Int64Type>().value(1), 7);
+        assert_eq!(outputs[0].as_primitive::<Int64Type>().value(2), 5);
+    }
+
+    #[test]
+    fn dictionary_utf8_sum_preserves_bigint_overflow_error() {
+        let dictionary_type =
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let mut groups = ColumnarGroups::new(
+            &[dictionary_type],
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .unwrap();
+        let keys: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![Some(0), Some(0)]),
+            Arc::new(StringArray::from(vec!["x"])),
+        ));
+        let sums: ArrayRef = Arc::new(Int64Array::from(vec![Some(i64::MAX), Some(1)]));
+        groups.push_batch(&[keys], &[Some(&sums)], 2).unwrap();
+
+        let error = groups.output_arrays(&[DataType::Int64]).unwrap_err();
+        assert!(error.to_string().contains("integer SUM overflow"));
+    }
+
+    #[test]
+    fn text_sum_preserves_utf8_view_and_dictionary_null_values() {
+        let sum_template = [AggregateState::IntegerSum { sum: 0, count: 0 }];
+        let mut view_groups = ColumnarGroups::new(&[DataType::Utf8View], &sum_template).unwrap();
+        let view_keys: ArrayRef = Arc::new(StringViewArray::from(vec![
+            Some("alpha"),
+            Some("alpha"),
+            None,
+            Some("beta"),
+        ]));
+        let view_sums: ArrayRef = Arc::new(Int64Array::from(vec![Some(4), None, Some(7), Some(2)]));
+        let (created, _) = view_groups
+            .push_batch(&[view_keys], &[Some(&view_sums)], 4)
+            .unwrap();
+        assert_eq!(created, 3);
+        assert_eq!(
+            view_groups.group(0).1,
+            vec![AggregateState::IntegerSum { sum: 4, count: 1 }]
+        );
+        assert_eq!(
+            view_groups.group(1).1,
+            vec![AggregateState::IntegerSum { sum: 7, count: 1 }]
+        );
+        assert_eq!(
+            view_groups.group(2).1,
+            vec![AggregateState::IntegerSum { sum: 2, count: 1 }]
+        );
+
+        let dictionary_type =
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let mut dictionary_groups = ColumnarGroups::new(&[dictionary_type], &sum_template).unwrap();
+        let dictionary_keys: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![Some(1), Some(0), None, Some(2), Some(0)]),
+            Arc::new(StringArray::from(vec![Some("alpha"), None, Some("alpha")])),
+        ));
+        let dictionary_sums: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(3),
+            Some(5),
+            Some(7),
+            Some(8),
+            None,
+        ]));
+        dictionary_groups
+            .push_batch(&[dictionary_keys], &[Some(&dictionary_sums)], 5)
+            .unwrap();
+        assert_eq!(dictionary_groups.len(), 2);
+        assert_eq!(
+            dictionary_groups.group(0),
+            (
+                vec![GroupKey::Null],
+                vec![AggregateState::IntegerSum { sum: 10, count: 2 }]
+            )
+        );
+        assert_eq!(
+            dictionary_groups.group(1),
+            (
+                vec![GroupKey::Utf8(Arc::from("alpha"))],
+                vec![AggregateState::IntegerSum { sum: 13, count: 2 }]
+            )
+        );
+    }
+
+    #[test]
     fn merges_encoded_batches_of_every_accumulator_kind_like_the_row_merge() {
         // Every in-place accumulator folds straight from its compact bytes:
         // the result matches the row merge state for state, including the
