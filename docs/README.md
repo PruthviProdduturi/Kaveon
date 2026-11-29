@@ -80,7 +80,7 @@ numbers require their original dataset, hardware, cache state, version, and date
 before they can be treated as reproducible benchmarks.
 
 The former KaveonDB scorecard is a historical assessment and is not linked as a
-current product position. Use the live [Engine qualification status](/docs/research/scorecard)
+current product position. Use the live [Engine qualification status](/docs/engine/qualification)
 and [Kaveon vs Trino comparison](/docs/research/trino) for current scope.
 
 ## Archive

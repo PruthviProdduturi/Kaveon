@@ -22,7 +22,7 @@ export default function KaveonVsTrinoDocs() {
     </tbody></table>
 
     <h2>Current measured boundary</h2>
-    <p>On the same pinned 504M-row Delta snapshot and matched 4-CPU/8-GiB containers, Kaveon and Trino returned the same grouped-sum result and schema. Five warm samples at the default one-reader setting had medians of 41.19 seconds for Kaveon and 2.88 seconds for Trino 483. An opt-in four-reader run measured 26.06 seconds for Kaveon and 2.64 seconds for Trino; eight readers measured 26.95 seconds and 2.89 seconds. All runs used coordinator execution with no distributed stages. The results are local candidates from a dirty source tree and vary with host filesystem-cache state; they are not release claims or a distributed-scale comparison.</p>
+    <p>On the same pinned 504M-row Delta snapshot, immutable Engine image, and matched 4-CPU/8-GiB containers, Kaveon and Trino returned the same grouped-sum result and schema. With a 32 KiB local read buffer, three warm samples at the default one-reader setting had medians of 33.14 seconds for Kaveon and 2.60 seconds for Trino 483. An opt-in four-reader run measured 18.55 seconds for Kaveon and 2.48 seconds for Trino. Both runs used coordinator execution with no distributed stages. The results are local candidates from a dirty source tree and vary with host filesystem-cache state; they are not release claims or a distributed-scale comparison.</p>
 
     <h2>What Kaveon must still prove</h2>
     <ul>

@@ -72,7 +72,9 @@ For a host process, add `--kaveon-binary <path-to-the-serving-kaveon-server>` so
 the report records the executable SHA-256. The runner also records the fixture
 digest, the Engine health/readiness response, harness revision and dirty-worktree
 state. If the endpoint is served from a container, record that image's immutable
-digest alongside the report; a mutable tag is not sufficient build identity.
+digest with `--kaveon-image-id sha256:<64 lowercase hex digits>`; the runner
+validates and stores it in the report. A mutable tag is not sufficient build
+identity.
 
 Trino 483 is the default reference. To qualify a newer local image without
 changing that baseline, pass `--expected-reference-version 484`; the runner
@@ -95,20 +97,42 @@ client contract corpus, not broad Trino SQL compatibility qualification.
 
 ## Trino SQL and function differential
 
-The separate SQL corpus compares supported expressions, functions, joins,
-aggregates, windows, JSON behavior, and stable error identities through the
-Trino protocol. Both endpoints must be loopback; the runner expects Trino 483
-by default and uses read-only inline-value queries. It checks exact decoded
-rows and ordered column names, types, and structured signatures. Zoned
-timestamps compare as instants after client decoding, so this does not qualify
+The SQL corpus compares supported expressions, functions, joins, aggregates,
+windows, JSON behavior, and stable error identities through the Trino protocol.
+By default the runner includes both `trino-sql-parity.json` and
+`trino-relational-parity.json`; explicit `--fixture` arguments replace that
+default and can be repeated to select a deliberate fixture set. Both endpoints
+must be loopback; the runner expects Trino 483 by default and uses read-only
+inline-value queries. It checks exact decoded rows, ordered column names and
+types, and structured signatures. Zoned timestamps compare as instants after
+client decoding, so this does not qualify
 preservation of the original offset in display formatting.
 
 ```powershell
 python engine/qualification/trino_sql_parity.py `
   --kaveon http://127.0.0.1:8081 `
   --trino http://127.0.0.1:18080 `
+  --kaveon-image-id sha256:<64-lowercase-hex-digits> `
   --output tmp/qualification-trino-sql-parity/report.json
 ```
+
+The report records each fixture name, digest, and case count. To run the full
+checked-in corpus, the default command above is sufficient; the equivalent
+explicit fixture list is:
+
+```powershell
+python engine/qualification/trino_sql_parity.py `
+  --kaveon http://127.0.0.1:8081 `
+  --trino http://127.0.0.1:18080 `
+  --fixture engine/qualification/fixtures/trino-sql-parity.json `
+  --fixture engine/qualification/fixtures/trino-relational-parity.json `
+  --kaveon-image-id sha256:<64-lowercase-hex-digits> `
+  --output tmp/qualification-trino-sql-parity/full-sql-parity.json
+```
+
+Case names must be unique across the selected fixtures. Use the default set or
+the repeated explicit form for release evidence; a single `--fixture` is a
+deliberately narrower run and its report identifies that narrower scope.
 
 Use `--expected-reference-version 484` to run the same corpus against a local
 Trino 484 image while retaining 483 as the default compatibility baseline.
@@ -266,8 +290,15 @@ capacity, checks the active-file
 manifest, exact Trino 483 rows/schema, and records local read calls/bytes/time,
 Parquet CPU/residual, and container resource samples. It rotates the first
 capacity to reduce order bias. Treat all larger
-capacities as experiments only; keep the 8 KiB default unless repeated timing
-improves without material read amplification or memory regression.
+capacities with the same image, snapshot and query. On the current local 504M
+grouped-SUM experiment (three warm samples per capacity, rotated order), the
+medians were 27.40 s at 8 KiB, 20.22 s at 16 KiB, 18.74 s at 32 KiB and 29.97 s
+at 64 KiB. Exact result/schema checks passed. The 32 KiB setting reduced local
+read calls from about 121k to 51.6k without a material memory increase; 64 KiB
+was slower. The runtime default is 32 KiB for local Parquet reads. These are
+local candidate measurements from a dirty source tree and one query shape; they
+do not establish a general or distributed performance claim. Requalify on a
+clean immutable build before broadening the claim.
 
 ### Local Delta read-ahead concurrency
 
@@ -281,12 +312,12 @@ does not change distributed worker task parallelism or enable other query shapes
 
 Compare cap 1 and cap 4 by changing only this setting, keeping the same image,
 snapshot, query, batch size, Parquet buffer, CPU/memory limits, and cache policy.
-On the current local 504M-row grouped-SUM run, five warm samples had medians of
-41.19 s at cap 1 and 26.06 s at cap 4, with exact result and schema parity.
-Cap 8 measured 26.95 s in a separate five-sample batch, so it did not justify
-raising the supported maximum. These runs are local candidate evidence from a
-dirty source tree; they are coordinator-only and filesystem-cache sensitive,
-not a distributed or release-performance claim. For example:
+On the current local 504M-row grouped-SUM run with the 32 KiB default read
+buffer, three warm samples had medians of 33.14 s at cap 1 and 18.55 s at cap 4,
+with exact result and schema parity. Cap 8 did not improve over cap 4 and is no
+longer supported. These runs are local candidate evidence from a dirty source
+tree; they are coordinator-only and filesystem-cache sensitive, not a
+distributed or release-performance claim. For example:
 
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/scale_504m.py `

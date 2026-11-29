@@ -1,0 +1,187 @@
+"""Unit tests for exact normalization in the stock Trino client contract."""
+
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import unittest
+import argparse
+import uuid
+from unittest import mock
+from urllib.parse import urlsplit
+
+try:
+    from . import artifact_identity, trino_client_contract as contract
+except ImportError:
+    import artifact_identity
+    import trino_client_contract as contract
+
+
+class TrinoClientContractTests(unittest.TestCase):
+    def test_image_identity_requires_full_immutable_digest(self):
+        digest = "sha256:" + "b" * 64
+        self.assertEqual(artifact_identity.image_id(digest), digest)
+        with self.assertRaises(argparse.ArgumentTypeError):
+            artifact_identity.image_id("kaveon-engine:latest")
+
+    @mock.patch.object(contract.requests, "get")
+    def test_reference_version_can_be_overridden_but_is_checked_exactly(self, get):
+        get.return_value.json.return_value = {"nodeVersion": {"version": "484"}}
+        origin = contract.endpoint("http://127.0.0.1:18081")
+        self.assertEqual(contract.verify_reference_version(origin, "484"), "484")
+        with self.assertRaisesRegex(ValueError, "Expected reference version 483, found 484"):
+            contract.verify_reference_version(origin)
+        self.assertEqual(get.call_count, 2)
+
+    def test_endpoints_must_be_loopback_origins(self):
+        for address in ("http://localhost:18080", "http://127.0.0.1:8081", "https://[::1]:8443/"):
+            self.assertEqual(contract.endpoint(address).hostname, urlsplit(address).hostname)
+        for address in (
+            "https://example.com",
+            "http://10.0.0.5:8080",
+            "http://localhost.evil.example:8080",
+            "http://user:secret@127.0.0.1:8080",
+            "http://127.0.0.1:8080/path",
+            "http://127.0.0.1:8080/?token=secret",
+        ):
+            with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
+                contract.endpoint(address)
+
+    def test_nan_and_infinities_compare_by_ieee_semantics(self):
+        self.assertTrue(contract.equivalent(float("nan"), float("nan")))
+        self.assertTrue(contract.equivalent(float("inf"), float("inf")))
+        self.assertFalse(contract.equivalent(float("inf"), float("-inf")))
+        self.assertFalse(contract.equivalent(float("nan"), float("inf")))
+
+    def test_scalar_and_container_types_remain_strict(self):
+        self.assertFalse(contract.equivalent(True, 1))
+        self.assertFalse(contract.equivalent([1], (1,)))
+        self.assertFalse(contract.equivalent(1.0, 1))
+
+    def test_division_by_zero_error_message_normalization_is_explicit(self):
+        self.assertEqual(contract.normalize_error_message("Division by zero"), "division by zero")
+        self.assertEqual(contract.normalize_error_message("arrow: Divide by zero error"), "division by zero")
+        self.assertEqual(contract.normalize_error_message("  DIVISION   BY ZERO. "), "division by zero")
+        self.assertEqual(contract.normalize_error_message("invalid denominator"), "invalid denominator")
+
+        expected = {
+            "name": "DIVISION_BY_ZERO",
+            "code": 8,
+            "type": "USER_ERROR",
+            "message_normalized": "division by zero",
+        }
+        self.assertTrue(contract.expected_error_matches(expected, expected))
+        self.assertFalse(contract.expected_error_matches(
+            {**expected, "code": 9}, expected,
+        ))
+        self.assertFalse(contract.expected_error_matches(
+            {**expected, "message_normalized": "divide by zero"}, expected,
+        ))
+        trino_error = {"error": expected}
+        kaveon_error = {"error": {
+            **expected,
+            "message_normalized": contract.normalize_error_message("arrow: Divide by zero error"),
+        }}
+        self.assertTrue(contract.results_match(trino_error, kaveon_error))
+        self.assertFalse(contract.results_match(
+            trino_error,
+            {"error": {**kaveon_error["error"], "code": 9}},
+        ))
+
+    def test_nested_rows_maps_arrays_and_temporal_offsets_compare(self):
+        instant = datetime.fromisoformat("2026-10-13T12:34:56.123456+05:30")
+        value = ({"a": [1, None], "b": []}, ("ready", instant))
+        same = ({"b": [], "a": [1, None]}, ("ready", instant))
+        changed = ({"b": [], "a": [1, 0]}, ("ready", instant))
+        self.assertTrue(contract.equivalent(value, same))
+        self.assertFalse(contract.equivalent(value, changed))
+
+    def test_result_match_requires_schema_and_decoded_values(self):
+        columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]
+        result = {"columns": columns, "rows": [(float("nan"),)]}
+        self.assertTrue(contract.results_match(result, dict(result)))
+        self.assertFalse(contract.results_match(
+            result,
+            {"columns": [{**columns[0], "type": "double"}], "rows": [(float("nan"),)]},
+        ))
+        self.assertFalse(contract.results_match(result, {"columns": columns, "rows": [(1.0,)]}))
+
+    def test_sql_type_display_casing_is_ignored_but_signature_is_strict(self):
+        reference = {
+            "columns": [{
+                "name": "months",
+                "type": "INTERVAL YEAR TO MONTH",
+                "typeSignature": {"rawType": "interval year to month", "arguments": []},
+            }],
+            "rows": [[{"interval_years": 2, "interval_months": 3}]],
+        }
+        kaveon = {
+            "columns": [{
+                "name": "months",
+                "type": "interval year to month",
+                "typeSignature": {"rawType": "interval year to month", "arguments": []},
+            }],
+            "rows": [[{"interval_years": 2, "interval_months": 3}]],
+        }
+        self.assertTrue(contract.results_match(reference, kaveon))
+
+        different_signature = json.loads(json.dumps(kaveon))
+        different_signature["columns"][0]["typeSignature"]["rawType"] = "interval day to second"
+        self.assertFalse(contract.results_match(reference, different_signature))
+
+        different_name = json.loads(json.dumps(kaveon))
+        different_name["columns"][0]["name"] = "Months"
+        self.assertFalse(contract.results_match(reference, different_name))
+
+    def test_scrubbed_http_failure_is_a_mismatch_not_a_pass(self):
+        reference = {"columns": [], "rows": []}
+        failure = {"client_error": {"type": "HttpError", "status": 500}}
+        self.assertFalse(contract.results_match(failure, reference))
+
+    def test_non_json_protocol_values_have_stable_report_encoding(self):
+        self.assertEqual(contract.encode(b"\x00\xff"), {"varbinary_base64": "AP8="})
+        self.assertEqual(contract.encode(float("nan")), {"float": "NaN"})
+        self.assertEqual(contract.encode(float("inf")), {"float": "Infinity"})
+        self.assertEqual(contract.encode(float("-inf")), {"float": "-Infinity"})
+        encoded = json.dumps(contract.json_safe({"value": float("nan")}), allow_nan=False)
+        self.assertEqual(json.loads(encoded), {"value": {"float": "NaN"}})
+        nested = contract.json_safe({"bytes": [b"\x00\xff"]})
+        self.assertEqual(nested, {"bytes": [{"varbinary_base64": "AP8="}]})
+        self.assertEqual(contract.encode(timedelta(days=3, seconds=14706, microseconds=789000)),
+                         {"interval_microseconds": 273906789000})
+        self.assertEqual(contract.encode(uuid.UUID("123e4567-e89b-12d3-a456-426614174000")),
+                         {"uuid": "123e4567-e89b-12d3-a456-426614174000"})
+
+    def test_fixture_has_unique_read_only_contract_cases(self):
+        cases = json.loads(contract.FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(len({case["name"] for case in cases}), len(cases))
+        self.assertTrue(all(case["sql"].lstrip().upper().startswith(("SELECT", "WITH")) for case in cases))
+        names = {case["name"] for case in cases}
+        self.assertTrue({
+            "BOOLEAN result and NULL",
+            "DOUBLE finite and non-finite values",
+            "untyped NULL result",
+            "nested map row and array result",
+            "REAL non-finite values",
+            "VARBINARY empty and bytes",
+            "timestamp with time zone offset precision",
+            "nested nullable arrays",
+            "empty and null containers",
+            "time with time zone",
+            "interval year to month",
+            "interval day to second",
+            "UUID result type",
+            "IPADDRESS result type",
+            "HyperLogLog result type",
+            "Geometry result type",
+        }.issubset(names))
+        division_by_zero = next(case for case in cases if case["name"] == "division by zero")
+        self.assertEqual(division_by_zero["expected_error"], {
+            "name": "DIVISION_BY_ZERO",
+            "code": 8,
+            "type": "USER_ERROR",
+            "message_normalized": "division by zero",
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()
