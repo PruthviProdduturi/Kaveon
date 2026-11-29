@@ -1,33 +1,103 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="engine-title engine-desc">
-  <title id="engine-title">Kaveon Engine query pipeline</title>
-  <desc id="engine-desc">The coordinator resolves the durable catalog, optimizes SQL, schedules versioned fragments, and workers exchange Arrow batches while reading supported Parquet and Delta tables locally or on ADLS Gen2.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="650" viewBox="0 0 1440 650" role="img" aria-labelledby="title desc">
+  <title id="title">Kaveon Engine query lifecycle</title>
+  <desc id="desc">A SQL query moves through catalog resolution and binding, optimization, stage and fragment planning, admission and scheduling, worker execution over Arrow batches, optional exchange and spill, and root-result delivery with query telemetry.</desc>
   <defs>
-    <marker id="engine-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1l9 4-9 4z" fill="#4A9EE8"/></marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1017"/><stop offset="1" stop-color="#0d131c"/></linearGradient>
+    <marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#58a9f5"/></marker>
+    <marker id="arrowTeal" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#54c8b0"/></marker>
     <style>
-      .word{fill:#f8fafc}.title{font:600 25px Inter,Segoe UI,sans-serif;fill:#f8fafc}.heading{font:600 18px Inter,Segoe UI,sans-serif;fill:#f8fafc}.body{font:400 13px Inter,Segoe UI,sans-serif;fill:#9aa7b8}.label{font:700 10px Inter,Segoe UI,sans-serif;letter-spacing:1.5px;fill:#718096}.box{fill:#101620;stroke:#263244;stroke-width:1.5}.active{stroke:#4A9EE8}.flow{fill:none;stroke:#4A9EE8;stroke-width:2;marker-end:url(#engine-arrow)}.target{stroke-dasharray:8 7;animation:engine-flow 4s linear infinite}.rule{stroke:#263244}.note{font:500 12px Inter,Segoe UI,sans-serif;fill:#718096}@keyframes engine-flow{to{stroke-dashoffset:-30}}@media(prefers-reduced-motion:reduce){.target{animation:none}}
+      text{font-family:Inter,"Segoe UI",Arial,sans-serif}.eyebrow{font-size:11px;font-weight:700;letter-spacing:1.7px;fill:#8ea0b6}.title{font-size:28px;font-weight:650;fill:#f4f7fb}.subtitle{font-size:14px;fill:#94a5b9}.num{font-size:11px;font-weight:700;fill:#afd5fa}.head{font-size:15px;font-weight:650;fill:#eaf1f8}.body{font-size:12px;fill:#aab9c9}.small{font-size:11px;fill:#92a2b5}.card{fill:#111c2a;stroke:#2a435f;stroke-width:1.3}.work{fill:#11201f;stroke:#27514c;stroke-width:1.3}.storage{fill:#111923;stroke:#344356;stroke-width:1.3}.flow{fill:none;stroke:#58a9f5;stroke-width:2.5;marker-end:url(#arrowBlue)}.dataflow{fill:none;stroke:#54c8b0;stroke-width:2.3;marker-end:url(#arrowTeal)}.rule{stroke:#24303d;stroke-width:1}.tag{fill:#163658;stroke:#2a5c8d}.chip{font-size:10px;font-weight:650;fill:#c4d2e1}
     </style>
   </defs>
-  <rect width="1200" height="680" rx="20" fill="#0b0f15"/>
-  <g transform="translate(496 20) scale(.18)"><g class="word"><rect x="90" y="70" width="20" height="165"/><polygon points="108.73,161.2 215.73,86.39 204.27,70 97.27,144.8"/><polygon points="97.51,161.36 209.51,235 220.49,218.29 108.49,144.64"/><path d="M260 235L330 70H350L420 235H397L340 104L283 235Z"/><path d="M465 70H488L545 201L602 70H625L555 235H535Z"/><rect x="675" y="70" width="20" height="165"/><rect x="675" y="70" width="130" height="20"/><rect x="675" y="142.5" width="108" height="20"/><rect x="675" y="215" width="130" height="20"/><rect x="1060" y="70" width="20" height="165"/><rect x="1195" y="70" width="20" height="165"/><polygon points="1062.53,83.3 1197.53,235 1212.47,221.7 1077.47,70"/></g><path d="M966.25 215.29A72.5 72.5 0 1 0 893.75 215.29" fill="none" stroke="#4A9EE8" stroke-width="20"/></g>
-  <text x="600" y="76" text-anchor="middle" class="note">Talk to your data.</text>
-  <text x="600" y="112" text-anchor="middle" class="title">Engine · Vectorized Query Pipeline</text>
-  <line x1="56" y1="140" x2="1144" y2="140" class="rule"/>
+  <rect width="1440" height="650" rx="22" fill="url(#bg)"/>
+  <text x="52" y="58" class="eyebrow">KAVEON ENGINE · QUERY LIFECYCLE</text>
+  <text x="52" y="98" class="title">From SQL request to measured result</text>
+  <text x="52" y="126" class="subtitle">The coordinator controls the query; workers process data partitions and exchange intermediate results when needed.</text>
+  <line x1="52" y1="150" x2="1388" y2="150" class="rule"/>
 
-  <text x="60" y="178" class="label">DISTRIBUTED COORDINATOR PLAN</text>
-  <g><rect class="box active" x="60" y="196" width="188" height="100" rx="14"/><text x="154" y="235" text-anchor="middle" class="heading">SQL</text><text x="154" y="262" text-anchor="middle" class="body">Parser → logical plan</text></g>
-  <path class="flow" d="M248 246h48"/>
-  <g><rect class="box active" x="304" y="196" width="210" height="100" rx="14"/><text x="409" y="231" text-anchor="middle" class="heading">Logical optimizer</text><text x="409" y="256" text-anchor="middle" class="body">Filter + projection pruning</text><text x="409" y="277" text-anchor="middle" class="label">WIRED</text></g>
-  <path class="flow" d="M514 246h48"/>
-  <g><rect class="box active" x="570" y="196" width="210" height="100" rx="14"/><text x="675" y="235" text-anchor="middle" class="heading">Stage graph</text><text x="675" y="262" text-anchor="middle" class="body">Versioned fragments</text></g>
-  <path class="flow" d="M780 246h48"/>
-  <g><rect class="box active" x="836" y="180" width="304" height="132" rx="14"/><text x="988" y="221" text-anchor="middle" class="heading">Worker execution</text><text x="988" y="250" text-anchor="middle" class="body">Scan · Filter · Aggregate · Join · TopN</text><text x="988" y="278" text-anchor="middle" class="label">ARROW RECORD BATCH</text><text x="988" y="297" text-anchor="middle" class="label">AUTHENTICATED IPC EXCHANGE</text></g>
+  <!-- Coordinator lifecycle -->
+  <text x="52" y="187" class="eyebrow">COORDINATOR · CONTROL AND PLANNING</text>
+  <rect x="52" y="207" width="184" height="126" rx="14" class="card"/>
+  <circle cx="78" cy="235" r="14" fill="#163658"/><text x="78" y="239" text-anchor="middle" class="num">01</text>
+  <text x="102" y="240" class="head">Receive</text>
+  <text x="72" y="274" class="body">SQL + session context</text>
+  <text x="72" y="298" class="body">principal + client identity</text>
+  <text x="72" y="319" class="small">CLI, HTTP client, or API bridge</text>
 
-  <path class="flow" d="M988 312v60"/>
-  <text x="60" y="366" class="label">LIVE LAKE PATH · CATALOG RESOLVED</text>
-  <g><rect class="box active" x="650" y="386" width="490" height="130" rx="14"/><text x="895" y="426" text-anchor="middle" class="heading">Parquet and Delta readers</text><text x="895" y="455" text-anchor="middle" class="body">Projection · pruning · deterministic splits</text><text x="895" y="482" text-anchor="middle" class="label">LOCAL STORAGE AND ADLS GEN2</text></g>
-  <path class="flow" d="M650 451H586"/>
-  <g><rect class="box" x="60" y="386" width="518" height="130" rx="14"/><text x="319" y="426" text-anchor="middle" class="heading">Customer-controlled data</text><text x="319" y="455" text-anchor="middle" class="body">Parquet and Delta on local storage or ADLS</text><text x="319" y="482" text-anchor="middle" class="body">Iceberg has separate local qualification.</text></g>
+  <path d="M236 270H260" class="flow"/>
+  <rect x="268" y="207" width="196" height="126" rx="14" class="card"/>
+  <circle cx="294" cy="235" r="14" fill="#163658"/><text x="294" y="239" text-anchor="middle" class="num">02</text>
+  <text x="318" y="240" class="head">Resolve and bind</text>
+  <text x="288" y="274" class="body">Catalog snapshot</text>
+  <text x="288" y="298" class="body">Names · types · SQL form</text>
+  <text x="288" y="319" class="small">Invalid input fails before dispatch</text>
 
+  <path d="M464 270H488" class="flow"/>
+  <rect x="496" y="207" width="196" height="126" rx="14" class="card"/>
+  <circle cx="522" cy="235" r="14" fill="#163658"/><text x="522" y="239" text-anchor="middle" class="num">03</text>
+  <text x="546" y="240" class="head">Optimize</text>
+  <text x="516" y="274" class="body">Supported rewrites</text>
+  <text x="516" y="298" class="body">Statistics · pruning</text>
+  <text x="516" y="319" class="small">Plan choices remain shape-dependent</text>
 
-  <rect x="60" y="596" width="1080" height="48" rx="10" fill="#0e141d" stroke="#263244"/><text x="600" y="625" text-anchor="middle" class="body">Safety invariant · uncertain, absent, nested, or incompatible statistics retain data; pruning never guesses.</text>
+  <path d="M692 270H716" class="flow"/>
+  <rect x="724" y="207" width="196" height="126" rx="14" class="card"/>
+  <circle cx="750" cy="235" r="14" fill="#163658"/><text x="750" y="239" text-anchor="middle" class="num">04</text>
+  <text x="774" y="240" class="head">Build stages</text>
+  <text x="744" y="274" class="body">Physical plan → stage DAG</text>
+  <text x="744" y="298" class="body">Versioned executable fragments</text>
+  <text x="744" y="319" class="small">Pinned scan partitions and exchanges</text>
+
+  <path d="M920 270H944" class="flow"/>
+  <rect x="952" y="207" width="196" height="126" rx="14" class="card"/>
+  <circle cx="978" cy="235" r="14" fill="#163658"/><text x="978" y="239" text-anchor="middle" class="num">05</text>
+  <text x="1002" y="240" class="head">Admit and schedule</text>
+  <text x="972" y="274" class="body">Resource limits</text>
+  <text x="972" y="298" class="body">Assign · retry · cancel</text>
+  <text x="972" y="319" class="small">Bounded queues and execution budgets</text>
+
+  <path d="M1148 270H1172" class="flow"/>
+  <rect x="1180" y="207" width="208" height="126" rx="14" class="work"/>
+  <circle cx="1206" cy="235" r="14" fill="#153b35"/><text x="1206" y="239" text-anchor="middle" class="num">06</text>
+  <text x="1230" y="240" class="head">Execute on workers</text>
+  <text x="1200" y="274" class="body">Scan · filter · project</text>
+  <text x="1200" y="298" class="body">Join · aggregate · sort · window</text>
+  <text x="1200" y="319" class="small">Columnar Arrow batches</text>
+
+  <!-- Distributed data movement -->
+  <path d="M1284 333V378H1062" class="dataflow"/>
+  <rect x="736" y="382" width="406" height="94" rx="14" class="work"/>
+  <text x="760" y="413" class="head">Optional distributed exchange</text>
+  <text x="760" y="439" class="body">Workers repartition or broadcast bounded Arrow IPC data.</text>
+  <text x="760" y="460" class="small">Exchange output is spooled before the receiver decodes it.</text>
+  <path d="M1180 430H1142" class="dataflow"/>
+  <path d="M1142 450H1180" class="dataflow"/>
+  <text x="1168" y="414" class="small">when required by the plan</text>
+
+  <rect x="1180" y="382" width="208" height="94" rx="14" class="card"/>
+  <text x="1200" y="413" class="head">Root result</text>
+  <text x="1200" y="439" class="body">Typed rows · query ID</text>
+  <text x="1200" y="460" class="small">Inline or paged delivery</text>
+  <path d="M1284 333V382" class="flow"/>
+
+  <!-- Source and telemetry -->
+  <rect x="52" y="382" width="316" height="94" rx="14" class="storage"/>
+  <text x="76" y="413" class="head">Pinned source snapshot</text>
+  <text x="76" y="439" class="body">Registered catalog · file/table version</text>
+  <text x="76" y="460" class="small">Local or configured object storage</text>
+  <path d="M368 429H402V352H1284V333" class="dataflow"/>
+  <text x="506" y="347" class="small">assigned data splits are read by workers</text>
+
+  <rect x="402" y="382" width="306" height="94" rx="14" class="card"/>
+  <text x="426" y="413" class="head">Query record and telemetry</text>
+  <text x="426" y="439" class="body">Timing · scans · stages · tasks</text>
+  <text x="426" y="460" class="small">Evidence for this query and image</text>
+  <path d="M1180 430H1158V500H555V476" class="flow"/>
+
+  <!-- Return path and caveat -->
+  <rect x="52" y="526" width="1336" height="72" rx="14" fill="#121a24" stroke="#293849" stroke-width="1.2"/>
+  <text x="76" y="556" class="eyebrow">RESULT DELIVERY</text>
+  <text x="248" y="556" class="body">The coordinator collects the root output, records execution details, and returns the result to the submitting client.</text>
+  <text x="248" y="580" class="small">A cache hit can bypass execution; control cache state when measuring query work. This flow does not imply a performance target.</text>
+  <path d="M1284 476V512H116V333" class="flow"/>
 </svg>

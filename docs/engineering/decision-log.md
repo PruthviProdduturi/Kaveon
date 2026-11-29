@@ -248,7 +248,7 @@ repository does not record is marked **unverified** rather than dressed up.
 The first entries cover 2026-09-16 to 2026-09-19, the days the learning
 engine, the governance surface and the benchmark program landed; add an
 entry when a choice is made that a reader of the code could not infer.
-Reference pages: [The learning engine](../engine/learning-engine.md),
+Reference pages: [Engine statistics and precomputed answers](../engine/statistics-and-precomputed-answers.md),
 [Governance](../engine/governance.md),
 [Storage and catalogs](../engine/storage-and-catalogs.md),
 [the 9/10 program](nine-of-ten-program.md),

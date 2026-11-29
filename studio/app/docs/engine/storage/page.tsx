@@ -15,7 +15,7 @@ export default function StorageCatalogDocs() { return <div className="docs-prose
   <h2>Read path</h2>
   <p>Readers stream Arrow batches, validate projected columns, and use available metadata to skip irrelevant files, row groups, and pages. Delta versions and Iceberg snapshots are pinned for a query so retries use the same logical input. Provider support does not imply that every credential path, storage operation, or failure mode is deployment-qualified.</p>
 
-  <h2>Two metadata boundaries</h2>
+  <h2 id="engine-catalog">Two metadata boundaries</h2>
   <ul>
     <li><strong>Engine catalog:</strong> coordinator-local SQLite/WAL stores catalog and table definitions, schemas, revisions, statistics, and audit metadata. Planning uses a reconstructed in-memory snapshot. This is a single-coordinator design; it does not provide active-active catalog consistency.</li>
     <li><strong>KaveonDB product state:</strong> datasets, charts, dashboards, and other product records use KaveonDB&apos;s transaction authority. The Engine&apos;s SQLite catalog is separate and does not replace that product store.</li>

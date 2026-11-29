@@ -200,7 +200,7 @@ are left unchanged.
 - SQL Lab lists KaveonDB catalogs in its source picker where
   `KAVEON_ENGINE_URL` is configured.
 
-See the [Engine storage and catalogs manual](../engine/storage-and-catalogs.md),
+See [Engine storage and catalogs](../engine/storage-and-catalogs.md),
 the [registration guide](../guides/register-engine-catalog.md), the
 [data-source guide](../guides/data-sources.md), [configuration](configuration.md)
 and [security](../../SECURITY.md).

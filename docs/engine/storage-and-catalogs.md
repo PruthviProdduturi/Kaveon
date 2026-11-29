@@ -287,7 +287,7 @@ all; re-run the statement to plan over the directory as it is now.
 
 The reference page for the knowing path — `ANALYZE`'s three forms, the
 object, what answers without a scan, the `context` record, the settings
-and the guarantees — is [The learning engine](learning-engine.md); this
+and the guarantees — are in [Engine statistics and precomputed answers](statistics-and-precomputed-answers.md); this
 section is the storage view.
 
 A table's statistics are one object in the durable catalog, stored

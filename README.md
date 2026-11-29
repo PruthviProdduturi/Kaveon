@@ -19,7 +19,7 @@ Kaveon is an open-source analytics platform for data you own. Define what *reven
 
 The **Data Language Model (DLM)** compiles each dataset’s metrics, dimensions and vocabulary into context it can use to answer supported questions without a hosted language model. A question such as *“Which three countries had the most sessions?”* can use a fresh, precomputed breakdown. When live data is needed, the DLM can generate SQL for the **Kaveon Engine**, whose Rust coordinator and Arrow workers query lake tables in place. **KaveonDB** keeps the definitions, saved queries, charts and dashboard layouts as versioned product records.
 
-[Architecture](ARCHITECTURE.md) · [Engine manual](https://kaveon.io/docs/engine) · [CLI guide](docs/guides/engine-cli.md) · [Project status](STATUS.md)
+[Architecture](ARCHITECTURE.md) · [Kaveon Engine](https://kaveon.io/docs/engine) · [CLI guide](docs/guides/engine-cli.md) · [Project status](STATUS.md)
 
 ## Run locally
 

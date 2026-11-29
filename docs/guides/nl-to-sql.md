@@ -232,7 +232,7 @@ A dataset bound to a table of the Engine's durable catalog — `source: {kind:
 catalog whose table id resolves — is answered on the Engine with the same
 guarantees as a warehouse dataset, and the answer-from-context above is
 replaced by the Engine's own knowing path
-([The learning engine](../engine/learning-engine.md), [Declared shape and the
+([Engine statistics and precomputed answers](../engine/statistics-and-precomputed-answers.md), [Declared shape and the
 cube](../engine/storage-and-catalogs.md#declared-shape-and-the-cube)).
 
 **Binding.** The dataset's catalog, schema and table names and its column

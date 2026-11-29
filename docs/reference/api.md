@@ -421,7 +421,7 @@ schema, runs with whatever `catalog`/`schema` the request names.
 `ANALYZE` computes a table's statistics and stores them in the durable
 catalog beside the table definition; two statements read them (the
 engineer's reference for the whole path is
-[The learning engine](../engine/learning-engine.md)). All take
+[Engine statistics and precomputed answers](../engine/statistics-and-precomputed-answers.md)). All take
 the `ANALYZE` name form — `[catalog.][schema.]table`, plain or
 double-quoted identifier parts, unqualified names resolved by the session
 `catalog` and `schema` — answer inline regardless of `result_delivery`, and
@@ -476,7 +476,7 @@ fourth that builds the cube. They combine: `sketches = true` with
   per numeric or temporal column and exact bounds and null counts;
   `depth` becomes `full`. `WITH (cube = true)` follows the same rule:
   one `GROUP BY` statement per grouping on the workers (see
-  [`ANALYZE`](../engine/learning-engine.md#analyze)), one coordinator
+  [`ANALYZE`](../engine/statistics-and-precomputed-answers.md#analyze)), one coordinator
   scan otherwise. A source that
   changes under the read is refused rather than mixed. The sketches are
   what the planner estimates selectivity from and what

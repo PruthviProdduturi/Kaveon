@@ -1,6 +1,7 @@
-# The learning engine
+# Engine statistics and precomputed answers
 
-The one reference page for the Engine's *knowing path*: how a table's
+This reference describes Engine statistics and its bounded precomputed
+answer paths: how a table's
 statistics are built, what they are, which statements they answer without a
 scan, how the record says so, and what the readers skip when a scan does
 run. Every claim on this page is checked against the code it names
@@ -33,16 +34,15 @@ statement.
 ## `ANALYZE`
 
 `ANALYZE [catalog.][schema.]table [WITH (…)]` builds the statistics object
-and stores it. Three forms, by how much of the table they read; the parser
-accepts exactly the keys `distinct`, `columns` and `sketches`
-(`api.rs`, `parse_analyze_body`; an unknown key is refused naming the
-three, and `distinct` and `columns` together is refused — there is no
-`depth` key, `depth` is a field of the stored object). Admin role only
+and stores it. The parser accepts exactly `distinct`, `columns`, `sketches`,
+and `cube` (`api.rs`, `parse_analyze_body`; unknown keys are refused, and
+`distinct` and `columns` together are refused — there is no `depth` key,
+`depth` is a field of the stored object). Admin role only
 (`execute_analyze`: any other role is 403 `FORBIDDEN`).
 
 | Form | Reads | Produces | Cost |
 |---|---|---|---|
-| `ANALYZE t` (metadata only) | Parquet footers; the Delta log's add actions (their `stats` when every add carries them, else the active files' footers); the Iceberg metadata pointer and manifests, plus the live files' footers by field id. Never a data page. (`kaveon_storage::metadata_statistics`, `footer_profile.rs`) | Table facts (rows, bytes, files, row groups, uncompressed bytes, last modified, partition columns); per column the null count, `min`/`max` with `bounds_exact`, compressed bytes; per file rows, bytes and bounds; `depth: "metadata"` | Metadata reads only: a 504 M-row lake table profiles in tens of milliseconds (HANDSHAKE 2026-09-18) |
+| `ANALYZE t` (metadata only) | Parquet footers; Delta log add-action statistics when complete, otherwise active-file footers; Iceberg metadata/manifests and supported file footers. It does not read data pages. (`kaveon_storage::metadata_statistics`, `footer_profile.rs`) | Table facts (rows, bytes, files, row groups, uncompressed bytes, last modified, partition columns); per-column null count, exactness-marked bounds, and compressed bytes; bounded per-file facts; `depth: "metadata"` | Metadata-only work; elapsed time depends on provider, listing, footer access, and cache state. |
 | `ANALYZE t WITH (sketches = true)` | Every sketchable column once. **The full read runs on the workers** when the cluster can run a distributed statement (two compatible workers and an exchange token): one `SELECT COUNT(*), COLUMN_STATISTICS("a"), COLUMN_STATISTICS("b"), … FROM t` through the coordinator's own statement path, its scan partitioned across the workers by row group — a single-file table splits the same way — each partition folding one `ColumnReadProfile` per column (null count, exact bounds, both sketches) as its partial state, the partials merged on the final, and the coordinator folding the one result row into the metadata document (`apply_profiles`). With no cluster (`execution.mode = local`, one worker) the coordinator reads the files itself, in parallel (eight at a time, `ANALYZE_SKETCH_THREADS`), batches reserved through the statement's memory admission (`kaveon_storage::full_statistics`) — the same profile fold, so the two documents are equal: the HyperLogLog registers identical, the KLL sketches within their rank error. A source that changes under either read is refused | Everything above, plus per column a HyperLogLog distinct-count sketch (p = 12), a KLL quantile sketch (k = 200), and a bounded 16-bucket numeric histogram derived from that KLL sketch; exact bounds and exact null counts; `depth: "full"`. The result's `full_read` says `workers` or `coordinator`; the record's `execution` is `distributed`/`analyze` or `coordinator` with the reason | One full read of the table's columns, on the workers' scan lanes when there are any |
 | `ANALYZE t WITH (distinct = true)` or `WITH (columns = ARRAY['a', 'b'])` | One `SELECT COUNT(DISTINCT "col") FROM t` per selected column, run through the coordinator's own statement path (workers, admission, cancellation; result cache off; the child records tagged `analyze:<parent id>`), up to four at a time and never more than the resource group's `max_concurrent` (`ANALYZE_COUNT_CONCURRENCY`) | The exact distinct count per selected column as `distinct_exact`, kept beside whatever the record holds at this source version; the source version is re-read after the counts and a change is 409 `SOURCE_CHANGED` | One distinct-count scan per column (a 504 M-row table, 21 columns: 56 s on the local Compose stack, single run, not a claim) |
 
@@ -194,10 +194,12 @@ aggregates in order under other names — whose aggregates are all of:
 | `APPROX_COUNT_DISTINCT(col)` (`APPROX_DISTINCT`) | As for `COUNT(*)`, and the column has `distinct_exact` or a `distinct` sketch | The exact count with `error: 0` and `sketch: "exact count"` when one is on record, else the HLL estimate with its 1.6 % standard error |
 | `APPROX_PERCENTILE(col, p)` / `(col, ARRAY[…])` | As for `COUNT(*)`, and the column has a `quantiles` sketch | The KLL quantile(s) with the 1.65 % rank error |
 
-Any other aggregate in the list, any predicate, grouping, join, set
-operation, `HAVING`, `DISTINCT` or an exact `COUNT(DISTINCT)` takes the
-computed path; so does a record at another version, a missing sketch, and a
-bound that is not exact. The record holds one sketch per column for the
+Any other aggregate, predicate, grouping, join, set operation, or `HAVING`
+takes the computed path. Exact `COUNT(DISTINCT col)` can use a persisted
+`distinct_exact` value when `ANALYZE ... WITH (distinct = true)` counted that
+column at the pinned source version; otherwise it scans. A record at another
+version, a missing sketch, or a non-exact bound also requires computation.
+The record holds one sketch per column for the
 whole table (not per file or partition), which is why a grouped or
 filtered `APPROX_*` — including grouping by a partition column — computes
 its own sketch over the rows. Every answered statement carries

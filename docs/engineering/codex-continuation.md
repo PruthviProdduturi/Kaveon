@@ -129,7 +129,7 @@ The working tree is shared when Claude and Codex use the same machine. Do not re
 ## Latest delivered state
 
 - `22e7d8d`: reconciled SQL coverage commit after rebase. It includes Claude's SQL work and the first combined memory/ADLS foundations because those changes shared files before Claude committed.
-- `62569ed`: bounded Engine cloud execution, Engine manual, Docs/About polish, Catalog Sources error-state correction, and SQL integration repairs.
+- `62569ed`: bounded Engine cloud execution, Engine documentation, Docs/About polish, Catalog Sources error-state correction, and SQL integration repairs.
 - `e2ccb8a`: newer Docs header correction from Claude; deployed after `62569ed`.
 - `bd41410`: made the production catalog migration independent of `pgcrypto` and ordered the additive Engine control-plane table before legacy-table reconciliation.
 - `origin/dev` was `bd41410` when this brief was last verified. Always treat `origin/dev` as authoritative.
@@ -178,7 +178,7 @@ Windows may warn that Cargo incremental hard links are unavailable and copy file
 
 ## Documentation and UI completed
 
-- Engine manual: `docs/engine/`.
+- Engine documentation: `docs/engine/`.
 - Memory reference: `docs/reference/engine-memory-management.md`.
 - Mirrored Studio routes under `/docs/engine/*` and `/docs/memory`.
 - About Features has an explicit fixed-header scroll offset.

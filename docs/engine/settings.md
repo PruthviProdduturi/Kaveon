@@ -183,7 +183,7 @@ in this repository sends it.
 
 A statement may lower four of the bounds above for itself, and choose
 two behaviours (what `approximate` and `use_statistics` decide on the
-knowing path is in [The learning engine](learning-engine.md#the-settings)),
+knowing path is in [Engine statistics and precomputed answers](statistics-and-precomputed-answers.md#the-settings)),
 through the `settings` object of `POST /v1/statement` or leading
 `SET SESSION <key> = <value>;` statements in the same request.
 Nothing can be raised; an unknown

@@ -13,7 +13,7 @@ export default function EngineQualificationDocs() {
     <Callout type="note">
       <strong>Qualification is tied to a release.</strong> A result applies only to the tested build, query corpus,
       storage path, identity configuration, and worker shape. It does not make untested features production-qualified.
-      Per-run reports and deployment identifiers belong in the release record, not the product manual.
+      Per-run reports and deployment identifiers belong in the release record; the product docs explain the qualification boundary and where to find current evidence.
     </Callout>
 
     <h2>What qualification must cover</h2>
@@ -58,6 +58,6 @@ export default function EngineQualificationDocs() {
       The <a href="/docs/engine/sql">SQL guide</a>, <a href="/docs/engine/storage">storage guide</a>, and
       <a href="/docs/engine/distributed">distributed runtime guide</a> define the behavior that the release checks should cover.</p>
 
-    <Pager prev={{ href: "/docs/engine/capabilities", title: "Engine capabilities" }} next={{ href: "/docs/engine/architecture", title: "Architecture" }} />
+    <Pager prev={{ href: "/docs/engine/capabilities", title: "Engine features" }} next={{ href: "/docs/engine/architecture", title: "Architecture" }} />
   </div>;
 }
