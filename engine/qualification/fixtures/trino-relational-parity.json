@@ -1,0 +1,206 @@
+[
+  {
+    "name": "UNION ALL widens integer types and preserves NULL multiplicity",
+    "sql": "SELECT value FROM (SELECT CAST(1 AS INTEGER) AS value UNION ALL SELECT CAST(2 AS BIGINT) AS value UNION ALL SELECT CAST(NULL AS BIGINT) AS value) AS combined ORDER BY value NULLS LAST"
+  },
+  {
+    "name": "UNION DISTINCT deduplicates NULL across branches",
+    "sql": "SELECT value FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT))) AS a(value) UNION SELECT value FROM (VALUES (CAST(NULL AS BIGINT)), (2)) AS b(value) ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "UNION ALL reconciles decimal precision and scale",
+    "sql": "SELECT amount FROM (SELECT CAST(1.20 AS DECIMAL(5,2)) AS amount UNION ALL SELECT CAST(3.456 AS DECIMAL(8,3)) AS amount) AS values_union ORDER BY amount"
+  },
+  {
+    "name": "UNION ALL preserves maximum bounded VARCHAR width",
+    "sql": "SELECT label FROM (SELECT CAST('a' AS VARCHAR(5)) AS label UNION ALL SELECT CAST('longer' AS VARCHAR(12)) AS label) AS values_union ORDER BY label"
+  },
+  {
+    "name": "UNION ALL reconciles a typed NULL-only branch",
+    "sql": "SELECT value FROM (SELECT CAST(NULL AS BIGINT) AS value UNION ALL SELECT CAST(7 AS INTEGER) AS value) AS values_union ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "INTERSECT DISTINCT compares NULL as one set member",
+    "sql": "SELECT value FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT))) AS a(value) INTERSECT SELECT value FROM (VALUES (CAST(NULL AS BIGINT)), (2), (1)) AS b(value) ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "INTERSECT ALL preserves minimum duplicate and NULL counts",
+    "sql": "SELECT value FROM (VALUES (1), (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT))) AS a(value) INTERSECT ALL SELECT value FROM (VALUES (1), (1), (CAST(NULL AS BIGINT))) AS b(value) ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "EXCEPT DISTINCT treats NULLs as equal",
+    "sql": "SELECT value FROM (VALUES (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT))) AS a(value) EXCEPT SELECT value FROM (VALUES (1)) AS b(value) ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "EXCEPT ALL preserves remaining duplicate and NULL multiplicity",
+    "sql": "SELECT value FROM (VALUES (1), (1), (1), (CAST(NULL AS BIGINT)), (CAST(NULL AS BIGINT))) AS a(value) EXCEPT ALL SELECT value FROM (VALUES (1), (CAST(NULL AS BIGINT))) AS b(value) ORDER BY value NULLS FIRST"
+  },
+  {
+    "name": "inner join duplicate keys preserve fanout",
+    "sql": "SELECT l.k, l.left_id, r.right_id FROM (VALUES (1, 'l1'), (1, 'l2'), (2, 'l3')) AS l(k, left_id) JOIN (VALUES (1, 'r1'), (1, 'r2'), (3, 'r3')) AS r(k, right_id) ON l.k = r.k ORDER BY l.left_id, r.right_id"
+  },
+  {
+    "name": "composite join requires every key column",
+    "sql": "SELECT l.a, l.b, l.left_value, r.right_value FROM (VALUES (1, 1, 'll'), (1, 2, 'lm'), (2, 1, 'rl')) AS l(a, b, left_value) JOIN (VALUES (1, 1, 'x'), (1, 2, 'y'), (2, 2, 'z')) AS r(a, b, right_value) ON l.a = r.a AND l.b = r.b ORDER BY l.a, l.b"
+  },
+  {
+    "name": "inner join NULL keys do not match and residual filter is applied",
+    "sql": "SELECT l.id, r.label FROM (VALUES (1, CAST(NULL AS BIGINT)), (2, 4), (3, 5)) AS l(id, k) JOIN (VALUES (CAST(NULL AS BIGINT), 'null'), (4, 'four'), (4, 'four-late'), (5, 'five')) AS r(k, label) ON l.k = r.k AND r.label <> 'four-late' ORDER BY l.id"
+  },
+  {
+    "name": "LEFT JOIN preserves unmatched and NULL-key left rows",
+    "sql": "SELECT l.id, r.label FROM (VALUES (1, 1), (2, 2), (3, CAST(NULL AS BIGINT))) AS l(id, k) LEFT JOIN (VALUES (1, 'one'), (CAST(NULL AS BIGINT), 'null-key')) AS r(k, label) ON l.k = r.k ORDER BY l.id"
+  },
+  {
+    "name": "RIGHT JOIN preserves unmatched and NULL-key right rows",
+    "sql": "SELECT l.label, r.id FROM (VALUES (1, 'one'), (CAST(NULL AS BIGINT), 'left-null')) AS l(k, label) RIGHT JOIN (VALUES (1, 10), (2, 20), (CAST(NULL AS BIGINT), 30)) AS r(k, id) ON l.k = r.k ORDER BY r.id"
+  },
+  {
+    "name": "FULL JOIN preserves unmatched rows on both sides",
+    "sql": "SELECT l.id, r.id FROM (VALUES (1), (2), (CAST(NULL AS BIGINT))) AS l(id) FULL JOIN (VALUES (2), (3), (CAST(NULL AS BIGINT))) AS r(id) ON l.id = r.id ORDER BY l.id NULLS LAST, r.id NULLS LAST"
+  },
+  {
+    "name": "JOIN USING exposes one coalesced key column",
+    "sql": "SELECT id, l_value, r_value FROM (VALUES (1, 'left-one'), (2, 'left-two')) AS l(id, l_value) JOIN (VALUES (1, 'right-one'), (3, 'right-three')) AS r(id, r_value) USING (id) ORDER BY id"
+  },
+  {
+    "name": "EXISTS is a semi join despite duplicate right matches",
+    "sql": "SELECT l.id FROM (VALUES (1), (2), (3)) AS l(id) WHERE EXISTS (SELECT 1 FROM (VALUES (1), (1), (3)) AS r(id) WHERE r.id = l.id) ORDER BY l.id"
+  },
+  {
+    "name": "NOT EXISTS returns left rows with no equal right key",
+    "sql": "SELECT l.id FROM (VALUES (1), (2), (CAST(NULL AS BIGINT))) AS l(id) WHERE NOT EXISTS (SELECT 1 FROM (VALUES (1), (CAST(NULL AS BIGINT))) AS r(id) WHERE r.id = l.id) ORDER BY l.id NULLS LAST"
+  },
+  {
+    "name": "NOT IN is NULL-poisoned by a NULL right value",
+    "sql": "SELECT l.id FROM (VALUES (1), (2), (CAST(NULL AS BIGINT))) AS l(id) WHERE l.id NOT IN (SELECT id FROM (VALUES (1), (CAST(NULL AS BIGINT))) AS r(id)) ORDER BY l.id"
+  },
+  {
+    "name": "NOT IN against an empty relation keeps non-NULL and NULL semantics",
+    "sql": "SELECT l.id FROM (VALUES (1), (CAST(NULL AS BIGINT))) AS l(id) WHERE l.id NOT IN (SELECT id FROM (VALUES (CAST(NULL AS BIGINT))) AS r(id) WHERE FALSE) ORDER BY l.id NULLS LAST"
+  },
+  {
+    "name": "multi-array UNNEST pads short arrays and emits ordinality",
+    "sql": "SELECT number, label, ordinality FROM UNNEST(ARRAY[10, 20, 30], ARRAY['x', 'y']) WITH ORDINALITY AS t(number, label, ordinality) ORDER BY ordinality"
+  },
+  {
+    "name": "correlated UNNEST is evaluated per outer row",
+    "sql": "SELECT source_id, item, ordinality FROM (VALUES (1, ARRAY[10, 20]), (2, ARRAY[30])) AS source(source_id, items) CROSS JOIN UNNEST(items) WITH ORDINALITY AS expanded(item, ordinality) ORDER BY source_id, ordinality"
+  },
+  {
+    "name": "GROUP BY keeps NULL as a real grouping key",
+    "sql": "SELECT k, COUNT(*) AS row_count, SUM(v) AS value_sum FROM (VALUES ('east', 1), ('east', CAST(NULL AS BIGINT)), (CAST(NULL AS VARCHAR), 3), (CAST(NULL AS VARCHAR), 4)) AS t(k, v) GROUP BY k ORDER BY k NULLS FIRST"
+  },
+  {
+    "name": "HAVING filters groups by aggregate value",
+    "sql": "SELECT k, SUM(v) AS total FROM (VALUES ('a', 2), ('a', 3), ('b', 4), ('c', 1)) AS t(k, v) GROUP BY k HAVING SUM(v) >= 4 ORDER BY total, k"
+  },
+  {
+    "name": "HAVING can reference a projected aggregate alias",
+    "sql": "SELECT k, COUNT(*) AS n FROM (VALUES ('a'), ('a'), ('b')) AS t(k) GROUP BY k HAVING n > 1 ORDER BY k"
+  },
+  {
+    "name": "global aggregate over empty input returns one row",
+    "sql": "SELECT COUNT(*) AS n, COUNT(v) AS non_null_n, SUM(v) AS total, MIN(v) AS minimum FROM (VALUES (CAST(1 AS BIGINT))) AS t(v) WHERE FALSE"
+  },
+  {
+    "name": "grouped aggregate over empty input returns no groups",
+    "sql": "SELECT k, COUNT(*) AS n, SUM(v) AS total FROM (VALUES ('a', CAST(1 AS BIGINT))) AS t(k, v) WHERE FALSE GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "all-NULL input preserves group and aggregate NULL results",
+    "sql": "SELECT k, COUNT(*) AS n, COUNT(v) AS non_null_n, SUM(v) AS total, AVG(v) AS mean, MIN(v) AS minimum, MAX(v) AS maximum FROM (VALUES ('a', CAST(NULL AS BIGINT)), ('a', CAST(NULL AS BIGINT))) AS t(k, v) GROUP BY k"
+  },
+  {
+    "name": "ROLLUP distinguishes subtotal rows with GROUPING",
+    "sql": "SELECT region, platform, COUNT(*) AS n, GROUPING(region) AS g_region, GROUPING(platform) AS g_platform FROM (VALUES ('west', 'web'), ('west', 'mobile'), ('east', 'web')) AS t(region, platform) GROUP BY ROLLUP(region, platform) ORDER BY g_region, region NULLS FIRST, g_platform, platform NULLS FIRST"
+  },
+  {
+    "name": "CUBE emits every two-key grouping level",
+    "sql": "SELECT region, platform, COUNT(*) AS n, GROUPING(region, platform) AS grouping_id FROM (VALUES ('west', 'web'), ('west', 'mobile'), ('east', 'web')) AS t(region, platform) GROUP BY CUBE(region, platform) ORDER BY grouping_id, region NULLS FIRST, platform NULLS FIRST"
+  },
+  {
+    "name": "GROUPING SETS includes detail and grand-total rows",
+    "sql": "SELECT region, COUNT(*) AS n, GROUPING(region) AS grouping_level FROM (VALUES ('west'), ('west'), ('east')) AS t(region) GROUP BY GROUPING SETS ((region), ()) ORDER BY grouping_level, region NULLS FIRST"
+  },
+  {
+    "name": "GROUPING identifies data NULL separately from rollup NULL",
+    "sql": "SELECT region, COUNT(*) AS n, GROUPING(region) AS grouping_level FROM (VALUES ('west'), (CAST(NULL AS VARCHAR))) AS t(region) GROUP BY ROLLUP(region) ORDER BY grouping_level, region NULLS FIRST"
+  },
+  {
+    "name": "aggregate FILTER is applied before HAVING",
+    "sql": "SELECT k, COUNT(*) FILTER (WHERE v > 0) AS positive_n FROM (VALUES ('a', 2), ('a', -1), ('b', 0)) AS t(k, v) GROUP BY k HAVING COUNT(*) FILTER (WHERE v > 0) > 0 ORDER BY k"
+  },
+  {
+    "name": "ROW_NUMBER restarts inside each partition",
+    "sql": "SELECT grp, id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) AS row_n FROM (VALUES ('a', 2), ('a', 1), ('b', 3), ('b', 1)) AS t(grp, id) ORDER BY grp, row_n"
+  },
+  {
+    "name": "RANK and DENSE_RANK preserve peers and NULL ordering",
+    "sql": "SELECT score, RANK() OVER (ORDER BY score NULLS FIRST) AS rank_n, DENSE_RANK() OVER (ORDER BY score NULLS FIRST) AS dense_rank_n FROM (VALUES (2), (1), (2), (CAST(NULL AS BIGINT))) AS t(score) ORDER BY score NULLS FIRST"
+  },
+  {
+    "name": "ROWS frame includes the current row and two predecessors",
+    "sql": "SELECT id, value, SUM(value) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS rolling_sum FROM (VALUES (1, 10), (2, 20), (3, 30), (4, 40)) AS t(id, value) ORDER BY id"
+  },
+  {
+    "name": "numeric RANGE frame includes peers and preceding key values",
+    "sql": "SELECT key, value, SUM(value) OVER (ORDER BY key RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS range_sum FROM (VALUES (1, 10), (2, 20), (2, 30), (4, 40)) AS t(key, value) ORDER BY key, value"
+  },
+  {
+    "name": "GROUPS frame advances by peer groups",
+    "sql": "SELECT key, value, SUM(value) OVER (ORDER BY key GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) AS group_sum FROM (VALUES (1, 10), (2, 20), (2, 30), (4, 40)) AS t(key, value) ORDER BY key, value"
+  },
+  {
+    "name": "LEAD and LAG honor offsets and defaults",
+    "sql": "SELECT id, value, LAG(value, 2, -1) OVER (ORDER BY id) AS prior_value, LEAD(value, 2, 99) OVER (ORDER BY id) AS next_value FROM (VALUES (1, 10), (2, 20), (3, 30)) AS t(id, value) ORDER BY id"
+  },
+  {
+    "name": "LEAD IGNORE NULLS skips null rows before applying default",
+    "sql": "SELECT row_id, value, LEAD(value, 1, 99) IGNORE NULLS OVER (ORDER BY row_id) AS next_value FROM (VALUES (1, 10), (2, CAST(NULL AS BIGINT)), (3, CAST(NULL AS BIGINT)), (4, 20)) AS t(row_id, value) ORDER BY row_id"
+  },
+  {
+    "name": "LAST_VALUE default frame ends at the current peer group",
+    "sql": "SELECT id, peer, value, LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c')) AS t(id, peer, value) ORDER BY id"
+  },
+  {
+    "name": "empty ROWS frame produces NULL aggregate",
+    "sql": "SELECT id, SUM(value) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS future_sum FROM (VALUES (1, 10), (2, 20)) AS t(id, value) ORDER BY id DESC"
+  },
+  {
+    "name": "NTILE and ranking percentages share peer-aware ordering",
+    "sql": "SELECT id, NTILE(3) OVER (ORDER BY score, id) AS tile, PERCENT_RANK() OVER (ORDER BY score) AS percent_rank, CUME_DIST() OVER (ORDER BY score) AS cumulative_dist FROM (VALUES (1, 10), (2, 10), (3, 20), (4, 30)) AS t(id, score) ORDER BY id"
+  },
+  {
+    "name": "OFFSET skips ordered rows after sorting",
+    "sql": "SELECT id FROM (VALUES (5), (1), (4), (2), (3)) AS t(id) ORDER BY id OFFSET 2 ROWS"
+  },
+  {
+    "name": "FETCH FIRST WITH TIES includes every boundary peer",
+    "sql": "SELECT id, score FROM (VALUES (1, 10), (2, 9), (3, 9), (4, 8)) AS t(id, score) ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES"
+  },
+  {
+    "name": "OFFSET FETCH WITH TIES counts peers after the offset",
+    "sql": "SELECT id, score FROM (VALUES (1, 10), (2, 9), (3, 9), (4, 8), (5, 8)) AS t(id, score) ORDER BY score DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS WITH TIES"
+  },
+  {
+    "name": "ORDER BY ordinal refers to the select-list position",
+    "sql": "SELECT label, id FROM (VALUES ('b', 2), ('a', 3), ('a', 1)) AS t(label, id) ORDER BY 1, 2"
+  },
+  {
+    "name": "NULLS FIRST and NULLS LAST are independent of direction",
+    "sql": "SELECT value FROM (VALUES (2), (CAST(NULL AS BIGINT)), (1)) AS t(value) ORDER BY value DESC NULLS FIRST"
+  },
+  {
+    "name": "LIMIT zero returns no rows with the projected schema",
+    "sql": "SELECT CAST(value AS INTEGER) AS result FROM (VALUES (1), (2)) AS t(value) ORDER BY result LIMIT 0"
+  },
+  {
+    "name": "large OFFSET returns empty rows with the projected schema",
+    "sql": "SELECT id, label FROM (VALUES (1, 'one'), (2, 'two')) AS t(id, label) ORDER BY id OFFSET 10 ROWS"
+  },
+  {
+    "name": "ORDER BY projected alias and LIMIT preserve exact top rows",
+    "sql": "SELECT id, score * 2 AS doubled FROM (VALUES (1, 7), (2, 9), (3, 8)) AS t(id, score) ORDER BY doubled DESC LIMIT 2"
+  }
+]
