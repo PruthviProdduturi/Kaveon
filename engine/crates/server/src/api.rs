@@ -6259,6 +6259,15 @@ async fn shape_trino_response(
                 if data_type == "unknown" {
                     continue;
                 }
+                let physical_type = column["type"].as_str().unwrap_or_default();
+                let physical_container = ["List(", "LargeList(", "FixedSizeList(", "Map(", "Row("]
+                    .iter()
+                    .any(|prefix| physical_type.starts_with(prefix));
+                let json_text = data_type == "json"
+                    && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
+                if !physical_container && !json_text {
+                    continue;
+                }
                 if let Some(signature) = trino_signature_for_sql_type(data_type) {
                     column["type"] = serde_json::json!(data_type);
                     column["typeSignature"] = signature;
@@ -27799,16 +27808,17 @@ mod streamed_root_tests {
             "columns": [
                 {"name":"ids", "type":"List(Int64)"},
                 {"name":"values_by_key", "type":"Map(Utf8, Int64)"},
-                {"name":"document", "type":"Utf8"}
+                {"name":"document", "type":"Utf8"},
+                {"name":"day", "type":"Date32"}
             ],
-            "data": [[[1, 2], {"a": 1, "bb": 2}, "{\"x\":1}"]]
+            "data": [[[1, 2], {"a": 1, "bb": 2}, "{\"x\":1}", 20739]]
         }))
         .into_response();
         let response = shape_trino_response(
             native,
             None,
             None,
-            Some("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key, JSON_PARSE('{\"x\":1}') AS document"),
+            Some("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key, JSON_PARSE('{\"x\":1}') AS document, DATE '2026-10-13' AS day"),
         )
         .await;
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -27820,7 +27830,8 @@ mod streamed_root_tests {
             serde_json::json!([
                 {"name":"ids", "type":"array(integer)", "typeSignature":{"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
                 {"name":"values_by_key", "type":"map(varchar(2),integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
-                {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}}
+                {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}},
+                {"name":"day", "type":"date", "typeSignature":{"rawType":"date", "arguments":[]}}
             ])
         );
         assert_eq!(page["data"][0][0], serde_json::json!([1, 2]));
