@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time as _time
 import uuid
 from urllib.parse import urlsplit
 
@@ -73,11 +74,27 @@ def address(origin):
     return origin.scheme, origin.hostname, port
 
 
-def verify_reference_version(origin, expected_version="483", verify=True, auth=None):
+def verify_reference_version(origin, expected_version="483", verify=True, auth=None,
+                             readiness_timeout=180):
     """Fail closed unless the configured reference matches the requested Trino version."""
-    response = requests.get(
-        origin.geturl().rstrip("/") + "/v1/info", timeout=10, verify=verify, auth=auth,
-    )
+    url = origin.geturl().rstrip("/") + "/v1/info"
+    deadline = _time.monotonic() + readiness_timeout
+    delay = 2
+    while True:
+        try:
+            response = requests.get(url, timeout=10, verify=verify, auth=auth)
+            if response.status_code not in {502, 503, 504}:
+                break
+            if _time.monotonic() >= deadline:
+                response.raise_for_status()
+                break
+        except requests.RequestException:
+            if _time.monotonic() >= deadline:
+                raise
+        print("Waiting for the Trino coordinator HTTPS endpoint to become ready.",
+              file=sys.stderr, flush=True)
+        _time.sleep(min(delay, max(0, deadline - _time.monotonic())))
+        delay = min(delay * 2, 10)
     response.raise_for_status()
     reference = str(response.json()["nodeVersion"]["version"])
     if reference != expected_version:

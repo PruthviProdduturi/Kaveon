@@ -53,6 +53,18 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["verify"], "/trino-tls/ca.crt")
         self.assertEqual(get.call_args.kwargs["auth"], ("qualification", "secret"))
 
+    @mock.patch.object(contract._time, "sleep")
+    @mock.patch.object(contract.requests, "get")
+    def test_reference_version_waits_for_transient_coordinator_startup(self, get, sleep):
+        ready = mock.Mock(status_code=200)
+        ready.json.return_value = {"nodeVersion": {"version": "483"}}
+        get.side_effect = [contract.requests.ConnectionError("connection refused"), ready]
+        origin = contract.endpoint("https://trino.kaveon.svc.cluster.local:8443",
+                                   allow_cluster_services=True)
+        self.assertEqual(contract.verify_reference_version(origin), "483")
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once()
+
     def test_endpoints_must_be_loopback_origins(self):
         for address in ("http://localhost:18080", "http://127.0.0.1:8081", "https://[::1]:8443/"):
             self.assertEqual(contract.endpoint(address).hostname, urlsplit(address).hostname)
