@@ -64,6 +64,7 @@ spec:
           env:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
             - {name: TMPDIR, value: /tmp}
+            - {name: KAVEON_HARNESS_GIT_REVISION, value: {{ .Values.clientContract.harnessGitRevision | quote }}}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

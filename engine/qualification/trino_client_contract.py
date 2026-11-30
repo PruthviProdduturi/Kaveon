@@ -142,11 +142,12 @@ def load_kaveon_token(*, token_file=None, security_file=None, token_env=None, pr
 def git_value(*args):
     """Return a local harness revision fact without making Git a runtime dependency."""
     try:
+        repository = Path(__file__).resolve().parents[2]
         return subprocess.run(
-            ["git", *args], cwd=Path(__file__).resolve().parents[2],
+            ["git", *args], cwd=repository,
             check=True, capture_output=True, text=True,
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except (IndexError, OSError, subprocess.CalledProcessError):
         return None
 
 
@@ -448,7 +449,10 @@ def main():
         "kaveon_binary_name": binary_name,
         "kaveon_binary_sha256": binary_sha256,
         "kaveon_image_id": args.kaveon_image_id,
-        "harness_git_revision": git_value("rev-parse", "HEAD"),
+        "harness_git_revision": (
+            os.environ.get("KAVEON_HARNESS_GIT_REVISION")
+            or git_value("rev-parse", "HEAD")
+        ),
         "harness_worktree_dirty": None,
         "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
         "python_version": sys.version.split()[0],
