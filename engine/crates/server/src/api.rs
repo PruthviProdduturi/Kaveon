@@ -20076,31 +20076,36 @@ mod tests {
                 .await
             }));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
         // Looked up one statement at a time, by its own SQL. `QUERY_STORE`
         // is a process global and the suite runs tests in parallel, so
         // counting every Queued record in it counts other tests' statements
         // too -- which is a count this test has no business asserting.
-        let queued: std::collections::HashMap<String, String> = {
-            let store = super::QUERY_STORE.read().await;
-            statements
-                .iter()
-                .map(|sql| {
-                    let id = store
-                        .queries
-                        .values()
-                        .find(|record| {
-                            record.sql == *sql && matches!(record.state, super::QueryState::Queued)
+        let queued = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let queued: std::collections::HashMap<String, String> = {
+                    let store = super::QUERY_STORE.read().await;
+                    statements
+                        .iter()
+                        .filter_map(|sql| {
+                            store
+                                .queries
+                                .values()
+                                .find(|record| {
+                                    record.sql == *sql
+                                        && matches!(record.state, super::QueryState::Queued)
+                                })
+                                .map(|record| (sql.clone(), record.id.clone()))
                         })
-                        .map(|record| record.id.clone())
-                        .unwrap_or_else(|| {
-                            panic!("{sql} should be queued behind the occupying admission")
-                        });
-                    (sql.clone(), id)
-                })
-                .collect()
-        };
+                        .collect()
+                };
+                if queued.len() == statements.len() {
+                    break queued;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("all statements should queue behind the occupying admission"));
 
         // Cancel half of them, concurrently, and leave the other half alone.
         let targets: Vec<&String> = statements.iter().step_by(2).collect();
