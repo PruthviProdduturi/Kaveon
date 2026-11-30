@@ -43,14 +43,18 @@ def evaluate(snapshot, manifest, expected_subscription, expected_kaveon_digest, 
     corpus_hash = hashlib.sha256(json.dumps(EXTENDED_QUERIES, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     data = (manifest or {}).get("dataset") or {}
     corpus = (manifest or {}).get("query_corpus") or {}
+    system_pool = len(system) == 1 and isinstance(system[0].get("count"), int) and system[0]["count"] >= 1
     checks = {
         "azure_cli": snapshot.get("azure_cli") is True,
         "exact_subscription": (snapshot.get("account") or {}).get("id") == expected_subscription,
         "target_cluster_running": (cluster.get("powerState") or {}).get("code") == "Running",
-        "one_system_pool": len(system) == 1 and system[0].get("count") == 1,
+        # The production AKS cluster may have multiple system nodes so the
+        # coordinator, API and Studio can be scheduled safely.  Compare the
+        # engines on the same pool; do not encode a one-node cluster assumption.
+        "one_system_pool": system_pool,
         "three_worker_pool": len(workers) == 1 and workers[0].get("count") == 3
             and (workers[0].get("nodeLabels") or {}).get("workload") == "kaveon-worker",
-        "same_node_sku": bool(system and workers) and system[0].get("vmSize") == workers[0].get("vmSize"),
+        "same_node_sku": system_pool and bool(workers) and system[0].get("vmSize") == workers[0].get("vmSize"),
         "all_statefulsets_present": found,
         "secrets_manifest_and_identity_present": snapshot.get("dependencies_present") is True,
         "kaveon_live_trino_parked": found and objects[names["kc"]]["spec"].get("replicas") == 1
@@ -70,7 +74,13 @@ def evaluate(snapshot, manifest, expected_subscription, expected_kaveon_digest, 
             and all(item.get("sha256") and item.get("content_md5") and item.get("bytes", 0) > 0
                     for item in data.get("objects") or []),
     }
-    return {"checks": checks, "ready": all(checks.values()),
+    topology = {
+        "system_pool": [{"name": pool.get("name"), "count": pool.get("count"), "vm_size": pool.get("vmSize")}
+                        for pool in system],
+        "worker_pool": [{"name": pool.get("name"), "count": pool.get("count"), "vm_size": pool.get("vmSize")}
+                        for pool in workers],
+    }
+    return {"checks": checks, "topology": topology, "ready": all(checks.values()),
             "blocked_by": [name for name, passed in checks.items() if not passed]}
 
 

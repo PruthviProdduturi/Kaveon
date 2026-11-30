@@ -18,7 +18,7 @@ class PreflightTests(unittest.TestCase):
         coord = {"requests": {"cpu": "500m", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "4Gi"}}
         worker = {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"cpu": "3", "memory": "6Gi"}}
         snapshot = {"azure_cli": True, "dependencies_present": True, "account": {"id": "sub"}, "cluster": {"powerState": {"code": "Running"},
-            "agentPoolProfiles": [{"mode": "System", "name": "system", "count": 1, "vmSize": "D4"},
+            "agentPoolProfiles": [{"mode": "System", "name": "system", "count": 2, "vmSize": "D4"},
                 {"mode": "User", "name": "workers", "count": 3, "vmSize": "D4", "nodeLabels": {"workload": "kaveon-worker"}}]},
             "statefulsets": {"items": [sts("kaveon-coordinator", 1, kimage, coord), sts("kaveon-worker", 3, kimage, worker),
                 sts("kaveon-benchmark-trino-coordinator", 0, timage, coord), sts("kaveon-benchmark-trino-worker", 0, timage, worker)]}}
@@ -27,7 +27,9 @@ class PreflightTests(unittest.TestCase):
         manifest = {"dataset": {"rows": 5_000_000, "customers": 100_000, "objects": objects},
             "query_corpus": {"sha256": hashlib.sha256(json.dumps(EXTENDED_QUERIES, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
                              "queries": {name: {} for name in EXTENDED_QUERIES}}}
-        self.assertTrue(evaluate(snapshot, manifest, "sub", digest, "kaveon-benchmark")["ready"])
+        result = evaluate(snapshot, manifest, "sub", digest, "kaveon-benchmark")
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["topology"]["system_pool"][0]["count"], 2)
 
 
 if __name__ == "__main__":

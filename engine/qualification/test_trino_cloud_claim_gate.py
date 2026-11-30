@@ -29,7 +29,7 @@ def valid_report():
     return {"workers": 3, "manifest": {"dataset": {"rows": 5_000_000, "customers": 100_000, "objects": objects},
             "query_corpus": {"sha256": hashlib.sha256(json.dumps(EXTENDED_QUERIES, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
                 "queries": {name: {"result_sha256": "b" * 64} for name in EXTENDED_QUERIES}}},
-            "preflight": {"checks": {"one_system_three_worker_nodes": True, "coordinator_resources_matched": True,
+            "preflight": {"checks": {"system_pool_present_worker_nodes_matched": True, "coordinator_resources_matched": True,
                 "worker_resources_matched": True, "kaveon_image_pinned_and_expected": True, "trino_image_pinned": True}},
             "security_boundaries": {"kaveon": True, "trino": True},
             "co_tenant_baseline": ["n1/kube-system/coredns-a"],
