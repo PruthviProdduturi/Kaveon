@@ -151,7 +151,7 @@ jobs:
               if [[ "$original_worker" -gt 0 ]]; then kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m || cleanup_status=1; fi
             fi
             helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
-              --reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
+              --reset-then-reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
             if [[ "$cleanup_status" -ne 0 ]]; then
               echo 'AKS cleanup could not confirm Trino restoration or disable the client Job.' >&2
               exit 1
@@ -167,8 +167,11 @@ jobs:
           kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m
           kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m
 
+          # The deployed release predates clientContract defaults. Merge the
+          # current chart defaults with saved release overrides so this new
+          # values subtree renders while retaining the benchmark's settings.
           helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
-            --reuse-values \
+            --reset-then-reuse-values \
             --set clientContract.enabled=true \
             --set-string "clientContract.runId=$QUALIFICATION_RUN_ID" \
             --set-string "clientContract.resultsClaim=$runner_results_claim" \
