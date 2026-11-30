@@ -1,5 +1,6 @@
 """Compare the frozen read-only SQL corpus through the stock Trino Python client."""
 import argparse
+import ast
 import base64
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
@@ -21,6 +22,7 @@ import requests
 import trino
 from trino.auth import BasicAuthentication, JWTAuthentication
 from trino.dbapi import connect
+from trino.mapper import RowMapperFactory
 from trino.exceptions import (
     HttpError,
     TrinoAuthError,
@@ -28,6 +30,26 @@ from trino.exceptions import (
     TrinoDataError,
     TrinoQueryError,
 )
+
+_original_row_mapper_create = RowMapperFactory.create
+
+
+def _row_mapper_create_with_schema_diagnostic(self, columns, legacy_primitive_types):
+    try:
+        return _original_row_mapper_create(self, columns, legacy_primitive_types)
+    except KeyError as error:
+        if error.args == ("typeSignature",):
+            # Keep the stock client's strict decoding behavior and record only
+            # the response schema that caused the protocol failure.
+            print(
+                "TRINO_CLIENT_SCHEMA_MISSING_TYPE_SIGNATURE="
+                + json.dumps(columns, ensure_ascii=False, separators=(",", ":")),
+                flush=True,
+            )
+        raise
+
+
+RowMapperFactory.create = _row_mapper_create_with_schema_diagnostic
 
 try:
     from .artifact_identity import image_id
@@ -39,6 +61,54 @@ FIXTURE = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
 _CLUSTER_SERVICE_HOST = re.compile(
     r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.svc\.cluster\.local"
 )
+
+
+def _scrubbed_http_error(exc):
+    """Keep safe protocol error identifiers without copying response text."""
+    message = str(exc)
+    status = re.search(r"\berror\s+(\d{3})\b", message)
+    result = {
+        "type": type(exc).__name__,
+        "status": int(status.group(1)) if status else None,
+    }
+    if status is None:
+        return result
+
+    body_match = re.search(r"\berror\s+\d{3}:\s*(.*)$", message, flags=re.DOTALL)
+    if body_match is None:
+        return result
+    body_text = body_match.group(1).strip()
+    try:
+        is_bytes_literal = body_text.startswith("b'") or body_text.startswith('b"')
+        body_value = ast.literal_eval(body_text) if is_bytes_literal else body_text
+        if isinstance(body_value, bytes):
+            body_text = body_value.decode("utf-8", errors="strict")
+        payload = json.loads(body_text)
+    except (SyntaxError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return result
+    if not isinstance(payload, dict):
+        return result
+
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    error_name = error.get("errorName") or error.get("name") or payload.get("errorName")
+    error_code = error.get("errorCode") or error.get("code") or payload.get("errorCode")
+    code = payload.get("code")
+    # These fields are protocol identifiers only. Never include message, SQL,
+    # input values, headers, or an unparsed response body in the report.
+    identifier = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+    if isinstance(error_name, str) and identifier.fullmatch(error_name):
+        result["error_name"] = error_name
+    if isinstance(error_code, int) and not isinstance(error_code, bool):
+        result["error_code"] = error_code
+    elif isinstance(error_code, str) and identifier.fullmatch(error_code):
+        result["error_code"] = error_code
+    if isinstance(code, int) and not isinstance(code, bool):
+        result["code"] = code
+    elif isinstance(code, str) and identifier.fullmatch(code):
+        result["code"] = code
+    return result
 
 
 def is_cluster_service_host(host):
@@ -165,7 +235,7 @@ def verify_kaveon_ready(origin, verify=True):
     return {"health": health, "ready": ready}
 
 
-def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
     scheme, host, port = address(origin)
     options = dict(
         host=host, port=port, http_scheme=scheme, user="qualification",
@@ -198,14 +268,10 @@ def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
                 return {"client_decode_error": {"name": type(exc).__name__, "message": str(exc)}}
             except HttpError as exc:
                 # A server-side HTTP failure is a case failure, not a reason to
-                # discard observations already collected for the rest of the
-                # corpus. Keep only the exception class and HTTP status; the
-                # response body may contain SQL, values, or infrastructure data.
-                match = re.search(r"\berror\s+(\d{3})\b", str(exc))
-                return {"client_error": {
-                    "type": type(exc).__name__,
-                    "status": int(match.group(1)) if match else None,
-                }}
+                # discard observations from the rest of the corpus. Report only
+                # safe protocol identifiers; response text may contain SQL,
+                # values, headers, or infrastructure data.
+                return {"client_error": _scrubbed_http_error(exc)}
             except (TrinoAuthError, TrinoConnectionError) as exc:
                 # Authentication or transport failure after a query starts is
                 # not a SQL result/error match. Record a scrubbed case failure
@@ -220,6 +286,19 @@ def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
             return {"rows": rows, "columns": [
                 {key: col[key] for key in ("name", "type", "typeSignature")} for col in columns
             ]}
+
+
+def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+    """Run one case and contain unexpected stock-client errors to that case."""
+    try:
+        return _run(origin, sql, kaveon=kaveon, token=token, auth=auth, verify=verify)
+    except Exception as error:
+        cause = error
+        while cause is not None:
+            if isinstance(cause, KeyError) and cause.args == ("typeSignature",):
+                return {"client_error": {"type": "KeyError", "detail": "typeSignature"}}
+            cause = cause.__context__ or cause.__cause__
+        return {"client_error": {"type": type(error).__name__, "status": None}}
 
 
 def encode(value):
@@ -461,6 +540,7 @@ def main():
         "cases": {},
     }
     for case in cases:
+        print(f"RUNNING  {case['name']}", flush=True)
         ref = run(args.trino, case["sql"], kaveon=False, auth=trino_auth, verify=trino_verify)
         actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token, verify=kaveon_verify)
         expected_error = case.get("expected_error")
@@ -468,7 +548,7 @@ def main():
                  if expected_error is not None else "error" not in ref)
         exact = valid and results_match(actual, ref)
         report["cases"][case["name"]] = {"sql": case["sql"], "reference": ref, "kaveon": actual, "exact": exact}
-        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
+        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}", flush=True)
     dirty_status = git_value("status", "--porcelain")
     report["harness_worktree_dirty"] = None if dirty_status is None else bool(dirty_status)
     passed = sum(row["exact"] for row in report["cases"].values())

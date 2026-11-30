@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +33,19 @@ class TrinoClientContractTests(unittest.TestCase):
     def test_git_metadata_is_optional_when_runner_has_no_repository_checkout(self):
         with mock.patch.object(contract.Path, "resolve", return_value=Path("/qualification/trino_client_contract.py")):
             self.assertIsNone(contract.git_value("status", "--porcelain"))
+
+    def test_missing_trino_type_signature_is_logged_without_relaxing_stock_client(self):
+        columns = [{"name": "answer", "type": "bigint"}]
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(KeyError):
+            contract.RowMapperFactory().create(columns, legacy_primitive_types=False)
+        self.assertIn(json.dumps(columns, separators=(",", ":")), output.getvalue())
+
+    @mock.patch.object(contract, "_run", side_effect=KeyError("typeSignature"))
+    def test_unexpected_dbapi_schema_error_becomes_a_case_failure(self, run):
+        result = contract.run(contract.endpoint("http://127.0.0.1:18080"), "SELECT 1", kaveon=False)
+        self.assertEqual(result, {"client_error": {"type": "KeyError", "detail": "typeSignature"}})
+        run.assert_called_once()
 
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "b" * 64
@@ -307,6 +322,37 @@ class TrinoClientContractTests(unittest.TestCase):
         reference = {"columns": [], "rows": []}
         failure = {"client_error": {"type": "HttpError", "status": 500}}
         self.assertFalse(contract.results_match(failure, reference))
+
+    def test_http_failure_reports_safe_engine_error_identifiers_only(self):
+        body = json.dumps({
+            "error": {
+                "message": "private SQL and value must not appear in the artifact",
+                "errorName": "GENERIC_INTERNAL_ERROR",
+                "errorCode": 65536,
+            },
+            "code": "EXECUTION_ERROR",
+        }).encode("utf-8")
+        error = contract.HttpError(f"error 500: {body!r}")
+
+        result = contract._scrubbed_http_error(error)
+
+        self.assertEqual(result, {
+            "type": "HttpError",
+            "status": 500,
+            "error_name": "GENERIC_INTERNAL_ERROR",
+            "error_code": 65536,
+            "code": "EXECUTION_ERROR",
+        })
+        self.assertNotIn("private SQL", json.dumps(result))
+
+        unsafe_body = json.dumps({
+            "errorName": "query SELECT secret FROM users",
+            "code": "value with customer data",
+        }).encode("utf-8")
+        unsafe = contract._scrubbed_http_error(
+            contract.HttpError(f"error 400: {unsafe_body!r}")
+        )
+        self.assertEqual(unsafe, {"type": "HttpError", "status": 400})
 
     @mock.patch.object(contract, "connect")
     def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
