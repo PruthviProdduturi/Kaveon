@@ -306,6 +306,7 @@ jobs:
             --set "trino.worker.replicas=$desired_worker" \
             --set clientContract.enabled=true \
             --set-string "clientContract.runId=$QUALIFICATION_RUN_ID" \
+            --set-string "clientContract.harnessGitRevision=$GITHUB_SHA" \
             --set-string "clientContract.resultsClaim=$runner_results_claim" \
             --set-string clientContract.image.repository="$KAVEON_ACR_NAME.azurecr.io/kaveon-trino-client" \
             --set-string "clientContract.image.digest=$client_digest" \

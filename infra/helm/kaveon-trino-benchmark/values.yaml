@@ -87,6 +87,7 @@ clientContract:
     repository: ""
     digest: ""
   runId: ""
+  harnessGitRevision: ""
   serviceAccountName: default
   resultsClaim: kaveon-trino-benchmark-results
   credentialsSecret: kaveon-engine-auth

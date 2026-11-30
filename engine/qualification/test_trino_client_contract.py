@@ -28,6 +28,10 @@ except ImportError:
 
 
 class TrinoClientContractTests(unittest.TestCase):
+    def test_git_metadata_is_optional_when_runner_has_no_repository_checkout(self):
+        with mock.patch.object(contract.Path, "resolve", return_value=Path("/qualification/trino_client_contract.py")):
+            self.assertIsNone(contract.git_value("status", "--porcelain"))
+
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "b" * 64
         self.assertEqual(artifact_identity.image_id(digest), digest)
