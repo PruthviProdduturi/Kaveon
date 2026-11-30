@@ -219,7 +219,9 @@ jobs:
 
   publish-engine-image:
     name: Publish Engine server image
-    needs: build
+    # The Linux server image is built by ACR, independently of the cross-platform
+    # CLI release matrix. Do not let an unrelated canceled CLI target block it.
+    needs: check
     if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
     runs-on: ubuntu-latest
     # ACR builds compile the Rust server remotely. Bound the complete job so a
