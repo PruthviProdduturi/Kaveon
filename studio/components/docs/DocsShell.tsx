@@ -148,7 +148,11 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
   const Nav = () => <nav aria-label="Documentation">{DOCS_NAV.map((group) => {
     const holdsCurrent = group.items.some((item) => item.href === pathname);
     const expanded = openGroups[group.label] ?? holdsCurrent;
-    const links = group.items.filter((item) => item.href !== group.href).map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
+    // Keep the section's landing page in its child list too. Clicking the
+    // section title opens that overview; showing the matching first page here
+    // makes the selected destination explicit (for example, Studio →
+    // Kaveon Studio) instead of leaving only the section heading highlighted.
+    const links = group.items.map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
     const panelId = `docs-nav-${slugify(group.label)}`;
     return <div className="docs-navgroup" key={group.label}>
       <div className="docs-navgroup-row">
