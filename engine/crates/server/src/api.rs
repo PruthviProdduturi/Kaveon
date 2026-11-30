@@ -4087,9 +4087,16 @@ fn trino_expr_type(expression: &Expr) -> String {
         .to_owned(),
         Expr::Literal(value) => match value {
             ScalarValue::Bool(_) => "boolean",
+            // Trino's integer literal is INTEGER when its value fits in a
+            // signed 32-bit value; it widens to BIGINT outside that range.
+            // The execution scalar is Int64 either way, so preserve the SQL
+            // literal's externally visible type here.
+            ScalarValue::Int64(value) if i32::try_from(*value).is_ok() => "integer",
             ScalarValue::Int64(_) => "bigint",
             ScalarValue::Float64(_) => "double",
-            ScalarValue::Utf8(_) => "varchar",
+            // Trino gives string literals a bounded VARCHAR type. Count
+            // Unicode scalar values, matching VARCHAR length semantics.
+            ScalarValue::Utf8(value) => return format!("varchar({})", value.chars().count()),
             ScalarValue::Decimal128 {
                 precision, scale, ..
             } => {
@@ -4110,11 +4117,7 @@ fn trino_expr_type(expression: &Expr) -> String {
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
-            let element_type = args
-                .iter()
-                .map(trino_expr_type)
-                .find(|data_type| data_type != "unknown")
-                .unwrap_or_else(|| "unknown".to_owned());
+            let element_type = trino_container_element_type(args);
             format!("array({element_type})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP") => {
@@ -4216,6 +4219,65 @@ fn trino_expr_type(expression: &Expr) -> String {
         | Expr::InList { .. } => "boolean".to_owned(),
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
+    }
+}
+
+/// Infer the common element type used by Trino array constructors. The
+/// executor currently stores integer literals in Int64 arrays, but that
+/// physical representation must not widen their SQL result metadata.
+fn trino_container_element_type(expressions: &[Expr]) -> String {
+    let mut types = expressions
+        .iter()
+        .map(trino_expr_type)
+        .filter(|data_type| data_type != "unknown")
+        .collect::<Vec<_>>();
+    if types.is_empty() {
+        return "unknown".to_owned();
+    }
+
+    if types.iter().all(|data_type| {
+        matches!(
+            data_type.as_str(),
+            "tinyint" | "smallint" | "integer" | "bigint"
+        )
+    }) {
+        return types
+            .iter()
+            .max_by_key(|data_type| match data_type.as_str() {
+                "tinyint" => 0,
+                "smallint" => 1,
+                "integer" => 2,
+                "bigint" => 3,
+                _ => unreachable!("integer type checked above"),
+            })
+            .expect("non-empty integer types")
+            .clone();
+    }
+
+    if types
+        .iter()
+        .all(|data_type| data_type.starts_with("varchar(") && data_type.ends_with(')'))
+    {
+        let max_length = types
+            .iter()
+            .filter_map(|data_type| {
+                data_type
+                    .strip_prefix("varchar(")?
+                    .strip_suffix(')')?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        return format!("varchar({max_length})");
+    }
+
+    types.sort();
+    types.dedup();
+    if types.len() == 1 {
+        types.pop().expect("single common type")
+    } else {
+        "unknown".to_owned()
     }
 }
 
@@ -26727,7 +26789,7 @@ mod streamed_root_tests {
         assert_eq!(value["data"][0][0], serde_json::json!("state"));
         assert_eq!(
             value["data"][0][4],
-            serde_json::json!("row(bigint,varchar)")
+            serde_json::json!("row(integer,varchar(5))")
         );
         assert_eq!(
             value["columns"][4],
@@ -26739,7 +26801,7 @@ mod streamed_root_tests {
         );
         assert_eq!(
             value["data"][0][5],
-            serde_json::json!("row(bigint,varchar)")
+            serde_json::json!("row(integer,varchar(5))")
         );
     }
 
@@ -27207,8 +27269,12 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("ids".to_owned(), "array(bigint)".to_owned(), true),
-                ("flags".to_owned(), "map(varchar,bigint)".to_owned(), true),
+                ("ids".to_owned(), "array(integer)".to_owned(), true),
+                (
+                    "flags".to_owned(),
+                    "map(varchar(1),integer)".to_owned(),
+                    true,
+                ),
             ]
         );
     }
@@ -27231,10 +27297,39 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("state".to_owned(), "row(bigint,varchar)".to_owned(), true),
+                (
+                    "state".to_owned(),
+                    "row(integer,varchar(5))".to_owned(),
+                    true,
+                ),
                 (
                     "measurements".to_owned(),
-                    "row(bigint,decimal(2,1))".to_owned(),
+                    "row(integer,decimal(2,1))".to_owned(),
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_container_literals_preserve_reference_integer_and_varchar_widths() {
+        let metadata = trino_output_metadata(
+            "SELECT ARRAY[1, 2, NULL] AS ids, ARRAY[1, 2147483648] AS wide_ids, MAP(ARRAY['a', 'bb'], ARRAY[1, 2]) AS values_by_key, ROW(1, 'ready') AS state",
+        )
+        .expect("container literal metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                ("ids".to_owned(), "array(integer)".to_owned(), true),
+                ("wide_ids".to_owned(), "array(bigint)".to_owned(), true),
+                (
+                    "values_by_key".to_owned(),
+                    "map(varchar(2),integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "state".to_owned(),
+                    "row(integer,varchar(5))".to_owned(),
                     true,
                 ),
             ]
@@ -27250,8 +27345,8 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("id".to_owned(), "bigint".to_owned(), true),
-                ("label".to_owned(), "varchar".to_owned(), true),
+                ("id".to_owned(), "integer".to_owned(), true),
+                ("label".to_owned(), "varchar(5)".to_owned(), true),
             ]
         );
     }
