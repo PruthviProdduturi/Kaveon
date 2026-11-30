@@ -185,7 +185,8 @@ jobs:
           mkdir -p tmp
           az account set --subscription "$AZURE_SUBSCRIPTION_ID"
           if ! cluster_state="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
-              --query '{state:provisioningState,power:powerState.code}' -o json 2>tmp/aks-show.err)"; then
+              --query '{state:provisioningState,power:powerState.code,outboundType:networkProfile.outboundType,kubernetesVersion:kubernetesVersion}' \
+              -o json 2>tmp/aks-show.err)"; then
             cat tmp/aks-show.err >&2
             echo "Could not read AKS cluster $AZURE_RESOURCE_GROUP/$AZURE_AKS_NAME." >&2
             exit 1
