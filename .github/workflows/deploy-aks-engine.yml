@@ -182,11 +182,20 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ -n "${AZURE_SUBSCRIPTION_ID:-}" ]] || { echo 'Missing secret AZURE_SUBSCRIPTION_ID' >&2; exit 1; }
+          mkdir -p tmp
           az account set --subscription "$AZURE_SUBSCRIPTION_ID"
-          az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
-            --query '{state:provisioningState,power:powerState.code}' -o tsv \
-            | grep -q $'Succeeded\tRunning' \
-            || { echo 'AKS is not in Succeeded/Running state' >&2; exit 1; }
+          if ! cluster_state="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
+              --query '{state:provisioningState,power:powerState.code}' -o json 2>tmp/aks-show.err)"; then
+            cat tmp/aks-show.err >&2
+            echo "Could not read AKS cluster $AZURE_RESOURCE_GROUP/$AZURE_AKS_NAME." >&2
+            exit 1
+          fi
+          printf 'AKS target %s/%s: %s\n' "$AZURE_RESOURCE_GROUP" "$AZURE_AKS_NAME" "$cluster_state"
+          read -r cluster_provisioning cluster_power < <(python3 -c \
+            'import json,sys; x=json.load(sys.stdin); print(x.get("state", ""), x.get("power", ""))' \
+            <<<"$cluster_state")
+          [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running ]] \
+            || { echo "AKS must be Succeeded/Running (got $cluster_provisioning/$cluster_power)." >&2; exit 1; }
           az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
           kubelogin convert-kubeconfig -l azurecli >/dev/null
           kubectl get namespace "$NAMESPACE" >/dev/null
