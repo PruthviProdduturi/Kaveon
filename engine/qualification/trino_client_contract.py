@@ -1,5 +1,6 @@
 """Compare the frozen read-only SQL corpus through the stock Trino Python client."""
 import argparse
+import ast
 import base64
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
@@ -60,6 +61,49 @@ FIXTURE = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
 _CLUSTER_SERVICE_HOST = re.compile(
     r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.svc\.cluster\.local"
 )
+
+
+def _scrubbed_http_error(exc):
+    """Keep safe protocol error identifiers without copying response text."""
+    message = str(exc)
+    status = re.search(r"\berror\s+(\d{3})\b", message)
+    result = {
+        "type": type(exc).__name__,
+        "status": int(status.group(1)) if status else None,
+    }
+    if status is None:
+        return result
+
+    body_match = re.search(r"\berror\s+\d{3}:\s*(.*)$", message, flags=re.DOTALL)
+    if body_match is None:
+        return result
+    body_text = body_match.group(1).strip()
+    try:
+        is_bytes_literal = body_text.startswith("b'") or body_text.startswith('b"')
+        body_value = ast.literal_eval(body_text) if is_bytes_literal else body_text
+        if isinstance(body_value, bytes):
+            body_text = body_value.decode("utf-8", errors="strict")
+        payload = json.loads(body_text)
+    except (SyntaxError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return result
+    if not isinstance(payload, dict):
+        return result
+
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    error_name = error.get("errorName") or error.get("name") or payload.get("errorName")
+    error_code = error.get("errorCode") or error.get("code") or payload.get("errorCode")
+    code = payload.get("code")
+    # These fields are protocol identifiers only. Never include message, SQL,
+    # input values, headers, or an unparsed response body in the report.
+    if isinstance(error_name, str):
+        result["error_name"] = error_name
+    if isinstance(error_code, (str, int)) and not isinstance(error_code, bool):
+        result["error_code"] = error_code
+    if isinstance(code, (str, int)) and not isinstance(code, bool):
+        result["code"] = code
+    return result
 
 
 def is_cluster_service_host(host):
@@ -219,14 +263,10 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
                 return {"client_decode_error": {"name": type(exc).__name__, "message": str(exc)}}
             except HttpError as exc:
                 # A server-side HTTP failure is a case failure, not a reason to
-                # discard observations already collected for the rest of the
-                # corpus. Keep only the exception class and HTTP status; the
-                # response body may contain SQL, values, or infrastructure data.
-                match = re.search(r"\berror\s+(\d{3})\b", str(exc))
-                return {"client_error": {
-                    "type": type(exc).__name__,
-                    "status": int(match.group(1)) if match else None,
-                }}
+                # discard observations from the rest of the corpus. Report only
+                # safe protocol identifiers; response text may contain SQL,
+                # values, headers, or infrastructure data.
+                return {"client_error": _scrubbed_http_error(exc)}
             except (TrinoAuthError, TrinoConnectionError) as exc:
                 # Authentication or transport failure after a query starts is
                 # not a SQL result/error match. Record a scrubbed case failure

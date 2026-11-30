@@ -323,6 +323,28 @@ class TrinoClientContractTests(unittest.TestCase):
         failure = {"client_error": {"type": "HttpError", "status": 500}}
         self.assertFalse(contract.results_match(failure, reference))
 
+    def test_http_failure_reports_safe_engine_error_identifiers_only(self):
+        body = json.dumps({
+            "error": {
+                "message": "private SQL and value must not appear in the artifact",
+                "errorName": "GENERIC_INTERNAL_ERROR",
+                "errorCode": 65536,
+            },
+            "code": "EXECUTION_ERROR",
+        }).encode("utf-8")
+        error = contract.HttpError(f"error 500: {body!r}")
+
+        result = contract._scrubbed_http_error(error)
+
+        self.assertEqual(result, {
+            "type": "HttpError",
+            "status": 500,
+            "error_name": "GENERIC_INTERNAL_ERROR",
+            "error_code": 65536,
+            "code": "EXECUTION_ERROR",
+        })
+        self.assertNotIn("private SQL", json.dumps(result))
+
     @mock.patch.object(contract, "connect")
     def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
         cursor = mock.MagicMock()
