@@ -39,7 +39,7 @@
   background: #0a0a0a !important;
   background-color: #0a0a0a !important;
   background-image: none !important;
-  border-bottom: none !important;
+  border-bottom: 2px solid #70BEFF !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
 }
@@ -48,7 +48,7 @@
   background: #f8f7f5 !important;
   background-color: #f8f7f5 !important;
   background-image: none !important;
-  border-bottom: none !important;
+  border-bottom: 2px solid #70BEFF !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
 }
