@@ -4031,6 +4031,103 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .collect())
 }
 
+/// Build a Trino type signature from the SQL type text inferred for a
+/// projection expression. This is used to correct Arrow's physical-width type
+/// (for example `List(Int64)`) when SQL literals have narrower Trino types.
+fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+
+    fn long(value: u32) -> serde_json::Value {
+        json!({"kind": "LONG", "value": value})
+    }
+    fn typed(value: serde_json::Value) -> serde_json::Value {
+        json!({"kind": "TYPE", "value": value})
+    }
+    fn signature(raw: &str, arguments: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({"rawType": raw, "arguments": arguments})
+    }
+    fn parse(value: &str) -> Option<serde_json::Value> {
+        let value = value.trim();
+        if let Some(inner) = value
+            .strip_prefix("array(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            return Some(signature("array", vec![typed(parse(inner)?)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("map(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let mut args = split_presented_type_arguments(inner).into_iter();
+            let key = parse(args.next()?)?;
+            let item = parse(args.next()?)?;
+            if args.next().is_some() {
+                return None;
+            }
+            return Some(signature("map", vec![typed(key), typed(item)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("row(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let fields = split_presented_type_arguments(inner)
+                .into_iter()
+                .map(|field| {
+                    parse(field)
+                        .map(|field| json!({"kind":"NAMED_TYPE", "value":{"typeSignature":field}}))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return Some(signature("row", fields));
+        }
+        if let Some(length) = value
+            .strip_prefix("varchar(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            return Some(signature("varchar", vec![long(length.parse().ok()?)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("decimal(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let mut args = split_presented_type_arguments(inner).into_iter();
+            let precision = args.next()?.parse().ok()?;
+            let scale = args.next()?.parse().ok()?;
+            if args.next().is_some() {
+                return None;
+            }
+            return Some(signature("decimal", vec![long(precision), long(scale)]));
+        }
+        let raw = match value {
+            "boolean"
+            | "tinyint"
+            | "smallint"
+            | "integer"
+            | "bigint"
+            | "real"
+            | "double"
+            | "date"
+            | "json"
+            | "varbinary"
+            | "uuid"
+            | "ipaddress"
+            | "hyperloglog"
+            | "geometry"
+            | "interval year to month"
+            | "interval day to second" => value,
+            "varchar" => "varchar",
+            _ => return None,
+        };
+        let arguments = if raw == "varchar" {
+            vec![long(i32::MAX as u32)]
+        } else {
+            Vec::new()
+        };
+        Some(signature(raw, arguments))
+    }
+
+    parse(value)
+}
+
 fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
     match ty {
         "tinyint" => Some((3, 0)),
@@ -4087,9 +4184,16 @@ fn trino_expr_type(expression: &Expr) -> String {
         .to_owned(),
         Expr::Literal(value) => match value {
             ScalarValue::Bool(_) => "boolean",
+            // Trino's integer literal is INTEGER when its value fits in a
+            // signed 32-bit value; it widens to BIGINT outside that range.
+            // The execution scalar is Int64 either way, so preserve the SQL
+            // literal's externally visible type here.
+            ScalarValue::Int64(value) if i32::try_from(*value).is_ok() => "integer",
             ScalarValue::Int64(_) => "bigint",
             ScalarValue::Float64(_) => "double",
-            ScalarValue::Utf8(_) => "varchar",
+            // Trino gives string literals a bounded VARCHAR type. Count
+            // Unicode scalar values, matching VARCHAR length semantics.
+            ScalarValue::Utf8(value) => return format!("varchar({})", value.chars().count()),
             ScalarValue::Decimal128 {
                 precision, scale, ..
             } => {
@@ -4110,11 +4214,7 @@ fn trino_expr_type(expression: &Expr) -> String {
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
-            let element_type = args
-                .iter()
-                .map(trino_expr_type)
-                .find(|data_type| data_type != "unknown")
-                .unwrap_or_else(|| "unknown".to_owned());
+            let element_type = trino_container_element_type(args);
             format!("array({element_type})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP") => {
@@ -4216,6 +4316,65 @@ fn trino_expr_type(expression: &Expr) -> String {
         | Expr::InList { .. } => "boolean".to_owned(),
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
+    }
+}
+
+/// Infer the common element type used by Trino array constructors. The
+/// executor currently stores integer literals in Int64 arrays, but that
+/// physical representation must not widen their SQL result metadata.
+fn trino_container_element_type(expressions: &[Expr]) -> String {
+    let mut types = expressions
+        .iter()
+        .map(trino_expr_type)
+        .filter(|data_type| data_type != "unknown")
+        .collect::<Vec<_>>();
+    if types.is_empty() {
+        return "unknown".to_owned();
+    }
+
+    if types.iter().all(|data_type| {
+        matches!(
+            data_type.as_str(),
+            "tinyint" | "smallint" | "integer" | "bigint"
+        )
+    }) {
+        return types
+            .iter()
+            .max_by_key(|data_type| match data_type.as_str() {
+                "tinyint" => 0,
+                "smallint" => 1,
+                "integer" => 2,
+                "bigint" => 3,
+                _ => unreachable!("integer type checked above"),
+            })
+            .expect("non-empty integer types")
+            .clone();
+    }
+
+    if types
+        .iter()
+        .all(|data_type| data_type.starts_with("varchar(") && data_type.ends_with(')'))
+    {
+        let max_length = types
+            .iter()
+            .filter_map(|data_type| {
+                data_type
+                    .strip_prefix("varchar(")?
+                    .strip_suffix(')')?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        return format!("varchar({max_length})");
+    }
+
+    types.sort();
+    types.dedup();
+    if types.len() == 1 {
+        types.pop().expect("single common type")
+    } else {
+        "unknown".to_owned()
     }
 }
 
@@ -6064,6 +6223,8 @@ async fn shape_trino_response(
                 kaveon_sql::trino_labels::column_label_changes(sql, columns.len())
             })
             .unwrap_or_default();
+        // Retain Arrow's original physical types for value conversion below;
+        // only the emitted column contract is replaced with SQL semantics.
         let presented_types = object
             .get("columns")
             .and_then(serde_json::Value::as_array)
@@ -6075,6 +6236,44 @@ async fn shape_trino_response(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // Arrow reports the physical buffer type, which can be wider than the
+        // SQL type of a literal expression (`ARRAY[1]` is stored as Int64 but
+        // Trino exposes array(integer)). Replace only projections whose type
+        // inference is implemented; table columns and unknown expressions
+        // continue to use their scanned Arrow schema.
+        let inferred_types = submitted_sql
+            .and_then(|sql| trino_output_metadata(sql).ok())
+            .filter(|metadata| {
+                object
+                    .get("columns")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|columns| columns.len() == metadata.len())
+            });
+        if let (Some(metadata), Some(columns)) = (
+            inferred_types.as_ref(),
+            object
+                .get_mut("columns")
+                .and_then(serde_json::Value::as_array_mut),
+        ) {
+            for (column, (_, data_type, _)) in columns.iter_mut().zip(metadata) {
+                if data_type == "unknown" {
+                    continue;
+                }
+                let physical_type = column["type"].as_str().unwrap_or_default();
+                let physical_container = ["List(", "LargeList(", "FixedSizeList(", "Map(", "Row("]
+                    .iter()
+                    .any(|prefix| physical_type.starts_with(prefix));
+                let json_text = data_type == "json"
+                    && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
+                if !physical_container && !json_text {
+                    continue;
+                }
+                if let Some(signature) = trino_signature_for_sql_type(data_type) {
+                    column["type"] = serde_json::json!(data_type);
+                    column["typeSignature"] = signature;
+                }
+            }
+        }
         if let Some(rows) = object
             .get_mut("data")
             .and_then(serde_json::Value::as_array_mut)
@@ -26727,7 +26926,7 @@ mod streamed_root_tests {
         assert_eq!(value["data"][0][0], serde_json::json!("state"));
         assert_eq!(
             value["data"][0][4],
-            serde_json::json!("row(bigint,varchar)")
+            serde_json::json!("row(integer,varchar(5))")
         );
         assert_eq!(
             value["columns"][4],
@@ -26739,7 +26938,7 @@ mod streamed_root_tests {
         );
         assert_eq!(
             value["data"][0][5],
-            serde_json::json!("row(bigint,varchar)")
+            serde_json::json!("row(integer,varchar(5))")
         );
     }
 
@@ -27207,8 +27406,12 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("ids".to_owned(), "array(bigint)".to_owned(), true),
-                ("flags".to_owned(), "map(varchar,bigint)".to_owned(), true),
+                ("ids".to_owned(), "array(integer)".to_owned(), true),
+                (
+                    "flags".to_owned(),
+                    "map(varchar(1),integer)".to_owned(),
+                    true,
+                ),
             ]
         );
     }
@@ -27231,10 +27434,39 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("state".to_owned(), "row(bigint,varchar)".to_owned(), true),
+                (
+                    "state".to_owned(),
+                    "row(integer,varchar(5))".to_owned(),
+                    true,
+                ),
                 (
                     "measurements".to_owned(),
-                    "row(bigint,decimal(2,1))".to_owned(),
+                    "row(integer,decimal(2,1))".to_owned(),
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_container_literals_preserve_reference_integer_and_varchar_widths() {
+        let metadata = trino_output_metadata(
+            "SELECT ARRAY[1, 2, NULL] AS ids, ARRAY[1, 2147483648] AS wide_ids, MAP(ARRAY['a', 'bb'], ARRAY[1, 2]) AS values_by_key, ROW(1, 'ready') AS state",
+        )
+        .expect("container literal metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                ("ids".to_owned(), "array(integer)".to_owned(), true),
+                ("wide_ids".to_owned(), "array(bigint)".to_owned(), true),
+                (
+                    "values_by_key".to_owned(),
+                    "map(varchar(2),integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "state".to_owned(),
+                    "row(integer,varchar(5))".to_owned(),
                     true,
                 ),
             ]
@@ -27250,8 +27482,8 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![
-                ("id".to_owned(), "bigint".to_owned(), true),
-                ("label".to_owned(), "varchar".to_owned(), true),
+                ("id".to_owned(), "integer".to_owned(), true),
+                ("label".to_owned(), "varchar(5)".to_owned(), true),
             ]
         );
     }
@@ -27571,6 +27803,42 @@ mod streamed_root_tests {
     }
 
     #[tokio::test]
+    async fn trino_response_shape_prefers_sql_literal_types_over_arrow_storage_widths() {
+        let native = Json(serde_json::json!({
+            "columns": [
+                {"name":"ids", "type":"List(Int64)"},
+                {"name":"values_by_key", "type":"Map(Utf8, Int64)"},
+                {"name":"document", "type":"Utf8"},
+                {"name":"day", "type":"Date32"}
+            ],
+            "data": [[[1, 2], {"a": 1, "bb": 2}, "{\"x\":1}", 20739]]
+        }))
+        .into_response();
+        let response = shape_trino_response(
+            native,
+            None,
+            None,
+            Some("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key, JSON_PARSE('{\"x\":1}') AS document, DATE '2026-10-13' AS day"),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["columns"],
+            serde_json::json!([
+                {"name":"ids", "type":"array(integer)", "typeSignature":{"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
+                {"name":"values_by_key", "type":"map(varchar(2),integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
+                {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}},
+                {"name":"day", "type":"date", "typeSignature":{"rawType":"date", "arguments":[]}}
+            ])
+        );
+        assert_eq!(page["data"][0][0], serde_json::json!([1, 2]));
+        assert_eq!(page["data"][0][1], serde_json::json!({"a": 1, "bb": 2}));
+    }
+
+    #[tokio::test]
     async fn trino_scalar_result_schema_describes_values_without_narrowing() {
         use serde_json::json;
         let native = Json(json!({
@@ -27818,6 +28086,72 @@ mod streamed_root_tests {
         let success: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(success["error"].is_null());
         assert_ne!(success["id"], failed["id"]);
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn conventional_statement_route_shapes_raw_sql_for_stock_trino_clients() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-standard-route-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "text/plain; charset=utf-8".parse().unwrap(),
+        );
+
+        // Trino's DB-API client posts raw SQL to /v1/statement, not to
+        // Kaveon's optional /v1/trino/statement alias. Exercise the exact
+        // conventional route so native JSON responses cannot accidentally
+        // bypass the Trino schema/signature adapter.
+        let response = submit_statement_wire(
+            State(state.clone()),
+            Extension(alice()),
+            headers,
+            Bytes::from_static(b"SELECT 1 AS answer"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["columns"][0]["name"], "answer");
+        assert_eq!(page["columns"][0]["type"], "integer");
+        assert_eq!(page["columns"][0]["typeSignature"]["rawType"], "integer");
+        assert!(page["nextUri"].is_string());
+
+        drop(page);
+
+        // A stock Trino client expects accepted SQL failures in the terminal
+        // statement envelope (HTTP 200 with FAILED state), rather than the
+        // native API's HTTP 4xx/5xx error body. Exercise that contract through
+        // the same conventional route as the successful query above.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "text/plain; charset=utf-8".parse().unwrap(),
+        );
+        let response = submit_statement_wire(
+            State(state.clone()),
+            Extension(alice()),
+            headers,
+            Bytes::from_static(b"SELECT missing_column FROM (SELECT 1 AS known_column) t"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let failed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(failed["stats"]["state"], "FAILED");
+        assert!(failed.get("nextUri").is_none());
+        assert_eq!(failed["error"]["errorName"], "COLUMN_NOT_FOUND");
+        assert!(
+            failed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing_column")
+        );
+
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
     }
