@@ -23512,7 +23512,19 @@ mod tests {
     /// after, and stores nothing.
     #[tokio::test]
     async fn analyze_reads_the_columns_on_the_workers_and_cancels_with_them() {
-        let (state, directory) = analyze_test_state().await;
+        // Keep background refresh out of this test: it verifies cancellation
+        // of the explicit ANALYZE operation, not the separate auto-refresh
+        // task that an ordinary query may schedule for a stale cube.
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+        )
+        .unwrap();
+        let (state, directory) = analyze_test_state_configured(schema, batch, |config| {
+            config.statistics_auto_refresh = false;
+        })
+        .await;
         register_events_directory(&state, &directory, 2_000).await;
         let (status, body) = submit(
             &state,
