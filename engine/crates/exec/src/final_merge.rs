@@ -1699,7 +1699,13 @@ mod tests {
         // The production selected-row path retains less Arrow scratch than
         // the filtered compatibility path, but the source still needs room
         // to cross the admission boundary and exercise pressure handling.
-        let leaves = 40u64 << 20;
+        // Leave enough post-retry headroom for the final merge accumulator.
+        // A 40 MiB reserve leaves the IPC source's synthetic reservation
+        // almost exactly at the query limit on Linux release builds; the
+        // source retry then succeeds, but the final aggregate can still miss
+        // its small next reservation by a few hundred bytes. Keep pressure
+        // deterministic while leaving a measurable merge-state margin.
+        let leaves = 44u64 << 20;
         openers.push({
             let schema = schema.clone();
             let batch = last.clone();
