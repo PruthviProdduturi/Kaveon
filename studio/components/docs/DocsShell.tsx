@@ -151,7 +151,7 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
     const links = group.items.filter((item) => item.href !== group.href).map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
     return <details className="docs-navgroup docs-navgroup-linked" key={`${group.label}-${pathname}`} open={holdsCurrent}>
       <summary className="docs-navgroup-label docs-navgroup-toggle" aria-label={`Expand or collapse ${group.label} pages`} />
-      <Link href={group.href} className="docs-navgroup-label docs-navgroup-link" aria-current={pathname === group.href ? "page" : undefined}>{group.label}</Link>
+      <Link href={group.href} className={`docs-navgroup-label docs-navgroup-link${pathname === group.href ? " active" : ""}`} aria-current={pathname === group.href ? "page" : undefined}>{group.label}</Link>
       {links}
     </details>;
   })}</nav>;

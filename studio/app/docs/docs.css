@@ -232,10 +232,14 @@
    controls the child list so the two actions stay clear and keyboard-accessible. */
 .docs-navgroup-linked { display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; }
 .docs-navgroup-linked > .docs-navgroup-toggle { grid-column: 2; grid-row: 1; }
-.docs-navgroup-linked .docs-navgroup-link { grid-column: 1; grid-row: 1; min-width: 0; color: var(--text-muted, #7a8599); text-decoration: none; }
+.docs-navgroup-linked .docs-navgroup-link { grid-column: 1; grid-row: 1; min-width: 0; padding-left: 6px; border-left: 2px solid transparent; color: var(--text-primary, #1a1a2e); font-weight: 650; text-decoration: none; }
 .docs-navgroup-linked .docs-navgroup-link::after { content: none; }
 .docs-navgroup-linked .docs-navgroup-link:hover { color: var(--text-primary); background: var(--bg-hover, rgba(0,0,0,.04)); }
-.docs-navgroup-linked .docs-navgroup-link[aria-current="page"] { color: var(--accent); }
+.docs-navgroup-linked .docs-navgroup-link.active,
+.docs-navgroup-linked .docs-navgroup-link[aria-current="page"] {
+  border-left-color: var(--accent); background: rgba(var(--accent-rgb,74,158,232), .12);
+  color: var(--accent); font-weight: 700;
+}
 .docs-navgroup-toggle { flex: 0 0 28px; width: 28px; height: 28px; padding: 0; justify-content: center; }
 .docs-navgroup-toggle::after { margin: 0; }
 .docs-navgroup-linked > .docs-navlink { grid-column: 1 / -1; margin-left: 8px; }
