@@ -16064,29 +16064,7 @@ pub(crate) fn batches_to_json(
                             .as_any()
                             .downcast_ref::<arrow::array::MapArray>()
                             .unwrap();
-                        let entries = value.value(row);
-                        let entry_struct = entries
-                            .as_any()
-                            .downcast_ref::<arrow::array::StructArray>()
-                            .unwrap();
-                        let keys = entry_struct.column(0);
-                        let values = entry_struct.column(1);
-                        let mut object = serde_json::Map::new();
-                        let mut pairs = Vec::new();
-                        for index in 0..entries.len() {
-                            let key = array_value_to_json(keys.slice(index, 1));
-                            let item = array_value_to_json(values.slice(index, 1));
-                            if let Some(key) = key.as_str() {
-                                object.insert(key.to_owned(), item);
-                            } else {
-                                pairs.push(serde_json::json!([key, item]));
-                            }
-                        }
-                        if pairs.is_empty() {
-                            serde_json::Value::Object(object)
-                        } else {
-                            serde_json::Value::Array(pairs)
-                        }
+                        map_entries_to_json(value.value(row))
                     }
                     // Temporal and decimal values as their logical text —
                     // ISO 8601 dates, timestamps and times, exact decimal
@@ -16409,40 +16387,7 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 .as_any()
                 .downcast_ref::<arrow::array::MapArray>()
                 .unwrap();
-            let entries = value.value(0);
-            let entry_struct = entries
-                .as_any()
-                .downcast_ref::<arrow::array::StructArray>()
-                .unwrap();
-            let keys = entry_struct.column(0);
-            let values = entry_struct.column(1);
-            let mut object = serde_json::Map::new();
-            let mut pairs = Vec::new();
-            for index in 0..entries.len() {
-                let key_value = array_value_to_json(keys.slice(index, 1));
-                let item = array_value_to_json(values.slice(index, 1));
-                // Trino's JSON protocol represents maps as JSON objects. JSON
-                // object keys are strings, so its stock client receives e.g.
-                // {"7":"east"} and converts "7" back through the declared
-                // integer key mapper. Emitting [[7,"east"]] is not accepted by
-                // MapValueMapper, which calls .items() on the decoded object.
-                let key = match &key_value {
-                    serde_json::Value::String(key) => Some(key.clone()),
-                    serde_json::Value::Number(key) => Some(key.to_string()),
-                    serde_json::Value::Bool(key) => Some(key.to_string()),
-                    _ => None,
-                };
-                if let Some(key) = key {
-                    object.insert(key, item);
-                } else {
-                    pairs.push(serde_json::json!([key_value, item]));
-                }
-            }
-            if pairs.is_empty() {
-                object.into()
-            } else {
-                pairs.into()
-            }
+            map_entries_to_json(value.value(0))
         }
         DataType::Boolean => serde_json::json!(array.as_boolean().value(0)),
         DataType::Int8 => serde_json::json!(array.as_primitive::<Int8Type>().value(0)),
@@ -16541,6 +16486,40 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
         }
         .to_json(),
         _ => serde_json::Value::String(format!("{:?}", array.slice(0, 1))),
+    }
+}
+
+/// Encode one Arrow map row for the Trino JSON client protocol.
+fn map_entries_to_json(entries: arrow::array::StructArray) -> serde_json::Value {
+    use arrow::array::Array;
+    let keys = entries.column(0);
+    let values = entries.column(1);
+    let mut object = serde_json::Map::new();
+    let mut pairs = Vec::new();
+    for index in 0..entries.len() {
+        let key_value = array_value_to_json(keys.slice(index, 1));
+        let item = array_value_to_json(values.slice(index, 1));
+        // Trino's JSON protocol represents maps as JSON objects. JSON object
+        // keys are strings, so its stock client receives e.g. {"7":"east"}
+        // and converts "7" back through the declared integer key mapper.
+        // Non-scalar keys retain the legacy pair-array form; their exact
+        // compatibility with the stock Trino client is still unqualified.
+        let key = match &key_value {
+            serde_json::Value::String(key) => Some(key.clone()),
+            serde_json::Value::Number(key) => Some(key.to_string()),
+            serde_json::Value::Bool(key) => Some(key.to_string()),
+            _ => None,
+        };
+        if let Some(key) = key {
+            object.insert(key, item);
+        } else {
+            pairs.push(serde_json::json!([key_value, item]));
+        }
+    }
+    if pairs.is_empty() {
+        object.into()
+    } else {
+        pairs.into()
     }
 }
 
@@ -27577,6 +27556,8 @@ mod trino_result_serialization_tests {
     #[test]
     fn serializes_numeric_map_keys_as_trino_json_object_keys() {
         use arrow::array::{ArrayRef, Int32Builder, MapBuilder, StringBuilder};
+        use arrow::datatypes::{Field, Schema};
+        use arrow::record_batch::RecordBatch;
 
         let mut builder = MapBuilder::new(None, Int32Builder::new(), StringBuilder::new());
         builder.keys().append_value(7);
@@ -27585,7 +27566,24 @@ mod trino_result_serialization_tests {
 
         let map: ArrayRef = Arc::new(builder.finish());
         assert_eq!(presented_type(map.data_type()), "Map(Int32, Utf8)");
-        assert_eq!(array_value_to_json(map), serde_json::json!({"7": "east"}));
+        assert_eq!(
+            array_value_to_json(map.clone()),
+            serde_json::json!({"7": "east"})
+        );
+
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "values_by_key",
+                map.data_type().clone(),
+                false,
+            )])),
+            vec![map],
+        )
+        .unwrap();
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![vec![serde_json::json!({"7": "east"})]]
+        );
     }
 
     #[test]
