@@ -194,8 +194,18 @@ jobs:
           read -r cluster_provisioning cluster_power < <(python3 -c \
             'import json,sys; x=json.load(sys.stdin); print(x.get("state", ""), x.get("power", ""))' \
             <<<"$cluster_state")
-          [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running ]] \
-            || { echo "AKS must be Succeeded/Running (got $cluster_provisioning/$cluster_power)." >&2; exit 1; }
+          if [[ "$cluster_provisioning" != Succeeded || "$cluster_power" != Running ]]; then
+            echo "AKS must be Succeeded/Running (got $cluster_provisioning/$cluster_power)." >&2
+            resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME"
+            echo 'Recent failed AKS control-plane operations (last 7 days):' >&2
+            if ! az monitor activity-log list --resource-id "$resource_id" --offset 7d \
+                --status Failed --max-events 10 \
+                --query '[].{time:eventTimestamp,operation:operationName.localizedValue,status:status.localizedValue,subStatus:subStatus.localizedValue,correlationId:correlationId}' \
+                -o table >&2; then
+              echo 'Activity-log details could not be read with the deployment identity.' >&2
+            fi
+            exit 1
+          fi
           az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
           kubelogin convert-kubeconfig -l azurecli >/dev/null
           kubectl get namespace "$NAMESPACE" >/dev/null
