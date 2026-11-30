@@ -5738,6 +5738,12 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             "Int16" | "UInt8" => "smallint",
             "Int32" | "UInt16" => "integer",
             "Int64" | "UInt32" => "bigint",
+            "UInt64" => {
+                return Some((
+                    "decimal(20, 0)".to_owned(),
+                    signature("decimal", vec![long_argument(20), long_argument(0)]),
+                ));
+            }
             "Float32" => "real",
             "Float64" => "double",
             "Utf8" | "LargeUtf8" | "Utf8View" => "varchar",
@@ -27501,7 +27507,7 @@ mod streamed_root_tests {
                 {"name":"i","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}},
                 {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
-                {"name":"u","type":"UInt64"}
+                {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}}
             ])
         );
         assert_eq!(page["data"], json!([[-1, "abc", "3.0000", u64::MAX]]));

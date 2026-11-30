@@ -1,6 +1,7 @@
 """Unit tests for exact normalization in the stock Trino client contract."""
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 from pathlib import Path
 import unittest
@@ -8,7 +9,13 @@ import argparse
 import uuid
 from unittest import mock
 from urllib.parse import urlsplit
-from trino.mapper import IntegerValueMapper, MapValueMapper, RowMapperFactory, StringValueMapper
+from trino.mapper import (
+    DecimalValueMapper,
+    IntegerValueMapper,
+    MapValueMapper,
+    RowMapperFactory,
+    StringValueMapper,
+)
 
 try:
     from . import artifact_identity, trino_client_contract as contract
@@ -125,13 +132,24 @@ class TrinoClientContractTests(unittest.TestCase):
                     {"kind": "LONG", "value": 2**31 - 1},
                 ]}}},
             ]}},
+            {"typeSignature": {"rawType": "decimal", "arguments": [
+                {"kind": "LONG", "value": 20},
+                {"kind": "LONG", "value": 0},
+            ]}},
         ]
         mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
-        mapped = mapper.map([[{"7": "east"}, [1, 2], ["ready", 2], [4, "x"]]])
+        mapped = mapper.map([[
+            {"7": "east"}, [1, 2], ["ready", 2], [4, "x"], 18_446_744_073_709_551_615,
+        ]])
         self.assertEqual(mapped[0][0], {7: "east"})
         self.assertEqual(mapped[0][1], [1, 2])
         self.assertEqual(tuple(mapped[0][2]), ("ready", 2))
         self.assertEqual(tuple(mapped[0][3]), (4, "x"))
+        self.assertEqual(mapped[0][4], Decimal("18446744073709551615"))
+        self.assertEqual(
+            DecimalValueMapper().map(18_446_744_073_709_551_615),
+            mapped[0][4],
+        )
 
     def test_result_match_requires_schema_and_decoded_values(self):
         columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]
