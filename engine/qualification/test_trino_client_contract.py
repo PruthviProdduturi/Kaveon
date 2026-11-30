@@ -256,6 +256,7 @@ class TrinoClientContractTests(unittest.TestCase):
             "DOUBLE finite and non-finite values",
             "untyped NULL result",
             "nested map row and array result",
+            "array of decimal values",
             "map with integer key",
             "REAL non-finite values",
             "VARBINARY empty and bytes",

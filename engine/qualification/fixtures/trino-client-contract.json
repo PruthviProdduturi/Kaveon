@@ -44,6 +44,10 @@
     "sql": "SELECT ARRAY[1, 2, NULL] AS ids"
   },
   {
+    "name": "array of decimal values",
+    "sql": "SELECT ARRAY[CAST(DECIMAL '123.4500' AS DECIMAL(11, 4))] AS amounts"
+  },
+  {
     "name": "map and bounded key type",
     "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key"
   },
