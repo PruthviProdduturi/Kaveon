@@ -8,7 +8,7 @@ import argparse
 import uuid
 from unittest import mock
 from urllib.parse import urlsplit
-from trino.mapper import IntegerValueMapper, MapValueMapper, StringValueMapper
+from trino.mapper import IntegerValueMapper, MapValueMapper, RowMapperFactory, StringValueMapper
 
 try:
     from . import artifact_identity, trino_client_contract as contract
@@ -99,6 +99,39 @@ class TrinoClientContractTests(unittest.TestCase):
     def test_stock_trino_mapper_decodes_numeric_map_keys_from_json_object(self):
         mapper = MapValueMapper(IntegerValueMapper(), StringValueMapper())
         self.assertEqual(mapper.map({"7": "east"}), {7: "east"})
+
+    def test_stock_trino_row_mapper_decodes_nested_map_array_and_row_signatures(self):
+        columns = [
+            {"typeSignature": {"rawType": "map", "arguments": [
+                {"kind": "TYPE", "value": {"rawType": "integer", "arguments": []}},
+                {"kind": "TYPE", "value": {"rawType": "varchar", "arguments": [
+                    {"kind": "LONG", "value": 2**31 - 1},
+                ]}},
+            ]}},
+            {"typeSignature": {"rawType": "array", "arguments": [
+                {"kind": "TYPE", "value": {"rawType": "bigint", "arguments": []}},
+            ]}},
+            {"typeSignature": {"rawType": "row", "arguments": [
+                {"kind": "NAMED_TYPE", "value": {"fieldName": {"name": "name", "delimited": False},
+                    "typeSignature": {"rawType": "varchar", "arguments": [
+                        {"kind": "LONG", "value": 2**31 - 1},
+                    ]}}},
+                {"kind": "NAMED_TYPE", "value": {"fieldName": {"name": "count", "delimited": False},
+                    "typeSignature": {"rawType": "bigint", "arguments": []}}},
+            ]}},
+            {"typeSignature": {"rawType": "row", "arguments": [
+                {"kind": "NAMED_TYPE", "value": {"typeSignature": {"rawType": "integer", "arguments": []}}},
+                {"kind": "NAMED_TYPE", "value": {"typeSignature": {"rawType": "varchar", "arguments": [
+                    {"kind": "LONG", "value": 2**31 - 1},
+                ]}}},
+            ]}},
+        ]
+        mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
+        mapped = mapper.map([[{"7": "east"}, [1, 2], ["ready", 2], [4, "x"]]])
+        self.assertEqual(mapped[0][0], {7: "east"})
+        self.assertEqual(mapped[0][1], [1, 2])
+        self.assertEqual(tuple(mapped[0][2]), ("ready", 2))
+        self.assertEqual(tuple(mapped[0][3]), (4, "x"))
 
     def test_result_match_requires_schema_and_decoded_values(self):
         columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]

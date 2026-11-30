@@ -5561,12 +5561,237 @@ fn apply_trino_varchar_bounds(columns: &mut [ColumnInfo], bounds: &[Option<u32>]
     }
 }
 
+fn split_presented_type_arguments(value: &str) -> Vec<&str> {
+    let mut arguments = Vec::new();
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut start = 0;
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '"' => {
+                if quoted && chars.peek().is_some_and(|(_, next)| *next == '"') {
+                    chars.next();
+                } else {
+                    quoted = !quoted;
+                }
+            }
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                arguments.push(value[start..index].trim());
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start < value.len() {
+        arguments.push(value[start..].trim());
+    }
+    arguments
+}
+
+fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serde_json::Value)> {
+    use serde_json::json;
+
+    fn signature(raw_type: &str, arguments: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({"rawType": raw_type, "arguments": arguments})
+    }
+
+    fn long_argument(value: u32) -> serde_json::Value {
+        serde_json::json!({"kind": "LONG", "value": value})
+    }
+
+    fn type_argument(value: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"kind": "TYPE", "value": value})
+    }
+
+    fn parse(value: &str) -> Option<(String, serde_json::Value)> {
+        let value = value.trim();
+        for (prefix, raw_type) in [
+            ("List(", "array"),
+            ("LargeList(", "array"),
+            ("FixedSizeList(", "array"),
+        ] {
+            if let Some(inner) = value.strip_prefix(prefix).and_then(|s| s.strip_suffix(')')) {
+                let item = parse(inner.split_once(',').map_or(inner, |(item, _)| item))?;
+                return Some((
+                    format!("array({})", item.0),
+                    signature(raw_type, vec![type_argument(item.1)]),
+                ));
+            }
+        }
+        if let Some(inner) = value.strip_prefix("Map(").and_then(|s| s.strip_suffix(')')) {
+            let args = split_presented_type_arguments(inner);
+            if args.len() != 2 {
+                return None;
+            }
+            let key = parse(args[0])?;
+            let item = parse(args[1])?;
+            return Some((
+                format!("map({}, {})", key.0, item.0),
+                signature("map", vec![type_argument(key.1), type_argument(item.1)]),
+            ));
+        }
+        if let Some(inner) = value.strip_prefix("Row(").and_then(|s| s.strip_suffix(')')) {
+            let mut fields = Vec::new();
+            let mut field_signatures = Vec::new();
+            for field in split_presented_type_arguments(inner) {
+                let mut parsed = None;
+                for (offset, ch) in field.char_indices() {
+                    if !ch.is_whitespace() {
+                        continue;
+                    }
+                    let name = field[..offset].trim();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if let Some(field_type) = parse(field[offset..].trim()) {
+                        let (name, delimited) = if name.starts_with('"') && name.ends_with('"') {
+                            (name[1..name.len() - 1].replace("\"\"", "\""), true)
+                        } else {
+                            let delimited = !name.chars().enumerate().all(|(i, c)| {
+                                c == '_'
+                                    || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit())
+                            });
+                            (name.to_owned(), delimited)
+                        };
+                        parsed = Some((name, delimited, field_type));
+                        break;
+                    }
+                }
+                let (name, delimited, field_type) = parsed?;
+                let synthetic_name = name.strip_prefix("field").is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
+                });
+                if synthetic_name {
+                    fields.push(field_type.0);
+                    field_signatures.push(serde_json::json!({
+                        "kind": "NAMED_TYPE",
+                        "value": {"typeSignature": field_type.1}
+                    }));
+                } else {
+                    fields.push(format!("{} {}", name, field_type.0));
+                    field_signatures.push(serde_json::json!({
+                        "kind": "NAMED_TYPE",
+                        "value": {
+                            "fieldName": {"name": name, "delimited": delimited},
+                            "typeSignature": field_type.1
+                        }
+                    }));
+                }
+            }
+            return Some((
+                format!("row({})", fields.join(", ")),
+                signature("row", field_signatures),
+            ));
+        }
+        if let Some(inner) = value
+            .strip_prefix("Timestamp(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let args = split_presented_type_arguments(inner);
+            let precision = match *args.first()? {
+                "Second" => 0,
+                "Millisecond" => 3,
+                "Microsecond" => 6,
+                "Nanosecond" => 9,
+                _ => return None,
+            };
+            let zoned = args.get(1).is_some_and(|zone| zone.starts_with("Some("));
+            let raw = if zoned {
+                "timestamp with time zone"
+            } else {
+                "timestamp"
+            };
+            return Some((
+                format!("{raw}({precision})"),
+                signature(raw, vec![long_argument(precision)]),
+            ));
+        }
+        if let Some(inner) = value
+            .strip_prefix("Time32(")
+            .and_then(|s| s.strip_suffix(')'))
+            .or_else(|| {
+                value
+                    .strip_prefix("Time64(")
+                    .and_then(|s| s.strip_suffix(')'))
+            })
+        {
+            let precision = match inner {
+                "Second" => 0,
+                "Millisecond" => 3,
+                "Microsecond" => 6,
+                "Nanosecond" => 9,
+                _ => return None,
+            };
+            return Some((
+                format!("time({precision})"),
+                signature("time", vec![long_argument(precision)]),
+            ));
+        }
+
+        let raw = match value {
+            "Null" => "unknown",
+            "Boolean" => "boolean",
+            "Int8" => "tinyint",
+            "Int16" | "UInt8" => "smallint",
+            "Int32" | "UInt16" => "integer",
+            "Int64" | "UInt32" => "bigint",
+            "Float32" => "real",
+            "Float64" => "double",
+            "Utf8" | "LargeUtf8" | "Utf8View" => "varchar",
+            "Varbinary" | "Binary" | "LargeBinary" | "BinaryView" => "varbinary",
+            "Date32" | "Date64" => "date",
+            "Interval(YearMonth)" => "interval year to month",
+            "Duration(Microsecond)" => "interval day to second",
+            _ => {
+                if let Some(inner) = value
+                    .strip_prefix("Decimal128(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let args = split_presented_type_arguments(inner);
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    let precision = args[0].parse::<u32>().ok()?;
+                    let scale = args[1].parse::<u32>().ok()?;
+                    if precision == 0 || precision > 38 || scale > precision {
+                        return None;
+                    }
+                    return Some((
+                        format!("decimal({precision}, {scale})"),
+                        signature(
+                            "decimal",
+                            vec![long_argument(precision), long_argument(scale)],
+                        ),
+                    ));
+                }
+                return None;
+            }
+        };
+        let arguments = if raw == "varchar" {
+            vec![long_argument(i32::MAX as u32)]
+        } else {
+            Vec::new()
+        };
+        Some((raw.to_owned(), signature(raw, arguments)))
+    }
+
+    parse(value)
+}
+
 fn shape_trino_scalar_column(column: &mut serde_json::Value) {
     use serde_json::json;
     let Some(native) = column["type"].as_str() else {
         return;
     };
     if column.get("typeSignature").is_some() {
+        return;
+    }
+    if let Some((data_type, type_signature)) = trino_type_signature_from_presented_type(native) {
+        column["type"] = json!(data_type);
+        column["typeSignature"] = type_signature;
         return;
     }
     if let Some(n) = native
@@ -5611,6 +5836,106 @@ fn shape_trino_scalar_column(column: &mut serde_json::Value) {
     };
     column["type"] = json!(raw);
     column["typeSignature"] = json!({"rawType": raw, "arguments": arguments});
+}
+
+fn split_presented_row_field(field: &str) -> Option<(String, &str)> {
+    for (offset, ch) in field.char_indices() {
+        if !ch.is_whitespace() {
+            continue;
+        }
+        let name = field[..offset].trim();
+        let field_type = field[offset..].trim();
+        if name.is_empty() || trino_type_signature_from_presented_type(field_type).is_none() {
+            continue;
+        }
+        let name = if name.starts_with('"') && name.ends_with('"') {
+            name[1..name.len() - 1].replace("\"\"", "\"")
+        } else {
+            name.to_owned()
+        };
+        return Some((name, field_type));
+    }
+    None
+}
+
+fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) -> serde_json::Value {
+    if let Some(inner) = data_type
+        .strip_prefix("List(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return match value {
+            serde_json::Value::Array(values) => serde_json::Value::Array(
+                values
+                    .into_iter()
+                    .map(|item| trino_value_from_presented_type(item, inner))
+                    .collect(),
+            ),
+            other => other,
+        };
+    }
+    if let Some(inner) = data_type
+        .strip_prefix("Map(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let args = split_presented_type_arguments(inner);
+        if args.len() != 2 {
+            return value;
+        }
+        return match value {
+            serde_json::Value::Object(values) => serde_json::Value::Object(
+                values
+                    .into_iter()
+                    .map(|(key, item)| (key, trino_value_from_presented_type(item, args[1])))
+                    .collect(),
+            ),
+            serde_json::Value::Array(pairs) => serde_json::Value::Array(
+                pairs
+                    .into_iter()
+                    .map(|pair| match pair {
+                        serde_json::Value::Array(mut pair) if pair.len() == 2 => {
+                            pair[0] = trino_value_from_presented_type(pair[0].take(), args[0]);
+                            pair[1] = trino_value_from_presented_type(pair[1].take(), args[1]);
+                            serde_json::Value::Array(pair)
+                        }
+                        other => other,
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+    }
+    if let Some(inner) = data_type
+        .strip_prefix("Row(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let fields = split_presented_type_arguments(inner)
+            .into_iter()
+            .filter_map(split_presented_row_field)
+            .collect::<Vec<_>>();
+        return match value {
+            serde_json::Value::Object(mut values) => serde_json::Value::Array(
+                fields
+                    .iter()
+                    .map(|(name, field_type)| {
+                        trino_value_from_presented_type(
+                            values.remove(name).unwrap_or(serde_json::Value::Null),
+                            field_type,
+                        )
+                    })
+                    .collect(),
+            ),
+            serde_json::Value::Array(mut values) => {
+                for (index, (_, field_type)) in fields.iter().enumerate() {
+                    if let Some(value) = values.get_mut(index) {
+                        *value = trino_value_from_presented_type(value.take(), field_type);
+                    }
+                }
+                serde_json::Value::Array(values)
+            }
+            other => other,
+        };
+    }
+    value
 }
 
 async fn shape_trino_response(
@@ -5692,6 +6017,32 @@ async fn shape_trino_response(
                 kaveon_sql::trino_labels::column_label_changes(sql, columns.len())
             })
             .unwrap_or_default();
+        let presented_types = object
+            .get("columns")
+            .and_then(serde_json::Value::as_array)
+            .map(|columns| {
+                columns
+                    .iter()
+                    .map(|column| column.get("type").and_then(serde_json::Value::as_str))
+                    .map(|value| value.map(ToOwned::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if let Some(rows) = object
+            .get_mut("data")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for row in rows {
+                let Some(cells) = row.as_array_mut() else {
+                    continue;
+                };
+                for (index, data_type) in presented_types.iter().enumerate() {
+                    if let (Some(data_type), Some(value)) = (data_type, cells.get_mut(index)) {
+                        *value = trino_value_from_presented_type(value.take(), data_type);
+                    }
+                }
+            }
+        }
         if let Some(columns) = object
             .get_mut("columns")
             .and_then(serde_json::Value::as_array_mut)
@@ -27154,6 +27505,63 @@ mod streamed_root_tests {
             ])
         );
         assert_eq!(page["data"], json!([[-1, "abc", "3.0000", u64::MAX]]));
+    }
+
+    #[tokio::test]
+    async fn trino_nested_result_schema_has_standard_client_type_signatures() {
+        use serde_json::json;
+
+        let native = Json(json!({
+            "columns": [
+                {"name":"values_by_key","type":"Map(Int32, Utf8)"},
+                {"name":"ids","type":"List(Int64)"},
+                {"name":"state","type":"Row(name Utf8, count Int64)"},
+                {"name":"anonymous","type":"Row(field0 Int32, field1 Utf8)"}
+            ],
+            "data": [[{"7":"east"}, [1, 2], {"name":"ready", "count":2}, {"field0":4, "field1":"x"}]]
+        }))
+        .into_response();
+        let response = trino_response_shape(native).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["columns"],
+            json!([
+                {
+                    "name":"values_by_key", "type":"map(integer, varchar)",
+                    "typeSignature":{"rawType":"map","arguments":[
+                        {"kind":"TYPE","value":{"rawType":"integer","arguments":[]}},
+                        {"kind":"TYPE","value":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}
+                    ]}
+                },
+                {
+                    "name":"ids", "type":"array(bigint)",
+                    "typeSignature":{"rawType":"array","arguments":[
+                        {"kind":"TYPE","value":{"rawType":"bigint","arguments":[]}}
+                    ]}
+                },
+                {
+                    "name":"state", "type":"row(name varchar, count bigint)",
+                    "typeSignature":{"rawType":"row","arguments":[
+                        {"kind":"NAMED_TYPE","value":{"fieldName":{"name":"name","delimited":false},"typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}},
+                        {"kind":"NAMED_TYPE","value":{"fieldName":{"name":"count","delimited":false},"typeSignature":{"rawType":"bigint","arguments":[]}}}
+                    ]}
+                },
+                {
+                    "name":"anonymous", "type":"row(integer, varchar)",
+                    "typeSignature":{"rawType":"row","arguments":[
+                        {"kind":"NAMED_TYPE","value":{"typeSignature":{"rawType":"integer","arguments":[]}}},
+                        {"kind":"NAMED_TYPE","value":{"typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}}
+                    ]}
+                }
+            ])
+        );
+        assert_eq!(
+            page["data"],
+            json!([[{"7":"east"}, [1, 2], ["ready", 2], [4, "x"]]])
+        );
     }
 
     #[tokio::test]
