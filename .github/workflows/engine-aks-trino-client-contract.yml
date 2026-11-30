@@ -81,11 +81,24 @@ jobs:
           job="${release}-client-contract-${QUALIFICATION_RUN_ID}"
           trino_coord="${release}-trino-coordinator"
           trino_worker="${release}-trino-worker"
+          trino_service="${release}-trino"
 
           kubectl -n "$namespace" get sts "$ENGINE_RELEASE-coordinator" >/dev/null
           kubectl -n "$namespace" get sts "$ENGINE_RELEASE-worker" >/dev/null
           kubectl -n "$namespace" get deploy kaveon-api >/dev/null
           helm -n "$namespace" status "$release" >/dev/null
+          kubectl -n "$namespace" get svc "$trino_service" -o json | python -c 'import json,sys; selector=json.load(sys.stdin)["spec"].get("selector",{}); print(json.dumps(selector,sort_keys=True))' > tmp/aks-client-contract/trino-service-selector.json
+          kubectl -n "$namespace" get sts "$trino_coord" -o json | python -c 'import json,sys; labels=json.load(sys.stdin)["spec"]["template"]["metadata"].get("labels",{}); print(json.dumps(labels,sort_keys=True))' > tmp/aks-client-contract/trino-coordinator-template-labels.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          selector = json.loads(Path("tmp/aks-client-contract/trino-service-selector.json").read_text())
+          labels = json.loads(Path("tmp/aks-client-contract/trino-coordinator-template-labels.json").read_text())
+          missing = {key: value for key, value in selector.items() if labels.get(key) != value}
+          if missing:
+              raise SystemExit(f"Trino Service selector does not match coordinator pod-template labels: {missing}")
+          print("Trino Service selector matches coordinator pod-template labels.")
+          PY
           helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; v=json.load(sys.stdin); assert not v.get("runner",{}).get("enabled",False), "performance runner is configured in the Helm release"; assert not v.get("clientContract",{}).get("enabled",False), "a client-contract Job is already configured in the Helm release"'
           for secret in kaveon-engine-auth kaveon-engine-tls kaveon-trino-benchmark-auth kaveon-trino-benchmark-tls; do
             kubectl -n "$namespace" get secret "$secret" >/dev/null
@@ -137,13 +150,12 @@ jobs:
             if [[ "$original_status" -ne 0 ]]; then
               {
                 echo "Trino Service and endpoint diagnostics before cleanup:"
-                kubectl -n "$namespace" get svc "$release-trino" -o wide
-                kubectl -n "$namespace" get endpoints "$release-trino" -o yaml
+                kubectl -n "$namespace" get sts "$trino_coord" "$trino_worker" -o wide
+                kubectl -n "$namespace" get pods -o wide --show-labels
+                kubectl -n "$namespace" get svc "$trino_service" -o yaml
+                kubectl -n "$namespace" get endpoints "$trino_service" -o yaml
                 kubectl -n "$namespace" get endpointslices \
-                  -l "kubernetes.io/service-name=$release-trino" -o wide
-                kubectl -n "$namespace" get pods \
-                  -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=trino-coordinator" \
-                  -o wide
+                  -l "kubernetes.io/service-name=$trino_service" -o yaml
               } > tmp/aks-client-contract/cluster-diagnostics.txt 2>&1 || true
             fi
             if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
@@ -168,6 +180,19 @@ jobs:
           fi
           kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m
           kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m
+
+          endpoint_deadline=$((SECONDS + 180))
+          until [[ "$(kubectl -n "$namespace" get endpoints "$trino_service" -o json | python -c 'import json,sys; print(sum(len(s.get("addresses",[])) for s in json.load(sys.stdin).get("subsets",[])))')" -gt 0 ]]; do
+            if (( SECONDS >= endpoint_deadline )); then
+              echo "Trino coordinator StatefulSet became ready but Service $trino_service has no ready endpoints." >&2
+              kubectl -n "$namespace" get sts "$trino_coord" "$trino_worker" -o wide >&2
+              kubectl -n "$namespace" get pods -o wide --show-labels >&2
+              kubectl -n "$namespace" get endpoints "$trino_service" -o yaml >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "Trino Service $trino_service has ready endpoints."
 
           helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
             --reuse-values \
