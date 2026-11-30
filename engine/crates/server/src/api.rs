@@ -5941,6 +5941,46 @@ fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) ->
             other => other,
         };
     }
+    if data_type == "Interval(YearMonth)"
+        && let (Some(years), Some(months)) = (
+            value
+                .get("interval_years")
+                .and_then(serde_json::Value::as_i64),
+            value
+                .get("interval_months")
+                .and_then(serde_json::Value::as_i64),
+        )
+    {
+        let total_months = years.saturating_mul(12).saturating_add(months);
+        let sign = if total_months < 0 { "-" } else { "" };
+        let absolute_months = total_months.unsigned_abs();
+        return serde_json::Value::String(format!(
+            "{sign}{}-{:02}",
+            absolute_months / 12,
+            absolute_months % 12
+        ));
+    }
+    if data_type == "Duration(Microsecond)"
+        && let Some(microseconds) = value
+            .get("interval_microseconds")
+            .and_then(serde_json::Value::as_i64)
+    {
+        // Trino's interval day-to-second wire value has millisecond precision.
+        // Match its representation and truncate sub-millisecond Arrow values
+        // toward zero, as integer division does for signed values.
+        let total_milliseconds = microseconds / 1_000;
+        let sign = if total_milliseconds < 0 { "-" } else { "" };
+        let absolute_milliseconds = total_milliseconds.unsigned_abs();
+        let days = absolute_milliseconds / 86_400_000;
+        let remainder = absolute_milliseconds % 86_400_000;
+        let hours = remainder / 3_600_000;
+        let minutes = remainder / 60_000 % 60;
+        let seconds = remainder / 1_000 % 60;
+        let milliseconds = remainder % 1_000;
+        return serde_json::Value::String(format!(
+            "{sign}{days} {hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}"
+        ));
+    }
     value
 }
 
@@ -27491,9 +27531,13 @@ mod streamed_root_tests {
         let native = Json(json!({
             "columns": [
                 {"name":"i","type":"Int64"}, {"name":"s","type":"Utf8"},
-                {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"}
+                {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"},
+                {"name":"months","type":"Interval(YearMonth)"},
+                {"name":"duration","type":"Duration(Microsecond)"}
             ],
-            "data": [[-1, "abc", "3.0000", u64::MAX]]
+            "data": [[-1, "abc", "3.0000", u64::MAX,
+                {"interval_years":-1,"interval_months":-2},
+                {"interval_microseconds":-90061123999_i64}]]
         }))
         .into_response();
         let response = trino_response_shape(native).await;
@@ -27507,10 +27551,15 @@ mod streamed_root_tests {
                 {"name":"i","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}},
                 {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
-                {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}}
+                {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}},
+                {"name":"months","type":"interval year to month","typeSignature":{"rawType":"interval year to month","arguments":[]}},
+                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}}
             ])
         );
-        assert_eq!(page["data"], json!([[-1, "abc", "3.0000", u64::MAX]]));
+        assert_eq!(
+            page["data"],
+            json!([[-1, "abc", "3.0000", u64::MAX, "-1-02", "-1 01:01:01.123"]])
+        );
     }
 
     #[tokio::test]
@@ -27918,6 +27967,31 @@ mod streamed_root_tests {
 mod trino_result_serialization_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn trino_interval_values_use_the_standard_text_wire_format() {
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!({"interval_years": -1, "interval_months": -2}),
+                "Interval(YearMonth)"
+            ),
+            serde_json::json!("-1-02")
+        );
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!({"interval_microseconds": -90_061_123_999_i64}),
+                "Duration(Microsecond)"
+            ),
+            serde_json::json!("-1 01:01:01.123")
+        );
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!({"interval_microseconds": i64::MIN}),
+                "Duration(Microsecond)"
+            ),
+            serde_json::json!("-106751991 04:00:54.775")
+        );
+    }
 
     #[test]
     fn serializes_view_binary_and_dictionary_values_without_arrow_debug_text() {

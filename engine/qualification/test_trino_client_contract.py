@@ -11,6 +11,8 @@ from unittest import mock
 from urllib.parse import urlsplit
 from trino.mapper import (
     DecimalValueMapper,
+    IntervalDayToSecondMapper,
+    IntervalYearToMonthMapper,
     IntegerValueMapper,
     MapValueMapper,
     RowMapperFactory,
@@ -106,6 +108,14 @@ class TrinoClientContractTests(unittest.TestCase):
     def test_stock_trino_mapper_decodes_numeric_map_keys_from_json_object(self):
         mapper = MapValueMapper(IntegerValueMapper(), StringValueMapper())
         self.assertEqual(mapper.map({"7": "east"}), {7: "east"})
+
+    def test_stock_trino_mappers_decode_interval_wire_strings(self):
+        year_month = IntervalYearToMonthMapper().map("-1-02")
+        self.assertEqual((year_month.years, year_month.months), (-1, -2))
+        self.assertEqual(
+            IntervalDayToSecondMapper().map("-1 01:01:01.123"),
+            -timedelta(days=1, hours=1, minutes=1, seconds=1, milliseconds=123),
+        )
 
     def test_stock_trino_row_mapper_decodes_nested_map_array_and_row_signatures(self):
         columns = [
