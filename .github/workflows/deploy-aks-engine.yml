@@ -200,7 +200,7 @@ jobs:
             echo 'Recent failed AKS control-plane operations (last 7 days):' >&2
             if ! az monitor activity-log list --resource-id "$resource_id" --offset 7d \
                 --status Failed --max-events 10 \
-                --query '[].{time:eventTimestamp,operation:operationName.localizedValue,status:status.localizedValue,subStatus:subStatus.localizedValue,correlationId:correlationId}' \
+                --query '[].{time:eventTimestamp,operation:operationName.localizedValue,status:status.localizedValue,subStatus:subStatus.localizedValue,statusMessage:properties.statusMessage,correlationId:correlationId}' \
                 -o table >&2; then
               echo 'Activity-log details could not be read with the deployment identity.' >&2
             fi
@@ -213,6 +213,9 @@ jobs:
           az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
           kubelogin convert-kubeconfig -l azurecli >/dev/null
           kubectl get namespace "$NAMESPACE" >/dev/null
+          echo 'Live Engine pods (read-only):'
+          kubectl -n "$NAMESPACE" get pods \
+            -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,STATUS:.status.phase,RESTARTS:.status.containerStatuses[*].restartCount,AGE:.metadata.creationTimestamp,IMAGE:.spec.containers[*].image'
 
       - name: Refuse a release that is mid-operation
         shell: bash
@@ -487,7 +490,14 @@ jobs:
           def entry(variable):
               """A value or a reference; a changed secret name matters as much."""
               if 'valueFrom' in variable:
-                  return json.dumps(variable['valueFrom'], sort_keys=True)
+                  reference = json.loads(json.dumps(variable['valueFrom']))
+                  # The API server defaults ObjectFieldSelector.apiVersion to
+                  # v1. The rendered manifest omits that default while a live
+                  # StatefulSet includes it, so compare the effective value.
+                  field_ref = reference.get('fieldRef')
+                  if field_ref is not None:
+                      field_ref.setdefault('apiVersion', 'v1')
+                  return json.dumps(reference, sort_keys=True)
               return variable.get('value')
 
           def shape(spec):
@@ -534,6 +544,8 @@ jobs:
                                     f'{have["env"].get(key)!r} -> rendered '
                                     f'{want["env"].get(key)!r}')
                   elif field == 'envOrder':
+                      print(f'    {name} running env names: {have["envOrder"]!r}')
+                      print(f'    {name} rendered env names: {want["envOrder"]!r}')
                       print(f'    {name} environment order differs (same names, '
                             'different sequence - Kubernetes sees a changed pod '
                             'template and rolls the set)')
