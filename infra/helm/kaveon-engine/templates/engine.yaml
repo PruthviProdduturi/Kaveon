@@ -207,6 +207,10 @@ spec:
               value: {{ $.Values.environment | default "aks" | quote }}
             - name: KAVEON_DISCOVERY_URI
               value: "https://{{ $.Release.Name }}-coordinator.{{ $.Release.Namespace }}.svc.cluster.local:8080"
+            {{ if $isCoordinator }}
+            - name: KAVEON_TRINO_PUBLIC_ORIGIN
+              value: {{ $.Values.trinoPublicOrigin | default (printf "https://%s-coordinator.%s.svc.cluster.local:8080" $.Release.Name $.Release.Namespace) | quote }}
+            {{ end }}
             - name: KAVEON_ADVERTISED_URI
               {{- if $isCoordinator }}
               value: "https://{{ $service }}.{{ $.Release.Namespace }}.svc.cluster.local:8080"

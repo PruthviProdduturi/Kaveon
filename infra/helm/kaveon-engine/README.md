@@ -19,12 +19,13 @@ Create existing TLS Secret `kaveon-engine-tls` with `tls.crt`, `tls.key` and `ca
 
 The engine's default reqwest transport uses native TLS/OpenSSL. The chart points `SSL_CERT_FILE` to the mounted CA bundle; certificate verification stays enabled. Validate worker heartbeats and a distributed query after deployment: HTTPS Kubernetes probes do not verify server certificates and therefore cannot prove internal TLS trust. Azure workload identity injects its projected token and Azure environment variables through the labeled pods and annotated ServiceAccount. An actual ADLS read must pass before declaring this integration ready.
 
-The coordinator uses the configured public origin for result, query-information,
-and cancellation links. The chart's `trinoPublicOrigin` value defaults to the
-certificate-covered in-cluster origin
-`https://kaveon-coordinator.kaveon.svc.cluster.local:8080`. Override it when
+The coordinator uses `trinoPublicOrigin` for absolute Trino result, query-
+information and cancellation links. It defaults to the certificate-covered
+in-cluster origin
+`https://kaveon-coordinator.kaveon.svc.cluster.local:8080`. Set this value when
 clients reach the Engine through a different TLS endpoint; that hostname must be
-covered by the endpoint certificate and reachable from the client.
+covered by the endpoint certificate and reachable from those clients. The chart
+does not create a public Service or ingress.
 
 Containers run as numeric UID/GID 10001 with a read-only root filesystem, no Linux capabilities, writable `/tmp`, and group-writable state volumes. The coordinator's SQLite catalog persists across pod replacements; running queries do not resume and this is not HA. Worker state, exchange spools and spills are ephemeral. Each chart pod owns its `/state/exchange` root; `exchange.reclaimOnStart` removes abandoned exchange directories after a process restart before traffic is accepted. Do not enable that setting on a root shared by multiple live Engine processes. Coordinator readiness uses `/ready`, which requires an initialized catalog; bootstrap through pod-local access before the coordinator Service has ready endpoints. Worker readiness uses `/health`, proving process health only: workers execute shipped fragments without a synchronized local catalog, so catalog-dependent `/ready` would prevent their headless DNS endpoints from being published. Probes do not demonstrate worker registration, ADLS authorization or query correctness; verify these separately with a distributed query. Drain queries before upgrades; the grace period alone does not provide draining.
 

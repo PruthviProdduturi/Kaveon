@@ -121,6 +121,21 @@ jobs:
           helm lint --strict infra/helm/kaveon-platform \
             -f infra/helm/kaveon-platform/examples/render-check.values.yaml
 
+      - name: Verify Engine chart Trino client origin
+        shell: bash
+        run: |
+          set -euo pipefail
+          common=(
+            --set-string image.repository=qualification.azurecr.io/kaveon-engine
+            --set-string image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            --set-string workloadIdentity.clientId=00000000-0000-0000-0000-000000000000
+          )
+          helm lint --strict infra/helm/kaveon-engine "${common[@]}"
+          default_render="$(helm template kaveon infra/helm/kaveon-engine --show-only templates/engine.yaml "${common[@]}")"
+          grep -Fq 'value: "https://kaveon-coordinator.kaveon.svc.cluster.local:8080"' <<<"$default_render"
+          override_render="$(helm template kaveon infra/helm/kaveon-engine --show-only templates/engine.yaml "${common[@]}" --set-string trinoPublicOrigin=https://engine.example.test)"
+          grep -Fq 'value: "https://engine.example.test"' <<<"$override_render"
+
       - name: Verify Trino benchmark replica values render as parked and leased
         shell: bash
         run: |
