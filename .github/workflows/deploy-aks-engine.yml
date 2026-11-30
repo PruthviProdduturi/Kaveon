@@ -311,6 +311,22 @@ jobs:
           echo 'Live Engine pods (read-only):'
           kubectl -n "$NAMESPACE" get pods \
             -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,STATUS:.status.phase,RESTARTS:.status.containerStatuses[*].restartCount,AGE:.metadata.creationTimestamp,IMAGE:.spec.containers[*].image'
+          echo 'AKS node-pool state (read-only):'
+          az aks nodepool list -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+            --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,vmSize:vmSize}' \
+            -o table
+          echo 'Pending pod details (read-only):'
+          while IFS= read -r pod; do
+            [[ -n "$pod" ]] || continue
+            kubectl -n "$NAMESPACE" describe pod "$pod"
+          done < <(kubectl -n "$NAMESPACE" get pods \
+            --field-selector=status.phase=Pending -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+          echo 'Failed batch Jobs (read-only):'
+          kubectl -n "$NAMESPACE" get jobs \
+            -o custom-columns='NAME:.metadata.name,FAILED:.status.failed,ACTIVE:.status.active,SUCCEEDED:.status.succeeded,AGE:.metadata.creationTimestamp' \
+            --no-headers | grep -E '[[:space:]][1-9][0-9]*[[:space:]]' || true
+          echo 'Recent namespace events (read-only):'
+          kubectl -n "$NAMESPACE" get events --sort-by=.metadata.creationTimestamp | tail -n 60
 
       - name: Refuse a release that is mid-operation
         shell: bash
