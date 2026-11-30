@@ -134,6 +134,18 @@ jobs:
             trap - EXIT
             set +e
             cleanup_status=0
+            if [[ "$original_status" -ne 0 ]]; then
+              {
+                echo "Trino Service and endpoint diagnostics before cleanup:"
+                kubectl -n "$namespace" get svc "$release-trino" -o wide
+                kubectl -n "$namespace" get endpoints "$release-trino" -o yaml
+                kubectl -n "$namespace" get endpointslices \
+                  -l "kubernetes.io/service-name=$release-trino" -o wide
+                kubectl -n "$namespace" get pods \
+                  -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=trino-coordinator" \
+                  -o wide
+              } > tmp/aks-client-contract/cluster-diagnostics.txt 2>&1 || true
+            fi
             if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
               kubectl -n "$namespace" scale sts "$trino_coord" --replicas="$original_coord" || cleanup_status=1
               kubectl -n "$namespace" scale sts "$trino_worker" --replicas="$original_worker" || cleanup_status=1
