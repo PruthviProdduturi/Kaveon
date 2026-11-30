@@ -27,11 +27,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: plan renders and reports drift; apply runs helm upgrade
+        description: plan reports drift; apply deploys Engine; repair-egress reconciles the failed Work AKS egress mode
         required: true
         default: plan
         type: choice
-        options: [plan, apply]
+        options: [plan, apply, repair-egress]
+      confirm_egress_migration:
+        description: Required for repair-egress; the cluster's outbound public IP will change.
+        required: false
+        default: false
+        type: boolean
       image_digest:
         description: >-
           Engine image digest to deploy (sha256:...). Empty keeps the digest
@@ -149,6 +154,7 @@ jobs:
       ALLOW_RESOURCE_GROUPS: ${{ inputs.allow_resource_groups_takeover || false }}
       ALLOW_CATALOG_CHANGE: ${{ inputs.allow_product_catalog_change || false }}
       BUDGET_APPROVED: ${{ inputs.budget_approved || false }}
+      CONFIRM_EGRESS_MIGRATION: ${{ inputs.confirm_egress_migration || false }}
     steps:
       - uses: actions/checkout@v4
 
@@ -195,6 +201,60 @@ jobs:
           read -r cluster_provisioning cluster_power < <(python3 -c \
             'import json,sys; x=json.load(sys.stdin); print(x.get("state", ""), x.get("power", ""))' \
             <<<"$cluster_state")
+          cluster_outbound="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("outboundType", ""))' <<<"$cluster_state")"
+          if [[ "$MODE" == repair-egress ]]; then
+            [[ "$CONFIRM_EGRESS_MIGRATION" == true ]] || {
+              echo 'Refusing egress repair: confirm_egress_migration must be true.' >&2
+              exit 1
+            }
+            [[ "$cluster_provisioning" == Failed && "$cluster_power" == Running ]] || {
+              echo "Refusing egress repair outside the observed Failed/Running state: $cluster_provisioning/$cluster_power." >&2
+              exit 1
+            }
+            [[ "$cluster_outbound" == userAssignedNATGateway ]] || {
+              echo "Refusing egress repair: expected userAssignedNATGateway, found '$cluster_outbound'." >&2
+              exit 1
+            }
+            subnet_id="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
+              --query "agentPoolProfiles[?mode=='System'] | [0].vnetSubnetId" -o tsv)"
+            [[ "$subnet_id" == *'/virtualNetworks/kaveon-vnet/subnets/aks' ]] || {
+              echo "Refusing egress repair for unexpected system subnet '$subnet_id'." >&2
+              exit 1
+            }
+            nat_id="$(az network vnet subnet show --ids "$subnet_id" --query natGateway.id -o tsv)"
+            [[ -z "$nat_id" || "$nat_id" == None ]] || {
+              echo "Refusing egress repair: subnet already has NAT gateway '$nat_id'." >&2
+              exit 1
+            }
+            echo 'Reconcile to the repository-configured loadBalancer egress. No NAT gateway or subscription policy is created or changed.'
+            echo 'The cluster outbound public IP changes; current Kaveon pods are Pending.'
+            az aks update -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --outbound-type loadBalancer
+            for attempt in $(seq 1 60); do
+              cluster_provisioning="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query provisioningState -o tsv)"
+              cluster_power="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query powerState.code -o tsv)"
+              cluster_outbound="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query networkProfile.outboundType -o tsv)"
+              printf 'AKS reconciliation %s/60: state=%s power=%s outbound=%s\n' \
+                "$attempt" "$cluster_provisioning" "$cluster_power" "$cluster_outbound"
+              if [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running && "$cluster_outbound" == loadBalancer ]]; then
+                break
+              fi
+              if [[ "$cluster_provisioning" == Failed ]]; then
+                echo 'AKS reconciliation failed; inspect Azure Activity Log before retrying.' >&2
+                az monitor activity-log list \
+                  --resource-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME" \
+                  --offset 2h --status Failed --max-events 10 \
+                  --query '[].{time:eventTimestamp,operation:operationName.localizedValue,message:properties.statusMessage}' \
+                  -o json >&2 || true
+                exit 1
+              fi
+              sleep 30
+            done
+            [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running && "$cluster_outbound" == loadBalancer ]] || {
+              echo 'Timed out waiting for AKS egress reconciliation.' >&2
+              exit 1
+            }
+            echo 'AKS egress reconciled successfully; continuing with a read-only Engine release plan.'
+          fi
           if [[ "$cluster_provisioning" != Succeeded || "$cluster_power" != Running ]]; then
             echo "AKS state is $cluster_provisioning/$cluster_power." >&2
             resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME"
@@ -608,7 +668,11 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          echo 'Plan only. The cluster was read and nothing was changed.'
+          if [[ "$MODE" == repair-egress ]]; then
+            echo 'AKS egress recovery was applied. No Engine release was changed.'
+          else
+            echo 'Plan only. The cluster was read and nothing was changed.'
+          fi
           echo "Would roll the Engine: ${{ steps.restart.outputs.rolls }}"
           echo "Live worker replicas: ${{ steps.live.outputs.live_worker_replicas }} (chart declares ${{ steps.live.outputs.chart_worker_replicas }})"
           echo 'Re-run with workflow_dispatch, mode: apply to deploy.'
