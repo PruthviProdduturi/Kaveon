@@ -19,9 +19,12 @@ license = "MIT"
 repository = "https://github.com/PruthviProdduturi/Kaveon"
 
 [workspace.dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+chrono-tz = "=0.10.4"
 ahash = "0.8"
 hashbrown = "0.15"
 bytes = "1"
+base64 = "0.22"
 arrow = { version = "54", features = ["ffi", "ipc_compression"] }
 arrow-schema = { version = "54", features = ["serde"] }
 parquet = { version = "54", features = ["arrow", "async", "object_store", "snap", "zstd"] }

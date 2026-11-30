@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use base64::Engine as _;
 use futures::StreamExt;
 use kaveon_catalog::CascadePolicy;
 use kaveon_core::collect_batches;
@@ -15881,6 +15882,10 @@ fn compare_json_scalars(
 /// The type a client sees: a dictionary-encoded column is its value type.
 fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
     match data_type {
+        arrow::datatypes::DataType::Binary
+        | arrow::datatypes::DataType::LargeBinary
+        | arrow::datatypes::DataType::BinaryView
+        | arrow::datatypes::DataType::FixedSizeBinary(_) => "Varbinary".to_owned(),
         arrow::datatypes::DataType::Utf8View => "Utf8".to_owned(),
         arrow::datatypes::DataType::Dictionary(_, values) => presented_type(values),
         // `List(Float64)`, not the item field's Debug rendering.
@@ -15920,7 +15925,7 @@ fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
 pub(crate) fn batches_to_json(
     batches: &[arrow::record_batch::RecordBatch],
 ) -> Vec<Vec<serde_json::Value>> {
-    use arrow::array::{Array, AsArray, StringViewArray};
+    use arrow::array::{Array, AsArray, BinaryViewArray, StringViewArray};
     use arrow::datatypes::*;
 
     let mut rows = Vec::new();
@@ -15979,16 +15984,18 @@ pub(crate) fn batches_to_json(
                     DataType::UInt64 => serde_json::Value::Number(
                         arr.as_primitive::<UInt64Type>().value(row).into(),
                     ),
-                    DataType::Float32 => serde_json::Number::from_f64(f64::from(
-                        arr.as_primitive::<Float32Type>().value(row),
-                    ))
-                    .map(serde_json::Value::Number)
-                    .unwrap_or(serde_json::Value::Null),
-                    DataType::Float64 => {
-                        serde_json::Number::from_f64(arr.as_primitive::<Float64Type>().value(row))
-                            .map(serde_json::Value::Number)
-                            .unwrap_or(serde_json::Value::Null)
+                    DataType::Float32 => {
+                        float_value_to_json(f64::from(arr.as_primitive::<Float32Type>().value(row)))
                     }
+                    DataType::Float64 => {
+                        float_value_to_json(arr.as_primitive::<Float64Type>().value(row))
+                    }
+                    DataType::Interval(IntervalUnit::YearMonth) => interval_year_month_to_json(
+                        arr.as_primitive::<IntervalYearMonthType>().value(row),
+                    ),
+                    DataType::Duration(TimeUnit::Microsecond) => interval_day_to_second_to_json(
+                        arr.as_primitive::<DurationMicrosecondType>().value(row),
+                    ),
                     DataType::Utf8 => {
                         serde_json::Value::String(arr.as_string::<i32>().value(row).to_owned())
                     }
@@ -16002,13 +16009,41 @@ pub(crate) fn batches_to_json(
                             .expect("Utf8View array must be a StringViewArray");
                         serde_json::Value::String(values.value(row).to_owned())
                     }
+                    DataType::Binary => serde_json::Value::String(
+                        base64::engine::general_purpose::STANDARD
+                            .encode(arr.as_binary::<i32>().value(row)),
+                    ),
+                    DataType::LargeBinary => serde_json::Value::String(
+                        base64::engine::general_purpose::STANDARD
+                            .encode(arr.as_binary::<i64>().value(row)),
+                    ),
+                    DataType::BinaryView => {
+                        let values = arr
+                            .as_any()
+                            .downcast_ref::<BinaryViewArray>()
+                            .expect("BinaryView array must be a BinaryViewArray");
+                        serde_json::Value::String(
+                            base64::engine::general_purpose::STANDARD.encode(values.value(row)),
+                        )
+                    }
+                    DataType::FixedSizeBinary(_) => {
+                        let values = arr
+                            .as_any()
+                            .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                            .expect("FixedSizeBinary array must be a FixedSizeBinaryArray");
+                        serde_json::Value::String(
+                            base64::engine::general_purpose::STANDARD.encode(values.value(row)),
+                        )
+                    }
                     // Complex values must remain JSON-native at the API boundary. Falling
                     // through to Arrow's Debug representation makes arrays, maps and rows
                     // unusable to SQL Lab and clients (and is not Trino-compatible).
-                    DataType::List(_) => array_value_to_json(arr.as_list::<i32>().value(row)),
-                    DataType::LargeList(_) => array_value_to_json(arr.as_list::<i64>().value(row)),
+                    DataType::List(_) => array_elements_to_json(arr.as_list::<i32>().value(row)),
+                    DataType::LargeList(_) => {
+                        array_elements_to_json(arr.as_list::<i64>().value(row))
+                    }
                     DataType::FixedSizeList(_, _) => {
-                        array_value_to_json(arr.as_fixed_size_list().value(row))
+                        array_elements_to_json(arr.as_fixed_size_list().value(row))
                     }
                     DataType::Struct(fields) => {
                         let value = arr
@@ -16082,12 +16117,7 @@ pub(crate) fn batches_to_json(
                                 arr.as_primitive::<TimestampNanosecondType>().value(row)
                             }
                         };
-                        kaveon_storage::StatValue::Timestamp {
-                            value,
-                            unit: *unit,
-                            utc: zone.is_some(),
-                        }
-                        .to_json()
+                        timestamp_value_to_json(value, *unit, zone.as_deref())
                     }
                     DataType::Time32(unit) => {
                         let value = match unit {
@@ -16114,6 +16144,9 @@ pub(crate) fn batches_to_json(
                         scale: *scale,
                     }
                     .to_json(),
+                    DataType::Decimal256(_, scale) => {
+                        decimal256_to_json(arr.as_primitive::<Decimal256Type>().value(row), *scale)
+                    }
                     _ => serde_json::Value::String(format!("{:?}", arr.slice(row, 1))),
                 };
                 cells.push(val);
@@ -16124,12 +16157,209 @@ pub(crate) fn batches_to_json(
     rows
 }
 
+/// JSON has no numeric representation for IEEE non-finite values. Match the
+/// Trino client wire contract by preserving them as canonical strings instead
+/// of silently converting them to SQL NULL.
+fn float_value_to_json(value: f64) -> serde_json::Value {
+    if value.is_nan() {
+        return serde_json::Value::String("NaN".to_owned());
+    }
+    if value == f64::INFINITY {
+        return serde_json::Value::String("Infinity".to_owned());
+    }
+    if value == f64::NEG_INFINITY {
+        return serde_json::Value::String("-Infinity".to_owned());
+    }
+    serde_json::Number::from_f64(value)
+        .map(serde_json::Value::Number)
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Render an Arrow Decimal256 as exact decimal text without narrowing through
+/// `i128` or floating point. This is the scalar JSON representation decoded by
+/// Trino-compatible clients for DECIMAL values.
+fn decimal256_text(unscaled: &str, scale: i8) -> String {
+    let (sign, digits) = unscaled
+        .strip_prefix('-')
+        .map_or(("", unscaled), |digits| ("-", digits));
+    if scale <= 0 {
+        return format!(
+            "{sign}{digits}{}",
+            "0".repeat(usize::from(scale.unsigned_abs()))
+        );
+    }
+
+    let scale = usize::from(scale as u8);
+    if digits.len() > scale {
+        let split = digits.len() - scale;
+        format!("{sign}{}.{}", &digits[..split], &digits[split..])
+    } else {
+        format!("{sign}0.{}{digits}", "0".repeat(scale - digits.len()))
+    }
+}
+
+fn decimal256_to_json(value: arrow::datatypes::i256, scale: i8) -> serde_json::Value {
+    serde_json::Value::String(decimal256_text(&value.to_string(), scale))
+}
+
+/// Render fixed-offset timestamps with their original offset. Arrow keeps the
+/// physical epoch value independent of this metadata, so arithmetic remains
+/// instant-based while the wire value retains its presentation zone.
+fn timestamp_value_to_json(
+    value: i64,
+    unit: arrow::datatypes::TimeUnit,
+    timezone: Option<&str>,
+) -> serde_json::Value {
+    use arrow::datatypes::TimeUnit;
+    use chrono::{Offset, TimeZone};
+    let Some(timezone) = timezone else {
+        return kaveon_storage::StatValue::Timestamp {
+            value,
+            unit,
+            utc: false,
+        }
+        .to_json();
+    };
+    if timezone.eq_ignore_ascii_case("utc") || timezone == "Z" {
+        return kaveon_storage::StatValue::Timestamp {
+            value,
+            unit,
+            utc: true,
+        }
+        .to_json();
+    }
+    // Arrow stores zoned timestamps as UTC instants and carries the original
+    // IANA zone in the datatype. Render the wall-clock value and effective
+    // offset for that exact instant. A numeric offset keeps client decoding
+    // independent of the client's timezone-database version and avoids
+    // changing the value across DST transitions.
+    if let Ok(zone) = timezone.parse::<chrono_tz::Tz>() {
+        let (seconds, nanoseconds) = match unit {
+            TimeUnit::Second => (value, 0),
+            TimeUnit::Millisecond => (
+                value.div_euclid(1_000),
+                value.rem_euclid(1_000) as u32 * 1_000_000,
+            ),
+            TimeUnit::Microsecond => (
+                value.div_euclid(1_000_000),
+                value.rem_euclid(1_000_000) as u32 * 1_000,
+            ),
+            TimeUnit::Nanosecond => (
+                value.div_euclid(1_000_000_000),
+                value.rem_euclid(1_000_000_000) as u32,
+            ),
+        };
+        let Some(utc) = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, nanoseconds)
+        else {
+            return serde_json::Value::Null;
+        };
+        let offset_seconds = i64::from(
+            zone.offset_from_utc_datetime(&utc.naive_utc())
+                .fix()
+                .local_minus_utc(),
+        );
+        let units_per_second = match unit {
+            TimeUnit::Second => 1_i64,
+            TimeUnit::Millisecond => 1_000,
+            TimeUnit::Microsecond => 1_000_000,
+            TimeUnit::Nanosecond => 1_000_000_000,
+        };
+        let Some(local_value) = offset_seconds
+            .checked_mul(units_per_second)
+            .and_then(|offset| value.checked_add(offset))
+        else {
+            return serde_json::Value::Null;
+        };
+        let mut result = kaveon_storage::StatValue::Timestamp {
+            value: local_value,
+            unit,
+            utc: false,
+        }
+        .to_json();
+        if let Some(text) = result.as_str().map(str::to_owned) {
+            if offset_seconds % 60 == 0 {
+                let magnitude = offset_seconds.unsigned_abs();
+                let hours = magnitude / 3_600;
+                let minutes = (magnitude % 3_600) / 60;
+                let sign = if offset_seconds < 0 { '-' } else { '+' };
+                result = serde_json::Value::String(format!("{text}{sign}{hours:02}:{minutes:02}"));
+            } else {
+                // Historical IANA offsets can include seconds; preserve the
+                // zone token because the Trino client offset syntax is only
+                // precise to minutes.
+                result = serde_json::Value::String(format!("{text} {timezone}"));
+            }
+        }
+        return result;
+    }
+    let Some((sign, hours, minutes)) = timezone
+        .strip_prefix('+')
+        .map(|offset| (1_i64, offset))
+        .or_else(|| timezone.strip_prefix('-').map(|offset| (-1_i64, offset)))
+        .and_then(|(sign, offset)| {
+            let (hours, minutes) = offset.split_once(':')?;
+            Some((
+                sign,
+                hours.parse::<i64>().ok()?,
+                minutes.parse::<i64>().ok()?,
+            ))
+        })
+    else {
+        return kaveon_storage::StatValue::Timestamp {
+            value,
+            unit,
+            utc: true,
+        }
+        .to_json();
+    };
+    let units_per_second = match unit {
+        TimeUnit::Second => 1_i64,
+        TimeUnit::Millisecond => 1_000,
+        TimeUnit::Microsecond => 1_000_000,
+        TimeUnit::Nanosecond => 1_000_000_000,
+    };
+    let offset_seconds =
+        sign.saturating_mul(hours.saturating_mul(3_600) + minutes.saturating_mul(60));
+    let Some(local_value) = offset_seconds
+        .checked_mul(units_per_second)
+        .and_then(|offset| value.checked_add(offset))
+    else {
+        return serde_json::Value::Null;
+    };
+    let mut result = kaveon_storage::StatValue::Timestamp {
+        value: local_value,
+        unit,
+        utc: false,
+    }
+    .to_json();
+    if let Some(text) = result.as_str().map(str::to_owned) {
+        result = serde_json::Value::String(format!("{text}{timezone}"));
+    }
+    result
+}
+
+fn interval_year_month_to_json(total_months: i32) -> serde_json::Value {
+    // Integer division and remainder deliberately truncate toward zero so
+    // both fields retain Trino's signed compound-interval representation.
+    serde_json::json!({
+        "interval_years": total_months / 12,
+        "interval_months": total_months % 12
+    })
+}
+
+fn interval_day_to_second_to_json(microseconds: i64) -> serde_json::Value {
+    serde_json::json!({"interval_microseconds": microseconds})
+}
+
 /// Convert one Arrow value to the JSON shape exposed by HTTP and CLI results.
 fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
     use arrow::array::{Array, AsArray, StringViewArray};
     use arrow::datatypes::*;
-    if array.is_null(0) {
-        return serde_json::Value::Null;
+    // Recurse through every element before checking the first one's validity:
+    // a leading NULL in a list/map child must not turn the whole value into
+    // JSON null. Empty list/map children are valid Arrow arrays too.
+    if array.is_empty() {
+        return serde_json::Value::Array(Vec::new());
     }
     if array.len() > 1 {
         return (0..array.len())
@@ -16137,7 +16367,17 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
             .collect::<Vec<_>>()
             .into();
     }
+    if array.is_null(0) {
+        return serde_json::Value::Null;
+    }
     match array.data_type() {
+        // Dictionary encoding is a storage detail. A dictionary can occur
+        // below a list, map, or row even though the top-level batch path has
+        // already removed it from ordinary result columns.
+        DataType::Dictionary(_, value_type) => match arrow::compute::cast(&array, value_type) {
+            Ok(decoded) => array_value_to_json(decoded),
+            Err(_) => serde_json::Value::String(format!("{:?}", array.slice(0, 1))),
+        },
         DataType::Null => serde_json::Value::Null,
         DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
             let values = match array.data_type() {
@@ -16145,10 +16385,7 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 DataType::LargeList(_) => array.as_list::<i64>().value(0),
                 _ => array.as_fixed_size_list().value(0),
             };
-            (0..values.len())
-                .map(|index| array_value_to_json(values.slice(index, 1)))
-                .collect::<Vec<_>>()
-                .into()
+            array_elements_to_json(values)
         }
         DataType::Struct(fields) => {
             let value = array
@@ -16205,8 +16442,53 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
         DataType::UInt16 => serde_json::json!(array.as_primitive::<UInt16Type>().value(0)),
         DataType::UInt32 => serde_json::json!(array.as_primitive::<UInt32Type>().value(0)),
         DataType::UInt64 => serde_json::json!(array.as_primitive::<UInt64Type>().value(0)),
-        DataType::Float32 => serde_json::json!(array.as_primitive::<Float32Type>().value(0)),
-        DataType::Float64 => serde_json::json!(array.as_primitive::<Float64Type>().value(0)),
+        DataType::Float32 => {
+            float_value_to_json(f64::from(array.as_primitive::<Float32Type>().value(0)))
+        }
+        DataType::Float64 => float_value_to_json(array.as_primitive::<Float64Type>().value(0)),
+        DataType::Interval(IntervalUnit::YearMonth) => {
+            interval_year_month_to_json(array.as_primitive::<IntervalYearMonthType>().value(0))
+        }
+        DataType::Duration(TimeUnit::Microsecond) => {
+            interval_day_to_second_to_json(array.as_primitive::<DurationMicrosecondType>().value(0))
+        }
+        DataType::Date32 => {
+            kaveon_storage::StatValue::Date(array.as_primitive::<Date32Type>().value(0)).to_json()
+        }
+        DataType::Date64 => kaveon_storage::StatValue::Date(
+            array
+                .as_primitive::<Date64Type>()
+                .value(0)
+                .div_euclid(86_400_000) as i32,
+        )
+        .to_json(),
+        DataType::Timestamp(unit, zone) => {
+            let value = match unit {
+                TimeUnit::Second => array.as_primitive::<TimestampSecondType>().value(0),
+                TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().value(0),
+                TimeUnit::Microsecond => array.as_primitive::<TimestampMicrosecondType>().value(0),
+                TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().value(0),
+            };
+            timestamp_value_to_json(value, *unit, zone.as_deref())
+        }
+        DataType::Time32(unit) => {
+            let value = match unit {
+                TimeUnit::Second => array.as_primitive::<Time32SecondType>().value(0),
+                _ => array.as_primitive::<Time32MillisecondType>().value(0),
+            };
+            kaveon_storage::StatValue::Time {
+                value: i64::from(value),
+                unit: *unit,
+            }
+            .to_json()
+        }
+        DataType::Time64(unit) => {
+            let value = match unit {
+                TimeUnit::Microsecond => array.as_primitive::<Time64MicrosecondType>().value(0),
+                _ => array.as_primitive::<Time64NanosecondType>().value(0),
+            };
+            kaveon_storage::StatValue::Time { value, unit: *unit }.to_json()
+        }
         DataType::Utf8 => serde_json::json!(array.as_string::<i32>().value(0)),
         DataType::LargeUtf8 => serde_json::json!(array.as_string::<i64>().value(0)),
         DataType::Utf8View => serde_json::json!(
@@ -16216,8 +16498,47 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 .expect("Utf8View array must be a StringViewArray")
                 .value(0)
         ),
+        DataType::Binary => serde_json::json!(
+            base64::engine::general_purpose::STANDARD.encode(array.as_binary::<i32>().value(0))
+        ),
+        DataType::LargeBinary => serde_json::json!(
+            base64::engine::general_purpose::STANDARD.encode(array.as_binary::<i64>().value(0))
+        ),
+        DataType::BinaryView => {
+            let values = array
+                .as_any()
+                .downcast_ref::<arrow::array::BinaryViewArray>()
+                .expect("BinaryView array must be a BinaryViewArray");
+            serde_json::json!(base64::engine::general_purpose::STANDARD.encode(values.value(0)))
+        }
+        DataType::FixedSizeBinary(_) => {
+            let values = array
+                .as_any()
+                .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                .expect("FixedSizeBinary array must be a FixedSizeBinaryArray");
+            serde_json::json!(base64::engine::general_purpose::STANDARD.encode(values.value(0)))
+        }
+        DataType::Decimal256(_, scale) => decimal256_to_json(
+            array
+                .as_primitive::<arrow::datatypes::Decimal256Type>()
+                .value(0),
+            *scale,
+        ),
+        DataType::Decimal128(_, scale) => kaveon_storage::StatValue::Decimal {
+            unscaled: array.as_primitive::<Decimal128Type>().value(0),
+            scale: *scale,
+        }
+        .to_json(),
         _ => serde_json::Value::String(format!("{:?}", array.slice(0, 1))),
     }
+}
+
+fn array_elements_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
+    use arrow::array::Array;
+    (0..array.len())
+        .map(|index| array_value_to_json(array.slice(index, 1)))
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn elapsed_ms(start: Instant) -> u64 {
@@ -27185,6 +27506,159 @@ mod streamed_root_tests {
         assert_eq!(
             presented_type(&row),
             "Row(name Utf8, attributes Map(Utf8, Int64))"
+        );
+    }
+}
+
+#[cfg(test)]
+mod trino_result_serialization_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn serializes_view_binary_and_dictionary_values_without_arrow_debug_text() {
+        use arrow::array::{
+            ArrayRef, BinaryViewArray, DictionaryArray, Int32Array, ListArray, StringArray,
+        };
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{DataType, Field, Int32Type};
+
+        let binary: ArrayRef = Arc::new(BinaryViewArray::from(vec![
+            Some(&b"\x00\xff"[..]),
+            Some(&b"hi"[..]),
+        ]));
+        assert_eq!(presented_type(&DataType::BinaryView), "Varbinary");
+        assert_eq!(
+            array_value_to_json(binary.slice(0, 1)),
+            serde_json::json!("AP8=")
+        );
+
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(0), Some(1)]),
+                Arc::new(StringArray::from(vec!["east", "west"])),
+            )
+            .unwrap(),
+        );
+        let nested_dictionary: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", dictionary.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0_i32, 2].into()),
+            dictionary,
+            None,
+        ));
+        assert_eq!(
+            array_value_to_json(nested_dictionary),
+            serde_json::json!(["east", "west"])
+        );
+
+        let nested_binary: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::BinaryView, true)),
+            OffsetBuffer::new(vec![0_i32, 2].into()),
+            binary,
+            None,
+        ));
+        assert_eq!(
+            array_value_to_json(nested_binary),
+            serde_json::json!(["AP8=", "aGk="])
+        );
+    }
+
+    #[test]
+    fn preserves_decimal_temporal_and_non_finite_values_exactly() {
+        use arrow::array::{
+            Date32Array, Decimal128Array, Decimal256Array, Float64Array, Time32MillisecondArray,
+            Time64MicrosecondArray, TimestampMicrosecondArray,
+        };
+        use arrow::datatypes::{DataType, i256};
+
+        let decimal = Decimal128Array::from(vec![Some(1_234_500_i128)])
+            .with_precision_and_scale(12, 4)
+            .unwrap();
+        assert_eq!(
+            array_value_to_json(Arc::new(decimal)),
+            serde_json::json!("123.4500")
+        );
+
+        let wide = Decimal256Array::from(vec![Some(
+            i256::from_string(
+                "9999999999999999999999999999999999999999999999999999999999999999999999",
+            )
+            .unwrap(),
+        )])
+        .with_precision_and_scale(76, 4)
+        .unwrap();
+        assert_eq!(
+            array_value_to_json(Arc::new(wide)),
+            serde_json::json!(
+                "999999999999999999999999999999999999999999999999999999999999999999.9999"
+            )
+        );
+
+        assert_eq!(
+            array_value_to_json(Arc::new(Date32Array::from(vec![Some(20_635)]))),
+            serde_json::json!("2026-07-01")
+        );
+        let timestamp = TimestampMicrosecondArray::from(vec![Some(1_791_875_096_123_456)])
+            .with_timezone("+05:30");
+        assert_eq!(
+            array_value_to_json(Arc::new(timestamp)),
+            serde_json::json!("2026-10-13T12:34:56.123456+05:30")
+        );
+        assert_eq!(
+            array_value_to_json(Arc::new(Time32MillisecondArray::from(vec![Some(
+                45_296_789
+            )]))),
+            serde_json::json!("12:34:56.789")
+        );
+        assert_eq!(
+            array_value_to_json(Arc::new(Time64MicrosecondArray::from(vec![Some(
+                45_296_789_000
+            )]))),
+            serde_json::json!("12:34:56.789000")
+        );
+        assert_eq!(
+            array_value_to_json(Arc::new(Float64Array::from(vec![Some(f64::NAN)]))),
+            serde_json::json!("NaN")
+        );
+        assert_eq!(presented_type(&DataType::BinaryView), "Varbinary");
+    }
+
+    #[test]
+    fn serializes_empty_children_and_iana_dst_offsets() {
+        use arrow::array::{ArrayRef, ListArray, TimestampMicrosecondArray, new_empty_array};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{DataType, Field, TimeUnit};
+
+        let empty: ArrayRef = new_empty_array(&DataType::Utf8);
+        let list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Utf8, true)),
+            OffsetBuffer::new(vec![0_i32, 0].into()),
+            empty,
+            None,
+        ));
+        assert_eq!(array_value_to_json(list), serde_json::json!([]));
+
+        let instants = ["2024-03-10T09:30:00Z", "2024-03-10T10:30:00Z"].map(|value| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .timestamp_micros()
+        });
+        let timestamps =
+            TimestampMicrosecondArray::from(instants.to_vec()).with_timezone("America/Los_Angeles");
+        let array: ArrayRef = Arc::new(timestamps);
+        assert_eq!(
+            presented_type(&DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some("America/Los_Angeles".into()),
+            )),
+            "Timestamp(Microsecond, Some(\"America/Los_Angeles\"))"
+        );
+        assert_eq!(
+            array_value_to_json(array),
+            serde_json::json!([
+                "2024-03-10T01:30:00.000000-08:00",
+                "2024-03-10T03:30:00.000000-07:00"
+            ])
         );
     }
 }
