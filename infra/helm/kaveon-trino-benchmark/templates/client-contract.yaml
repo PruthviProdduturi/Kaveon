@@ -1,0 +1,93 @@
+{{- if .Values.clientContract.enabled }}
+{{- $name := include "kaveon-trino-benchmark.name" . -}}
+{{- $image := required "clientContract.image.repository is required when clientContract.enabled" .Values.clientContract.image.repository -}}
+{{- $digest := required "clientContract.image.digest is required when clientContract.enabled" .Values.clientContract.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) }}{{ fail "clientContract.image.digest must be an immutable sha256 digest" }}{{ end -}}
+{{- $runId := required "clientContract.runId is required when clientContract.enabled" .Values.clientContract.runId -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $runId) }}{{ fail "clientContract.runId must be a DNS-1123 label" }}{{ end -}}
+{{- $kaveonDigest := required "clientContract.kaveon.expectedImageDigest is required when clientContract.enabled" .Values.clientContract.kaveon.expectedImageDigest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $kaveonDigest) }}{{ fail "clientContract.kaveon.expectedImageDigest must be an immutable sha256 digest" }}{{ end -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-client-contract-%s" $name $runId | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/instance: {{ $name }}
+    app.kubernetes.io/component: trino-client-contract
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/component: trino-client-contract
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.clientContract.serviceAccountName }}
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.azure.com/agentpool: system}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: client-contract
+          image: {{ printf "%s@%s" $image $digest | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --kaveon
+            - {{ printf "https://%s.%s.svc.cluster.local:8080" .Values.clientContract.kaveon.service .Release.Namespace | quote }}
+            - --trino
+            - {{ printf "https://%s.%s.svc.cluster.local:8443" .Values.clientContract.reference.service .Release.Namespace | quote }}
+            - --allow-cluster-service-endpoints
+            - --expected-reference-version
+            - {{ .Values.clientContract.reference.version | quote }}
+            - --kaveon-security-file
+            - /auth/security.json
+            - --kaveon-ca
+            - /tls/ca.crt
+            - --trino-ca
+            - /trino-tls/ca.crt
+            - --trino-user
+            - qualification
+            - --trino-password-file
+            - /trino-auth/client-password
+            - --kaveon-image-id
+            - {{ $kaveonDigest | quote }}
+            - --output
+            - {{ printf "/results/client-contract-%s.json" $runId | quote }}
+            - --report-json-to-stdout
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: TMPDIR, value: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi, ephemeral-storage: 1Gi}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: auth, mountPath: /auth, readOnly: true}
+            - {name: trino-tls, mountPath: /trino-tls, readOnly: true}
+            - {name: trino-auth, mountPath: /trino-auth, readOnly: true}
+            - {name: results, mountPath: /results}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret: {secretName: {{ .Values.clientContract.tlsSecret }}}
+        - name: auth
+          secret: {secretName: {{ .Values.clientContract.credentialsSecret }}}
+        - name: trino-tls
+          secret: {secretName: {{ .Values.clientContract.trinoTlsSecret }}}
+        - name: trino-auth
+          secret: {secretName: {{ .Values.clientContract.trinoAuthSecret }}}
+        - name: results
+          persistentVolumeClaim: {claimName: {{ .Values.clientContract.resultsClaim }}}
+        - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
+{{- end }}

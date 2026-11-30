@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
+import tempfile
 import unittest
 import argparse
 import uuid
@@ -42,6 +43,16 @@ class TrinoClientContractTests(unittest.TestCase):
             contract.verify_reference_version(origin)
         self.assertEqual(get.call_count, 2)
 
+    @mock.patch.object(contract.requests, "get")
+    def test_reference_version_probe_uses_tls_and_trino_auth(self, get):
+        get.return_value.json.return_value = {"nodeVersion": {"version": "483"}}
+        origin = contract.endpoint("https://trino.kaveon.svc.cluster.local:8443", allow_cluster_services=True)
+        contract.verify_reference_version(
+            origin, verify="/trino-tls/ca.crt", auth=("qualification", "secret"),
+        )
+        self.assertEqual(get.call_args.kwargs["verify"], "/trino-tls/ca.crt")
+        self.assertEqual(get.call_args.kwargs["auth"], ("qualification", "secret"))
+
     def test_endpoints_must_be_loopback_origins(self):
         for address in ("http://localhost:18080", "http://127.0.0.1:8081", "https://[::1]:8443/"):
             self.assertEqual(contract.endpoint(address).hostname, urlsplit(address).hostname)
@@ -55,6 +66,55 @@ class TrinoClientContractTests(unittest.TestCase):
         ):
             with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
                 contract.endpoint(address)
+
+    def test_cluster_mode_allows_only_https_in_cluster_service_dns(self):
+        origin = contract.endpoint(
+            "https://kaveon-coordinator.kaveon.svc.cluster.local:8080",
+            allow_cluster_services=True,
+        )
+        self.assertEqual(origin.hostname, "kaveon-coordinator.kaveon.svc.cluster.local")
+        for address in (
+            "http://kaveon-coordinator.kaveon.svc.cluster.local:8080",
+            "https://example.com",
+            "https://untrusted.namespace.proxy.svc.cluster.local:8443",
+            "https://service.svc.cluster.local:8443",
+            "https://10.0.0.5:8080",
+        ):
+            with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
+                contract.endpoint(address, allow_cluster_services=True)
+
+    def test_security_file_requires_single_or_explicitly_selected_principal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "security.json"
+            path.write_text(json.dumps({"principals": [
+                {"principal": "admin", "role": "admin", "token": "admin-secret"},
+                {"principal": "qualification", "role": "admin", "token": "qualification-secret"},
+            ]}), encoding="utf-8")
+            self.assertEqual(
+                contract.load_kaveon_token(security_file=path, principal="qualification"),
+                "qualification-secret",
+            )
+            with self.assertRaisesRegex(ValueError, "Select exactly one"):
+                contract.load_kaveon_token(security_file=path)
+            path.write_text(json.dumps({"principals": [
+                {"principal": "sole-admin", "role": "admin", "token": "sole-secret"},
+            ]}), encoding="utf-8")
+            self.assertEqual(contract.load_kaveon_token(security_file=path), "sole-secret")
+            path.write_text(json.dumps({"principals": [
+                {"principal": "qualification", "token": "first"},
+                {"principal": "qualification", "token": "second"},
+            ]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Select exactly one"):
+                contract.load_kaveon_token(security_file=path, principal="qualification")
+
+    def test_token_file_and_environment_token_are_trimmed_and_empty_token_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "token"
+            path.write_text("  from-file\n", encoding="utf-8")
+            self.assertEqual(contract.load_kaveon_token(token_file=path), "from-file")
+        self.assertEqual(contract.load_kaveon_token(token_env=" from-env "), "from-env")
+        with self.assertRaisesRegex(ValueError, "token is empty"):
+            contract.load_kaveon_token(token_env="  ")
 
     def test_nan_and_infinities_compare_by_ieee_semantics(self):
         self.assertTrue(contract.equivalent(float("nan"), float("nan")))
@@ -252,6 +312,25 @@ class TrinoClientContractTests(unittest.TestCase):
             "client_error": {"type": "TrinoConnectionError", "status": None},
         })
         self.assertFalse(contract.results_match(result, {"columns": [], "rows": []}))
+
+    @mock.patch.object(contract, "connect")
+    def test_run_passes_tls_ca_and_trino_basic_auth_to_stock_client(self, connect):
+        cursor = mock.MagicMock()
+        cursor.fetchall.return_value = [(1,)]
+        cursor._query.columns = [{"name": "_col0", "type": "bigint", "typeSignature": {"rawType": "bigint"}}]
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+        auth = contract.BasicAuthentication("qualification", "secret")
+
+        result = contract.run(
+            contract.endpoint("https://127.0.0.1:18443"), "SELECT 1", kaveon=False,
+            auth=auth, verify="/tls/trino-ca.crt",
+        )
+
+        self.assertEqual(result["rows"], [(1,)])
+        self.assertIs(connect.call_args.kwargs["auth"], auth)
+        self.assertEqual(connect.call_args.kwargs["verify"], "/tls/trino-ca.crt")
 
     def test_non_json_protocol_values_have_stable_report_encoding(self):
         self.assertEqual(contract.encode(b"\x00\xff"), {"varbinary_base64": "AP8="})

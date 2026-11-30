@@ -94,8 +94,9 @@ az aks command invoke --subscription $subscription --resource-group $resourceGro
 
 ## Build the runner and park Trino
 
-The runner has only Python standard-library dependencies. Build it in the
-existing ACR from the already-pinned API image so local Docker is unnecessary:
+The performance runner has only Python standard-library dependencies. Build it
+in the existing ACR from the already-pinned API image; no local Docker runtime
+is used:
 
 ```powershell
 az acr build --registry $registry --image "kaveon-benchmark-runner:$runId" `
@@ -106,6 +107,28 @@ $runnerDigest = az acr repository show --name $registry `
   --image "kaveon-benchmark-runner:$runId" --query digest -o tsv
 if ($runnerDigest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Runner digest was not resolved" }
 ```
+
+## Trino client result contract on AKS
+
+The DB-API compatibility corpus runs as a Kubernetes Job in the same namespace.
+It reaches the Engine and Trino through in-cluster HTTPS Services, validates
+both mounted CA bundles, and uses the credentials already provisioned for the
+benchmark release. Start the **Engine — Trino client contract on Work AKS**
+workflow with a short lowercase `run_id`. The workflow checks live digests and
+readiness, builds the client image remotely in ACR from the running API image,
+scales Trino to one coordinator and three workers only when it was parked,
+runs the Job, archives the complete report as a workflow artifact, and restores
+the original Trino replica counts in cleanup. It serializes with the Engine
+deployment workflow and refuses an active performance benchmark. No local
+container runtime is used.
+
+The Job refuses mutable image references, checks Trino 483 through
+`/v1/info`, and writes the report to its results claim and logs between
+`KAVEON_CLIENT_CONTRACT_REPORT_BEGIN` and
+`KAVEON_CLIENT_CONTRACT_REPORT_END`. Archive the workflow artifact with the
+run ID, fixture hash, Engine image digest and harness revision. The result
+qualifies only the stock Python client's exact values and column signatures on
+those images; it is not broad SQL or performance evidence.
 
 Import the pinned upstream Trino manifest into the existing ACR when the cluster
 enforces an allowed-registry policy. Import preserves the digest and does not

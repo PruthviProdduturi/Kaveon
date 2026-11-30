@@ -62,7 +62,24 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           python -m pip install trino==0.339.0
-          python -m unittest -v engine.qualification.test_trino_sql_parity
+          python -m unittest -v engine.qualification.test_trino_sql_parity engine.qualification.test_trino_client_contract
+
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.17.3
+
+      - name: Lint AKS Trino benchmark and client-contract Jobs
+        working-directory: ${{ github.workspace }}
+        run: >-
+          helm lint infra/helm/kaveon-trino-benchmark
+          --set-string trino.storage.account=qualification
+          --set-string trino.storage.container=fixture
+          --set-string trino.image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          --set clientContract.enabled=true
+          --set-string clientContract.runId=ci
+          --set-string clientContract.image.repository=qualification.azurecr.io/trino-client
+          --set-string clientContract.image.digest=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          --set-string clientContract.kaveon.expectedImageDigest=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
       - uses: dtolnay/rust-toolchain@stable
         with:

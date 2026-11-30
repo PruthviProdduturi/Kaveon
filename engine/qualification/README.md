@@ -71,10 +71,9 @@ python engine/qualification/trino_client_contract.py --kaveon http://127.0.0.1:8
 For a host process, add `--kaveon-binary <path-to-the-serving-kaveon-server>` so
 the report records the executable SHA-256. The runner also records the fixture
 digest, the Engine health/readiness response, harness revision and dirty-worktree
-state. If the endpoint is served from a container, record that image's immutable
-digest with `--kaveon-image-id sha256:<64 lowercase hex digits>`; the runner
-validates and stores it in the report. A mutable tag is not sufficient build
-identity.
+state. For a live AKS endpoint, the Work AKS client-contract workflow records the
+Engine pod's immutable image digest and attaches it to the report. A mutable tag
+is not sufficient build identity.
 
 Trino 483 is the default reference. To qualify a newer local image without
 changing that baseline, pass `--expected-reference-version 484`; the runner

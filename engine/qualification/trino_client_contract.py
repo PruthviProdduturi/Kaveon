@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 import trino
-from trino.auth import JWTAuthentication
+from trino.auth import BasicAuthentication, JWTAuthentication
 from trino.dbapi import connect
 from trino.exceptions import (
     HttpError,
@@ -35,9 +35,16 @@ except ImportError:
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+_CLUSTER_SERVICE_HOST = re.compile(
+    r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.svc\.cluster\.local"
+)
 
 
-def endpoint(value):
+def is_cluster_service_host(host):
+    return _CLUSTER_SERVICE_HOST.fullmatch(host.lower()) is not None
+
+
+def endpoint(value, allow_cluster_services=False):
     url = urlsplit(value)
     if url.scheme not in {"http", "https"} or not url.hostname or url.path not in {"", "/"}:
         raise argparse.ArgumentTypeError("Use the HTTP(S) origin of a local coordinator.")
@@ -47,9 +54,17 @@ def endpoint(value):
     if host != "localhost":
         try:
             if not ipaddress.ip_address(host).is_loopback:
-                raise argparse.ArgumentTypeError("Only loopback endpoints are allowed; remote hosts are rejected.")
+                if not (allow_cluster_services and url.scheme == "https"
+                        and is_cluster_service_host(host)):
+                    raise argparse.ArgumentTypeError(
+                        "Only loopback endpoints are allowed unless HTTPS Kubernetes service DNS is explicitly enabled."
+                    )
         except ValueError as error:
-            raise argparse.ArgumentTypeError("Only localhost or a loopback IP address is allowed.") from error
+            if not (allow_cluster_services and url.scheme == "https"
+                    and is_cluster_service_host(host)):
+                raise argparse.ArgumentTypeError(
+                    "Only localhost, loopback IPs, or explicitly allowed HTTPS Kubernetes service DNS are supported."
+                ) from error
     return url
 
 
@@ -58,9 +73,11 @@ def address(origin):
     return origin.scheme, origin.hostname, port
 
 
-def verify_reference_version(origin, expected_version="483"):
-    """Fail closed unless the loopback reference matches the requested Trino version."""
-    response = requests.get(origin.geturl().rstrip("/") + "/v1/info", timeout=10)
+def verify_reference_version(origin, expected_version="483", verify=True, auth=None):
+    """Fail closed unless the configured reference matches the requested Trino version."""
+    response = requests.get(
+        origin.geturl().rstrip("/") + "/v1/info", timeout=10, verify=verify, auth=auth,
+    )
     response.raise_for_status()
     reference = str(response.json()["nodeVersion"]["version"])
     if reference != expected_version:
@@ -76,6 +93,35 @@ def hash_file(path):
     return digest.hexdigest()
 
 
+def load_kaveon_token(*, token_file=None, security_file=None, token_env=None, principal=None):
+    """Load one explicitly configured Kaveon bearer token without logging it."""
+    if token_file is not None:
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+    elif security_file is not None:
+        security = json.loads(Path(security_file).read_text(encoding="utf-8"))
+        principals = security.get("principals") if isinstance(security, dict) else None
+        token = None
+        if isinstance(principals, list):
+            candidates = [entry for entry in principals if isinstance(entry, dict)
+                          and isinstance(entry.get("token"), str) and entry["token"].strip()]
+            # A single-principal test secret is unambiguous. For a shared secret,
+            # require an explicit identity instead of silently using an admin.
+            if principal is not None:
+                matches = [entry for entry in candidates if entry.get("principal") == principal]
+            else:
+                matches = candidates if len(candidates) == 1 else []
+            if len(matches) == 1:
+                token = matches[0].get("token")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("Select exactly one Kaveon security principal with a bearer token.")
+        token = token.strip()
+    else:
+        token = token_env
+    if token is not None and not str(token).strip():
+        raise ValueError("The Kaveon bearer token is empty.")
+    return str(token).strip() if token is not None else None
+
+
 def git_value(*args):
     """Return a local harness revision fact without making Git a runtime dependency."""
     try:
@@ -87,12 +133,12 @@ def git_value(*args):
         return None
 
 
-def verify_kaveon_ready(origin):
+def verify_kaveon_ready(origin, verify=True):
     """Record the live local endpoint identity and fail if it is not ready."""
     base = origin.geturl().rstrip("/")
-    health_response = requests.get(base + "/health", timeout=10)
+    health_response = requests.get(base + "/health", timeout=10, verify=verify)
     health_response.raise_for_status()
-    ready_response = requests.get(base + "/ready", timeout=10)
+    ready_response = requests.get(base + "/ready", timeout=10, verify=verify)
     ready_response.raise_for_status()
     health = health_response.json()
     ready = ready_response.json()
@@ -101,15 +147,18 @@ def verify_kaveon_ready(origin):
     return {"health": health, "ready": ready}
 
 
-def run(origin, sql, *, kaveon, token=None):
+def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
     scheme, host, port = address(origin)
     options = dict(
         host=host, port=port, http_scheme=scheme, user="qualification",
         source="trino-client-contract", request_timeout=30,
         session_properties={"result_cache": "false"} if kaveon else {},
+        verify=verify,
     )
     if kaveon and token:
         options["auth"] = JWTAuthentication(token)
+    elif auth is not None:
+        options["auth"] = auth
     connection = connect(**options)
     with closing(connection) as conn:
         with closing(conn.cursor()) as cursor:
@@ -286,8 +335,10 @@ def columns_equivalent(left, right):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kaveon", required=True, type=endpoint)
-    parser.add_argument("--trino", required=True, type=endpoint)
+    parser.add_argument("--kaveon", required=True, help="Coordinator origin; loopback unless cluster service mode is enabled.")
+    parser.add_argument("--trino", required=True, help="Reference origin; loopback unless cluster service mode is enabled.")
+    parser.add_argument("--allow-cluster-service-endpoints", action="store_true",
+                        help="Allow only HTTPS *.svc.cluster.local endpoints for an in-cluster AKS Job.")
     parser.add_argument(
         "--expected-reference-version", "--reference-version",
         dest="expected_reference_version", default="483",
@@ -295,18 +346,60 @@ def main():
     )
     parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN",
                         help="Environment variable holding an optional Kaveon bearer token.")
+    kaveon_auth = parser.add_mutually_exclusive_group()
+    kaveon_auth.add_argument("--kaveon-token-file", type=Path,
+                              help="File containing the Kaveon bearer token; useful for a mounted Kubernetes Secret.")
+    kaveon_auth.add_argument("--kaveon-security-file", type=Path,
+                              help="Mounted Kaveon security.json; accepted when it contains one principal or with --kaveon-principal.")
+    parser.add_argument("--kaveon-principal", help="Principal name to select from --kaveon-security-file when it contains multiple principals.")
+    parser.add_argument("--kaveon-ca", type=Path, help="CA bundle used for Kaveon HTTPS.")
+    parser.add_argument("--trino-ca", type=Path, help="CA bundle used for Trino HTTPS.")
+    parser.add_argument("--trino-user", default="qualification")
+    parser.add_argument("--trino-password-file", type=Path,
+                        help="File containing the Trino Basic Auth password for an AKS client Job.")
     artifact = parser.add_mutually_exclusive_group()
     artifact.add_argument("--kaveon-binary", type=Path,
                         help="Path to the exact local Kaveon server binary serving --kaveon; its SHA-256 is recorded.")
     artifact.add_argument("--kaveon-image-id", type=image_id,
-                        help="Full immutable Docker image ID serving --kaveon, as returned by docker image inspect.")
+                        help="Full immutable OCI image digest serving --kaveon, as reported by the AKS pod or registry.")
     parser.add_argument("--output", type=Path, help="Write the observations to this local file.")
+    parser.add_argument("--report-json-to-stdout", action="store_true",
+                        help="Print the complete report between stable markers for archival from Kubernetes Job logs.")
     args = parser.parse_args()
+    try:
+        args.kaveon = endpoint(args.kaveon, allow_cluster_services=args.allow_cluster_service_endpoints)
+        args.trino = endpoint(args.trino, allow_cluster_services=args.allow_cluster_service_endpoints)
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
     if address(args.kaveon) == address(args.trino):
         parser.error("Two distinct coordinators are required.")
+    kaveon_verify = str(args.kaveon_ca) if args.kaveon_ca else True
+    trino_verify = str(args.trino_ca) if args.trino_ca else True
+    trino_password = None
+    if args.allow_cluster_service_endpoints:
+        if not args.kaveon_ca or not args.kaveon_ca.is_file():
+            parser.error("Cluster service mode requires an existing --kaveon-ca bundle.")
+        if not args.trino_ca or not args.trino_ca.is_file():
+            parser.error("Cluster service mode requires an existing --trino-ca bundle.")
+        if not args.trino_password_file or not args.trino_password_file.is_file():
+            parser.error("Cluster service mode requires a mounted --trino-password-file.")
+        if not (args.kaveon_token_file or args.kaveon_security_file or os.environ.get(args.kaveon_token_env)):
+            parser.error("Cluster service mode requires a mounted Kaveon token or token environment variable.")
+    if args.trino_password_file:
+        try:
+            trino_password = args.trino_password_file.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            parser.error(f"Unable to read the Trino password file ({type(error).__name__}).")
+        if not trino_password:
+            parser.error("The Trino password file is empty.")
     try:
-        reference = verify_reference_version(args.trino, args.expected_reference_version)
-        kaveon_ready = verify_kaveon_ready(args.kaveon)
+        reference = verify_reference_version(
+            args.trino,
+            args.expected_reference_version,
+            verify=trino_verify,
+            auth=(args.trino_user, trino_password) if trino_password is not None else None,
+        )
+        kaveon_ready = verify_kaveon_ready(args.kaveon, verify=kaveon_verify)
     except (requests.RequestException, KeyError, ValueError) as error:
         parser.error(str(error))
     binary_sha256 = None
@@ -317,10 +410,21 @@ def main():
         binary_sha256 = hash_file(args.kaveon_binary)
         binary_name = args.kaveon_binary.name
     cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    kaveon_token = os.environ.get(args.kaveon_token_env)
+    try:
+        kaveon_token = load_kaveon_token(
+            token_file=args.kaveon_token_file,
+            security_file=args.kaveon_security_file,
+            token_env=os.environ.get(args.kaveon_token_env),
+            principal=args.kaveon_principal,
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        parser.error(str(error))
+    trino_auth = BasicAuthentication(args.trino_user, trino_password) if trino_password is not None else None
     fixture_bytes = FIXTURE.read_bytes()
     report = {
-        "scope": "Local Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim.",
+        "scope": ("Trino DB-API client result contract over explicitly allowed in-cluster HTTPS services; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim."
+                  if args.allow_cluster_service_endpoints else
+                  "Loopback Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim."),
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "kaveon_origin": args.kaveon.geturl().rstrip("/"),
         "kaveon_health_readiness": kaveon_ready,
@@ -336,8 +440,8 @@ def main():
         "cases": {},
     }
     for case in cases:
-        ref = run(args.trino, case["sql"], kaveon=False)
-        actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token)
+        ref = run(args.trino, case["sql"], kaveon=False, auth=trino_auth, verify=trino_verify)
+        actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token, verify=kaveon_verify)
         expected_error = case.get("expected_error")
         valid = (expected_error_matches(ref.get("error"), expected_error)
                  if expected_error is not None else "error" not in ref)
@@ -352,6 +456,10 @@ def main():
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(json_safe(report), indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     print(f"{passed}/{len(cases)} exact against Trino {reference}")
+    if args.report_json_to_stdout:
+        print("KAVEON_CLIENT_CONTRACT_REPORT_BEGIN")
+        print(json.dumps(json_safe(report), indent=2, ensure_ascii=False, allow_nan=False))
+        print("KAVEON_CLIENT_CONTRACT_REPORT_END")
     return 0 if passed == len(cases) else 1
 
 
