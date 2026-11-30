@@ -97,11 +97,16 @@ def _scrubbed_http_error(exc):
     code = payload.get("code")
     # These fields are protocol identifiers only. Never include message, SQL,
     # input values, headers, or an unparsed response body in the report.
-    if isinstance(error_name, str):
+    identifier = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+    if isinstance(error_name, str) and identifier.fullmatch(error_name):
         result["error_name"] = error_name
-    if isinstance(error_code, (str, int)) and not isinstance(error_code, bool):
+    if isinstance(error_code, int) and not isinstance(error_code, bool):
         result["error_code"] = error_code
-    if isinstance(code, (str, int)) and not isinstance(code, bool):
+    elif isinstance(error_code, str) and identifier.fullmatch(error_code):
+        result["error_code"] = error_code
+    if isinstance(code, int) and not isinstance(code, bool):
+        result["code"] = code
+    elif isinstance(code, str) and identifier.fullmatch(code):
         result["code"] = code
     return result
 

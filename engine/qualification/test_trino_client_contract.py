@@ -345,6 +345,15 @@ class TrinoClientContractTests(unittest.TestCase):
         })
         self.assertNotIn("private SQL", json.dumps(result))
 
+        unsafe_body = json.dumps({
+            "errorName": "query SELECT secret FROM users",
+            "code": "value with customer data",
+        }).encode("utf-8")
+        unsafe = contract._scrubbed_http_error(
+            contract.HttpError(f"error 400: {unsafe_body!r}")
+        )
+        self.assertEqual(unsafe, {"type": "HttpError", "status": 400})
+
     @mock.patch.object(contract, "connect")
     def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
         cursor = mock.MagicMock()
