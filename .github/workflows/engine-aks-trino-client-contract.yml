@@ -99,7 +99,17 @@ jobs:
               raise SystemExit(f"Trino Service selector does not match coordinator pod-template labels: {missing}")
           print("Trino Service selector matches coordinator pod-template labels.")
           PY
-          helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; v=json.load(sys.stdin); assert not v.get("runner",{}).get("enabled",False), "performance runner is configured in the Helm release"; assert not v.get("clientContract",{}).get("enabled",False), "a client-contract Job is already configured in the Helm release"'
+          # A completed benchmark runner may remain configured in the release.
+          # Refuse an already-configured client-contract Job, and reuse the
+          # result claim already mounted by the benchmark runner Job.
+          read -r existing_client_contract_enabled runner_results_claim < <(
+            helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; v=json.load(sys.stdin); enabled=str(bool(v.get("clientContract",{}).get("enabled",False))).lower(); claim=v.get("runner",{}).get("resultsClaim") or v.get("clientContract",{}).get("resultsClaim") or "kaveon-trino-benchmark-results"; print(enabled, claim)'
+          )
+          [[ "$existing_client_contract_enabled" == false ]] \
+            || { echo 'A client-contract Job is already configured in the Helm release.' >&2; exit 1; }
+          [[ "$runner_results_claim" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#runner_results_claim} -le 63 ]] \
+            || { echo 'The benchmark results claim is not a valid PVC name.' >&2; exit 1; }
+          echo "Client-contract Job will reuse results PVC: $runner_results_claim"
           for secret in kaveon-engine-auth kaveon-engine-tls kaveon-trino-benchmark-auth kaveon-trino-benchmark-tls; do
             kubectl -n "$namespace" get secret "$secret" >/dev/null
           done
@@ -165,7 +175,7 @@ jobs:
               if [[ "$original_worker" -gt 0 ]]; then kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m || cleanup_status=1; fi
             fi
             helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
-              --reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
+              --reset-then-reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
             if [[ "$cleanup_status" -ne 0 ]]; then
               echo 'AKS cleanup could not confirm Trino restoration or disable the client Job.' >&2
               exit 1
@@ -194,10 +204,14 @@ jobs:
           done
           echo "Trino Service $trino_service has ready endpoints."
 
+          # The deployed release predates clientContract defaults. Merge the
+          # current chart defaults with saved release overrides so this new
+          # values subtree renders while retaining the benchmark's settings.
           helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
-            --reuse-values \
+            --reset-then-reuse-values \
             --set clientContract.enabled=true \
             --set-string "clientContract.runId=$QUALIFICATION_RUN_ID" \
+            --set-string "clientContract.resultsClaim=$runner_results_claim" \
             --set-string clientContract.image.repository="$KAVEON_ACR_NAME.azurecr.io/kaveon-trino-client" \
             --set-string "clientContract.image.digest=$client_digest" \
             --set-string "clientContract.kaveon.expectedImageDigest=$engine_digest" \
