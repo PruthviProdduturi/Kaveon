@@ -496,8 +496,12 @@ jobs:
           coord_replicas="$(resolve "$INPUT_COORDINATOR_REPLICAS" "$live_coord_replicas" 1 coordinator)"
           worker_replicas="$(resolve "$INPUT_WORKER_REPLICAS" "$live_worker_replicas" 1 worker)"
           if [[ "$MODE" == apply ]] && (( worker_replicas > 2 )); then
-            echo "Refusing Engine apply: worker replicas $worker_replicas exceeds the budget-capped maximum of 2." >&2
-            exit 1
+            if [[ -n "$live_worker_replicas" ]] && (( worker_replicas <= live_worker_replicas )); then
+              echo "Preserving the existing $live_worker_replicas worker replicas; this rollout does not increase worker capacity."
+            else
+              echo "Refusing Engine apply: increasing worker replicas to $worker_replicas exceeds the budget-capped maximum of 2." >&2
+              exit 1
+            fi
           fi
 
           mkdir -p tmp
