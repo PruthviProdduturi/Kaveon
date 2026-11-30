@@ -4156,6 +4156,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_concurrent_commit_returns_http_conflict_and_preserves_winner() {
+        let (registry, catalog) = registry().await;
+        let winner = registry.begin("alice").await.unwrap();
+        let stale = registry.begin("alice").await.unwrap();
+        for transaction_id in [&winner.transaction_id, &stale.transaction_id] {
+            registry
+                .stage("alice", transaction_id, stage_request("users"))
+                .await
+                .unwrap();
+        }
+
+        let winner_response = commit_transaction(&registry, "alice", &winner.transaction_id).await;
+        assert_eq!(winner_response.status(), StatusCode::OK);
+
+        let stale_response = commit_transaction(&registry, "alice", &stale.transaction_id).await;
+        assert_eq!(stale_response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(stale_response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "transaction conflict"})
+        );
+
+        let current = catalog.read_current().await.unwrap();
+        assert_eq!(current.tables.len(), 1);
+        assert!(current.tables.contains_key("app.users"));
+    }
+
+    #[tokio::test]
     async fn another_principal_cannot_observe_or_end_a_session() {
         let (registry, _) = registry().await;
         let begun = registry.begin("alice").await.unwrap();

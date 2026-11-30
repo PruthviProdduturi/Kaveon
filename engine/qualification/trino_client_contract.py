@@ -20,7 +20,13 @@ import requests
 import trino
 from trino.auth import JWTAuthentication
 from trino.dbapi import connect
-from trino.exceptions import HttpError, TrinoDataError, TrinoQueryError
+from trino.exceptions import (
+    HttpError,
+    TrinoAuthError,
+    TrinoConnectionError,
+    TrinoDataError,
+    TrinoQueryError,
+)
 
 try:
     from .artifact_identity import image_id
@@ -132,6 +138,14 @@ def run(origin, sql, *, kaveon, token=None):
                 return {"client_error": {
                     "type": type(exc).__name__,
                     "status": int(match.group(1)) if match else None,
+                }}
+            except (TrinoAuthError, TrinoConnectionError) as exc:
+                # Authentication or transport failure after a query starts is
+                # not a SQL result/error match. Record a scrubbed case failure
+                # so a transient failure does not abort the remaining corpus.
+                return {"client_error": {
+                    "type": type(exc).__name__,
+                    "status": None,
                 }}
             # DB-API description omits the protocol's structured type arguments.
             # Read the same response the pinned client used to decode the rows.

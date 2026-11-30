@@ -137,6 +137,27 @@ class TrinoClientContractTests(unittest.TestCase):
         failure = {"client_error": {"type": "HttpError", "status": 500}}
         self.assertFalse(contract.results_match(failure, reference))
 
+    @mock.patch.object(contract, "connect")
+    def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
+        cursor = mock.MagicMock()
+        cursor.execute.side_effect = contract.TrinoConnectionError(
+            "connection lost; bearer_token=must-not-enter-report"
+        )
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+
+        result = contract.run(
+            contract.endpoint("http://127.0.0.1:18080"),
+            "SELECT 1",
+            kaveon=False,
+        )
+
+        self.assertEqual(result, {
+            "client_error": {"type": "TrinoConnectionError", "status": None},
+        })
+        self.assertFalse(contract.results_match(result, {"columns": [], "rows": []}))
+
     def test_non_json_protocol_values_have_stable_report_encoding(self):
         self.assertEqual(contract.encode(b"\x00\xff"), {"varbinary_base64": "AP8="})
         self.assertEqual(contract.encode(float("nan")), {"float": "NaN"})
