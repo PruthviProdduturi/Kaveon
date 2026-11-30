@@ -176,6 +176,23 @@ jobs:
             fi
             helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
               --reset-then-reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
+            if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
+              restored_coord="$(kubectl -n "$namespace" get sts "$trino_coord" -o jsonpath='{.spec.replicas}')"
+              restored_worker="$(kubectl -n "$namespace" get sts "$trino_worker" -o jsonpath='{.spec.replicas}')"
+              if [[ "$restored_coord" != "$original_coord" || "$restored_worker" != "$original_worker" ]]; then
+                echo "Trino replica restoration mismatch: expected $original_coord/$original_worker, found $restored_coord/$restored_worker." >&2
+                cleanup_status=1
+              fi
+            fi
+            restored_client_enabled="$(helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; print(str(bool(json.load(sys.stdin).get("clientContract",{}).get("enabled",False))).lower())')"
+            if [[ "$restored_client_enabled" != false ]]; then
+              echo "Temporary client-contract Job is still enabled in Helm values: $restored_client_enabled" >&2
+              cleanup_status=1
+            fi
+            printf '{"requested_coordinator_replicas":%s,"observed_coordinator_replicas":%s,"requested_worker_replicas":%s,"observed_worker_replicas":%s,"client_contract_enabled":%s}\n' \
+              "${original_coord:-null}" "${restored_coord:-null}" \
+              "${original_worker:-null}" "${restored_worker:-null}" \
+              "$restored_client_enabled" > tmp/aks-client-contract/cleanup.json
             if [[ "$cleanup_status" -ne 0 ]]; then
               echo 'AKS cleanup could not confirm Trino restoration or disable the client Job.' >&2
               exit 1
