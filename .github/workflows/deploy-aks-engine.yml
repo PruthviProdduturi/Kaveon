@@ -313,14 +313,26 @@ jobs:
             -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,STATUS:.status.phase,RESTARTS:.status.containerStatuses[*].restartCount,AGE:.metadata.creationTimestamp,IMAGE:.spec.containers[*].image'
           echo 'AKS node-pool state (read-only):'
           az aks nodepool list -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
-            --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,vmSize:vmSize}' \
+            --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,vmSize:vmSize,autoscaling:enableAutoScaling,min:minCount,max:maxCount}' \
             -o table
+          echo 'Running but unready pod details (read-only):'
+          while IFS= read -r pod; do
+            [[ -n "$pod" ]] || continue
+            kubectl -n "$NAMESPACE" describe pod "$pod"
+          done < <(kubectl -n "$NAMESPACE" get pods -o json | jq -r \
+            '.items[] | select(.status.phase == "Running") | select(any(.status.containerStatuses[]?; .ready == false)) | .metadata.name')
           echo 'Pending pod details (read-only):'
           while IFS= read -r pod; do
             [[ -n "$pod" ]] || continue
             kubectl -n "$NAMESPACE" describe pod "$pod"
           done < <(kubectl -n "$NAMESPACE" get pods \
             --field-selector=status.phase=Pending -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+          echo 'Failed pod termination details (read-only):'
+          while IFS= read -r pod; do
+            [[ -n "$pod" ]] || continue
+            kubectl -n "$NAMESPACE" describe pod "$pod"
+          done < <(kubectl -n "$NAMESPACE" get pods \
+            --field-selector=status.phase=Failed -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
           echo 'Failed batch Jobs (read-only):'
           kubectl -n "$NAMESPACE" get jobs \
             -o custom-columns='NAME:.metadata.name,FAILED:.status.failed,ACTIVE:.status.active,SUCCEEDED:.status.succeeded,AGE:.metadata.creationTimestamp' \
