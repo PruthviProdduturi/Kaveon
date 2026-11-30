@@ -58,6 +58,12 @@ html[data-kaveon-public] body {
   background: #0a0a0a !important;
 }
 
+/* Docs share a flat page ground with their fixed public header. The product's
+   broad dark-theme header rules must not repaint that chrome as a gray band. */
+html[data-kaveon-docs][data-theme="dark"] body {
+  background: #0a0a0a !important;
+}
+
 a {
   color: var(--lens-primary);
 }

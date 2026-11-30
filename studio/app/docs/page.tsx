@@ -34,7 +34,7 @@ export default function DocsIntro() {
           <tr>
             <td><strong><a href="/docs/engine">Kaveon Engine</a></strong></td>
             <td>A distributed, vectorized SQL engine in Rust over Arrow, with its own parser, planner, optimizer, storage readers, and worker runtime.</td>
-            <td>Available · local qualified</td>
+            <td>Available · AKS qualification in progress</td>
           </tr>
           <tr>
             <td><strong><a href="/docs/dlm">Kaveon DLM</a></strong></td>
@@ -86,10 +86,10 @@ export default function DocsIntro() {
           query your registered SQL sources directly.
         </li>
         <li>
-          <strong>Engine is publicly available in the qualified local Docker scope, with its distributed path
-          verified through the CLI, HTTP API, and KaveonDB product path.</strong> Broader SQL, cloud-format,
-          and direct end-user authentication coverage is still staged. Keep the Engine behind the platform
-          trust boundary.
+          <strong>Engine implements a distributed analytical SQL path and is deployed to the Work AKS
+          environment for qualification.</strong> The latest completed Trino Python client-contract run on
+          the deployed image did not pass; client compatibility, broader SQL combinations, scale, and
+          failure recovery remain release gates. No broad cloud-production or performance claim is established.
         </li>
       </ul>
 

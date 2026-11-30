@@ -7,7 +7,7 @@ export default function ArchitectureDocs() {
     <div className="docs-prose">
       <PageHeader eyebrow="Platform" title="Architecture" lead="Kaveon is one product with three connected pillars: Kaveon Studio, the deterministic Data Language Model, and the Rust analytical Engine. Together they provide the governed product surface, semantic intelligence, and distributed execution path for lake-backed statements." />
 
-      <Callout type="note"><strong>Status vocabulary:</strong> Available means the capability is implemented and qualified in the declared local Docker scope. Cloud qualification is called out separately where it remains staged. Target means approved architecture that is not yet implemented.</Callout>
+      <Callout type="note"><strong>Status vocabulary:</strong> Available means the capability is implemented within the boundary stated on its feature page. Qualification names the build, data, provider, topology, and tests; deployment alone does not qualify a workload. Target means approved architecture that is not yet implemented.</Callout>
 
       <Diagram src="/docs/architecture/kaveon-platform-architecture.svg" alt="The Kaveon platform showing Studio, DLM context, distributed SQL, KaveonDB product state and lake storage" caption="Studio uses the platform API for dataset modeling, chat, SQL and dashboard authoring. The diagram shows where context is compiled, queries run and product records persist." />
 
@@ -17,7 +17,7 @@ export default function ArchitectureDocs() {
         <tbody>
           <tr><td><strong>Kaveon Studio</strong></td><td>Next.js 15 · React 19</td><td>Current</td><td>Ask, SQL Lab, semantic datasets, charts, dashboards, and administration.</td></tr>
           <tr><td><strong>Platform API + DLM</strong></td><td>FastAPI · Python</td><td>Current</td><td>Authenticated application services, deterministic question resolution, and the statements it hands the Engine.</td></tr>
-          <tr><td><strong>Kaveon Engine</strong></td><td>Rust · Arrow · Parquet/Delta</td><td>Available · local qualified</td><td>Durable catalog, optimized plans, distributed vectorized stages, Arrow IPC exchange, cube and sketch answers, and KaveonDB transactional records. Cloud deployment qualification is staged separately.</td></tr>
+          <tr><td><strong>Kaveon Engine</strong></td><td>Rust · Arrow · Parquet/Delta</td><td>Available · AKS qualification in progress</td><td>SQL planning and distributed vectorized execution over registered lake tables. KaveonDB product records are a separate service and authority. The latest completed Trino Python client-contract run on the deployed Work AKS image failed; broader release qualification remains open.</td></tr>
         </tbody>
       </table>
 
@@ -43,7 +43,7 @@ Coordinator: durable catalog → SQL → optimizer → stage graph
 Versioned fragments → worker tasks → Arrow IPC exchanges
   ▼
 local Parquet / Delta splits → root Arrow result`}</Code>
-      <p>The Engine executes distributed scans, partial and final aggregates, Sort/TopN, and repartitioned or broadcast joins, with retry, cancellation, exchange cleanup and bounded Sort/TopN spill. A cube-shaped aggregate skips execution entirely and is answered from precomputed cells and HyperLogLog sketches; the record says which lane a statement took. Parquet and Delta on declared ADLS Gen2 datasets are qualified, while the cloud deployment gate remains staged. Live S3 and broader Iceberg deployment qualification remain open. See the <a href="/docs/engine/distributed">distributed runtime</a> for spill and retry boundaries and the <a href="/docs/cli/install">CLI installation guide</a> for authenticated TLS connections.</p>
+      <p>The Engine executes distributed scans, partial and final aggregates, Sort/TopN, and repartitioned or broadcast joins, with retry, cancellation, exchange cleanup and bounded Sort/TopN spill. A cube-shaped aggregate can answer selected queries from precomputed cells and HyperLogLog sketches; the execution record identifies the path taken. Parquet and Delta readers are implemented, while provider, identity, and failure behavior must be qualified against the actual deployment. The Work AKS environment is deployed and undergoing qualification; the latest completed Trino Python client-contract run against its deployed image failed, and the replacement-image rerun is pending. Live S3 and broader Iceberg deployment qualification remain open. See the <a href="/docs/engine/distributed">distributed runtime</a> for spill and retry boundaries and the <a href="/docs/cli/install">CLI installation guide</a> for authenticated TLS connections.</p>
       <Callout type="warn">Internal exchange and catalog-mutation routes carry bearer tokens, but statement clients still have no end-user authentication, authorization or TLS of their own. In the reference deployment the Engine&rsquo;s ports are bound to localhost and only the API reaches them. Keep it behind a trusted boundary.</Callout>
 
       <h2>Data and control planes</h2>

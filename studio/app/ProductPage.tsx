@@ -353,7 +353,7 @@ export default function ProductPage({ benchmarks = null }: { benchmarks?: Benchm
             {[
               { name: "Kaveon Studio", status: "Available", color: B, body: "Questions, SQL Lab, governed dashboards, chart building, and operational exploration." },
               { name: "Data Language Model", status: "Available", color: B, body: "Compiled dataset semantics and deterministic NL→SQL for supported question classes." },
-              { name: "Kaveon Engine", status: "Available", color: B, body: "Distributed Arrow execution over Parquet and Delta tables with exact memory accounting. The local Docker release is qualified; broader cloud qualification remains staged." },
+              { name: "Kaveon Engine", status: "Available", color: B, body: "Distributed Arrow execution over Parquet and Delta tables. Deployed to Work AKS for qualification; the client contract and workload-level release evidence are still in progress." },
             ].map((pillar, index) => (
               <Anim key={pillar.name} dir="up" delay={index * 120} style={{ padding: "30px 28px", borderRadius: 16, background: "rgba(255,255,255,0.022)", border: "1px solid rgba(255,255,255,0.07)", minHeight: 220 }} className="about-card">
                 <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 12, marginBottom: 28 }}>

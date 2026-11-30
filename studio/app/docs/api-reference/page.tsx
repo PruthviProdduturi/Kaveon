@@ -19,7 +19,7 @@ export default function ApiReferenceDocs() {
     <table><thead><tr><th>Surface</th><th>Base path</th><th>Use for</th><th>Maturity</th></tr></thead><tbody>
       <tr><td>Studio proxy</td><td><code>/api/kaveon/*</code></td><td>Browser and user-facing clients</td><td>Current</td></tr>
       <tr><td>Platform API</td><td><code>/api/v1/*</code></td><td>Server-side integrations behind the trusted boundary</td><td>Current</td></tr>
-      <tr><td>Engine HTTP</td><td><code>/v1/*</code></td><td>SQL, catalog, cluster, and query operations</td><td>Available · local qualified</td></tr>
+      <tr><td>Engine HTTP</td><td><code>/v1/*</code></td><td>SQL, catalog, cluster, and query operations</td><td>Available · deployed-image qualification in progress</td></tr>
     </tbody></table>
 
     <h2>Authentication</h2>
@@ -149,7 +149,7 @@ curl -s http://kaveon-api:8080/api/v1/datasets \\
     <ul>
       <li>Pin clients to a deployed version; the API is pre-1.0 and response fields may change.</li>
       <li>Route user-facing traffic through the Studio proxy, never directly at the platform API.</li>
-      <li>Keep the standalone Engine API on a trusted network; direct end-user authentication and TLS remain separate deployment gates.</li>
+      <li>Keep the standalone Engine API on a trusted network. Qualify its client contract and authentication behavior for the specific deployed endpoint and client; a successful local request does not establish broad compatibility.</li>
     </ul>
 
     <Pager prev={{ href: "/docs/architecture", title: "Architecture" }} next={{ href: "/docs/connectors", title: "Connector Matrix" }} />

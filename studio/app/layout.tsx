@@ -32,7 +32,7 @@ export default function RootLayout({
             client-side, so taking the theme ground there left a #171717 band (or, in
             light theme, a near-white one) on screen until the page painted over it.
             It reads as a grey header, and only a warm cache hides it. */}
-        <script dangerouslySetInnerHTML={{ __html: `(function(){var t=localStorage.getItem('kaveon-theme')||'dark';var p=location.pathname==='/'||location.pathname==='';document.documentElement.setAttribute('data-theme',t);document.documentElement.toggleAttribute('data-kaveon-public',p);document.documentElement.style.background=p?'#0a0a0a':(t==='dark'?'#171717':'#f5f5f7')})();` }} />
+        <script dangerouslySetInnerHTML={{ __html: `(function(){var t=localStorage.getItem('kaveon-theme')||'dark';var p=location.pathname==='/'||location.pathname==='';var d=location.pathname==='/docs'||location.pathname.indexOf('/docs/')===0;document.documentElement.setAttribute('data-theme',t);document.documentElement.toggleAttribute('data-kaveon-public',p);document.documentElement.toggleAttribute('data-kaveon-docs',d);document.documentElement.style.background=p||d&&t==='dark'?'#0a0a0a':(t==='dark'?'#171717':'#f5f5f7')})();` }} />
       </head>
       <body suppressHydrationWarning>
         <Providers>

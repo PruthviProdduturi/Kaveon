@@ -1,5 +1,8 @@
-import type { MouseEvent } from "react";
+"use client";
+
+import { useEffect, type MouseEvent } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { KaveonWordmark } from "./KaveonMark";
 import { OpenKaveon } from "./OpenKaveon";
 import styles from "./PublicHeader.module.css";
@@ -12,6 +15,25 @@ type PublicHeaderProps = {
 
 export function PublicHeader({ active, onBrandClick }: PublicHeaderProps) {
   const isAbout = active === "about";
+  const pathname = usePathname();
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const about = pathname === "/";
+    const docs = pathname === "/docs" || pathname.startsWith("/docs/");
+    const theme = root.getAttribute("data-theme") || "dark";
+    root.toggleAttribute("data-kaveon-public", about);
+    root.toggleAttribute("data-kaveon-docs", docs);
+    root.style.background = about || (docs && theme === "dark")
+      ? "#0a0a0a"
+      : theme === "dark" ? "#171717" : "#f5f5f7";
+    return () => {
+      root.removeAttribute("data-kaveon-public");
+      root.removeAttribute("data-kaveon-docs");
+      const currentTheme = root.getAttribute("data-theme") || "dark";
+      root.style.background = currentTheme === "dark" ? "#171717" : "#f5f5f7";
+    };
+  }, [pathname]);
 
   return (
     <header

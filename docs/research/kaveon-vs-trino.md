@@ -1,12 +1,12 @@
 # Kaveon Engine and Trino: comparison scope
 
-> Status checked 2026-11-28. This is an evidence-bounded engineering comparison, not a claim that Kaveon is a general Trino replacement or faster overall. These are local candidate results, not release qualification. SQL/client reports identify the executable but do not attest clean source provenance; the 504M performance report records a dirty worktree.
+> Status checked 2026-11-30. This is an evidence-bounded engineering comparison, not a claim that Kaveon is a general Trino replacement or faster overall. Historical local results are not release qualification. The latest completed AKS stock Trino Python DB-API contract run did not pass on the then-deployed Engine image; replacement-image deployment and rerun are pending.
 
 ## Executive summary
 
 Trino is a mature distributed SQL engine with a broad connector ecosystem, a detailed SQL and function surface, and established deployment and operational documentation. Kaveon Engine is a Rust and Arrow analytical engine integrated with Kaveon Studio and the deterministic Data Language Model. The Engine implements distributed execution and a bounded SQL surface, but the scope and qualification of those capabilities are narrower than Trino's.
 
-The current declared local SQL corpus passes against Trino 483, and the bounded client-result corpus passes through the Trino Python client. These passes prove only the cases in those fixtures. On the matched 504-million-row Delta input, the measured grouped-sum query is exact but materially slower in Kaveon coordinator mode. There is no overall performance win claim.
+The historical declared local SQL corpus passed against Trino 483, and a separate bounded local client-result fixture passed. Those results prove only their test cases. The latest AKS stock Trino Python DB-API contract run matched 0 of 40 cases on the then-deployed image (27 type-signature parsing failures, 7 HTTP 400 responses, and 6 HTTP 500 responses). A replacement image must be deployed and the contract rerun. On the matched 504-million-row Delta input, the historical local grouped-sum query is exact but materially slower in Kaveon coordinator mode. There is no overall performance win claim.
 
 ## Product and engine boundaries
 
@@ -23,13 +23,15 @@ The current declared local SQL corpus passes against Trino 483, and the bounded 
 
 The Kaveon DLM is not an Engine optimization or a substitute for SQL compatibility. It resolves supported natural-language questions against compiled context and may avoid a live scan for eligible answers. DLM context answers must be measured separately from Engine execution when comparing query engines.
 
-## Current local evidence
+## Evidence and qualification status
 
-These are development results, not release or production qualification:
+The local results below are historical development results, not release or production qualification:
 
 - **SQL and client behavior:** 86/86 declared SQL/function differential cases and 38/38 declared Trino Python client result-contract cases matched local Trino 483. The reports identify the tested Kaveon executable but do not attest its clean source provenance. Neither corpus establishes complete SQL or protocol compatibility.
 - **504M-row grouped scan:** on the same 126 active Parquet files and pinned Delta snapshot, with both containers limited to 4 CPUs and 8 GiB, `SELECT country, SUM(actions) ... GROUP BY country ORDER BY a DESC LIMIT 50` returned the same 50 rows, schema, and result hash. On one immutable Engine image using the new 32 KiB local read buffer, three warm samples at the default one-reader setting had medians of 33.14 seconds for Kaveon and 2.60 seconds for Trino 483. An opt-in four-reader run measured 18.55 seconds vs 2.48 seconds. Both ran in coordinator mode with no distributed stages. These sequential local runs are filesystem-cache sensitive and came from a dirty source tree; they are not a release or distributed-scale claim.
 - **Other workload shapes:** a separate exact-distinct case has shown a Kaveon win, but it does not offset the grouped-scan result or establish a general advantage.
+
+The newer deployed-image client result is a separate gate: the latest completed AKS run of the stock Trino Python DB-API contract matched 0/40 cases on the then-deployed image. It recorded 27 type-signature parsing failures, 7 HTTP 400 responses, and 6 HTTP 500 responses. A replacement Engine image has been published; deployment and rerun are pending. The older 38/38 local client-result fixture is a different contract and must not be used to claim this deployed client boundary passes.
 
 The raw per-run reports, logs, local endpoints, and machine paths remain in maintainer evidence. This paper publishes only the result summary and the limitations needed to interpret it.
 

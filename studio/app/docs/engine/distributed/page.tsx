@@ -24,7 +24,7 @@ export default function DistributedRuntimeDocs() { return <div className="docs-p
   <h2>Memory and admission</h2>
   <p>Statements and tasks pass through bounded admission queues. Query and operator reservations fail closed against configured budgets; supported aggregates, joins, sorting, and TopN can spill when a spill root is configured. Spill limits and cleanup are implemented, while worst-case skew, disk exhaustion, and hard process-RSS guarantees require broader qualification.</p>
 
-  <h2>Coming soon</h2>
+  <h2>Open engineering and qualification work</h2>
   <ul>
     <li>Broader cost-based join ordering, cardinality estimates, and adaptive choices while a query runs.</li>
     <li>Extend the existing runtime-filter path across more join and scan shapes.</li>

@@ -60,6 +60,7 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
   const [toc, setToc] = useState<{ id: string; text: string; level: number }[]>([]);
   const [activeId, setActiveId] = useState("");
   const [query, setQuery] = useState("");
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [indexState, setIndexState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [unread, setUnread] = useState({ unread: 0, total: 0 });
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -141,19 +142,28 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
     </div>}
   </div>;
 
-  // Groups collapse by default so the whole map is legible at a glance; the group
-  // holding the current page opens so you always see where you are. Keyed on
-  // pathname so following a link into a closed group opens it.
+  // Section names are always visible links; the adjacent button controls only
+  // the child links. Keep these actions separate so the collapsed rail never
+  // degenerates into unlabeled disclosure arrows.
   const Nav = () => <nav aria-label="Documentation">{DOCS_NAV.map((group) => {
     const holdsCurrent = group.items.some((item) => item.href === pathname);
-    // The section name opens its landing page. The adjacent disclosure opens its
-    // child pages; don't repeat the landing page as a second "Overview" link.
+    const expanded = openGroups[group.label] ?? holdsCurrent;
     const links = group.items.filter((item) => item.href !== group.href).map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
-    return <details className="docs-navgroup docs-navgroup-linked" key={`${group.label}-${pathname}`} open={holdsCurrent}>
-      <summary className="docs-navgroup-label docs-navgroup-toggle" aria-label={`Expand or collapse ${group.label} pages`} />
-      <Link href={group.href} className="docs-navgroup-label docs-navgroup-link" aria-current={pathname === group.href ? "page" : undefined}>{group.label}</Link>
-      {links}
-    </details>;
+    const panelId = `docs-nav-${slugify(group.label)}`;
+    return <div className="docs-navgroup" key={group.label}>
+      <div className="docs-navgroup-row">
+        <Link
+          href={group.href}
+          className={`docs-navgroup-link${holdsCurrent ? " active" : ""}`}
+          aria-current={pathname === group.href ? "page" : holdsCurrent ? "location" : undefined}
+          onClick={() => setOpenGroups((current) => ({ ...current, [group.label]: true }))}
+        >{group.label}</Link>
+        <button type="button" className="docs-navgroup-toggle" aria-label={`${expanded ? "Collapse" : "Expand"} ${group.label} pages`} aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpenGroups((current) => ({ ...current, [group.label]: !expanded }))}>
+          <span aria-hidden="true" />
+        </button>
+      </div>
+      <div id={panelId} className="docs-navgroup-pages" hidden={!expanded}>{links}</div>
+    </div>;
   })}</nav>;
 
   return <div className="docs-root">
