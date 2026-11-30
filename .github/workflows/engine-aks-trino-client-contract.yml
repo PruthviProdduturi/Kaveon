@@ -157,6 +157,7 @@ jobs:
             trap - EXIT
             set +e
             cleanup_status=0
+            restore_converged=false
             if [[ "$original_status" -ne 0 ]]; then
               {
                 echo "Trino Service and endpoint diagnostics before cleanup:"
@@ -169,13 +170,34 @@ jobs:
               } > tmp/aks-client-contract/cluster-diagnostics.txt 2>&1 || true
             fi
             if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
-              kubectl -n "$namespace" scale sts "$trino_coord" --replicas="$original_coord" || cleanup_status=1
-              kubectl -n "$namespace" scale sts "$trino_worker" --replicas="$original_worker" || cleanup_status=1
-              if [[ "$original_coord" -gt 0 ]]; then kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m || cleanup_status=1; fi
-              if [[ "$original_worker" -gt 0 ]]; then kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m || cleanup_status=1; fi
+              # Replica counts are chart values: a later Helm upgrade must not
+              # silently re-apply the parked zero-replica defaults.
+              helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
+                --reset-then-reuse-values \
+                --set "trino.coordinator.replicas=$original_coord" \
+                --set "trino.worker.replicas=$original_worker" \
+                --set clientContract.enabled=false --wait=false || cleanup_status=1
+              if [[ "$cleanup_status" -eq 0 ]]; then
+                restore_deadline=$((SECONDS + 600))
+                while (( SECONDS < restore_deadline )); do
+                  restored_state="$(kubectl -n "$namespace" get sts "$trino_coord" "$trino_worker" -o json | python -c 'import json,sys; items=json.load(sys.stdin)["items"]; groups=[[item.get("status",{}).get(key,0) for item in items] for key in ("replicas","readyReplicas","updatedReplicas")]; print(" ".join(map(str, sum(groups,[]))))')"
+                  read -r actual_coord actual_worker ready_coord ready_worker updated_coord updated_worker <<< "$restored_state"
+                  if [[ "$actual_coord" == "$original_coord" && "$actual_worker" == "$original_worker" \
+                     && "$ready_coord" == "$original_coord" && "$ready_worker" == "$original_worker" \
+                     && "$updated_coord" == "$original_coord" && "$updated_worker" == "$original_worker" ]]; then
+                    restore_converged=true
+                    restored_coord="$(kubectl -n "$namespace" get sts "$trino_coord" -o jsonpath='{.spec.replicas}')"
+                    restored_worker="$(kubectl -n "$namespace" get sts "$trino_worker" -o jsonpath='{.spec.replicas}')"
+                    break
+                  fi
+                  sleep 5
+                done
+                if [[ "$restore_converged" != true ]]; then
+                  echo 'Trino StatefulSets did not converge to their captured replica counts during cleanup.' >&2
+                  cleanup_status=1
+                fi
+              fi
             fi
-            helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
-              --reset-then-reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
             if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
               restored_coord="$(kubectl -n "$namespace" get sts "$trino_coord" -o jsonpath='{.spec.replicas}')"
               restored_worker="$(kubectl -n "$namespace" get sts "$trino_worker" -o jsonpath='{.spec.replicas}')"
@@ -189,9 +211,10 @@ jobs:
               echo "Temporary client-contract Job is still enabled in Helm values: $restored_client_enabled" >&2
               cleanup_status=1
             fi
-            printf '{"requested_coordinator_replicas":%s,"observed_coordinator_replicas":%s,"requested_worker_replicas":%s,"observed_worker_replicas":%s,"client_contract_enabled":%s}\n' \
+            printf '{"requested_coordinator_replicas":%s,"observed_coordinator_replicas":%s,"requested_worker_replicas":%s,"observed_worker_replicas":%s,"replicas_converged":%s,"client_contract_enabled":%s}\n' \
               "${original_coord:-null}" "${restored_coord:-null}" \
               "${original_worker:-null}" "${restored_worker:-null}" \
+              "$restore_converged" \
               "$restored_client_enabled" > tmp/aks-client-contract/cleanup.json
             if [[ "$cleanup_status" -ne 0 ]]; then
               echo 'AKS cleanup could not confirm Trino restoration or disable the client Job.' >&2
@@ -201,10 +224,17 @@ jobs:
           }
           trap cleanup EXIT
 
-          if [[ "$original_coord" == 0 ]]; then
-            kubectl -n "$namespace" scale sts "$trino_coord" --replicas=1
-            kubectl -n "$namespace" scale sts "$trino_worker" --replicas=3
+          desired_coord=1
+          desired_worker=3
+          if [[ "$original_coord" == 1 ]]; then
+            desired_coord="$original_coord"
+            desired_worker="$original_worker"
           fi
+          helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
+            --reset-then-reuse-values \
+            --set "trino.coordinator.replicas=$desired_coord" \
+            --set "trino.worker.replicas=$desired_worker" \
+            --set clientContract.enabled=false --wait=false
           kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m
           kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m
 
@@ -226,6 +256,8 @@ jobs:
           # values subtree renders while retaining the benchmark's settings.
           helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
             --reset-then-reuse-values \
+            --set "trino.coordinator.replicas=$desired_coord" \
+            --set "trino.worker.replicas=$desired_worker" \
             --set clientContract.enabled=true \
             --set-string "clientContract.runId=$QUALIFICATION_RUN_ID" \
             --set-string "clientContract.resultsClaim=$runner_results_claim" \

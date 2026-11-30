@@ -116,11 +116,17 @@ both mounted CA bundles, and uses the credentials already provisioned for the
 benchmark release. Start the **Engine — Trino client contract on Work AKS**
 workflow with a short lowercase `run_id`. The workflow checks live digests and
 readiness, builds the client image remotely in ACR from the running API image,
-scales Trino to one coordinator and three workers only when it was parked,
+sets the Trino replica counts through Helm to one coordinator and three workers,
 runs the Job, archives the complete report as a workflow artifact, and restores
-the original Trino replica counts in cleanup. It serializes with the Engine
+the original Trino replica counts through Helm in cleanup. It serializes with the Engine
 deployment workflow and refuses an active performance benchmark. No local
 container runtime is used.
+
+The chart's `trino.coordinator.replicas` and `trino.worker.replicas` values
+default to zero. Qualification workflows set these values to the leased
+topology in the Helm release, so a later upgrade cannot silently reapply the
+parked defaults. Cleanup writes the captured counts back through Helm and
+confirms the StatefulSets converged before reporting restoration.
 
 The Job refuses mutable image references, checks Trino 483 through
 `/v1/info`, and writes the report to its results claim and logs between

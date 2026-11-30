@@ -5,12 +5,16 @@ trino:
   workers: 3
   serviceAccountName: kaveon-engine
   coordinator:
+    # Park the reference engine by default. Qualification workflows explicitly
+    # set replicas while a leased run is active and restore this value after.
+    replicas: 0
     nodeSelector:
       kubernetes.azure.com/agentpool: system
     resources:
       requests: {cpu: "500m", memory: 1Gi, ephemeral-storage: 2Gi}
       limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 8Gi}
   worker:
+    replicas: 0
     nodeSelector:
       workload: kaveon-worker
     resources:
