@@ -92,6 +92,13 @@ az aks command invoke --subscription $subscription --resource-group $resourceGro
   --command "kubectl apply -f trino-secret.json" -o json
 ```
 
+The generated Trino server certificate is valid for 90 days. The client-contract
+workflow creates and applies a fresh TLS-only certificate before each lease,
+then restarts Trino when it was already running. For a manually run performance
+benchmark, regenerate and apply the TLS/auth manifests before a run if the
+existing certificate is expired; the manual generator also rotates the
+qualification password in the auth Secret.
+
 ## Build the runner and park Trino
 
 The performance runner has only Python standard-library dependencies. Build it
@@ -118,9 +125,9 @@ workflow with a short lowercase `run_id`. The workflow checks live digests and
 readiness, builds the client image remotely in ACR from the running API image,
 sets the Trino replica counts through Helm to one coordinator and three workers,
 runs the Job, archives the complete report as a workflow artifact, and restores
-the original Trino replica counts through Helm in cleanup. It serializes with the Engine
-deployment workflow and refuses an active performance benchmark. No local
-container runtime is used.
+the original Trino replica counts through Helm in cleanup. The workflow
+serializes with the Engine deployment workflow and refuses an active performance
+benchmark. No local container runtime is used.
 
 The chart's `trino.coordinator.replicas` and `trino.worker.replicas` values
 default to zero. Qualification workflows set these values to the leased
