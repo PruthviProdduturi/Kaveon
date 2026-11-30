@@ -292,6 +292,8 @@ jobs:
               -n system --node-count 2
             az aks nodepool update -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
               -n workers --enable-cluster-autoscaler --min-count 1 --max-count 4
+            az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
+            kubelogin convert-kubeconfig -l azurecli >/dev/null
             for attempt in $(seq 1 40); do
               system_ready="$(kubectl get nodes -o json | jq '[.items[] | select(.metadata.labels["kubernetes.azure.com/agentpool"] == "system") | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
               worker_ready="$(kubectl get nodes -o json | jq '[.items[] | select(.metadata.labels["workload"] == "kaveon-worker") | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
