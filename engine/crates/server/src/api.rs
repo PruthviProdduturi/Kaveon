@@ -16419,12 +16419,23 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
             let mut object = serde_json::Map::new();
             let mut pairs = Vec::new();
             for index in 0..entries.len() {
-                let key = array_value_to_json(keys.slice(index, 1));
+                let key_value = array_value_to_json(keys.slice(index, 1));
                 let item = array_value_to_json(values.slice(index, 1));
-                if let Some(key) = key.as_str() {
-                    object.insert(key.to_owned(), item);
+                // Trino's JSON protocol represents maps as JSON objects. JSON
+                // object keys are strings, so its stock client receives e.g.
+                // {"7":"east"} and converts "7" back through the declared
+                // integer key mapper. Emitting [[7,"east"]] is not accepted by
+                // MapValueMapper, which calls .items() on the decoded object.
+                let key = match &key_value {
+                    serde_json::Value::String(key) => Some(key.clone()),
+                    serde_json::Value::Number(key) => Some(key.to_string()),
+                    serde_json::Value::Bool(key) => Some(key.to_string()),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    object.insert(key, item);
                 } else {
-                    pairs.push(serde_json::json!([key, item]));
+                    pairs.push(serde_json::json!([key_value, item]));
                 }
             }
             if pairs.is_empty() {
@@ -27561,6 +27572,20 @@ mod trino_result_serialization_tests {
             array_value_to_json(nested_binary),
             serde_json::json!(["AP8=", "aGk="])
         );
+    }
+
+    #[test]
+    fn serializes_numeric_map_keys_as_trino_json_object_keys() {
+        use arrow::array::{ArrayRef, Int32Builder, MapBuilder, StringBuilder};
+
+        let mut builder = MapBuilder::new(None, Int32Builder::new(), StringBuilder::new());
+        builder.keys().append_value(7);
+        builder.values().append_value("east");
+        builder.append(true).unwrap();
+
+        let map: ArrayRef = Arc::new(builder.finish());
+        assert_eq!(presented_type(map.data_type()), "Map(Int32, Utf8)");
+        assert_eq!(array_value_to_json(map), serde_json::json!({"7": "east"}));
     }
 
     #[test]

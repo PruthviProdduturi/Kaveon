@@ -8,6 +8,7 @@ import argparse
 import uuid
 from unittest import mock
 from urllib.parse import urlsplit
+from trino.mapper import IntegerValueMapper, MapValueMapper, StringValueMapper
 
 try:
     from . import artifact_identity, trino_client_contract as contract
@@ -94,6 +95,10 @@ class TrinoClientContractTests(unittest.TestCase):
         changed = ({"b": [], "a": [1, 0]}, ("ready", instant))
         self.assertTrue(contract.equivalent(value, same))
         self.assertFalse(contract.equivalent(value, changed))
+
+    def test_stock_trino_mapper_decodes_numeric_map_keys_from_json_object(self):
+        mapper = MapValueMapper(IntegerValueMapper(), StringValueMapper())
+        self.assertEqual(mapper.map({"7": "east"}), {7: "east"})
 
     def test_result_match_requires_schema_and_decoded_values(self):
         columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]
