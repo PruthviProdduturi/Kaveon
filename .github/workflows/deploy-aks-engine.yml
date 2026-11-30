@@ -288,8 +288,13 @@ jobs:
           PY
             echo 'Restoring Work AKS compute capacity: system pool 1 → 2 Standard_D4s_v3 nodes; worker pool autoscaler 1 → 4 Standard_D4s_v3 nodes.'
             echo 'This adds capacity only; it does not change workloads or Helm releases.'
-            az aks nodepool scale -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
-              -n system --node-count 2
+            system_count="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])' <<<"$system_pool")"
+            if [[ "$system_count" != 2 ]]; then
+              az aks nodepool scale -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+                -n system --node-count 2
+            else
+              echo 'System pool already has two nodes; no scale operation needed.'
+            fi
             az aks nodepool update -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
               -n workers --enable-cluster-autoscaler --min-count 1 --max-count 4
             az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
