@@ -230,6 +230,14 @@ jobs:
                 --query '{natGateway:natGateway.id,networkSecurityGroup:networkSecurityGroup.id,routeTable:routeTable.id}' \
                 -o json >&2 || echo 'Could not read AKS subnet associations.' >&2
             fi
+            echo 'AKS node-pool state:' >&2
+            az aks nodepool list -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+              --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,subnet:vnetSubnetId}' \
+              -o table >&2 || echo 'Could not read AKS node pools.' >&2
+            echo 'NAT gateways available in the AKS resource group:' >&2
+            az network nat gateway list -g "$AZURE_RESOURCE_GROUP" \
+              --query '[].{name:name,state:provisioningState,subnets:subnets[].id,publicIps:publicIpAddresses[].id}' \
+              -o json >&2 || echo 'Could not read NAT gateways.' >&2
             if [[ "$cluster_power" != Running || "$MODE" == apply ]]; then
               echo 'Refusing: a rollout requires a Succeeded/Running cluster.' >&2
               exit 1
