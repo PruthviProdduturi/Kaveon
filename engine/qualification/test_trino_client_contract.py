@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +33,19 @@ class TrinoClientContractTests(unittest.TestCase):
     def test_git_metadata_is_optional_when_runner_has_no_repository_checkout(self):
         with mock.patch.object(contract.Path, "resolve", return_value=Path("/qualification/trino_client_contract.py")):
             self.assertIsNone(contract.git_value("status", "--porcelain"))
+
+    def test_missing_trino_type_signature_is_logged_without_relaxing_stock_client(self):
+        columns = [{"name": "answer", "type": "bigint"}]
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(KeyError):
+            contract.RowMapperFactory().create(columns, legacy_primitive_types=False)
+        self.assertIn(json.dumps(columns, separators=(",", ":")), output.getvalue())
+
+    @mock.patch.object(contract, "_run", side_effect=KeyError("typeSignature"))
+    def test_unexpected_dbapi_schema_error_becomes_a_case_failure(self, run):
+        result = contract.run(contract.endpoint("http://127.0.0.1:18080"), "SELECT 1", kaveon=False)
+        self.assertEqual(result, {"client_error": {"type": "KeyError", "detail": "typeSignature"}})
+        run.assert_called_once()
 
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "b" * 64

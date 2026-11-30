@@ -21,6 +21,7 @@ import requests
 import trino
 from trino.auth import BasicAuthentication, JWTAuthentication
 from trino.dbapi import connect
+from trino.mapper import RowMapperFactory
 from trino.exceptions import (
     HttpError,
     TrinoAuthError,
@@ -28,6 +29,26 @@ from trino.exceptions import (
     TrinoDataError,
     TrinoQueryError,
 )
+
+_original_row_mapper_create = RowMapperFactory.create
+
+
+def _row_mapper_create_with_schema_diagnostic(self, columns, legacy_primitive_types):
+    try:
+        return _original_row_mapper_create(self, columns, legacy_primitive_types)
+    except KeyError as error:
+        if error.args == ("typeSignature",):
+            # Keep the stock client's strict decoding behavior and record only
+            # the response schema that caused the protocol failure.
+            print(
+                "TRINO_CLIENT_SCHEMA_MISSING_TYPE_SIGNATURE="
+                + json.dumps(columns, ensure_ascii=False, separators=(",", ":")),
+                flush=True,
+            )
+        raise
+
+
+RowMapperFactory.create = _row_mapper_create_with_schema_diagnostic
 
 try:
     from .artifact_identity import image_id
@@ -165,7 +186,7 @@ def verify_kaveon_ready(origin, verify=True):
     return {"health": health, "ready": ready}
 
 
-def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
     scheme, host, port = address(origin)
     options = dict(
         host=host, port=port, http_scheme=scheme, user="qualification",
@@ -220,6 +241,19 @@ def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
             return {"rows": rows, "columns": [
                 {key: col[key] for key in ("name", "type", "typeSignature")} for col in columns
             ]}
+
+
+def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+    """Run one case and contain unexpected stock-client errors to that case."""
+    try:
+        return _run(origin, sql, kaveon=kaveon, token=token, auth=auth, verify=verify)
+    except Exception as error:
+        cause = error
+        while cause is not None:
+            if isinstance(cause, KeyError) and cause.args == ("typeSignature",):
+                return {"client_error": {"type": "KeyError", "detail": "typeSignature"}}
+            cause = cause.__context__ or cause.__cause__
+        return {"client_error": {"type": type(error).__name__, "status": None}}
 
 
 def encode(value):
@@ -461,6 +495,7 @@ def main():
         "cases": {},
     }
     for case in cases:
+        print(f"RUNNING  {case['name']}", flush=True)
         ref = run(args.trino, case["sql"], kaveon=False, auth=trino_auth, verify=trino_verify)
         actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token, verify=kaveon_verify)
         expected_error = case.get("expected_error")
@@ -468,7 +503,7 @@ def main():
                  if expected_error is not None else "error" not in ref)
         exact = valid and results_match(actual, ref)
         report["cases"][case["name"]] = {"sql": case["sql"], "reference": ref, "kaveon": actual, "exact": exact}
-        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
+        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}", flush=True)
     dirty_status = git_value("status", "--porcelain")
     report["harness_worktree_dirty"] = None if dirty_status is None else bool(dirty_status)
     passed = sum(row["exact"] for row in report["cases"].values())
