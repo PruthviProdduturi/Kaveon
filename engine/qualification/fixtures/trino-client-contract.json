@@ -48,6 +48,10 @@
     "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key"
   },
   {
+    "name": "map with integer key",
+    "sql": "SELECT MAP(ARRAY[7], ARRAY['east']) AS values_by_key"
+  },
+  {
     "name": "row and bounded text field",
     "sql": "SELECT ROW(1, 'ready') AS state"
   },
