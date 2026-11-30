@@ -8,12 +8,12 @@ export default function KaveonVsFabricSqlDocs() {
     <Callout type="note">This compares engines and SQL-serving boundaries. Fabric&rsquo;s Spark, pipelines, mirroring, Power BI, and governance are surrounding platform workloads; Kaveon DLM and Studio are likewise above Engine.</Callout>
 
     <table><thead><tr><th>Dimension</th><th>Kaveon Engine</th><th>Fabric SQL analytics endpoint</th></tr></thead><tbody>
-      <tr><td>Delivery</td><td>Self-hostable Rust coordinator/workers; hosted Engine pending</td><td>Microsoft-managed and automatically provisioned with a Lakehouse</td></tr>
+      <tr><td>Delivery</td><td>Self-hostable Rust coordinator/workers; Work AKS deployment exists, broader release qualification remains in progress</td><td>Microsoft-managed and automatically provisioned with a Lakehouse</td></tr>
       <tr><td>Data</td><td>Registered customer-controlled Parquet/Delta locations</td><td>OneLake Delta tables and supported shortcuts</td></tr>
       <tr><td>SQL</td><td>Focused analytical SQL surface</td><td>Read-oriented T-SQL with DQL and limited DDL</td></tr>
       <tr><td>Writes</td><td>Read path today; optimized ingest target</td><td>Read-only table serving; Fabric Warehouse is the transactional offering</td></tr>
-      <tr><td>Operations</td><td>Operator-managed Engine; local Docker qualified, cloud qualification staged</td><td>Managed Fabric capacity</td></tr>
-      <tr><td>BI</td><td>Studio integration target</td><td>Power BI and Direct Lake ecosystem</td></tr>
+      <tr><td>Operations</td><td>Operator-managed Engine; Work AKS deployment exists, workload qualification remains in progress</td><td>Managed Fabric capacity</td></tr>
+      <tr><td>BI</td><td>Kaveon Studio integrates with the Engine through the platform API; supported shapes depend on the bridge and deployment configuration</td><td>Power BI and Direct Lake ecosystem</td></tr>
     </tbody></table>
 
     <h2>Kaveon&rsquo;s intended distinction</h2>

@@ -7,12 +7,13 @@ export default function EngineQualificationStatusDocs() {
     <PageHeader
       eyebrow="Research"
       title="Engine qualification status"
-      lead="A scoped view of what Kaveon Engine has demonstrated locally and what still needs release-level evidence."
+      lead="A scoped view of historical local results, the latest deployed-image check, and the evidence still required for release claims."
     />
     <Callout type="warn">
-      <strong>No overall performance win is established.</strong> These local results are not release qualification.
-      The SQL/client reports identify the tested executable but do not attest clean source provenance; the 504M
-      performance report explicitly records a dirty worktree.
+      <strong>No overall performance win or Trino client-compatibility claim is established.</strong> The latest
+      completed AKS client-contract run failed against the then-deployed Engine image. A replacement image must
+      be deployed and the contract rerun before that boundary can change. Older local results remain useful only
+      within their stated test scope.
     </Callout>
 
     <h2>Current evidence</h2>
@@ -21,18 +22,18 @@ export default function EngineQualificationStatusDocs() {
       <tbody>
         <tr>
           <td>SQL semantics</td>
-          <td>86 of 86 declared SQL/function differential cases matched local Trino 483, including checked results, schema, and selected errors. The finite corpus does not establish complete SQL compatibility or release provenance.</td>
+          <td>Historical local evidence: 86 of 86 declared SQL/function differential cases matched Trino 483 for checked results, schema, and selected errors. This finite corpus does not establish complete SQL compatibility, deployed-image behavior, or release provenance.</td>
           <td>Expand type, coercion, NULL, overflow, error, and relational-shape combinations; bind the pass to a clean release artifact.</td>
         </tr>
         <tr>
           <td>Client results</td>
-          <td>38 of 38 declared Trino Python client result-contract cases matched. This does not establish full client-protocol or driver compatibility, or release provenance.</td>
-          <td>Broaden protocol lifecycle, paging, cancellation, authentication, and error-contract coverage.</td>
+          <td>Two distinct results must not be conflated: the older local result-contract fixture passed 38 of 38 cases, while the latest AKS run of the stock Trino Python DB-API contract matched 0 of 40 cases on the then-deployed image (27 type-signature parsing failures, 7 HTTP 400 responses, and 6 HTTP 500 responses).</td>
+          <td>Deploy the replacement image, rerun the 40-case contract, and fix any remaining wire, schema, and error-contract failures.</td>
         </tr>
         <tr>
           <td>504M-row grouped scan</td>
-          <td>On the same pinned Delta snapshot, immutable Engine image, and matched 4-CPU/8-GiB containers, the exact result and schema matched. With the new 32 KiB local read buffer, three warm samples at the default one-reader setting had medians of 33.14 s for Kaveon and 2.60 s for Trino 483. An opt-in four-reader run measured 18.55 s vs 2.48 s. Both ran on the coordinator with no distributed stages. These local runs are filesystem-cache sensitive and from a dirty source tree.</td>
-          <td>Repeat randomized default/four-reader runs on a clean immutable build; improve the full-scan path and separately prove worker-scale behavior.</td>
+          <td>Historical local candidate: on the pinned Delta snapshot and matched 4-CPU/8-GiB containers, the result and schema matched. Three warm default-reader samples measured medians of 33.14 s for Kaveon and 2.60 s for Trino 483; an opt-in four-reader run measured 18.55 s vs 2.48 s. Both ran on the coordinator, not distributed workers, and the report records a dirty worktree. No current AKS performance comparison is established.</td>
+          <td>Repeat randomized runs on a clean immutable build and the deployed AKS topology; verify workers execute the work before making a distributed-performance claim.</td>
         </tr>
         <tr>
           <td>Optimizer</td>
@@ -53,7 +54,7 @@ export default function EngineQualificationStatusDocs() {
     </table>
 
     <h2>How to read this page</h2>
-    <p>These numbers summarize local candidate runs; raw per-run reports, logs, and machine-specific details remain in the maintainer evidence store. A pass applies only to the named corpus and conditions. Read the <a href="/docs/engine/qualification">qualification protocol</a> before interpreting a comparison, and use the <a href="/docs/research/trino">Kaveon and Trino comparison</a> for architecture and the full set of open gates.</p>
+    <p>The SQL and performance figures are historical local candidate results; the client row includes a newer AKS result for a different, stock-driver contract. Raw reports, logs, credentials, and machine-specific details remain in the maintainer evidence store. A pass applies only to its named corpus, executable, and conditions. Read the <a href="/docs/engine/qualification">qualification protocol</a> before interpreting a comparison, and use the <a href="/docs/research/trino">Kaveon and Trino comparison</a> for architecture and the full set of open gates.</p>
 
     <h2>Claim boundary</h2>
     <p>Kaveon Engine is a distributed analytical SQL engine with a documented, bounded feature surface. Current evidence does not support a general claim that Kaveon is faster than, or a drop-in replacement for, Trino. Fabric Warehouse requires its own separate qualification.</p>

@@ -186,6 +186,10 @@
   .docs-mobile-header .docs-section-title::after { display: none; }
   .docs-mobile-panel { position: fixed; z-index: 45; display: block; inset: 120px 0 0; overflow-y: auto; padding: 16px 16px 50px; background: var(--bg-primary); }
   .docs-mobile-panel .docs-search-results { position: static; margin: -10px 0 18px; max-height: none; }
+  .docs-mobile-panel .docs-navgroup-row { grid-template-columns: minmax(0,1fr) 44px; min-height: 44px; }
+  .docs-mobile-panel .docs-navgroup-link,
+  .docs-mobile-panel .docs-navgroup-toggle { min-height: 44px; height: 44px; }
+  .docs-mobile-panel .docs-navgroup-toggle { width: 44px; }
   .docs-context { align-items: flex-start; flex-direction: column; gap: 8px; margin-bottom: 20px; }
 }
 @media (max-width: 520px) { .docs-breadcrumb span:nth-of-type(1), .docs-breadcrumb span:nth-of-type(2) { display: none; } }
@@ -210,32 +214,17 @@
    The label is a <summary>, so the group is keyboard operable and works with
    no JS. Collapsed groups sit tight together; an open one gets its old spacing
    back so the active section still reads as a block. */
-.docs-navgroup { margin-bottom: 2px; }
-.docs-navgroup[open] { margin-bottom: 18px; }
-.docs-navgroup-label {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 5px 8px 6px; border-radius: 6px;
-  cursor: pointer; user-select: none; list-style: none;
-}
-.docs-navgroup-label::-webkit-details-marker { display: none; }
-.docs-navgroup-label:hover { color: var(--text-primary); background: var(--bg-hover, rgba(0,0,0,.04)); }
-.docs-navgroup-label:focus-visible { outline: 3px solid rgba(var(--accent-rgb,74,158,232), .5); outline-offset: 2px; }
-.docs-navgroup-label::after {
-  content: ""; flex-shrink: 0; width: 6px; height: 6px; margin-left: 10px;
-  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg); transition: transform 160ms ease;
-}
-.docs-navgroup[open] > .docs-navgroup-label::after { transform: rotate(45deg); }
-@media (prefers-reduced-motion: reduce) { .docs-navgroup-label::after { transition: none; } }
-
-/* A section name navigates to its landing page; a separate native summary
-   controls the child list so the two actions stay clear and keyboard-accessible. */
-.docs-navgroup-linked { display: grid; grid-template-columns: minmax(0, 1fr) 28px; align-items: center; }
-.docs-navgroup-linked > .docs-navgroup-toggle { grid-column: 2; grid-row: 1; }
-.docs-navgroup-linked .docs-navgroup-link { grid-column: 1; grid-row: 1; min-width: 0; color: var(--text-muted, #7a8599); text-decoration: none; }
-.docs-navgroup-linked .docs-navgroup-link::after { content: none; }
-.docs-navgroup-linked .docs-navgroup-link:hover { color: var(--text-primary); background: var(--bg-hover, rgba(0,0,0,.04)); }
-.docs-navgroup-linked .docs-navgroup-link[aria-current="page"] { color: var(--accent); }
-.docs-navgroup-toggle { flex: 0 0 28px; width: 28px; height: 28px; padding: 0; justify-content: center; }
-.docs-navgroup-toggle::after { margin: 0; }
-.docs-navgroup-linked > .docs-navlink { grid-column: 1 / -1; margin-left: 8px; }
+.docs-navgroup { margin-bottom: 8px; }
+.docs-navgroup-row { display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; min-height: 36px; }
+.docs-navgroup-link { display: flex; align-items: center; min-width: 0; min-height: 36px; padding: 5px 8px; border-radius: 6px; color: #aeb7c4 !important; font-size: 12px; font-weight: 700; letter-spacing: .075em; line-height: 1.35; text-decoration: none !important; text-transform: uppercase; }
+.docs-navgroup-link:hover { color: var(--text-primary) !important; background: var(--bg-hover, rgba(0,0,0,.04)); }
+.docs-navgroup-link.active,
+.docs-navgroup-link[aria-current="page"] { color: var(--accent) !important; background: rgba(var(--accent-rgb,74,158,232), .1); }
+.docs-navgroup-toggle { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.docs-navgroup-toggle:hover { color: var(--text-primary); background: var(--bg-hover, rgba(0,0,0,.06)); }
+.docs-navgroup-toggle span { width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 160ms ease; }
+.docs-navgroup-toggle[aria-expanded="true"] span { transform: rotate(45deg); }
+.docs-navgroup-link:focus-visible, .docs-navgroup-toggle:focus-visible { outline: 3px solid rgba(var(--accent-rgb,74,158,232), .5); outline-offset: 2px; }
+.docs-navgroup-pages[hidden] { display: none; }
+.docs-navgroup-pages .docs-navlink { margin-left: 8px; }
+@media (prefers-reduced-motion: reduce) { .docs-navgroup-toggle span { transition: none; } }

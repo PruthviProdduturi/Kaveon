@@ -8,7 +8,7 @@ export type DocsItem = {
    * rather than inheriting one. This used to be optional with `"Stable"` as
    * the fallback, which meant 25 of 39 pages asserted stability because
    * nobody had said otherwise. The values here follow the maturity each
-   * pillar is documented at: Engine available in the qualified local scope,
+   * pillar is documented at: Engine available within stated boundaries, with deployment qualification scoped separately,
    * CLI beta, Studio and DLM shipping.
    */
   status: "Stable" | "Beta" | "Alpha" | "Available" | "Reference";
@@ -86,18 +86,18 @@ export const DOCS_NAV: readonly DocsGroup[] = [
     label: "Engine",
     href: "/docs/engine",
     items: [
-      { title: "Overview", href: "/docs/engine", description: "Start with the Engine architecture, feature map, and how it fits into Kaveon.", keywords: ["engine", "overview", "rust", "arrow", "parquet"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Architecture", href: "/docs/engine/architecture", description: "Follow a query through the coordinator, worker pool, exchange, and lake storage.", keywords: ["coordinator", "worker", "query lifecycle", "startup"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Features", href: "/docs/engine/capabilities", description: "Explore Engine features and the guides for each capability.", keywords: ["features", "status", "qualification"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "SQL compatibility", href: "/docs/sql-compatibility", description: "Check supported SQL forms, types, functions, and exact compatibility boundaries.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "compatibility"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Query optimization", href: "/docs/engine/optimizer", description: "Understand pushdown, statistics, join choices, plan inspection, and optimizer limits.", keywords: ["optimizer", "statistics", "join order", "explain"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Statistics and precomputed answers", href: "/docs/engine/statistics", description: "Build source-versioned statistics, understand optimizer estimates, and see which queries can answer without a scan.", keywords: ["analyze", "statistics", "cube", "sketch", "precomputed"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Memory and resource controls", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "Configuration", href: "/docs/engine/configuration", description: "Configure catalog, memory, spill, exchange, cache, storage, and security settings.", keywords: ["settings", "configuration", "memory", "spill", "cache"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Qualification", href: "/docs/engine/qualification", description: "Understand correctness, performance, scale, and reliability evidence for each build.", keywords: ["release", "scope", "reliability", "performance"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Overview", href: "/docs/engine", description: "Start with the Engine architecture, feature map, and how it fits into Kaveon.", keywords: ["engine", "overview", "rust", "arrow", "parquet"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Architecture", href: "/docs/engine/architecture", description: "Follow a query through the coordinator, worker pool, exchange, and lake storage.", keywords: ["coordinator", "worker", "query lifecycle", "startup"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Features", href: "/docs/engine/capabilities", description: "Explore Engine features and the guides for each capability.", keywords: ["features", "status", "qualification"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "SQL compatibility", href: "/docs/sql-compatibility", description: "Check supported SQL forms, types, functions, and exact compatibility boundaries.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "compatibility"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Query optimization", href: "/docs/engine/optimizer", description: "Understand pushdown, statistics, join choices, plan inspection, and optimizer limits.", keywords: ["optimizer", "statistics", "join order", "explain"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Statistics and precomputed answers", href: "/docs/engine/statistics", description: "Build source-versioned statistics, understand optimizer estimates, and see which queries can answer without a scan.", keywords: ["analyze", "statistics", "cube", "sketch", "precomputed"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Memory and resource controls", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Configuration", href: "/docs/engine/configuration", description: "Configure catalog, memory, spill, exchange, cache, storage, and security settings.", keywords: ["settings", "configuration", "memory", "spill", "cache"], status: "Available", lastVerified: "November 30, 2026" },
+      { title: "Qualification", href: "/docs/engine/qualification", description: "Understand correctness, performance, scale, and reliability evidence for each build.", keywords: ["release", "scope", "reliability", "performance"], status: "Available", lastVerified: "November 30, 2026" },
     ],
   },
   {
@@ -116,10 +116,10 @@ export const DOCS_NAV: readonly DocsGroup[] = [
     href: "/docs/research",
     items: [
       { title: "Papers & Patents", href: "/docs/research", description: "Read the technical papers and patent disclosure.", keywords: ["whitepaper", "adaptive routing", "curation"], status: "Reference" },
-      { title: "Kaveon vs Trino", href: "/docs/research/trino", description: "Compare current Engine boundaries, measured scope, and qualification gates.", keywords: ["trino", "distributed sql", "benchmark"], status: "Reference", lastVerified: "November 28, 2026" },
+      { title: "Kaveon vs Trino", href: "/docs/research/trino", description: "Compare current Engine boundaries, measured scope, and qualification gates.", keywords: ["trino", "distributed sql", "benchmark"], status: "Reference", lastVerified: "November 30, 2026" },
       { title: "Engine vs Fabric SQL", href: "/docs/research/fabric-sql-endpoint", description: "Compare Kaveon Engine with the Fabric Lakehouse SQL analytics endpoint.", keywords: ["fabric", "sql analytics endpoint", "onelake"], status: "Reference", lastVerified: "September 4, 2026" },
       { title: "Kaveon vs HTAP platforms", href: "/docs/research/htap-platforms", description: "Compare Snowflake Unistore, Databricks LTAP, TiDB X, and Fabric on engines, storage authority, licensing, and maturity.", keywords: ["htap", "unistore", "lakebase", "ltap", "tidb", "transactional"], status: "Reference", lastVerified: "September 10, 2026" },
-      { title: "Engine qualification status", href: "/docs/research/scorecard", description: "Summarize current local evidence, its limits, and remaining release gates.", keywords: ["qualification", "trino", "benchmark", "evidence"], status: "Reference", lastVerified: "November 28, 2026" },
+      { title: "Engine qualification status", href: "/docs/research/scorecard", description: "Summarize historical local evidence, the latest AKS client-contract result, and remaining release gates.", keywords: ["qualification", "trino", "benchmark", "evidence"], status: "Reference", lastVerified: "November 30, 2026" },
     ],
   },
 ] as const;
