@@ -206,6 +206,7 @@ jobs:
                 cleanup_status=1
               fi
             fi
+            rm -f "${tls_manifest:-}" "${tls_patch:-}"
             restored_client_enabled="$(helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; print(str(bool(json.load(sys.stdin).get("clientContract",{}).get("enabled",False))).lower())')"
             if [[ "$restored_client_enabled" != false ]]; then
               echo "Temporary client-contract Job is still enabled in Helm values: $restored_client_enabled" >&2
@@ -223,6 +224,51 @@ jobs:
             exit "$original_status"
           }
           trap cleanup EXIT
+
+          # The benchmark TLS leaf certificate expires after 90 days. Rotate
+          # it for every leased run; Trino is parked at zero between runs.
+          python -m pip install --disable-pip-version-check --quiet cryptography==42.0.0
+          tls_manifest="$RUNNER_TEMP/trino-tls-rotation.json"
+          tls_patch="$RUNNER_TEMP/trino-tls-rotation-patch.json"
+          python scripts/aks-trino-benchmark-secret.py --tls-only --output "$tls_manifest"
+          python - "$tls_manifest" "$tls_patch" <<'PY'
+          import base64
+          import json
+          import sys
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          from cryptography import x509
+
+          manifest_path, patch_path = sys.argv[1:]
+          manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+          secrets = [item for item in manifest["items"] if item["kind"] == "Secret"]
+          if len(secrets) != 1 or secrets[0]["metadata"]["name"] != "kaveon-trino-benchmark-tls":
+              raise SystemExit("TLS rotation must contain only the Trino TLS Secret")
+          encoded = secrets[0]["data"]
+          server_pem = base64.b64decode(encoded["server.pem"])
+          cert_pem = server_pem.split(b"-----END PRIVATE KEY-----", 1)[1]
+          cert = x509.load_pem_x509_certificate(cert_pem)
+          now = datetime.now(timezone.utc)
+          expiry = cert.not_valid_after_utc
+          if expiry < now + timedelta(days=80):
+              raise SystemExit("Generated Trino TLS certificate does not have the required validity window")
+          names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+          required = "kaveon-benchmark-trino.kaveon.svc.cluster.local"
+          if required not in names.get_values_for_type(x509.DNSName):
+              raise SystemExit("Generated Trino TLS certificate is missing the coordinator Service SAN")
+          Path(patch_path).write_text(json.dumps({"data": encoded}), encoding="utf-8")
+          print(f"Generated a Trino TLS certificate valid through {expiry.isoformat()}")
+          PY
+          kubectl -n "$namespace" patch secret kaveon-trino-benchmark-tls \
+            --type=merge --patch-file "$tls_patch"
+          rm -f "$tls_manifest" "$tls_patch"
+          if [[ "$original_coord" -gt 0 ]]; then
+            # Existing Trino processes do not hot-reload their TLS key or the
+            # internal shared secret files mounted from Kubernetes Secrets.
+            kubectl -n "$namespace" rollout restart "sts/$trino_coord" "sts/$trino_worker"
+            kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m
+            kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m
+          fi
 
           desired_coord=1
           desired_worker=3
