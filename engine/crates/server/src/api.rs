@@ -5661,6 +5661,11 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
                     }
                 }
                 let (name, delimited, field_type) = parsed?;
+                let display_name = if delimited {
+                    format!("\"{}\"", name.replace('"', "\"\""))
+                } else {
+                    name.clone()
+                };
                 let synthetic_name = name.strip_prefix("field").is_some_and(|suffix| {
                     !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
                 });
@@ -5671,7 +5676,7 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
                         "value": {"typeSignature": field_type.1}
                     }));
                 } else {
-                    fields.push(format!("{} {}", name, field_type.0));
+                    fields.push(format!("{} {}", display_name, field_type.0));
                     field_signatures.push(serde_json::json!({
                         "kind": "NAMED_TYPE",
                         "value": {
@@ -16295,7 +16300,21 @@ fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
             "Row({})",
             fields
                 .iter()
-                .map(|field| format!("{} {}", field.name(), presented_type(field.data_type())))
+                .map(|field| {
+                    let name = field.name();
+                    let simple_identifier = !name.is_empty()
+                        && name.chars().enumerate().all(|(index, character)| {
+                            character == '_'
+                                || character.is_ascii_alphanumeric()
+                                    && (index > 0 || !character.is_ascii_digit())
+                        });
+                    let name = if simple_identifier {
+                        name.clone()
+                    } else {
+                        format!("\"{}\"", name.replace('"', "\"\""))
+                    };
+                    format!("{name} {}", presented_type(field.data_type()))
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -16763,6 +16782,19 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 .as_any()
                 .downcast_ref::<arrow::array::StructArray>()
                 .unwrap();
+            let has_duplicate_names = fields.iter().enumerate().any(|(index, field)| {
+                fields[..index]
+                    .iter()
+                    .any(|previous| previous.name() == field.name())
+            });
+            if has_duplicate_names {
+                return fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| array_value_to_json(value.column(index).slice(0, 1)))
+                    .collect::<Vec<_>>()
+                    .into();
+            }
             fields
                 .iter()
                 .enumerate()
@@ -27981,6 +28013,42 @@ mod streamed_root_tests {
             presented_type(&row),
             "Row(name Utf8, attributes Map(Utf8, Int64))"
         );
+
+        let punctuated = DataType::Struct(
+            vec![
+                Field::new("first, value", DataType::Int32, false),
+                Field::new("say \"hi\"", DataType::Utf8, true),
+            ]
+            .into(),
+        );
+        assert_eq!(
+            presented_type(&punctuated),
+            "Row(\"first, value\" Int32, \"say \"\"hi\"\"\" Utf8)"
+        );
+        let (display_type, signature) =
+            trino_type_signature_from_presented_type(&presented_type(&punctuated)).unwrap();
+        assert_eq!(
+            display_type,
+            r#"row("first, value" integer, "say ""hi""" varchar)"#
+        );
+        assert_eq!(
+            signature,
+            serde_json::json!({
+                "rawType": "row",
+                "arguments": [
+                    {"kind": "NAMED_TYPE", "value": {
+                        "fieldName": {"name": "first, value", "delimited": true},
+                        "typeSignature": {"rawType": "integer", "arguments": []}
+                    }},
+                    {"kind": "NAMED_TYPE", "value": {
+                        "fieldName": {"name": "say \"hi\"", "delimited": true},
+                        "typeSignature": {"rawType": "varchar", "arguments": [
+                            {"kind": "LONG", "value": 2147483647}
+                        ]}
+                    }}
+                ]
+            })
+        );
     }
 }
 
@@ -27988,6 +28056,35 @@ mod streamed_root_tests {
 mod trino_result_serialization_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn duplicate_arrow_row_names_keep_positional_values_for_trino_clients() {
+        use arrow::array::{Int64Array, StringArray, StructArray};
+        use arrow::datatypes::{DataType, Field};
+
+        let fields = vec![
+            Field::new("value", DataType::Utf8, false),
+            Field::new("value", DataType::Int64, false),
+        ];
+        let row = DataType::Struct(fields.clone().into());
+        let array = Arc::new(StructArray::new(
+            fields.into(),
+            vec![
+                Arc::new(StringArray::from(vec!["left"])),
+                Arc::new(Int64Array::from(vec![7])),
+            ],
+            None,
+        ));
+
+        let presented = presented_type(&row);
+        let json = array_value_to_json(array);
+        assert_eq!(presented, "Row(value Utf8, value Int64)");
+        assert_eq!(json, serde_json::json!(["left", 7]));
+        assert_eq!(
+            trino_value_from_presented_type(json, &presented),
+            serde_json::json!(["left", 7])
+        );
+    }
 
     #[test]
     fn trino_interval_values_use_the_standard_text_wire_format() {

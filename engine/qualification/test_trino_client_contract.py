@@ -169,6 +169,27 @@ class TrinoClientContractTests(unittest.TestCase):
             mapped[0][4],
         )
 
+    def test_stock_trino_row_mapper_preserves_duplicate_and_delimited_fields_positionally(self):
+        columns = [{"typeSignature": {"rawType": "row", "arguments": [
+            {"kind": "NAMED_TYPE", "value": {
+                "fieldName": {"name": "first, value", "delimited": True},
+                "typeSignature": {"rawType": "integer", "arguments": []},
+            }},
+            {"kind": "NAMED_TYPE", "value": {
+                "fieldName": {"name": "duplicate", "delimited": False},
+                "typeSignature": {"rawType": "varchar", "arguments": [
+                    {"kind": "LONG", "value": 2**31 - 1},
+                ]},
+            }},
+            {"kind": "NAMED_TYPE", "value": {
+                "fieldName": {"name": "duplicate", "delimited": False},
+                "typeSignature": {"rawType": "bigint", "arguments": []},
+            }},
+        ]}}]
+        mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
+        mapped = mapper.map([[[4, "left", 7]]])
+        self.assertEqual(tuple(mapped[0][0]), (4, "left", 7))
+
     def test_result_match_requires_schema_and_decoded_values(self):
         columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]
         result = {"columns": columns, "rows": [(float("nan"),)]}
