@@ -1,7 +1,7 @@
 # AKS Kaveon/Trino qualification
 
-This chart adds a pinned Trino 483 coordinator and three workers to the existing
-`kaveon-test-aks` cluster. Both Trino StatefulSets stay at zero replicas until a
+This chart adds a pinned Trino 483 coordinator and three workers to Work AKS
+`kaveon-rg/kaveon-aks`. Both Trino StatefulSets stay at zero replicas until a
 runner Job holds the benchmark lease. The runner alternates Kaveon and Trino by
 round, runs only one engine at a time on the three existing worker nodes, warms
 the newly activated engine, and restores the original Kaveon replica counts in
@@ -11,11 +11,13 @@ catalog snapshot, in addition to ordinary worker readiness.
 
 The role budgets exactly mirror `infra/helm/kaveon-engine`: coordinator requests
 500m CPU/1 GiB and limits 2 CPU/4 GiB; each worker requests 1 CPU/2 GiB and
-limits 3 CPU/6 GiB. The preflight also requires one system node, three worker
-nodes, one node SKU, immutable images, three-way worker spreading, and no
-an identical recorded set of non-DaemonSet co-tenants on worker nodes in every
-engine phase. Any pod-name or placement change fails the run. The coordinator
-shares ordinary system-node background load in both engine phases.
+limits 3 CPU/6 GiB. The preflight requires a system pool, three worker nodes,
+one node SKU, immutable images, three-way worker spreading, and the same three
+worker nodes for both engines in every round. The actual system-pool size is
+recorded rather than fixed at one node. The runner records the non-DaemonSet
+co-tenants on worker nodes and fails if that baseline changes between engine
+phases. The coordinator shares ordinary system-node background load in both
+engine phases.
 
 Trino uses the same `kaveon-engine` service account and Azure workload identity
 as Kaveon. Client traffic is TLS protected and password authenticated; Trino
@@ -27,31 +29,30 @@ external Delta tables resolve to those exact objects. The runner verifies every
 blob's byte length and create-time SHA-256 metadata immediately before the run.
 Trino's native local filesystem is enabled only for its ephemeral file-metastore
 directory; measured table bytes remain in ADLS.
-The runner registers the pre-existing Delta tables with Trino's opt-in
+This chart's current publication fixture is synthetic and has 5 million rows;
+it is not the 504-million-row Delta workload. A passing report here is not
+evidence for the 504M workload. The runner registers the pre-existing Delta tables with Trino's opt-in
 `system.register_table` procedure, so registration never rewrites fixture data.
 
 ## One-time tools and variables
 
-Use the recorded test coordinates. Do not change Azure policy, firewall rules,
-node counts, or SKUs for this run. The cluster has been in westus2 since
-2026-09-14 (the values below); the eastus lineage was resource group
-`work-environment` with registry and account `kvtestegmf6oweugsno`. The two
-digests are examples from the `run-20260910-a1` invocation on that lineage;
-take the current ones from the last run record under
-`docs/qualification/clickbench/runs/` or `kubectl get sts -o yaml`.
+Use the Work subscription and the current image and storage identities. Do not
+change Azure policy, firewall rules, node counts, or SKUs for this run. Resolve
+the ACR and storage account from the current Work deployment and its authorized
+ADLS source; old run records and example digests are not deployment inputs.
 
 ```powershell
 $subscription = "<subscription-id>"
-$resourceGroup = "work-environment-westus2"
-$cluster = "kaveon-test-aks"
-$registry = "kvtesticmwwliihpppo"
-$account = "kvtesticmwwliihpppo"
+$resourceGroup = "kaveon-rg"
+$cluster = "kaveon-aks"
+$registry = "<current-work-acr-name>"
+$account = "<authorized-fixture-storage-account>"
 $namespace = "kaveon"
 $release = "kaveon-benchmark"
 $runId = "run-20260910-a1" # lowercase DNS label; choose a new value every run
 $prefix = "benchmarks/$runId"
-$kaveonDigest = "sha256:1b41e38c56cb4fff74f17aa3c67ea599d6c3a6adfa4df55dede984ebc1d8d50a"
-$apiDigest = "sha256:4dc35a7b61f905f7debbf93f45da68c5560a2a17d6ca33e485d1956f54e526f6"
+$kaveonDigest = "<current-kaveon-engine-image-digest>"
+$apiDigest = "<current-api-image-digest>"
 ```
 
 The qualification virtual environment at `engine/qualification/venv`, Azure CLI, Helm 3,

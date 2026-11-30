@@ -65,6 +65,11 @@ class CloudGateTests(unittest.TestCase):
         report["co_tenant_observations"][3]["co_tenants"] = []
         self.assertIn("stable_recorded_co_tenants", evaluate(report)["failed_checks"])
 
+    def test_different_worker_nodes_between_engines_fail_matched_topology(self):
+        report = valid_report()
+        report["throughput"]["trino"][3]["worker_nodes"] = ["n1", "n2", "n4"]
+        self.assertIn("three_worker_matched_topology", evaluate(report)["failed_checks"])
+
     def test_missing_or_partial_execution_metrics_fail(self):
         report = valid_report()
         del report["cases"][0]["kaveon_execution_by_stage"]

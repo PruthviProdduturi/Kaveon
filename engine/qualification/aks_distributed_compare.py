@@ -566,7 +566,7 @@ def main():
               "cases": {name: {"name": name, "sql": case["sql"], "result_sha256": case["result_sha256"],
                                "kaveon_ms": [], "trino_ms": [], "passed": True} for name, case in queries.items()},
               "throughput": {"kaveon": [], "trino": [], "passed": True},
-              "co_tenant_baseline": None, "co_tenant_observations": [],
+              "co_tenant_baseline": None, "worker_node_baseline": None, "co_tenant_observations": [],
               "security_boundaries": {"kaveon": False, "trino": False}, "claim_evidence": False}
     progress_path = write_progress_checkpoint(
         args.output,
@@ -608,6 +608,14 @@ def main():
                 policy["worker_count"],
                 (names["kaveon_worker"], names["trino_worker"]),
             )
+            worker_nodes = sorted(runtime["nodes"])
+            if report["worker_node_baseline"] is None:
+                report["worker_node_baseline"] = worker_nodes
+            elif worker_nodes != report["worker_node_baseline"]:
+                raise RuntimeError(
+                    f"worker-node placement changed before {engine} phase: "
+                    f"expected {report['worker_node_baseline']}, found {worker_nodes}"
+                )
             if report["co_tenant_baseline"] is None:
                 report["co_tenant_baseline"] = runtime["co_tenants"]
             elif runtime["co_tenants"] != report["co_tenant_baseline"]:
