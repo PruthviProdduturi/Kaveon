@@ -4031,6 +4031,103 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .collect())
 }
 
+/// Build a Trino type signature from the SQL type text inferred for a
+/// projection expression. This is used to correct Arrow's physical-width type
+/// (for example `List(Int64)`) when SQL literals have narrower Trino types.
+fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+
+    fn long(value: u32) -> serde_json::Value {
+        json!({"kind": "LONG", "value": value})
+    }
+    fn typed(value: serde_json::Value) -> serde_json::Value {
+        json!({"kind": "TYPE", "value": value})
+    }
+    fn signature(raw: &str, arguments: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({"rawType": raw, "arguments": arguments})
+    }
+    fn parse(value: &str) -> Option<serde_json::Value> {
+        let value = value.trim();
+        if let Some(inner) = value
+            .strip_prefix("array(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            return Some(signature("array", vec![typed(parse(inner)?)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("map(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let mut args = split_presented_type_arguments(inner).into_iter();
+            let key = parse(args.next()?)?;
+            let item = parse(args.next()?)?;
+            if args.next().is_some() {
+                return None;
+            }
+            return Some(signature("map", vec![typed(key), typed(item)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("row(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let fields = split_presented_type_arguments(inner)
+                .into_iter()
+                .map(|field| {
+                    parse(field)
+                        .map(|field| json!({"kind":"NAMED_TYPE", "value":{"typeSignature":field}}))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return Some(signature("row", fields));
+        }
+        if let Some(length) = value
+            .strip_prefix("varchar(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            return Some(signature("varchar", vec![long(length.parse().ok()?)]));
+        }
+        if let Some(inner) = value
+            .strip_prefix("decimal(")
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let mut args = split_presented_type_arguments(inner).into_iter();
+            let precision = args.next()?.parse().ok()?;
+            let scale = args.next()?.parse().ok()?;
+            if args.next().is_some() {
+                return None;
+            }
+            return Some(signature("decimal", vec![long(precision), long(scale)]));
+        }
+        let raw = match value {
+            "boolean"
+            | "tinyint"
+            | "smallint"
+            | "integer"
+            | "bigint"
+            | "real"
+            | "double"
+            | "date"
+            | "json"
+            | "varbinary"
+            | "uuid"
+            | "ipaddress"
+            | "hyperloglog"
+            | "geometry"
+            | "interval year to month"
+            | "interval day to second" => value,
+            "varchar" => "varchar",
+            _ => return None,
+        };
+        let arguments = if raw == "varchar" {
+            vec![long(i32::MAX as u32)]
+        } else {
+            Vec::new()
+        };
+        Some(signature(raw, arguments))
+    }
+
+    parse(value)
+}
+
 fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
     match ty {
         "tinyint" => Some((3, 0)),
@@ -6126,6 +6223,8 @@ async fn shape_trino_response(
                 kaveon_sql::trino_labels::column_label_changes(sql, columns.len())
             })
             .unwrap_or_default();
+        // Retain Arrow's original physical types for value conversion below;
+        // only the emitted column contract is replaced with SQL semantics.
         let presented_types = object
             .get("columns")
             .and_then(serde_json::Value::as_array)
@@ -6137,6 +6236,35 @@ async fn shape_trino_response(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // Arrow reports the physical buffer type, which can be wider than the
+        // SQL type of a literal expression (`ARRAY[1]` is stored as Int64 but
+        // Trino exposes array(integer)). Replace only projections whose type
+        // inference is implemented; table columns and unknown expressions
+        // continue to use their scanned Arrow schema.
+        let inferred_types = submitted_sql
+            .and_then(|sql| trino_output_metadata(sql).ok())
+            .filter(|metadata| {
+                object
+                    .get("columns")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|columns| columns.len() == metadata.len())
+            });
+        if let (Some(metadata), Some(columns)) = (
+            inferred_types.as_ref(),
+            object
+                .get_mut("columns")
+                .and_then(serde_json::Value::as_array_mut),
+        ) {
+            for (column, (_, data_type, _)) in columns.iter_mut().zip(metadata) {
+                if data_type == "unknown" {
+                    continue;
+                }
+                if let Some(signature) = trino_signature_for_sql_type(data_type) {
+                    column["type"] = serde_json::json!(data_type);
+                    column["typeSignature"] = signature;
+                }
+            }
+        }
         if let Some(rows) = object
             .get_mut("data")
             .and_then(serde_json::Value::as_array_mut)
@@ -27663,6 +27791,40 @@ mod streamed_root_tests {
         assert!(value.get("next_uri").is_none());
         assert_eq!(value["stats"]["elapsedTimeMillis"], 7);
         assert!(value.get("elapsed_ms").is_none());
+    }
+
+    #[tokio::test]
+    async fn trino_response_shape_prefers_sql_literal_types_over_arrow_storage_widths() {
+        let native = Json(serde_json::json!({
+            "columns": [
+                {"name":"ids", "type":"List(Int64)"},
+                {"name":"values_by_key", "type":"Map(Utf8, Int64)"},
+                {"name":"document", "type":"Utf8"}
+            ],
+            "data": [[[1, 2], {"a": 1, "bb": 2}, "{\"x\":1}"]]
+        }))
+        .into_response();
+        let response = shape_trino_response(
+            native,
+            None,
+            None,
+            Some("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key, JSON_PARSE('{\"x\":1}') AS document"),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            page["columns"],
+            serde_json::json!([
+                {"name":"ids", "type":"array(integer)", "typeSignature":{"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
+                {"name":"values_by_key", "type":"map(varchar(2),integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
+                {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}}
+            ])
+        );
+        assert_eq!(page["data"][0][0], serde_json::json!([1, 2]));
+        assert_eq!(page["data"][0][1], serde_json::json!({"a": 1, "bb": 2}));
     }
 
     #[tokio::test]
