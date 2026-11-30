@@ -49,6 +49,29 @@ def valid_case_execution(case):
     return case.get("name") == "unfiltered_count" and case.get("passed") is True
 
 
+def matched_worker_node_sets(throughput, engine_names=("kaveon", "trino")):
+    """Require each measured engine activation to use the same three AKS nodes."""
+    node_sets = {}
+    for engine in engine_names:
+        samples = throughput.get(engine) or []
+        if len(samples) != 6:
+            return False
+        by_round = {}
+        for sample in samples:
+            nodes = sample.get("worker_nodes")
+            round_number = sample.get("round")
+            if (not isinstance(round_number, int) or round_number in by_round
+                    or not isinstance(nodes, list) or len(nodes) != 3
+                    or any(not isinstance(node, str) or not node for node in nodes)
+                    or len(set(nodes)) != 3):
+                return False
+            by_round[round_number] = frozenset(nodes)
+        if set(by_round) != set(range(1, 7)) or len(set(by_round.values())) != 1:
+            return False
+        node_sets[engine] = next(iter(by_round.values()))
+    return node_sets["kaveon"] == node_sets["trino"]
+
+
 def evaluate(report, accept_metric=False):
     manifest = report.get("manifest") or {}
     dataset = manifest.get("dataset") or {}
@@ -67,9 +90,8 @@ def evaluate(report, accept_metric=False):
     verified_objects = {(item.get("path"), item.get("sha256"), item.get("content_md5"), item.get("bytes")) for item in verified}
     checks = {
         "three_worker_matched_topology": report.get("workers") == 3
-            and preflight.get("checks", {}).get("one_system_three_worker_nodes") is True
-            and all(len(set(sample.get("worker_nodes") or [])) == 3
-                    for engine in ("kaveon", "trino") for sample in throughput.get(engine) or []),
+            and preflight.get("checks", {}).get("system_pool_ready_worker_nodes_matched") is True
+            and matched_worker_node_sets(throughput),
         "stable_recorded_co_tenants": isinstance(co_tenant_baseline, list) and len(observations) == 12
             and sum(item.get("engine") == "kaveon" for item in observations) == 6
             and sum(item.get("engine") == "trino" for item in observations) == 6

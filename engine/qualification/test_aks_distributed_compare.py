@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from aks_distributed_compare import (active_worker_nodes, merge_stage_execution,
-                                     summarize_successful_latencies, write_progress_checkpoint)
+                                     summarize_successful_latencies, validate_topology,
+                                     write_progress_checkpoint)
 
 
 class ProgressCheckpointTests(unittest.TestCase):
@@ -226,6 +227,112 @@ class CoTenantFilteringTests(unittest.TestCase):
         runtime = active_worker_nodes(FakeKube(pods), "kaveon-worker", 2,
                                       ("kaveon-worker", "trino-worker"))
         self.assertEqual(runtime["co_tenants"], [])
+
+
+class TopologyValidationTests(unittest.TestCase):
+    def test_two_system_nodes_and_three_workers_are_accepted_and_recorded(self):
+        class TopologyKube:
+            def __init__(self):
+                coord = {"requests": {"cpu": "500m", "memory": "1Gi"}}
+                worker = {"requests": {"cpu": "1", "memory": "2Gi"}}
+                kaveon = "acr/engine@sha256:" + "a" * 64
+                trino = "trinodb/trino@sha256:" + "b" * 64
+                self.objects = {
+                    "kc": self._sts(1, kaveon, coord),
+                    "kw": self._sts(3, kaveon, worker),
+                    "tc": self._sts(0, trino, coord),
+                    "tw": self._sts(0, trino, worker),
+                }
+                self._objects_by_name = dict(zip(
+                    ("kaveon-coordinator", "kaveon-worker", "trino-coordinator", "trino-worker"),
+                    self.objects.values(),
+                ))
+                self._nodes = [
+                    self._node("system-0", "system"), self._node("system-1", "system"),
+                    self._node("worker-0", "workers", workload="kaveon-worker"),
+                    self._node("worker-1", "workers", workload="kaveon-worker"),
+                    self._node("worker-2", "workers", workload="kaveon-worker"),
+                ]
+
+            @staticmethod
+            def _sts(replicas, image, resources):
+                return {"spec": {"replicas": replicas, "template": {"spec": {"containers": [
+                    {"image": image, "resources": resources}]}}}}
+
+            @staticmethod
+            def _node(name, pool, workload=None):
+                labels = {"kubernetes.azure.com/agentpool": pool,
+                          "node.kubernetes.io/instance-type": "Standard_D4s_v3"}
+                if workload:
+                    labels["workload"] = workload
+                return {"metadata": {"name": name, "labels": labels},
+                        "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                                   "nodeInfo": {"osImage": "linux", "kernelVersion": "k",
+                                                  "containerRuntimeVersion": "containerd", "kubeletVersion": "v1"}}}
+
+            def statefulset(self, name):
+                return self._objects_by_name[name]
+
+            def nodes(self):
+                return self._nodes
+
+        result = validate_topology(
+            TopologyKube(),
+            {"kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
+             "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker"},
+            3, "sha256:" + "a" * 64,
+        )
+        self.assertTrue(result["checks"]["system_pool_ready_worker_nodes_matched"])
+        self.assertEqual(result["system_node_count"], 2)
+        self.assertEqual(result["worker_node_count"], 3)
+
+    def test_unready_system_or_worker_nodes_fail_preflight(self):
+        class Kube:
+            def __init__(self):
+                self.statefulsets = {
+                    "kaveon-coordinator": TopologyValidationTests._sts(1, "acr/engine@sha256:" + "a" * 64, "coord"),
+                    "kaveon-worker": TopologyValidationTests._sts(3, "acr/engine@sha256:" + "a" * 64, "worker"),
+                    "trino-coordinator": TopologyValidationTests._sts(0, "trino@sha256:" + "b" * 64, "coord"),
+                    "trino-worker": TopologyValidationTests._sts(0, "trino@sha256:" + "b" * 64, "worker"),
+                }
+                self._nodes = [
+                    TopologyValidationTests._node("system-0", "system", ready=False),
+                    TopologyValidationTests._node("worker-0", "workers", workload="kaveon-worker"),
+                    TopologyValidationTests._node("worker-1", "workers", workload="kaveon-worker"),
+                    TopologyValidationTests._node("worker-2", "workers", workload="kaveon-worker"),
+                ]
+
+            def statefulset(self, name):
+                return self.statefulsets[name]
+
+            def nodes(self):
+                return self._nodes
+
+        with self.assertRaisesRegex(RuntimeError, "system_pool_ready_worker_nodes_matched"):
+            validate_topology(
+                Kube(),
+                {"kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
+                 "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker"},
+                3, "sha256:" + "a" * 64,
+            )
+
+    @staticmethod
+    def _sts(replicas, image, resources):
+        return {"spec": {"replicas": replicas, "template": {"spec": {"containers": [
+            {"image": image, "resources": resources}]}}}}
+
+    @staticmethod
+    def _node(name, pool, workload=None, ready=True):
+        labels = {"kubernetes.azure.com/agentpool": pool,
+                  "node.kubernetes.io/instance-type": "Standard_D4s_v3"}
+        if workload:
+            labels["workload"] = workload
+        conditions = ([{"type": "Ready", "status": "True"}] if ready
+                      else [{"type": "Ready", "status": "False"}])
+        return {"metadata": {"name": name, "labels": labels},
+                "status": {"conditions": conditions,
+                           "nodeInfo": {"osImage": "linux", "kernelVersion": "k",
+                                        "containerRuntimeVersion": "containerd", "kubeletVersion": "v1"}}}
 
 
 if __name__ == "__main__":

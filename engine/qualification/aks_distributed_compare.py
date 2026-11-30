@@ -199,8 +199,17 @@ def validate_topology(kube, names, worker_count, expected_kaveon_digest):
     nodes = kube.nodes()
     system = [node for node in nodes if node["metadata"].get("labels", {}).get("kubernetes.azure.com/agentpool") == "system"]
     workers = [node for node in nodes if node["metadata"].get("labels", {}).get("workload") == "kaveon-worker"]
+    def ready(node):
+        return any(condition.get("type") == "Ready" and condition.get("status") == "True"
+                   for condition in (node.get("status") or {}).get("conditions") or [])
+
+    ready_system = [node for node in system if ready(node)]
+    ready_workers = [node for node in workers if ready(node)]
     skus = {node["metadata"].get("labels", {}).get("node.kubernetes.io/instance-type") for node in system + workers}
-    checks["one_system_three_worker_nodes"] = len(system) == 1 and len(workers) == worker_count
+    # Work AKS keeps more than one system node so platform services and the
+    # coordinator can be rescheduled without making a benchmark coordinator
+    # compete with Studio/API. The system-pool size is recorded, not fixed.
+    checks["system_pool_ready_worker_nodes_matched"] = len(ready_system) >= 1 and len(ready_workers) == worker_count
     checks["one_node_sku"] = len(skus) == 1 and None not in skus
     failed = [name for name, passed in checks.items() if not passed]
     if failed:
@@ -210,7 +219,8 @@ def validate_topology(kube, names, worker_count, expected_kaveon_digest):
                      "kernel": node.get("status", {}).get("nodeInfo", {}).get("kernelVersion"),
                      "container_runtime": node.get("status", {}).get("nodeInfo", {}).get("containerRuntimeVersion"),
                      "kubelet": node.get("status", {}).get("nodeInfo", {}).get("kubeletVersion")} for node in system + workers]
-    return {"checks": checks, "node_skus": sorted(skus), "nodes": node_details,
+    return {"checks": checks, "node_skus": sorted(skus), "system_node_count": len(system),
+            "worker_node_count": len(workers), "nodes": node_details,
             "resources": {key: pod_resources(value) for key, value in objects.items()},
             "images": {key: image(value) for key, value in objects.items()}}
 
@@ -562,7 +572,7 @@ def main():
               "cases": {name: {"name": name, "sql": case["sql"], "result_sha256": case["result_sha256"],
                                "kaveon_ms": [], "trino_ms": [], "passed": True} for name, case in queries.items()},
               "throughput": {"kaveon": [], "trino": [], "passed": True},
-              "co_tenant_baseline": None, "co_tenant_observations": [],
+              "co_tenant_baseline": None, "worker_node_baseline": None, "co_tenant_observations": [],
               "security_boundaries": {"kaveon": False, "trino": False}, "claim_evidence": False}
     progress_path = write_progress_checkpoint(
         args.output,
@@ -604,6 +614,14 @@ def main():
                 policy["worker_count"],
                 (names["kaveon_worker"], names["trino_worker"]),
             )
+            worker_nodes = sorted(runtime["nodes"])
+            if report["worker_node_baseline"] is None:
+                report["worker_node_baseline"] = worker_nodes
+            elif worker_nodes != report["worker_node_baseline"]:
+                raise RuntimeError(
+                    f"worker-node placement changed before {engine} phase: "
+                    f"expected {report['worker_node_baseline']}, found {worker_nodes}"
+                )
             if report["co_tenant_baseline"] is None:
                 report["co_tenant_baseline"] = runtime["co_tenants"]
             elif runtime["co_tenants"] != report["co_tenant_baseline"]:

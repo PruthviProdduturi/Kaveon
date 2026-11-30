@@ -73,3 +73,25 @@ runner:
     throughputRepeats: 10
     concurrency: 4
     targetRatio: "1.90"
+
+# Runs the stock Trino Python DB-API client contract from inside the AKS
+# namespace. This is a correctness qualification Job, separate from the
+# resource-matched performance runner above.
+clientContract:
+  enabled: false
+  image:
+    repository: ""
+    digest: ""
+  runId: ""
+  serviceAccountName: default
+  resultsClaim: kaveon-trino-benchmark-results
+  credentialsSecret: kaveon-engine-auth
+  tlsSecret: kaveon-engine-tls
+  trinoTlsSecret: kaveon-trino-benchmark-tls
+  trinoAuthSecret: kaveon-trino-benchmark-auth
+  kaveon:
+    service: kaveon-coordinator
+    expectedImageDigest: ""
+  reference:
+    service: kaveon-benchmark-trino
+    version: "483"
