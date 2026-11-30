@@ -146,16 +146,24 @@ class TrinoClientContractTests(unittest.TestCase):
                 {"kind": "LONG", "value": 20},
                 {"kind": "LONG", "value": 0},
             ]}},
+            {"typeSignature": {"rawType": "array", "arguments": [
+                {"kind": "TYPE", "value": {"rawType": "decimal", "arguments": [
+                    {"kind": "LONG", "value": 11},
+                    {"kind": "LONG", "value": 4},
+                ]}},
+            ]}},
         ]
         mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
         mapped = mapper.map([[
-            {"7": "east"}, [1, 2], ["ready", 2], [4, "x"], 18_446_744_073_709_551_615,
+            {"7": "east"}, [1, 2], ["ready", 2], [4, "x"],
+            18_446_744_073_709_551_615, ["123.4500"],
         ]])
         self.assertEqual(mapped[0][0], {7: "east"})
         self.assertEqual(mapped[0][1], [1, 2])
         self.assertEqual(tuple(mapped[0][2]), ("ready", 2))
         self.assertEqual(tuple(mapped[0][3]), (4, "x"))
         self.assertEqual(mapped[0][4], Decimal("18446744073709551615"))
+        self.assertEqual(mapped[0][5], [Decimal("123.4500")])
         self.assertEqual(
             DecimalValueMapper().map(18_446_744_073_709_551_615),
             mapped[0][4],

@@ -5614,7 +5614,7 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             ("FixedSizeList(", "array"),
         ] {
             if let Some(inner) = value.strip_prefix(prefix).and_then(|s| s.strip_suffix(')')) {
-                let item = parse(inner.split_once(',').map_or(inner, |(item, _)| item))?;
+                let item = parse(inner)?;
                 return Some((
                     format!("array({})", item.0),
                     signature(raw_type, vec![type_argument(item.1)]),
@@ -27576,10 +27576,12 @@ mod streamed_root_tests {
             "columns": [
                 {"name":"values_by_key","type":"Map(Int32, Utf8)"},
                 {"name":"ids","type":"List(Int64)"},
+                {"name":"amounts","type":"List(Decimal128(11, 4))"},
                 {"name":"state","type":"Row(name Utf8, count Int64)"},
                 {"name":"anonymous","type":"Row(field0 Int32, field1 Utf8)"}
             ],
-            "data": [[{"7":"east"}, [1, 2], {"name":"ready", "count":2}, {"field0":4, "field1":"x"}]]
+            "data": [[{"7":"east"}, [1, 2], ["123.4500"],
+                {"name":"ready", "count":2}, {"field0":4, "field1":"x"}]]
         }))
         .into_response();
         let response = trino_response_shape(native).await;
@@ -27604,6 +27606,14 @@ mod streamed_root_tests {
                     ]}
                 },
                 {
+                    "name":"amounts", "type":"array(decimal(11, 4))",
+                    "typeSignature":{"rawType":"array","arguments":[
+                        {"kind":"TYPE","value":{"rawType":"decimal","arguments":[
+                            {"kind":"LONG","value":11},{"kind":"LONG","value":4}
+                        ]}}
+                    ]}
+                },
+                {
                     "name":"state", "type":"row(name varchar, count bigint)",
                     "typeSignature":{"rawType":"row","arguments":[
                         {"kind":"NAMED_TYPE","value":{"fieldName":{"name":"name","delimited":false},"typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}},
@@ -27621,7 +27631,7 @@ mod streamed_root_tests {
         );
         assert_eq!(
             page["data"],
-            json!([[{"7":"east"}, [1, 2], ["ready", 2], [4, "x"]]])
+            json!([[{"7":"east"}, [1, 2], ["123.4500"], ["ready", 2], [4, "x"]]])
         );
     }
 
