@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
@@ -107,9 +107,21 @@ def _base_type(data_type: Any) -> str:
 def _scalar(value: Any) -> Any:
     """The Engine serializes a bound as a one-key tagged object
     (`{"Int": 44000}`, `{"Text": "Web"}`, `{"Date": 20300}`); anything else is
-    already a scalar."""
+    already a scalar.
+
+    A `Date` carries Arrow's own representation -- days since 1970-01-01 --
+    and unwrapping it left the day number standing where a date belongs. The
+    spec then recorded `max: 20665` and `latest: "20665"` for a column whose
+    last day is 2026-07-31, and every question that needed a time window died
+    in `period_bounds` on `Invalid isoformat string: '20665'`. Only a full
+    `ANALYZE` puts exact bounds on the record, so a deployment that had never
+    analysed deeper than metadata never saw it.
+    """
     if isinstance(value, dict) and len(value) == 1:
-        return next(iter(value.values()))
+        kind, inner = next(iter(value.items()))
+        if kind in ("Date", "Date32") and isinstance(inner, int) and not isinstance(inner, bool):
+            return (date(1970, 1, 1) + timedelta(days=inner)).isoformat()
+        return inner
     return value
 
 
