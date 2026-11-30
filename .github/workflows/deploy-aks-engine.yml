@@ -195,7 +195,7 @@ jobs:
             'import json,sys; x=json.load(sys.stdin); print(x.get("state", ""), x.get("power", ""))' \
             <<<"$cluster_state")
           if [[ "$cluster_provisioning" != Succeeded || "$cluster_power" != Running ]]; then
-            echo "AKS must be Succeeded/Running (got $cluster_provisioning/$cluster_power)." >&2
+            echo "AKS state is $cluster_provisioning/$cluster_power." >&2
             resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME"
             echo 'Recent failed AKS control-plane operations (last 7 days):' >&2
             if ! az monitor activity-log list --resource-id "$resource_id" --offset 7d \
@@ -204,7 +204,11 @@ jobs:
                 -o table >&2; then
               echo 'Activity-log details could not be read with the deployment identity.' >&2
             fi
-            exit 1
+            if [[ "$cluster_power" != Running || "$MODE" == apply ]]; then
+              echo 'Refusing: a rollout requires a Succeeded/Running cluster.' >&2
+              exit 1
+            fi
+            echo 'Continuing with read-only plan checks; apply remains blocked until the cluster is Succeeded.' >&2
           fi
           az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
           kubelogin convert-kubeconfig -l azurecli >/dev/null
