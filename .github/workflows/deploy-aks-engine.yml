@@ -672,11 +672,38 @@ jobs:
           def shape(spec):
               template = spec['template']
               pod = json.loads(json.dumps(template['spec']))
+              # The API server materializes these defaults in the live
+              # StatefulSet. Helm omits them when they were not specified in
+              # values, so treat the effective Pod template as equal.
+              for field, value in {
+                  'dnsPolicy': 'ClusterFirst',
+                  'restartPolicy': 'Always',
+                  'schedulerName': 'default-scheduler',
+              }.items():
+                  pod.setdefault(field, value)
+              if pod.get('serviceAccount') == pod.get('serviceAccountName'):
+                  # Deprecated API alias for serviceAccountName.
+                  pod.pop('serviceAccount', None)
               containers = []
               for container in pod.get('containers') or []:
                   variables = container.get('env') or []
                   container['env'] = {v['name']: entry(v) for v in variables}
                   container['envOrder'] = [v['name'] for v in variables]
+                  container.setdefault('terminationMessagePath', '/dev/termination-log')
+                  container.setdefault('terminationMessagePolicy', 'File')
+                  for port in container.get('ports') or []:
+                      port.setdefault('protocol', 'TCP')
+                  for probe_name in ('startupProbe', 'readinessProbe', 'livenessProbe'):
+                      probe = container.get(probe_name)
+                      if probe is not None:
+                          for field, value in {
+                              'initialDelaySeconds': 0,
+                              'timeoutSeconds': 1,
+                              'periodSeconds': 10,
+                              'successThreshold': 1,
+                              'failureThreshold': 3,
+                          }.items():
+                              probe.setdefault(field, value)
                   containers.append(container)
               pod['containers'] = containers
               return {
