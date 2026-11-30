@@ -121,6 +121,30 @@ jobs:
           helm lint --strict infra/helm/kaveon-platform \
             -f infra/helm/kaveon-platform/examples/render-check.values.yaml
 
+      - name: Verify Trino benchmark replica values render as parked and leased
+        shell: bash
+        run: |
+          set -euo pipefail
+          render_replicas() {
+            helm template kaveon-benchmark infra/helm/kaveon-trino-benchmark \
+              --show-only templates/trino.yaml \
+              --set trino.storage.account=fixture \
+              --set trino.storage.container=silver "$@" \
+              | awk '
+                /^kind: StatefulSet$/ { in_sts=1; name="" }
+                in_sts && /^  name:/ { name=$2 }
+                in_sts && /^  replicas:/ {
+                  if (name ~ /trino-coordinator$/) print "coordinator " $2
+                  if (name ~ /trino-worker$/) print "worker " $2
+                  in_sts=0
+                }
+              '
+          }
+          parked="$(render_replicas)"
+          [[ "$parked" == $'coordinator 0\nworker 0' ]]
+          leased="$(render_replicas --set trino.coordinator.replicas=1 --set trino.worker.replicas=3)"
+          [[ "$leased" == $'coordinator 1\nworker 3' ]]
+
       # Rendering is the part that catches a template which produces no
       # Deployment, or a conditional that silently drops one. The manifest count
       # is asserted rather than eyeballed: a chart that renders three lines of
