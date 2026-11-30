@@ -5752,28 +5752,24 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             "Interval(YearMonth)" => "interval year to month",
             "Duration(Microsecond)" => "interval day to second",
             _ => {
-                if let Some(inner) = value
-                    .strip_prefix("Decimal128(")
-                    .and_then(|s| s.strip_suffix(')'))
-                {
-                    let args = split_presented_type_arguments(inner);
-                    if args.len() != 2 {
-                        return None;
+                let arrow_type = value.parse::<arrow::datatypes::DataType>().ok()?;
+                let (precision, scale) = match arrow_type {
+                    arrow::datatypes::DataType::Decimal128(precision, scale)
+                    | arrow::datatypes::DataType::Decimal256(precision, scale) => {
+                        (u32::from(precision), u32::try_from(scale).ok()?)
                     }
-                    let precision = args[0].parse::<u32>().ok()?;
-                    let scale = args[1].parse::<u32>().ok()?;
-                    if precision == 0 || precision > 38 || scale > precision {
-                        return None;
-                    }
-                    return Some((
-                        format!("decimal({precision}, {scale})"),
-                        signature(
-                            "decimal",
-                            vec![long_argument(precision), long_argument(scale)],
-                        ),
-                    ));
+                    _ => return None,
+                };
+                if precision == 0 || precision > 38 || scale > precision {
+                    return None;
                 }
-                return None;
+                return Some((
+                    format!("decimal({precision}, {scale})"),
+                    signature(
+                        "decimal",
+                        vec![long_argument(precision), long_argument(scale)],
+                    ),
+                ));
             }
         };
         let arguments = if raw == "varchar" {
@@ -27533,11 +27529,12 @@ mod streamed_root_tests {
                 {"name":"i","type":"Int64"}, {"name":"s","type":"Utf8"},
                 {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"},
                 {"name":"months","type":"Interval(YearMonth)"},
-                {"name":"duration","type":"Duration(Microsecond)"}
+                {"name":"duration","type":"Duration(Microsecond)"},
+                {"name":"wide","type":"Decimal256(20, 4)"}
             ],
             "data": [[-1, "abc", "3.0000", u64::MAX,
                 {"interval_years":-1,"interval_months":-2},
-                {"interval_microseconds":-90061123999_i64}]]
+                {"interval_microseconds":-90061123999_i64}, "1234567890123456.7890"]]
         }))
         .into_response();
         let response = trino_response_shape(native).await;
@@ -27553,12 +27550,21 @@ mod streamed_root_tests {
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
                 {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}},
                 {"name":"months","type":"interval year to month","typeSignature":{"rawType":"interval year to month","arguments":[]}},
-                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}}
+                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}},
+                {"name":"wide","type":"decimal(20, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":4}]}}
             ])
         );
         assert_eq!(
             page["data"],
-            json!([[-1, "abc", "3.0000", u64::MAX, "-1-02", "-1 01:01:01.123"]])
+            json!([[
+                -1,
+                "abc",
+                "3.0000",
+                u64::MAX,
+                "-1-02",
+                "-1 01:01:01.123",
+                "1234567890123456.7890"
+            ]])
         );
     }
 
