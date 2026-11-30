@@ -58,7 +58,7 @@ below. See the
 
 ## Trino client result contract
 
-With a running, ready Kaveon coordinator and Trino 483, compare the thirty-eight
+With a running, ready Kaveon coordinator and Trino 483, compare the forty
 read-only statements in [the client corpus](fixtures/trino-client-contract.json).
 They use inline values. Kaveon needs an accessible default catalog and schema.
 For a local Kaveon coordinator on port 8081 and the reference Compose service,
