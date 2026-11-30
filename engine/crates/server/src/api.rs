@@ -27823,6 +27823,72 @@ mod streamed_root_tests {
     }
 
     #[tokio::test]
+    async fn conventional_statement_route_shapes_raw_sql_for_stock_trino_clients() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-standard-route-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "text/plain; charset=utf-8".parse().unwrap(),
+        );
+
+        // Trino's DB-API client posts raw SQL to /v1/statement, not to
+        // Kaveon's optional /v1/trino/statement alias. Exercise the exact
+        // conventional route so native JSON responses cannot accidentally
+        // bypass the Trino schema/signature adapter.
+        let response = submit_statement_wire(
+            State(state.clone()),
+            Extension(alice()),
+            headers,
+            Bytes::from_static(b"SELECT 1 AS answer"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["columns"][0]["name"], "answer");
+        assert_eq!(page["columns"][0]["type"], "integer");
+        assert_eq!(page["columns"][0]["typeSignature"]["rawType"], "integer");
+        assert!(page["nextUri"].is_string());
+
+        drop(page);
+
+        // A stock Trino client expects accepted SQL failures in the terminal
+        // statement envelope (HTTP 200 with FAILED state), rather than the
+        // native API's HTTP 4xx/5xx error body. Exercise that contract through
+        // the same conventional route as the successful query above.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "text/plain; charset=utf-8".parse().unwrap(),
+        );
+        let response = submit_statement_wire(
+            State(state.clone()),
+            Extension(alice()),
+            headers,
+            Bytes::from_static(b"SELECT missing_column FROM (SELECT 1 AS known_column) t"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let failed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(failed["stats"]["state"], "FAILED");
+        assert!(failed.get("nextUri").is_none());
+        assert_eq!(failed["error"]["errorName"], "COLUMN_NOT_FOUND");
+        assert!(
+            failed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing_column")
+        );
+
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn trino_wire_failure_mapping_requires_an_accepted_statement_and_matching_status() {
         for (status, id, expected) in [
             (
