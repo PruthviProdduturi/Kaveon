@@ -90,7 +90,7 @@ def evaluate(report, accept_metric=False):
     verified_objects = {(item.get("path"), item.get("sha256"), item.get("content_md5"), item.get("bytes")) for item in verified}
     checks = {
         "three_worker_matched_topology": report.get("workers") == 3
-            and preflight.get("checks", {}).get("system_pool_present_worker_nodes_matched") is True
+            and preflight.get("checks", {}).get("system_pool_ready_worker_nodes_matched") is True
             and matched_worker_node_sets(throughput),
         "stable_recorded_co_tenants": isinstance(co_tenant_baseline, list) and len(observations) == 12
             and sum(item.get("engine") == "kaveon" for item in observations) == 6

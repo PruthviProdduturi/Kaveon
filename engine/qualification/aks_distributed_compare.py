@@ -199,11 +199,17 @@ def validate_topology(kube, names, worker_count, expected_kaveon_digest):
     nodes = kube.nodes()
     system = [node for node in nodes if node["metadata"].get("labels", {}).get("kubernetes.azure.com/agentpool") == "system"]
     workers = [node for node in nodes if node["metadata"].get("labels", {}).get("workload") == "kaveon-worker"]
+    def ready(node):
+        return any(condition.get("type") == "Ready" and condition.get("status") == "True"
+                   for condition in (node.get("status") or {}).get("conditions") or [])
+
+    ready_system = [node for node in system if ready(node)]
+    ready_workers = [node for node in workers if ready(node)]
     skus = {node["metadata"].get("labels", {}).get("node.kubernetes.io/instance-type") for node in system + workers}
     # Work AKS keeps more than one system node so platform services and the
     # coordinator can be rescheduled without making a benchmark coordinator
     # compete with Studio/API. The system-pool size is recorded, not fixed.
-    checks["system_pool_present_worker_nodes_matched"] = len(system) >= 1 and len(workers) == worker_count
+    checks["system_pool_ready_worker_nodes_matched"] = len(ready_system) >= 1 and len(ready_workers) == worker_count
     checks["one_node_sku"] = len(skus) == 1 and None not in skus
     failed = [name for name, passed in checks.items() if not passed]
     if failed:
