@@ -81,11 +81,24 @@ jobs:
           job="${release}-client-contract-${QUALIFICATION_RUN_ID}"
           trino_coord="${release}-trino-coordinator"
           trino_worker="${release}-trino-worker"
+          trino_service="${release}-trino"
 
           kubectl -n "$namespace" get sts "$ENGINE_RELEASE-coordinator" >/dev/null
           kubectl -n "$namespace" get sts "$ENGINE_RELEASE-worker" >/dev/null
           kubectl -n "$namespace" get deploy kaveon-api >/dev/null
           helm -n "$namespace" status "$release" >/dev/null
+          kubectl -n "$namespace" get svc "$trino_service" -o json | python -c 'import json,sys; selector=json.load(sys.stdin)["spec"].get("selector",{}); print(json.dumps(selector,sort_keys=True))' > tmp/aks-client-contract/trino-service-selector.json
+          kubectl -n "$namespace" get sts "$trino_coord" -o json | python -c 'import json,sys; labels=json.load(sys.stdin)["spec"]["template"]["metadata"].get("labels",{}); print(json.dumps(labels,sort_keys=True))' > tmp/aks-client-contract/trino-coordinator-template-labels.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          selector = json.loads(Path("tmp/aks-client-contract/trino-service-selector.json").read_text())
+          labels = json.loads(Path("tmp/aks-client-contract/trino-coordinator-template-labels.json").read_text())
+          missing = {key: value for key, value in selector.items() if labels.get(key) != value}
+          if missing:
+              raise SystemExit(f"Trino Service selector does not match coordinator pod-template labels: {missing}")
+          print("Trino Service selector matches coordinator pod-template labels.")
+          PY
           # A completed benchmark runner may remain configured in the release.
           # Refuse an already-configured client-contract Job, and reuse the
           # result claim already mounted by the benchmark runner Job.
@@ -147,13 +160,12 @@ jobs:
             if [[ "$original_status" -ne 0 ]]; then
               {
                 echo "Trino Service and endpoint diagnostics before cleanup:"
-                kubectl -n "$namespace" get svc "$release-trino" -o wide
-                kubectl -n "$namespace" get endpoints "$release-trino" -o yaml
+                kubectl -n "$namespace" get sts "$trino_coord" "$trino_worker" -o wide
+                kubectl -n "$namespace" get pods -o wide --show-labels
+                kubectl -n "$namespace" get svc "$trino_service" -o yaml
+                kubectl -n "$namespace" get endpoints "$trino_service" -o yaml
                 kubectl -n "$namespace" get endpointslices \
-                  -l "kubernetes.io/service-name=$release-trino" -o wide
-                kubectl -n "$namespace" get pods \
-                  -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=trino-coordinator" \
-                  -o wide
+                  -l "kubernetes.io/service-name=$trino_service" -o yaml
               } > tmp/aks-client-contract/cluster-diagnostics.txt 2>&1 || true
             fi
             if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
@@ -164,6 +176,23 @@ jobs:
             fi
             helm upgrade "$release" infra/helm/kaveon-trino-benchmark -n "$namespace" \
               --reset-then-reuse-values --set clientContract.enabled=false --wait=false || cleanup_status=1
+            if [[ "${original_coord:-}" =~ ^[0-9]+$ && "${original_worker:-}" =~ ^[0-9]+$ ]]; then
+              restored_coord="$(kubectl -n "$namespace" get sts "$trino_coord" -o jsonpath='{.spec.replicas}')"
+              restored_worker="$(kubectl -n "$namespace" get sts "$trino_worker" -o jsonpath='{.spec.replicas}')"
+              if [[ "$restored_coord" != "$original_coord" || "$restored_worker" != "$original_worker" ]]; then
+                echo "Trino replica restoration mismatch: expected $original_coord/$original_worker, found $restored_coord/$restored_worker." >&2
+                cleanup_status=1
+              fi
+            fi
+            restored_client_enabled="$(helm -n "$namespace" get values "$release" --all -o json | python -c 'import json,sys; print(str(bool(json.load(sys.stdin).get("clientContract",{}).get("enabled",False))).lower())')"
+            if [[ "$restored_client_enabled" != false ]]; then
+              echo "Temporary client-contract Job is still enabled in Helm values: $restored_client_enabled" >&2
+              cleanup_status=1
+            fi
+            printf '{"requested_coordinator_replicas":%s,"observed_coordinator_replicas":%s,"requested_worker_replicas":%s,"observed_worker_replicas":%s,"client_contract_enabled":%s}\n' \
+              "${original_coord:-null}" "${restored_coord:-null}" \
+              "${original_worker:-null}" "${restored_worker:-null}" \
+              "$restored_client_enabled" > tmp/aks-client-contract/cleanup.json
             if [[ "$cleanup_status" -ne 0 ]]; then
               echo 'AKS cleanup could not confirm Trino restoration or disable the client Job.' >&2
               exit 1
@@ -178,6 +207,19 @@ jobs:
           fi
           kubectl -n "$namespace" rollout status sts "$trino_coord" --timeout=10m
           kubectl -n "$namespace" rollout status sts "$trino_worker" --timeout=10m
+
+          endpoint_deadline=$((SECONDS + 180))
+          until [[ "$(kubectl -n "$namespace" get endpoints "$trino_service" -o json | python -c 'import json,sys; print(sum(len(s.get("addresses",[])) for s in json.load(sys.stdin).get("subsets",[])))')" -gt 0 ]]; do
+            if (( SECONDS >= endpoint_deadline )); then
+              echo "Trino coordinator StatefulSet became ready but Service $trino_service has no ready endpoints." >&2
+              kubectl -n "$namespace" get sts "$trino_coord" "$trino_worker" -o wide >&2
+              kubectl -n "$namespace" get pods -o wide --show-labels >&2
+              kubectl -n "$namespace" get endpoints "$trino_service" -o yaml >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "Trino Service $trino_service has ready endpoints."
 
           # The deployed release predates clientContract defaults. Merge the
           # current chart defaults with saved release overrides so this new
