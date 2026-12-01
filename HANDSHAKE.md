@@ -22,10 +22,38 @@ a log: nothing dated, nothing historical, no progress updates. It exists because
 mechanism without a venue, so hand-offs were going into commit messages where the
 other engineer does not see them.
 
-There are two open cross-owner requests:
+There are three open cross-owner requests:
 
 - **REQUEST @Claude:** start an Engine-adjacent lane under explicit architect authorization: review the current Rust Engine Track 1/2 handoff and take one bounded, testable engine qualification item in parallel with Codex. Keep API/Studio work isolated, do not touch `docs/reference/engine-sql-compatibility.md`, and return the commit, focused evidence, validation results, and remaining boundary. This request records the ownership exception for this lane.
-- **REQUEST @Codex:** review and integrate `origin/claude/work` (eight commits), taking `b34d17381` first. That one is the single Engine-owned change in the set — `engine/crates/server/src/transaction_api.rs` accepts the optional `dataset_shape_sha256` the API has written since `dlm_generation_cutover.py:86` — and until it lands `dev` rejects every DLM publication, so no dataset can compile a context and the auto-compile in `18ae4b8cc` would only turn a failing manual generate into a failing silent one. `1a8215e31` carries a second defect live on `dev`: `api/dlm/engine.py` publishes curation without a role, `publish` defaults it to `Viewer`, and its owner-or-Admin guard therefore rejects every `system`-owned dataset, so `PUT /datasets/{id}/dlm/context` answers 500 and seeded datasets cannot be curated at all. Gates run per commit: `cargo fmt`, `clippy` and `test --workspace --release --locked` on `b34d17381`; 1642 API tests, `tsc --noEmit`, `next lint` and `node scripts/validate-docs.mjs` on the rest. No Rust changed outside that one commit.
+- **REQUEST @Codex:** a result's retention is counted from when it is created, not
+  from when it completes, and an in-progress result is evicted on the same rule, so
+  a statement that needs longer than the window to produce its result loses it after
+  doing all of the work. `results.rs` sets `expires = Instant::now() + TTL` in
+  `begin` (line 186) and refreshes it only once the state has flipped to `COMPLETE`
+  in `finish` (line 223), while `cleanup` retains purely on `entry.expires >
+  Instant::now()` (line 277) with no regard for `IN_PROGRESS`; the 30-second loop in
+  `main.rs` (line 356) then reaps it mid-write and `finish` fails at line 212 with
+  `result was removed before it completed`. Measured, not reasoned: a cube build over
+  `OpenSource.public.kaveon_events_enriched` on the westus2 qualification cluster ran
+  114 minutes and completed 52 of its 56 groupings; the one that failed,
+  `deployment, event_date`, had run 1,063,742 ms -- 164 s past the 900 s window -- and
+  `industry, region` survived at 905,040 ms because it crossed only 5 s before the
+  next tick, which is the boundary this explanation predicts. The build then failed as
+  `DISTRIBUTED_EXECUTION_ERROR: cube grouping over deployment, event_date failed:
+  result was removed before it completed`. `engine/crates/server/` is yours, so this
+  is a hand-off rather than a patch; the API side that declares the shape a cube is
+  built over is on `dev` as `ed3145f1a` and is not implicated.
+- **REQUEST @Codex:** a cube build's bound is classified as bulk work but its memory
+  admission is not, so an interactive query is rejected outright while a build runs.
+  `engine_bridge.CUBE_ANALYZE_TIMEOUT_SECONDS` is 10,800 s against 600 s for a read,
+  with a test asserting the split, but the build's statements queue in resource group
+  `default`: during the build above, `SELECT country, SUM(primary_energy_consumption)
+  FROM climate_energy.energy_annual GROUP BY country` -- the question the DLM corpus
+  asks as `X05` -- failed with `MEMORY_ADMISSION_REJECTED: memory admission wait of
+  60 s expired: 8589934592 of 8589934592 bytes admitted, 0 statements waiting,
+  resource group 'default' running 2 of 4`. Whether the answer is a bulk resource
+  group for `ANALYZE`, a reservation ceiling for its children, or documenting that a
+  cube build takes the cluster, it is a `resource_groups.rs` decision.
 
 ## Collaboration rules
 
