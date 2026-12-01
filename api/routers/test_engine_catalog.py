@@ -565,6 +565,20 @@ class ADeclaredShapeReachesTheEngine(unittest.TestCase):
         self.assertEqual(replace.call_args.args[0]["shape"],
                          {"dimensions": [{"name": "region", "cap": 10_000}]})
 
+    def test_an_explicit_null_shape_clears_the_declaration(self):
+        """Saying "no shape at all" has to be sayable, and it is not the same
+        as not mentioning one: the first clears, the second keeps."""
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}]}}
+        body = {k: v for k, v in TABLE_BODY.items() if k != "schema_id"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{**body, "shape": None}), if_match="4", ctx=EDITOR)
+        self.assertNotIn("shape", replace.call_args.args[0])
+
     def test_a_shapeless_table_replaced_stays_shapeless(self):
         current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active"}
         with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \

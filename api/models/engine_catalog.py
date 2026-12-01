@@ -270,7 +270,7 @@ class TableReplace(BaseModel):
     lifecycle: Optional[Literal["Active", "Suspended", "Deleting", "Deleted"]] = None
     # A replacement sends the whole definition, so an omitted shape would
     # erase a declared one. The router carries the table's own shape forward
-    # instead; send an explicit shape to change it.
+    # instead; send a shape to change it, or an explicit `null` to clear it.
     shape: Optional[ShapeSpec] = None
 
     @field_validator("location")

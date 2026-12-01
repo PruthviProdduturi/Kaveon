@@ -405,7 +405,16 @@ def replace_table_definition(table_id: str, body: TableReplace, if_match: str | 
     # cube is built over and the layout a scan is planned from are both
     # structural: they survive a rename or a column edit unless the caller
     # sends a new one.
-    shape = body.shape.engine() if body.shape is not None else current.get("shape")
+    #
+    # Which leaves saying "no shape at all" -- distinct from not mentioning
+    # one. An explicit `"shape": null` clears the declaration; an omitted
+    # shape keeps whatever the table has.
+    if body.shape is not None:
+        shape = body.shape.engine()
+    elif "shape" in body.model_fields_set:
+        shape = None
+    else:
+        shape = current.get("shape")
     if shape:
         definition["shape"] = shape
     if current.get("layout"):
