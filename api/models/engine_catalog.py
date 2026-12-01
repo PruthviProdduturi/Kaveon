@@ -73,6 +73,106 @@ def _plain(value: str, what: str, limit: int = 255) -> str:
     return value
 
 
+# A measure's aggregates and a time dimension's grain, as the Engine's shape
+# serializes them (`MeasureAggregate`, `TimeGrain`, snake_case).
+Aggregate = Literal["sum", "count", "min", "max", "count_distinct"]
+Grain = Literal["day", "month"]
+# `ShapeDimension::cap` defaults in the Engine's own serde; `ShapeTime::cap`
+# does not, so the grain's default stands in for an omitted one exactly as
+# `TimeGrain::default_cap` does.
+DIMENSION_CAP = 10_000
+TIME_CAPS = {"day": 3_660, "month": 120}
+
+
+class ShapeDimensionSpec(BaseModel):
+    """One axis of the cube. `cap` is how many distinct values the axis may
+    carry before it is left out of the build rather than refused."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    cap: int = Field(default=DIMENSION_CAP, ge=1, le=10_000_000)
+
+    @field_validator("name")
+    @classmethod
+    def plain_name(cls, value: str) -> str:
+        return _plain(value, "Dimension name")
+
+    def engine(self) -> dict:
+        return {"name": self.name, "cap": self.cap}
+
+
+class ShapeMeasureSpec(BaseModel):
+    """One measure of the cube and the aggregates kept for it. `count_distinct`
+    is kept as a HyperLogLog sketch -- mergeable, never subtractable."""
+
+    column: str = Field(..., min_length=1, max_length=255)
+    aggregates: list[Aggregate] = Field(..., min_length=1, max_length=5)
+
+    @field_validator("column")
+    @classmethod
+    def plain_column(cls, value: str) -> str:
+        return _plain(value, "Measure column")
+
+    @model_validator(mode="after")
+    def distinct_aggregates(self):
+        if len(set(self.aggregates)) != len(self.aggregates):
+            raise ValueError("Each aggregate may be named once per measure")
+        return self
+
+    def engine(self) -> dict:
+        return {"column": self.column, "aggregates": list(self.aggregates)}
+
+
+class ShapeTimeSpec(BaseModel):
+    """The time axis, bucketed at `grain`."""
+
+    column: str = Field(..., min_length=1, max_length=255)
+    grain: Grain = "day"
+    cap: Optional[int] = Field(default=None, ge=1, le=10_000_000)
+
+    @field_validator("column")
+    @classmethod
+    def plain_column(cls, value: str) -> str:
+        return _plain(value, "Time column")
+
+    def engine(self) -> dict:
+        return {"column": self.column, "grain": self.grain,
+                "cap": self.cap if self.cap is not None else TIME_CAPS[self.grain]}
+
+
+class ShapeSpec(BaseModel):
+    """What a table is measured along, so `ANALYZE … WITH (cube = true)` has
+    cells to build and a question can be answered from context instead of a
+    scan. Without a declaration there is nothing for a cube to be built over
+    and the Engine says so (`no_shape`).
+    """
+
+    dimensions: list[ShapeDimensionSpec] = Field(default_factory=list, max_length=64)
+    measures: list[ShapeMeasureSpec] = Field(default_factory=list, max_length=64)
+    time: Optional[ShapeTimeSpec] = None
+
+    @model_validator(mode="after")
+    def not_empty_and_unique(self):
+        if not self.dimensions and not self.measures and self.time is None:
+            raise ValueError("A shape declares at least one dimension, measure or time column")
+        names = [d.name for d in self.dimensions]
+        if len(set(names)) != len(names):
+            raise ValueError("Each dimension may be named once")
+        columns = [m.column for m in self.measures]
+        if len(set(columns)) != len(columns):
+            raise ValueError("Each measure column may be named once")
+        return self
+
+    def engine(self) -> dict:
+        out: dict = {}
+        if self.dimensions:
+            out["dimensions"] = [d.engine() for d in self.dimensions]
+        if self.measures:
+            out["measures"] = [m.engine() for m in self.measures]
+        if self.time is not None:
+            out["time"] = self.time.engine()
+        return out
+
+
 class ColumnSpec(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     type: Union[str, dict] = Field(..., description="Trino type name, Arrow type name, or Arrow type JSON")
@@ -120,6 +220,9 @@ class TableCreate(BaseModel):
     columns: list[ColumnSpec] = Field(default_factory=list, max_length=2000)
     id: Optional[str] = Field(default=None, min_length=1, max_length=255)
     verify: bool = True
+    # What the table is measured along. Omitted, the table is registered with
+    # no shape and a cube build over it is refused until one is declared.
+    shape: Optional[ShapeSpec] = None
 
     @field_validator("location")
     @classmethod
@@ -165,6 +268,10 @@ class TableReplace(BaseModel):
     access: Access = "Shortcut"
     columns: list[ColumnSpec] = Field(..., min_length=1, max_length=2000)
     lifecycle: Optional[Literal["Active", "Suspended", "Deleting", "Deleted"]] = None
+    # A replacement sends the whole definition, so an omitted shape would
+    # erase a declared one. The router carries the table's own shape forward
+    # instead; send an explicit shape to change it.
+    shape: Optional[ShapeSpec] = None
 
     @field_validator("location")
     @classmethod
