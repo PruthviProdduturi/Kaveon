@@ -106,6 +106,63 @@ class AMatchMustBeAnchored(unittest.TestCase):
         self.assertGreater(ranked[0][1], 0)
 
 
+class ARatioIsNotAboutItsDenominator(unittest.TestCase):
+    """A metric names columns it is computed from, and that is not what it is
+    about.
+
+    `Error Rate` is `CASE WHEN SUM(actions) > 0 THEN SUM(errors) / SUM(actions)
+    END` and `Cache Hit Rate` divides by `SUM(actions)` too, so the scorer --
+    which pooled a metric's name and its expression as one bag of words --
+    matched "actions" against all three measures equally. A question naming one
+    measure outright became a three-way tie, and the reader was asked to break
+    a tie their question had already settled.
+
+    Found by running `dlm-question-corpus.json` against a real dataset, which
+    is the only place these expressions exist; no fixture in the suite had a
+    ratio in it.
+    """
+
+    EVENTS = [
+        {"name": "Total Actions", "expression": "SUM(actions)"},
+        {"name": "Errors", "expression": "SUM(errors)"},
+        {"name": "Error Rate",
+         "expression": "CASE WHEN SUM(actions) > 0 THEN SUM(errors)::float / SUM(actions) ELSE 0 END"},
+        {"name": "Cache Hit Rate",
+         "expression": "CASE WHEN SUM(cache_hits) + SUM(actions) > 0 THEN "
+                       "SUM(cache_hits)::float / (SUM(cache_hits) + SUM(actions)) ELSE 0 END"},
+    ]
+
+    def _top(self, question, metrics=None):
+        ranked = engine._rank_metrics(set(engine._tokenize(question)), metrics or self.EVENTS)
+        best = ranked[0][1]
+        return [m.get("name") for m, score in ranked if score == best and score > 0]
+
+    def test_the_measure_the_question_names_wins_outright(self):
+        self.assertEqual(self._top("actions"), ["Total Actions"])
+
+    def test_the_ratios_really_do_name_that_column(self):
+        """Teeth: the test above only means something because these expressions
+        contain `actions`. If they stop, it passes for the wrong reason."""
+        for metric in self.EVENTS[2:]:
+            with self.subTest(metric=metric["name"]):
+                self.assertIn("actions", metric["expression"])
+
+    def test_a_ratio_still_answers_its_own_name(self):
+        self.assertEqual(self._top("error rate"), ["Error Rate"])
+        self.assertEqual(self._top("cache hit rate"), ["Cache Hit Rate"])
+
+    def test_a_measure_sharing_a_word_with_a_ratio_is_unaffected(self):
+        self.assertEqual(self._top("errors"), ["Errors"])
+
+    def test_where_nothing_matches_by_name_expressions_still_count(self):
+        """A dataset whose measures are all computed columns must behave as it
+        did: the rule withdraws expression matches only when the question named
+        something."""
+        computed = [{"name": "Rate A", "expression": "SUM(widgets) / SUM(hours)"},
+                    {"name": "Rate B", "expression": "SUM(gadgets) / SUM(hours)"}]
+        self.assertEqual(self._top("widgets", computed), ["Rate A"])
+
+
 class TheBreakdownIsNotTheMeasure(unittest.TestCase):
     COLLIDE = [_dimension("region"), _measure("revenue")]
     COVID = [_dimension("country"), _measure("total_deaths"), _measure("new_deaths")]

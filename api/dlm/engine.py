@@ -2098,16 +2098,51 @@ def _rank_metrics(qset: set, metrics: List[dict], extra: Optional[Dict[str, List
     q = _distinctive(qset)
     q_own = {t for t in (qset | {_stem(t) for t in qset}) if t not in _GENERIC_METRIC_TOKENS}
     ranked = []
+    named_match = False
+    scored = []
     for m in metrics:
         name = m.get("name") or m.get("metric_name") or ""
-        own = _name_tokens(name, extra) | set(_tokenize(m.get("expression") or ""))
+        expression = m.get("expression") or ""
+        titled = _name_tokens(name, extra)
+        own = titled | set(_tokenize(expression))
         own |= {_stem(t) for t in own}
-        words = set(_tokenize(name)) | set(_tokenize(m.get("expression") or "")) | set(_syn(name, extra))
+        words = set(_tokenize(name)) | set(_tokenize(expression)) | set(_syn(name, extra))
         expanded = _distinctive(words)
         m_own = {t for t in own if t not in _GENERIC_METRIC_TOKENS}
         anchored = (q_own & expanded) | (q & m_own)
-        distinctive = len(anchored)
-        score = distinctive * _RANK_TIE_BREAK + (len(qset & words) if distinctive else 0)
+        # What the metric is *called* against what it is *computed from*. A
+        # ratio names a column in its denominator without being about it:
+        # `Error Rate` is `SUM(errors) / SUM(actions)`, so "actions" matched it
+        # exactly as well as it matched `Total Actions`, and a question naming
+        # one measure outright became a three-way tie the reader had to break.
+        title_words = {t for t in _distinctive(titled) | titled
+                       if t not in _GENERIC_METRIC_TOKENS}
+        by_name = bool(anchored & title_words)
+        named_match = named_match or by_name
+        # How much of the metric's own name the question left unsaid. "errors"
+        # names every distinctive word of `Errors` and only half of `Error
+        # Rate`, so the two are not equally named by it -- and a reader asked
+        # to choose between them is being asked to repeat themselves.
+        unsaid = len({t for t in set(_tokenize(name)) if t not in _GENERIC_METRIC_TOKENS}
+                     - {t for t in qset | {_stem(t) for t in qset}})
+        scored.append((m, len(anchored), len(qset & words), by_name, unsaid))
+    for m, distinctive, overlap, by_name, unsaid in scored:
+        # Where the question named a measure, a metric that matched only
+        # through its expression is not a candidate: it is computed from the
+        # column, not about it. Where nothing matched by name, expression
+        # matches still rank as before, so a dataset whose measures are all
+        # computed columns behaves exactly as it did.
+        if named_match and not by_name:
+            score = 0
+        elif distinctive:
+            # Tiers, widest first: how many distinctive words matched, then how
+            # completely the question covered this metric's name, then the raw
+            # overlap that lets a quantifier break what is otherwise a tie.
+            score = (distinctive * _RANK_TIE_BREAK
+                     - min(unsaid, _NAME_COMPLETENESS_CAP) * _NAME_COMPLETENESS
+                     + overlap)
+        else:
+            score = 0
         ranked.append((m, score))
     ranked.sort(key=lambda t: -t[1])
     return ranked
@@ -2116,6 +2151,12 @@ def _rank_metrics(qset: set, metrics: List[dict], extra: Optional[Dict[str, List
 # Wide enough that a quantifier overlap can never climb past one more
 # distinctive word: no question carries this many tokens.
 _RANK_TIE_BREAK = 1000
+# Between those two tiers: an unsaid word of a metric's own name costs more
+# than any raw overlap can recover, and less than one distinctive match. The
+# cap keeps a long name from falling below a metric that matched one word
+# fewer.
+_NAME_COMPLETENESS = 100
+_NAME_COMPLETENESS_CAP = 9
 
 
 # "divided by" and "multiplied by" are arithmetic: the "by" belongs to the
