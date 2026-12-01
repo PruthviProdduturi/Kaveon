@@ -362,6 +362,8 @@ def create_table_definition(body: TableCreate, ctx: UserContext = Depends(requir
         "location": body.location, "access": body.access, "format": body.format,
         "columns": [column.engine() for column in body.columns],
     }
+    if body.shape is not None:
+        definition["shape"] = body.shape.engine()
     table = engine_bridge.create_table(definition, ctx.email)
     if not body.verify:
         return {"success": True, "table": table, "probe": None}
@@ -398,6 +400,25 @@ def replace_table_definition(table_id: str, body: TableReplace, if_match: str | 
         "columns": [column.engine() for column in body.columns],
         "lifecycle": body.lifecycle or current.get("lifecycle", _ACTIVE),
     }
+    # A replacement is the whole definition, so anything the Engine holds that
+    # this request does not carry would be erased by sending it. The shape a
+    # cube is built over and the layout a scan is planned from are both
+    # structural: they survive a rename or a column edit unless the caller
+    # sends a new one.
+    #
+    # Which leaves saying "no shape at all" -- distinct from not mentioning
+    # one. An explicit `"shape": null` clears the declaration; an omitted
+    # shape keeps whatever the table has.
+    if body.shape is not None:
+        shape = body.shape.engine()
+    elif "shape" in body.model_fields_set:
+        shape = None
+    else:
+        shape = current.get("shape")
+    if shape:
+        definition["shape"] = shape
+    if current.get("layout"):
+        definition["layout"] = current["layout"]
     return {"success": True, "table": engine_bridge.replace_table(definition, revision, ctx.email)}
 
 

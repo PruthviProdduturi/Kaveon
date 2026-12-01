@@ -487,3 +487,120 @@ class MeasurementBridgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ADeclaredShapeReachesTheEngine(unittest.TestCase):
+    """A cube is built over the table's declared shape, and until this the
+    platform had no way to declare one: `TableCreate` and `TableReplace` sent a
+    definition with no `shape`, so `ANALYZE … WITH (cube = true)` answered
+    `no_shape` for every table registered here and no Engine-backed dataset
+    could serve an answer from context instead of a scan.
+
+    A replacement is the whole definition, so the second half of this is the
+    quieter half: sending one without the shape the Engine already holds
+    erased it, and a rename or a column edit silently cost the table its cube.
+    """
+
+    SHAPE = {"dimensions": [{"name": "surface"}, {"name": "region", "cap": 50}],
+             "measures": [{"column": "actions", "aggregates": ["sum", "count_distinct"]}],
+             "time": {"column": "event_date", "grain": "day"}}
+
+    def test_a_declared_shape_is_sent_as_the_engine_serializes_one(self):
+        active = {"id": "aks-benchmarks-tpch_sf1-region", "revision": 2}
+        with patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "create_table", return_value=active) as create, \
+             patch.object(engine_bridge, "probe_table",
+                          return_value={"ok": True, "row_count": 5, "elapsed_ms": 12, "query_id": "q1"}):
+            engine_catalog.create_table_definition(
+                TableCreate(**{**TABLE_BODY, "shape": self.SHAPE}), EDITOR)
+        definition = create.call_args.args[0]
+        self.assertEqual(definition["shape"], {
+            # `cap` is explicit because `ShapeTime` has no serde default; the
+            # grain's own default stands in for an omitted one.
+            "dimensions": [{"name": "surface", "cap": 10_000}, {"name": "region", "cap": 50}],
+            "measures": [{"column": "actions", "aggregates": ["sum", "count_distinct"]}],
+            "time": {"column": "event_date", "grain": "day", "cap": 3_660},
+        })
+
+    def test_a_table_declaring_no_shape_sends_none(self):
+        """The field is absent, not empty: an empty shape is a shape the Engine
+        would have to refuse."""
+        active = {"id": "aks-benchmarks-tpch_sf1-region", "revision": 2}
+        with patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "create_table", return_value=active) as create, \
+             patch.object(engine_bridge, "probe_table",
+                          return_value={"ok": True, "row_count": 5, "elapsed_ms": 12, "query_id": "q1"}):
+            engine_catalog.create_table_definition(TableCreate(**TABLE_BODY), EDITOR)
+        self.assertNotIn("shape", create.call_args.args[0])
+
+    def test_a_replacement_carries_the_tables_own_shape_forward(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}],
+                             "measures": [{"column": "actions", "aggregates": ["sum"]}]},
+                   "layout": {"sort": ["event_date"]}}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{k: v for k, v in TABLE_BODY.items() if k != "schema_id"}),
+                if_match="4", ctx=EDITOR)
+        definition = replace.call_args.args[0]
+        self.assertEqual(definition["shape"], current["shape"])
+        self.assertEqual(definition["layout"], current["layout"])
+
+    def test_a_replacement_that_declares_a_shape_replaces_it(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}]}}
+        body = {k: v for k, v in TABLE_BODY.items() if k != "schema_id"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{**body, "shape": {"dimensions": [{"name": "region"}]}}),
+                if_match="4", ctx=EDITOR)
+        self.assertEqual(replace.call_args.args[0]["shape"],
+                         {"dimensions": [{"name": "region", "cap": 10_000}]})
+
+    def test_an_explicit_null_shape_clears_the_declaration(self):
+        """Saying "no shape at all" has to be sayable, and it is not the same
+        as not mentioning one: the first clears, the second keeps."""
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}]}}
+        body = {k: v for k, v in TABLE_BODY.items() if k != "schema_id"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{**body, "shape": None}), if_match="4", ctx=EDITOR)
+        self.assertNotIn("shape", replace.call_args.args[0])
+
+    def test_a_shapeless_table_replaced_stays_shapeless(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{k: v for k, v in TABLE_BODY.items() if k != "schema_id"}),
+                if_match="4", ctx=EDITOR)
+        definition = replace.call_args.args[0]
+        self.assertNotIn("shape", definition)
+        self.assertNotIn("layout", definition)
+
+    def test_a_shape_that_declares_nothing_is_refused(self):
+        for bad, reason in (
+            ({}, "nothing declared"),
+            ({"dimensions": [{"name": "a"}, {"name": "a"}]}, "a dimension named twice"),
+            ({"measures": [{"column": "v", "aggregates": ["sum", "sum"]}]}, "an aggregate named twice"),
+            ({"measures": [{"column": "v", "aggregates": ["median"]}]}, "an aggregate the Engine has no state for"),
+            ({"measures": [{"column": "v", "aggregates": []}]}, "a measure with no aggregate"),
+            ({"dimensions": [{"name": "a", "cap": 0}]}, "a cap of zero"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValidationError):
+                    TableCreate(**{**TABLE_BODY, "shape": bad})

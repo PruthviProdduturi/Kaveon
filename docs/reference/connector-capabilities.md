@@ -104,6 +104,36 @@ or as Arrow type names and values:
 }
 ```
 
+A table body may also declare the **shape** it is measured along, which is
+what `ANALYZE … WITH (cube = true)` builds its cells over — without one, a
+cube build is refused (`no_shape`) and every question over the table is
+answered by a scan. `dimensions` are the axes, each with a `cap` on how many
+distinct values it may carry before that axis is left out of the build rather
+than refused (default 10,000); `measures` name a column and the aggregates
+kept for it (`sum`, `count`, `min`, `max`, `count_distinct` — the last as a
+HyperLogLog sketch, mergeable but never subtractable); `time` is the single
+time axis at `day` or `month` grain, its `cap` defaulting to the grain's own
+(3,660 days, 120 months).
+
+```json
+{
+  "shape": {
+    "dimensions": [{"name": "surface"}, {"name": "region", "cap": 50}],
+    "measures": [
+      {"column": "actions", "aggregates": ["sum"]},
+      {"column": "latency_p75_ms", "aggregates": ["sum", "count"]},
+      {"column": "user_id", "aggregates": ["count_distinct"]}
+    ],
+    "time": {"column": "event_date", "grain": "day"}
+  }
+}
+```
+
+An average is a sum over a count, so a measure a question averages declares
+both. On a `PUT` an omitted `shape` keeps the one the table has — a
+replacement carries the whole definition, so omitting it would otherwise erase
+the declaration — and an explicit `"shape": null` clears it.
+
 A successful `POST` returns the active definition and the verification —
 `{"probe": {"rowCount": 5, "elapsedMs": 12, "queryId": "…"}}`. An unreadable
 table returns `422` with `{"code": "table_unreadable", "message": "<the
