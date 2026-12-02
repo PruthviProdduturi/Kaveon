@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 
 from local_parquet_buffer_compare import FIXED_CAPACITY
 from scale_504m import (
+    PROTOCOL_SMOKE_SQL,
     atomic_write_json,
     delta_snapshot,
     direct_local_delta_sum_shape,
@@ -25,6 +26,9 @@ from scale_504m import (
 
 
 class LocalDeltaReaderConfigurationTests(unittest.TestCase):
+    def test_protocol_smoke_uses_deterministic_order(self):
+        self.assertIn("ORDER BY event_date, surface LIMIT 1", PROTOCOL_SMOKE_SQL)
+
     def test_scratch_root_resolves_shared_trino_mount_directory(self):
         with tempfile.TemporaryDirectory() as scratch:
             self.assertEqual(qualification_lake_root(Path(scratch)), Path(scratch).resolve() / "qualification-lake")

@@ -41,6 +41,7 @@ CPU_LIMIT = 4
 MEMORY_LIMIT = 8 * 1024**3
 TARGET_ROWS = 504_000_000
 TABLE_REF = "usage.kaveon_events_enriched"
+PROTOCOL_SMOKE_SQL = f"SELECT event_date, surface FROM {TABLE_REF} ORDER BY event_date, surface LIMIT 1"
 DEFAULT_QUERY_IDS = [
     "count_star", "sum_1col", "surface_chat_sum", "one_day",
     "sum_by_surface", "sum_by_country", "sum_by_pair", "Y02", "F03", "C03",
@@ -847,14 +848,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             save_progress("running")
 
         if args.smoke_only:
-            queries = [{"id": "protocol_smoke_first_row", "sql": "SELECT event_date, surface FROM usage.kaveon_events_enriched LIMIT 1"}]
+            queries = [{"id": "protocol_smoke_first_row", "sql": PROTOCOL_SMOKE_SQL}]
         for query_index, item in enumerate(queries):
             sql = item["sql"]
             trino_sql = re.sub(rf"(?i)\b{re.escape(TABLE_REF)}\b", trino_name, sql)
             kaveon_sql = re.sub(rf"(?i)\b{re.escape(TABLE_REF)}\b", kaveon_name, sql)
             if args.smoke_only:
-                trino_sql = "SELECT event_date, surface FROM events LIMIT 1"
-                kaveon_sql = "SELECT event_date, surface FROM kaveon_events_enriched LIMIT 1"
+                trino_sql = "SELECT event_date, surface FROM events ORDER BY event_date, surface LIMIT 1"
+                kaveon_sql = "SELECT event_date, surface FROM kaveon_events_enriched ORDER BY event_date, surface LIMIT 1"
             record: dict[str, Any] = {
                 "id": item["id"], "sql": sql, "initial": {},
                 "warm_samples_ms": {"trino": [], "kaveon": []},
