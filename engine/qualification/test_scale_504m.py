@@ -20,10 +20,15 @@ from scale_504m import (
     read_schema,
     resource_delta,
     stage_hardlinks,
+    qualification_lake_root,
 )
 
 
 class LocalDeltaReaderConfigurationTests(unittest.TestCase):
+    def test_scratch_root_resolves_shared_trino_mount_directory(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            self.assertEqual(qualification_lake_root(Path(scratch)), Path(scratch).resolve() / "qualification-lake")
+
     schema = [
         {"name": "country", "sql_type": "VARCHAR"},
         {"name": "surface", "sql_type": "VARCHAR"},

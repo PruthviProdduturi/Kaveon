@@ -59,6 +59,11 @@ def local_parquet_buffer_capacity(value: int) -> int:
     return value
 
 
+def qualification_lake_root(scratch_root: Path) -> Path:
+    """Return the host directory mounted as /qualification-lake in Trino."""
+    return scratch_root.resolve() / "qualification-lake"
+
+
 def atomic_write_json(path: Path, document: dict[str, Any]) -> None:
     """Durably replace a progress snapshot without exposing partial JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -635,7 +640,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     container_name = "kaveon-scale-504m-" + run_id
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    lake_root = (ROOT / "tmp/qualification-lake").resolve()
+    lake_root = qualification_lake_root(args.scratch_root)
     lake_root.mkdir(parents=True, exist_ok=True)
     source_data_root = args.data_root.resolve(strict=True)
     if not delta_root.is_relative_to(source_data_root):
@@ -1120,6 +1125,7 @@ def main() -> int:
     parser.add_argument("--docker-image", default="kaveon-engine:goal-20261127-r8", help="Release Kaveon image under test (default: goal-20261127-r8)")
     parser.add_argument("--delta-table", type=Path, default=DEFAULT_DELTA)
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Directory mounted at /data in Kaveon; must contain the Delta table")
+    parser.add_argument("--scratch-root", type=Path, default=ROOT / "tmp", help="Host parent whose qualification-lake child is mounted read-only in the Trino reference container.")
     parser.add_argument("--delta-version", type=int)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     parser.add_argument("--query-id", action="append", help="Scale-suite query ID; repeat to select. Default is the representative set.")
