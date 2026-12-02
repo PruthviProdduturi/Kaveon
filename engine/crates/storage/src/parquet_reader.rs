@@ -657,21 +657,28 @@ impl Iterator for ParquetBatchIterator {
                     .map_err(|error| storage_error(error.to_string()))
                     .and_then(|batch| {
                         if let Some(predicate) = &self.late_filter {
+                            // Evaluate against the full scan schema, which
+                            // includes hidden predicate columns, but do not
+                            // copy those columns through the row filter when
+                            // they are discarded from the query output.
                             let mask = predicate.selection(&batch)?;
                             self.metrics.row_filter_examined(batch.num_rows());
-                            let filtered = arrow::compute::filter_record_batch(&batch, &mask)?;
+                            let output = match &self.output_projection {
+                                Some(indices) => batch.project(indices)?,
+                                None => batch,
+                            };
+                            let filtered = arrow::compute::filter_record_batch(&output, &mask)?;
                             self.metrics.row_filter_admitted(filtered.num_rows());
                             Ok(filtered)
                         } else {
-                            Ok(batch)
+                            match &self.output_projection {
+                                Some(indices) => batch
+                                    .project(indices)
+                                    .map_err(|e| storage_error(e.to_string())),
+                                None => Ok(batch),
+                            }
                         }
                     });
-                let batch = batch.and_then(|batch| match &self.output_projection {
-                    Some(indices) => batch
-                        .project(indices)
-                        .map_err(|e| storage_error(e.to_string())),
-                    None => Ok(batch),
-                });
                 match batch {
                     Ok(batch) if batch.num_rows() == 0 && self.late_filter.is_some() => continue,
                     Ok(batch) => {
