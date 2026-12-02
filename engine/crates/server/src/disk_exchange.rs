@@ -15,6 +15,10 @@ use std::{
 const QUERY_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(900);
 const MAX_FINISHED_QUERIES: usize = 10_000;
+/// Bound the in-memory identity index independently of the disk-byte budget.
+const MAX_EXCHANGE_ENTRIES: usize = 16_384;
+/// Keep one fan-out-heavy query from consuming the coordinator's whole index.
+const MAX_EXCHANGE_ENTRIES_PER_QUERY: usize = 8_192;
 #[derive(Default)]
 struct QuotaState {
     total: u64,
@@ -61,11 +65,14 @@ struct Entry {
 struct StoreState {
     entries: HashMap<ExchangeIdentity, Entry>,
     finished: HashMap<String, Instant>,
+    entries_by_query: HashMap<String, usize>,
 }
 pub struct DiskExchangeStore {
     directory: Arc<Directory>,
     quota: Arc<Quota>,
     state: Mutex<StoreState>,
+    max_entries: usize,
+    max_entries_per_query: usize,
 }
 impl DiskExchangeStore {
     pub fn new(root: &Path, limit: u64) -> Result<Self, String> {
@@ -87,8 +94,29 @@ impl DiskExchangeStore {
         query_limit: u64,
         reclaim_on_start: bool,
     ) -> Result<Self, String> {
+        Self::with_entry_limits_and_reclaim(
+            root,
+            limit,
+            query_limit,
+            MAX_EXCHANGE_ENTRIES,
+            MAX_EXCHANGE_ENTRIES_PER_QUERY,
+            reclaim_on_start,
+        )
+    }
+
+    fn with_entry_limits_and_reclaim(
+        root: &Path,
+        limit: u64,
+        query_limit: u64,
+        max_entries: usize,
+        max_entries_per_query: usize,
+        reclaim_on_start: bool,
+    ) -> Result<Self, String> {
         if limit == 0 || query_limit == 0 {
             return Err("exchange disk limit must be positive".into());
+        }
+        if max_entries == 0 || max_entries_per_query == 0 {
+            return Err("exchange count limits must be positive".into());
         }
         fs::create_dir_all(root).map_err(|error| error.to_string())?;
         if reclaim_on_start {
@@ -116,6 +144,8 @@ impl DiskExchangeStore {
                 query_limit: query_limit.min(limit),
             }),
             state: Mutex::new(StoreState::default()),
+            max_entries,
+            max_entries_per_query: max_entries_per_query.min(max_entries),
         })
     }
     pub fn insert(&self, chunk: ExchangeChunk) -> Result<(), String> {
@@ -143,8 +173,17 @@ impl DiskExchangeStore {
                     Err("conflicting exchange chunk".into())
                 };
             }
-        } else if state.entries.len() >= 1024 {
-            return Err("exchange count quota exceeded".into());
+        } else {
+            let query_entries = state
+                .entries_by_query
+                .get(&chunk.identity.task_id.query_id)
+                .copied()
+                .unwrap_or_default();
+            if state.entries.len() >= self.max_entries
+                || query_entries >= self.max_entries_per_query
+            {
+                return Err("exchange count quota exceeded".into());
+            }
         }
         let bytes = encoded.len() as u64;
         let query = chunk.identity.task_id.query_id.clone();
@@ -189,6 +228,7 @@ impl DiskExchangeStore {
             drop(file);
             return Err(error.to_string());
         }
+        let is_new_entry = !state.entries.contains_key(&chunk.identity);
         let entry = state
             .entries
             .entry(chunk.identity)
@@ -202,6 +242,9 @@ impl DiskExchangeStore {
             entry.count = chunk.chunk_count;
         }
         entry.chunks.insert(chunk.chunk_index, file);
+        if is_new_entry {
+            *state.entries_by_query.entry(query).or_default() += 1;
+        }
         Ok(())
     }
     pub fn body(&self, identity: &ExchangeIdentity) -> Result<Option<Body>, String> {
@@ -237,19 +280,22 @@ impl DiskExchangeStore {
         Ok(Some(Body::from_stream(stream)))
     }
     pub fn remove(&self, identity: &ExchangeIdentity) -> Result<bool, String> {
-        Ok(self
+        let mut state = self
             .state
             .lock()
-            .map_err(|_| "exchange store unavailable")?
-            .entries
-            .remove(identity)
-            .is_some())
+            .map_err(|_| "exchange store unavailable")?;
+        let removed = state.entries.remove(identity).is_some();
+        if removed {
+            decrement_query_entry_count(&mut state.entries_by_query, &identity.task_id.query_id, 1);
+        }
+        Ok(removed)
     }
     pub fn finish_query(&self, query: &str) {
         if let Ok(mut state) = self.state.lock() {
             state
                 .entries
                 .retain(|identity, _| identity.task_id.query_id != query);
+            state.entries_by_query.remove(query);
             state
                 .finished
                 .retain(|_, expires| *expires > Instant::now());
@@ -274,12 +320,31 @@ impl DiskExchangeStore {
     }
     pub fn cleanup(&self) {
         if let Ok(mut state) = self.state.lock() {
-            state
+            let now = Instant::now();
+            let mut expired_by_query = HashMap::<String, usize>::new();
+            for identity in state
                 .entries
-                .retain(|_, entry| entry.expires > Instant::now());
-            state
-                .finished
-                .retain(|_, expires| *expires > Instant::now());
+                .iter()
+                .filter_map(|(identity, entry)| (entry.expires <= now).then_some(identity))
+            {
+                *expired_by_query
+                    .entry(identity.task_id.query_id.clone())
+                    .or_default() += 1;
+            }
+            state.entries.retain(|_, entry| entry.expires > now);
+            for (query, count) in expired_by_query {
+                decrement_query_entry_count(&mut state.entries_by_query, &query, count);
+            }
+            state.finished.retain(|_, expires| *expires > now);
+        }
+    }
+}
+
+fn decrement_query_entry_count(counts: &mut HashMap<String, usize>, query: &str, removed: usize) {
+    if let Some(count) = counts.get_mut(query) {
+        *count = count.saturating_sub(removed);
+        if *count == 0 {
+            counts.remove(query);
         }
     }
 }
@@ -405,6 +470,55 @@ mod tests {
             chunk_count: 1,
             payload: vec![1, 2, 3].into(),
         }
+    }
+
+    fn chunk_for(query: &str, partition: usize) -> ExchangeChunk {
+        let mut chunk = chunk();
+        chunk.identity.task_id.query_id = query.into();
+        chunk.identity.task_id.partition = partition;
+        chunk
+    }
+
+    #[test]
+    fn exchange_entry_limits_are_per_query_and_released_on_removal() {
+        let root =
+            std::env::temp_dir().join(format!("kaveon-entry-limit-{}", uuid::Uuid::new_v4()));
+        let store = DiskExchangeStore::with_entry_limits_and_reclaim(
+            &root,
+            1024 * 1024,
+            1024 * 1024,
+            3,
+            2,
+            false,
+        )
+        .unwrap();
+
+        let first = chunk_for("query-a", 0);
+        let second = chunk_for("query-a", 1);
+        store.insert(first.clone()).unwrap();
+        store.insert(second).unwrap();
+        assert!(
+            store.insert(chunk_for("query-a", 2)).is_err(),
+            "one query cannot exceed its entry limit"
+        );
+
+        let other_query = chunk_for("query-b", 0);
+        store.insert(other_query.clone()).unwrap();
+        assert!(
+            store.insert(chunk_for("query-b", 1)).is_err(),
+            "the store cannot exceed its global entry limit"
+        );
+
+        assert!(store.remove(&first.identity).unwrap());
+        store.insert(chunk_for("query-b", 1)).unwrap();
+        assert_eq!(store.state.lock().unwrap().entries.len(), 3);
+
+        store.finish_query("query-a");
+        store.insert(chunk_for("query-c", 0)).unwrap();
+        assert_eq!(store.state.lock().unwrap().entries.len(), 3);
+
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn retained_download_survives_query_cleanup_and_releases_disk() {
