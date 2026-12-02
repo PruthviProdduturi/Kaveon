@@ -88,6 +88,8 @@ pub enum AggregateExpr {
         expr: Expr,
         as_count: bool,
     },
+    /// `APPROX_SET(expr)`: Trino-compatible HyperLogLog object.
+    ApproxSet(Expr),
     /// `APPROX_PERCENTILE(expr, p)` or `APPROX_PERCENTILE(expr, ARRAY[p, …])`:
     /// the values at the fractions from a KLL sketch.
     ApproxPercentile {
@@ -114,6 +116,7 @@ impl AggregateExpr {
             Self::Min(_) => "MIN",
             Self::Max(_) => "MAX",
             Self::ApproxDistinct { .. } => "APPROX_COUNT_DISTINCT",
+            Self::ApproxSet(_) => "APPROX_SET",
             Self::ApproxPercentile { .. } => "APPROX_PERCENTILE",
             Self::ApproxDistinctState(_) => "APPROX_COUNT_DISTINCT_STATE",
             Self::ColumnStatistics(_) => "COLUMN_STATISTICS",
@@ -130,6 +133,7 @@ impl AggregateExpr {
             | Self::Min(expr)
             | Self::Max(expr)
             | Self::ApproxDistinct { expr, .. }
+            | Self::ApproxSet(expr)
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ColumnStatistics(expr) => expr,
@@ -145,6 +149,7 @@ impl AggregateExpr {
             | Self::Min(expr)
             | Self::Max(expr)
             | Self::ApproxDistinct { expr, .. }
+            | Self::ApproxSet(expr)
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ColumnStatistics(expr) => expr,
@@ -204,7 +209,7 @@ impl AggregateExpr {
     pub fn is_approximate(&self) -> bool {
         matches!(
             self,
-            Self::ApproxDistinct { .. } | Self::ApproxPercentile { .. }
+            Self::ApproxDistinct { .. } | Self::ApproxSet(_) | Self::ApproxPercentile { .. }
         )
     }
 
@@ -7473,6 +7478,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         expr: arg,
                         as_count: false,
                     },
+                    "APPROX_SET" => AggregateExpr::ApproxSet(arg),
                     "APPROX_PERCENTILE" => AggregateExpr::ApproxPercentile {
                         expr: arg,
                         percentiles: approx_percentiles(func)?,
@@ -12531,6 +12537,17 @@ mod tests {
                 aggregate.output_name()
             );
         }
+    }
+
+    #[test]
+    fn parses_approx_set_as_a_sketch_returning_aggregate() {
+        let (columns, aggregates) =
+            aggregates_of("SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) AS t(x)");
+        assert_eq!(columns.len(), 1);
+        assert!(
+            matches!(aggregates.as_slice(), [AggregateExpr::ApproxSet(Expr::Column(name))] if name == "x")
+        );
+        assert_eq!(aggregates[0].function_name(), "APPROX_SET");
     }
 
     #[test]

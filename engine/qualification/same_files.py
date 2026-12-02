@@ -61,6 +61,55 @@ def rows_match(actual, expected):
     return True
 
 
+def bounded_query_telemetry(history):
+    """Keep a bounded, whitelisted query profile for local performance reports."""
+    if not isinstance(history, dict):
+        return {"error": "query history was not an object", "stages": [], "tasks": [], "scans": []}
+    execution = history.get("execution") if isinstance(history.get("execution"), dict) else {}
+    timings = history.get("timings") if isinstance(history.get("timings"), dict) else {}
+    output = {
+        key: history.get(key, timings.get(key, execution.get(key)))
+        for key in ("planning_us", "execution_us", "result_serialization_us", "elapsed_ms")
+        if history.get(key, timings.get(key, execution.get(key))) is not None
+    }
+    stages = history.get("stages") if isinstance(history.get("stages"), list) else []
+    output["stages"] = [
+        {key: stage[key] for key in ("stage_id", "state", "elapsed_us", "final_output_rows") if key in stage}
+        for stage in stages[:128]
+        if isinstance(stage, dict)
+    ]
+    output["stage_count"] = len(stages)
+    output["stages_truncated"] = len(stages) > 128
+    tasks = [
+        {
+            key: value
+            for key, value in {
+                "stage_id": stage.get("stage_id"),
+                "task_id": task.get("task_id"),
+                "elapsed_us": task.get("elapsed_us"),
+                "output_rows": task.get("output_rows"),
+                "output_bytes": task.get("output_bytes"),
+                "execution": task.get("execution"),
+                "scan": task.get("scan"),
+            }.items()
+            if value is not None
+        }
+        for stage in stages
+        if isinstance(stage, dict)
+        for task in (stage.get("tasks") or [])
+        if isinstance(task, dict)
+    ]
+    output["tasks"] = tasks[:256]
+    output["task_count"] = len(tasks)
+    output["tasks_truncated"] = len(tasks) > 256
+    scans = history.get("scans") if isinstance(history.get("scans"), list) else []
+    output["scans"] = scans[:256]
+    output["scan_count"] = len(scans)
+    output["scans_truncated"] = len(scans) > 256
+    output["scan_metrics_complete"] = history.get("scan_metrics_complete")
+    return output
+
+
 def workspace_provenance():
     """Record source state at invocation, without pretending it proves image provenance."""
     root = Path(__file__).resolve().parents[2]

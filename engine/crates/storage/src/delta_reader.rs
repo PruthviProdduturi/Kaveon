@@ -5,9 +5,12 @@ use kaveon_core::{BatchSource, KaveonError, Result, ScalarValue, StoragePredicat
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 const DEFAULT_BATCH_SIZE: usize = 8_192;
+const MAX_LOCAL_PARALLEL_READERS: usize = 8;
 #[cfg(test)]
 const DELTA_VERSION_WIDTH: usize = 20;
 
@@ -24,6 +27,7 @@ pub struct DeltaTableReader {
     predicate: Option<StoragePredicate>,
     partition: Option<ScanPartition>,
     metrics: ScanMetrics,
+    parallelism: usize,
 }
 
 impl DeltaTableReader {
@@ -36,6 +40,7 @@ impl DeltaTableReader {
             predicate: None,
             partition: None,
             metrics: ScanMetrics::default(),
+            parallelism: 1,
         }
     }
 
@@ -70,6 +75,13 @@ impl DeltaTableReader {
 
     pub fn with_metrics(mut self, metrics: ScanMetrics) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    /// Read independent active files concurrently with bounded batch buffering.
+    /// The default remains sequential to preserve the existing resource profile.
+    pub fn with_parallelism(mut self, readers: usize) -> Self {
+        self.parallelism = readers.clamp(1, MAX_LOCAL_PARALLEL_READERS);
         self
     }
 
@@ -176,6 +188,10 @@ impl DeltaTableReader {
                 columns: self.columns.clone(),
                 predicate: self.predicate.clone(),
                 metrics: self.metrics.clone(),
+                parallelism: self.parallelism,
+                parallel_receiver: None,
+                parallel_workers: Vec::new(),
+                parallel_finished: false,
             });
         }
         let schema_file = all_files
@@ -229,6 +245,10 @@ impl DeltaTableReader {
             columns: self.columns.clone(),
             predicate: self.predicate.clone(),
             metrics,
+            parallelism: self.parallelism,
+            parallel_receiver: None,
+            parallel_workers: Vec::new(),
+            parallel_finished: false,
         })
     }
 }
@@ -251,6 +271,10 @@ pub struct DeltaBatchIterator {
     columns: Option<Vec<String>>,
     predicate: Option<StoragePredicate>,
     metrics: ScanMetrics,
+    parallelism: usize,
+    parallel_receiver: Option<Receiver<Result<RecordBatch>>>,
+    parallel_workers: Vec<JoinHandle<()>>,
+    parallel_finished: bool,
 }
 
 impl BatchSource for DeltaBatchIterator {
@@ -259,6 +283,16 @@ impl BatchSource for DeltaBatchIterator {
     }
 
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+        if self.parallel_receiver.is_some() {
+            return self.next_parallel_batch();
+        }
+        if self.parallel_finished {
+            return Ok(None);
+        }
+        if self.parallelism > 1 && self.files.len() > 1 {
+            self.start_parallel_readers()?;
+            return self.next_parallel_batch();
+        }
         loop {
             if let Some(reader) = self.current.as_mut()
                 && let Some(batch) = reader.next_batch()?
@@ -291,7 +325,11 @@ impl BatchSource for DeltaBatchIterator {
         // The iterator has not opened a file when a partitioned join pushes
         // its build keys. Once a file is active, changing the predicate would
         // invalidate the pinned reader and is deliberately declined.
-        if self.current.is_some() || values.is_empty() {
+        if self.current.is_some()
+            || self.parallel_receiver.is_some()
+            || self.parallel_finished
+            || values.is_empty()
+        {
             return Ok(false);
         }
         let predicate = StoragePredicate::In {
@@ -310,6 +348,155 @@ impl BatchSource for DeltaBatchIterator {
 impl DeltaBatchIterator {
     pub fn metrics(&self) -> ScanMetrics {
         self.metrics.clone()
+    }
+
+    fn start_parallel_readers(&mut self) -> Result<()> {
+        let worker_count = self.parallelism.min(self.files.len());
+        if worker_count <= 1 {
+            return Ok(());
+        }
+
+        // Assign the largest files first to the currently lightest reader so
+        // uneven Delta files do not leave one thread holding the whole tail.
+        let mut assignments = (0..worker_count)
+            .map(|_| (0u64, Vec::<PathBuf>::new()))
+            .collect::<Vec<_>>();
+        for path in std::mem::take(&mut self.files) {
+            let weight = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            let target = assignments
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (bytes, _))| *bytes)
+                .map(|(index, _)| index)
+                .expect("at least one parallel reader");
+            assignments[target].0 = assignments[target].0.saturating_add(weight);
+            assignments[target].1.push(path);
+        }
+
+        // Keep the decoded-batch queue bounded as reader concurrency grows.
+        // At most eight batches wait in the channel, in addition to at most
+        // one batch held by each active reader thread.
+        let queue_capacity = (worker_count * 2).min(8);
+        let (channel_sender, receiver) = mpsc::sync_channel::<Result<RecordBatch>>(queue_capacity);
+        let mut workers = Vec::with_capacity(worker_count);
+        for (index, (_, files)) in assignments.into_iter().enumerate() {
+            let worker_sender = channel_sender.clone();
+            let schema = self.schema.clone();
+            let dictionary_keys = self.dictionary_keys.clone();
+            let columns = self.columns.clone();
+            let predicate = self.predicate.clone();
+            let metrics = self.metrics.clone();
+            let batch_size = self.batch_size;
+            let worker = thread::Builder::new()
+                .name(format!("kaveon-delta-reader-{index}"))
+                .spawn(move || {
+                    for path in files {
+                        let reader = configured_reader(
+                            &path,
+                            batch_size,
+                            columns.as_ref(),
+                            predicate.as_ref(),
+                            metrics.clone(),
+                        )
+                        .with_dictionary_keys(&dictionary_keys)
+                        .read();
+                        let mut reader = match reader {
+                            Ok(reader) => reader,
+                            Err(error) => {
+                                let _ = worker_sender.send(Err(error));
+                                return;
+                            }
+                        };
+                        loop {
+                            let result = {
+                                let _active_call = metrics.parallel_reader_call();
+                                reader.next_batch()
+                            };
+                            let batch = match result {
+                                Ok(Some(batch)) => batch,
+                                Ok(None) => break,
+                                Err(error) => {
+                                    let _ = worker_sender.send(Err(error));
+                                    return;
+                                }
+                            };
+                            let batch = crate::delta_snapshot::validate_physical_schema(
+                                &schema,
+                                &batch.schema(),
+                            )
+                            .and_then(|()| {
+                                RecordBatch::try_new(schema.clone(), batch.columns().to_vec())
+                                    .map_err(KaveonError::from)
+                            });
+                            if worker_sender.send(batch).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                })
+                .map_err(|error| {
+                    delta_error(format!("could not start local Delta reader: {error}"))
+                });
+            match worker {
+                Ok(worker) => workers.push(worker),
+                Err(error) => {
+                    drop(channel_sender);
+                    drop(receiver);
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        drop(channel_sender);
+        self.metrics.parallel_reader_threads(workers.len());
+        self.parallel_receiver = Some(receiver);
+        self.parallel_workers = workers;
+        Ok(())
+    }
+
+    fn next_parallel_batch(&mut self) -> Result<Option<RecordBatch>> {
+        let received = self
+            .parallel_receiver
+            .as_ref()
+            .expect("parallel readers have a result channel")
+            .recv();
+        match received {
+            Ok(Ok(batch)) => Ok(Some(batch)),
+            Ok(Err(error)) => {
+                self.parallel_receiver.take();
+                self.join_parallel_readers()?;
+                self.parallel_finished = true;
+                Err(error)
+            }
+            Err(_) => {
+                self.parallel_receiver.take();
+                self.join_parallel_readers()?;
+                self.parallel_finished = true;
+                Ok(None)
+            }
+        }
+    }
+
+    fn join_parallel_readers(&mut self) -> Result<()> {
+        for worker in self.parallel_workers.drain(..) {
+            worker
+                .join()
+                .map_err(|_| delta_error("a local Delta reader thread terminated unexpectedly"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DeltaBatchIterator {
+    fn drop(&mut self) {
+        // Closing the bounded channel releases producers blocked on send before
+        // joining them, so abandoning a query cannot strand scan threads.
+        self.parallel_receiver.take();
+        for worker in self.parallel_workers.drain(..) {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -397,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn local_parallel_reader_count_is_bounded_to_eight() {
+        let table = test_table();
+        assert_eq!(
+            DeltaTableReader::new(&table)
+                .with_parallelism(0)
+                .parallelism,
+            1
+        );
+        assert_eq!(
+            DeltaTableReader::new(&table)
+                .with_parallelism(8)
+                .parallelism,
+            8
+        );
+        assert_eq!(
+            DeltaTableReader::new(&table)
+                .with_parallelism(usize::MAX)
+                .parallelism,
+            8
+        );
+        fs::remove_dir_all(table).unwrap();
+    }
+
+    #[test]
     fn grouped_delta_scan_preserves_values_across_dictionary_and_plain_files() {
         use arrow::{
             array::{Array, StringArray},
@@ -442,7 +653,10 @@ mod tests {
         );
         let reader = DeltaTableReader::new(&table);
         assert_eq!(reader.read().unwrap().schema(), &schema);
-        let mut source = reader.read_for_grouping(&["region".into()]).unwrap();
+        let mut source = DeltaTableReader::new(&table)
+            .with_parallelism(2)
+            .read_for_grouping(&["region".into()])
+            .unwrap();
         assert!(matches!(
             source.schema().field(0).data_type(),
             DataType::Dictionary(_, _)
@@ -459,12 +673,21 @@ mod tests {
                     .map(|s| s.map(str::to_owned)),
             );
         }
-        assert!(actual.iter().map(Option::as_deref).eq(expected));
+        actual.sort();
+        let mut expected = expected
+            .into_iter()
+            .map(|value| value.map(str::to_owned))
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(actual, expected);
+        let scan = source.metrics().snapshot();
+        assert_eq!(scan.files_opened, 2);
+        assert_eq!(scan.rows_emitted, 24_000);
         // File b has plain pages. A snapshot containing only b retains
         // ordinary strings even when the aggregate can consume dictionaries.
         write_commit(&table, 1, r#"{"remove":{"path":"a.parquet"}}"#);
         assert_eq!(
-            reader
+            DeltaTableReader::new(&table)
                 .read_for_grouping(&["region".into()])
                 .unwrap()
                 .schema(),
@@ -516,6 +739,7 @@ mod tests {
             "{\"add\":{\"path\":\"part-0.parquet\"}}\n{\"add\":{\"path\":\"part-1.parquet\"}}",
         );
         let mut source = DeltaTableReader::new(&table)
+            .with_parallelism(2)
             .with_columns(vec!["payload".into()])
             .with_predicate(StoragePredicate::Compare {
                 column: "id".into(),
@@ -530,6 +754,22 @@ mod tests {
                 .unwrap()
         );
         let mut values = Vec::new();
+        let first = source.next_batch().unwrap().unwrap();
+        assert!(
+            !source
+                .apply_runtime_filter("id", &[ScalarValue::Int64(0)])
+                .unwrap()
+        );
+        values.extend(
+            first
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .copied(),
+        );
         while let Some(batch) = source.next_batch().unwrap() {
             values.extend(
                 batch

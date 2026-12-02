@@ -49,7 +49,7 @@ DEFAULT_QUERY_IDS = [
 DELTA_BATCH_SIZE_CHOICES = (8_192, 16_384, 32_768, 65_536)
 LOCAL_PARQUET_BUFFER_CAPACITY_CHOICES = (8_192, 16_384, 24_576, 32_768, 65_536)
 DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY = 32_768
-MAX_LOCAL_DELTA_READERS = 4
+MAX_LOCAL_DELTA_READERS = 8
 
 
 def local_parquet_buffer_capacity(value: int) -> int:
@@ -362,7 +362,7 @@ def direct_local_delta_sum_shape(sql: str, schema: list[dict[str, str]]) -> bool
 
 def local_delta_reader_configuration(
     *, local_parallelism: int, requested_readers: int, file_count: int,
-    direct_sum_shape_eligible: bool, parallel_aggregation: bool,
+    direct_sum_shape_eligible: bool,
 ) -> dict[str, Any]:
     """Record configured limits; query scan telemetry records observed overlap."""
     # Read-ahead is an I/O concurrency control and can exceed the CPU-lane
@@ -380,7 +380,6 @@ def local_delta_reader_configuration(
         ),
         "configured_reader_cap": cap,
         "reader_cap_independent_of_cpu_parallelism": True,
-        "local_delta_parallel_aggregation_enabled": parallel_aggregation,
         "thread_activity_observed": None,
         "max_concurrent_reader_calls_observed": None,
         "interpretation": (
@@ -653,7 +652,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     ]
     configured_reader_cap = min(
         args.local_delta_parallel_readers,
-        args.local_parallelism,
+        MAX_LOCAL_DELTA_READERS,
         active_delta_file_count,
     )
     configured_parallel_read_query_ids = (
@@ -685,7 +684,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "KAVEON_CATALOG_DATABASE_PATH": "/tmp/catalog.db",
         "KAVEON_LOCAL_PARALLELISM": str(args.local_parallelism),
         "KAVEON_LOCAL_DELTA_PARALLEL_READERS": str(args.local_delta_parallel_readers),
-        "KAVEON_LOCAL_DELTA_PARALLEL_AGGREGATION": str(args.local_delta_parallel_aggregation).lower(),
         "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY": str(args.local_parquet_buffer_capacity),
         "KAVEON_LOCAL_PARQUET_MMAP": str(args.local_parquet_mmap).lower(),
         "KAVEON_DELTA_BATCH_SIZE": str(args.delta_batch_size),
@@ -735,7 +733,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "configured_reader_cap": configured_reader_cap,
             "direct_local_delta_sum_shape_eligible_query_ids": direct_delta_shape_eligible_query_ids,
             "direct_local_delta_parallel_read_configured_eligible_query_ids": configured_parallel_read_query_ids,
-            "local_delta_parallel_aggregation": args.local_delta_parallel_aggregation,
             "local_delta_parallel_readers_eligible_file_range": [2, 256],
             "reader_configuration_interpretation": (
                 "configured cap is an upper bound; query scan telemetry records the observed "
@@ -861,7 +858,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                     requested_readers=args.local_delta_parallel_readers,
                     file_count=active_delta_file_count,
                     direct_sum_shape_eligible=direct_local_delta_sum_shape(sql, columns),
-                    parallel_aggregation=args.local_delta_parallel_aggregation,
                 ),
             }
 
@@ -1130,9 +1126,7 @@ def main() -> int:
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--local-parallelism", type=int, choices=(1, 2, 4), default=4)
     parser.add_argument("--local-delta-parallel-readers", type=int, choices=tuple(range(1, MAX_LOCAL_DELTA_READERS + 1)), default=1,
-                        help=f"Opt-in bounded local Delta read-ahead concurrency for eligible direct aggregate scans (default: 1; max: {MAX_LOCAL_DELTA_READERS}).")
-    parser.add_argument("--local-delta-parallel-aggregation", action="store_true",
-                        help="Opt in to bounded parallel partial SUM aggregation for eligible direct local Delta scans.")
+                        help=f"Opt-in bounded local Delta scan read-ahead concurrency (default: 1; max: {MAX_LOCAL_DELTA_READERS}).")
     parser.add_argument("--delta-batch-size", type=int, choices=DELTA_BATCH_SIZE_CHOICES, default=8_192,
                         help="Delta Parquet rows per batch (default: 8192); supports controlled 8K/16K/32K/64K comparisons.")
     parser.add_argument("--local-parquet-buffer-capacity", type=int,

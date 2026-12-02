@@ -61,6 +61,10 @@ pub struct ScanMetricsSnapshot {
     pub lane_rows_max: u64,
     pub lane_elapsed_min: Duration,
     pub lane_elapsed_max: Duration,
+    /// Local Delta reader threads created for this scan.
+    pub parallel_reader_threads: u64,
+    /// Highest number of reader `next_batch` calls active at the same time.
+    pub max_parallel_reader_calls: u64,
 }
 
 impl ScanMetricsSnapshot {
@@ -126,6 +130,9 @@ struct ScanMetricsInner {
     lane_rows_max: AtomicU64,
     lane_nanos_min: AtomicU64,
     lane_nanos_max: AtomicU64,
+    parallel_reader_threads: AtomicU64,
+    active_parallel_reader_calls: AtomicU64,
+    max_parallel_reader_calls: AtomicU64,
 }
 
 impl ScanMetrics {
@@ -174,7 +181,29 @@ impl ScanMetrics {
                 self.load(&self.0.lane_nanos_min)
             }),
             lane_elapsed_max: Duration::from_nanos(self.load(&self.0.lane_nanos_max)),
+            parallel_reader_threads: self.load(&self.0.parallel_reader_threads),
+            max_parallel_reader_calls: self.load(&self.0.max_parallel_reader_calls),
         }
+    }
+
+    pub(crate) fn parallel_reader_threads(&self, count: usize) {
+        self.0
+            .parallel_reader_threads
+            .fetch_max(count as u64, Ordering::Relaxed);
+    }
+
+    /// Track the active read call itself, not the configured thread count.
+    /// This distinguishes effective overlap from a requested reader cap.
+    pub(crate) fn parallel_reader_call(&self) -> ParallelReaderCall {
+        let active = self
+            .0
+            .active_parallel_reader_calls
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        self.0
+            .max_parallel_reader_calls
+            .fetch_max(active, Ordering::Relaxed);
+        ParallelReaderCall(self.clone())
     }
 
     /// One decoder lane finished: it decoded `rows` in `elapsed`.
@@ -322,6 +351,17 @@ impl ScanMetrics {
     }
 }
 
+pub(crate) struct ParallelReaderCall(ScanMetrics);
+
+impl Drop for ParallelReaderCall {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .active_parallel_reader_calls
+            .fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn add_duration(target: &AtomicU64, value: Duration) {
     target.fetch_add(
         value.as_nanos().min(u128::from(u64::MAX)) as u64,
@@ -352,5 +392,18 @@ mod tests {
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.remote_bytes_read, 128);
         assert_eq!(snapshot.compressed_bytes_read, 128);
+    }
+
+    #[test]
+    fn parallel_reader_metrics_record_configured_threads_and_observed_overlap() {
+        let metrics = ScanMetrics::default();
+        metrics.parallel_reader_threads(4);
+        {
+            let _first = metrics.parallel_reader_call();
+            let _second = metrics.parallel_reader_call();
+            assert_eq!(metrics.snapshot().max_parallel_reader_calls, 2);
+        }
+        assert_eq!(metrics.snapshot().parallel_reader_threads, 4);
+        assert_eq!(metrics.snapshot().max_parallel_reader_calls, 2);
     }
 }

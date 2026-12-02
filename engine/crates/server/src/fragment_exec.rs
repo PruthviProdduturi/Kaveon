@@ -40,6 +40,22 @@ use kaveon_storage::{
     ObjectDirectoryReader, ObjectParquetReader, ParquetReader, ScanMetrics, ScanPartition,
 };
 
+pub(crate) fn local_delta_parallel_readers() -> usize {
+    std::env::var("KAVEON_LOCAL_DELTA_PARALLEL_READERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+pub(crate) fn local_delta_batch_size() -> usize {
+    std::env::var("KAVEON_DELTA_BATCH_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|size| matches!(*size, 8_192 | 16_384 | 32_768 | 65_536))
+        .unwrap_or(8_192)
+}
+
 pub struct ExchangeBatches {
     pub schema: SchemaRef,
     pub batches: Vec<RecordBatch>,
@@ -605,6 +621,8 @@ fn compile_node(
                     let metrics = ScanMetrics::default();
                     let path = local_path(&scan.source_uri)?;
                     let mut reader = DeltaTableReader::new(path)
+                        .with_parallelism(local_delta_parallel_readers())
+                        .with_batch_size(local_delta_batch_size())
                         .with_partition(scan_partition)
                         .with_metrics(metrics.clone());
                     if let Some(predicate) = &scan.predicate {
@@ -1352,6 +1370,7 @@ fn aggregate_bindings(
                 AggregateFunction::Avg => (AggFunc::Avg, false),
                 AggregateFunction::StringAgg => (AggFunc::StringAgg, false),
                 AggregateFunction::ApproxDistinct => (AggFunc::ApproxDistinct, false),
+                AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
                 AggregateFunction::ApproxPercentile => (AggFunc::ApproxPercentile, false),
                 AggregateFunction::ApproxDistinctState => (AggFunc::ApproxDistinctState, false),
                 AggregateFunction::ColumnStatistics => (AggFunc::ColumnStatistics, false),

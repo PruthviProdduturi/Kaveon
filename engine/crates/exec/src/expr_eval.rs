@@ -7143,6 +7143,46 @@ fn null_safe_equal_value(left: &ArrayRef, right: &ArrayRef) -> Result<bool> {
     Ok(equality.is_valid(0) && equality.value(0))
 }
 
+/// Parse the POINT subset currently represented by Kaveon's UTF-8-backed
+/// Geometry values. The Trino wire protocol exposes the logical Geometry
+/// type while the execution representation remains canonical WKT text.
+fn geometry_from_wkt_point(value: &str) -> Result<String> {
+    let value = value.trim();
+    let Some((kind, body)) = value.split_once(char::is_whitespace) else {
+        return Err(KaveonError::Execution(
+            "ST_GeometryFromText requires a POINT WKT value".into(),
+        ));
+    };
+    if !kind.eq_ignore_ascii_case("POINT") {
+        return Err(KaveonError::Execution(
+            "ST_GeometryFromText currently supports POINT WKT values".into(),
+        ));
+    }
+    if body.trim().eq_ignore_ascii_case("EMPTY") {
+        return Ok("POINT EMPTY".to_owned());
+    }
+    let body = body
+        .trim()
+        .strip_prefix('(')
+        .and_then(|body| body.strip_suffix(')'))
+        .ok_or_else(|| {
+            KaveonError::Execution("ST_GeometryFromText received malformed POINT WKT".into())
+        })?;
+    let coordinates = body.split_whitespace().collect::<Vec<_>>();
+    if coordinates.len() != 2
+        || coordinates.iter().any(|coordinate| {
+            coordinate
+                .parse::<f64>()
+                .map_or(true, |value| !value.is_finite())
+        })
+    {
+        return Err(KaveonError::Execution(
+            "ST_GeometryFromText received malformed POINT coordinates".into(),
+        ));
+    }
+    Ok(format!("POINT ({} {})", coordinates[0], coordinates[1]))
+}
+
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
     if matches!(
@@ -9195,6 +9235,17 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         return eval_at_time_zone(&args[0], &zone_name, offset_micros, num_rows);
     }
     match upper.as_str() {
+        "ST_GEOMETRYFROMTEXT" => {
+            check_arity(name, args, 1)?;
+            let mut result = StringBuilder::with_capacity(num_rows, 0);
+            for row in 0..num_rows {
+                match text_value(&args[0], row)? {
+                    Some(value) => result.append_value(geometry_from_wkt_point(value)?),
+                    None => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
         "AT_TIME_ZONE" => {
             check_arity(name, args, 2)?;
             if num_rows == 0 {
@@ -18457,6 +18508,35 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_from_text_preserves_point_and_nulls() {
+        let input: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("POINT (1 2)"),
+            Some(" point (3.5 -4) "),
+            Some("POINT EMPTY"),
+            None,
+        ]));
+        let result = eval_scalar_function("ST_GeometryFromText", &[input], 4).unwrap();
+        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(
+            result.iter().collect::<Vec<_>>(),
+            vec![
+                Some("POINT (1 2)"),
+                Some("POINT (3.5 -4)"),
+                Some("POINT EMPTY"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn geometry_from_text_rejects_non_point_and_malformed_coordinates() {
+        for value in ["LINESTRING (0 0, 1 1)", "POINT (NaN 2)", "POINT (1)"] {
+            let input: ArrayRef = Arc::new(StringArray::from(vec![value]));
+            assert!(eval_scalar_function("ST_GeometryFromText", &[input], 1).is_err());
+        }
+    }
 
     #[test]
     fn time_with_time_zone_literal_keeps_wall_time_and_offset() {

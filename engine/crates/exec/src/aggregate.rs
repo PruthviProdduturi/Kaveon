@@ -9,7 +9,7 @@ use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use kaveon_core::{
     BatchOperator, HllSketch, KaveonError, KllSketch, MemoryReservation, OperatorMemoryAccount,
-    Percentiles, QueryMemoryPool, Result,
+    Percentiles, QueryMemoryPool, Result, TrinoHyperLogLog,
 };
 use kaveon_storage::ColumnReadProfile;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -122,6 +122,7 @@ const STATE_DISTINCT_SKETCH: u8 = 19;
 const STATE_COLUMN_PROFILE: u8 = 20;
 const STATE_STRING_AGG: u8 = 21;
 const STATE_STRING_AGG_ORDERED: u8 = 22;
+const STATE_TRINO_HYPERLOGLOG: u8 = 23;
 pub(crate) const VALUE_BOOL: u8 = 1;
 pub(crate) const VALUE_INT32: u8 = 2;
 pub(crate) const VALUE_INT64: u8 = 3;
@@ -143,6 +144,7 @@ pub enum AggFunc {
     /// statistics precision; the result is its estimate, within
     /// [`HllSketch::standard_error`] of the exact count.
     ApproxDistinct,
+    ApproxSet,
     /// `APPROX_PERCENTILE`: a KLL sketch over the column at the statistics
     /// `k`; the result is the value at each asked fraction, whose true rank
     /// is within [`KllSketch::rank_error`] of it.
@@ -161,7 +163,10 @@ pub enum AggFunc {
 impl AggFunc {
     /// Whether the result is an estimate from a sketch.
     pub const fn is_approximate(self) -> bool {
-        matches!(self, Self::ApproxDistinct | Self::ApproxPercentile)
+        matches!(
+            self,
+            Self::ApproxDistinct | Self::ApproxSet | Self::ApproxPercentile
+        )
     }
 
     /// Whether the state is a sketch folded whole arrays at a time: the
@@ -172,6 +177,7 @@ impl AggFunc {
             Self::ApproxDistinct
                 | Self::ApproxPercentile
                 | Self::ApproxDistinctState
+                | Self::ApproxSet
                 | Self::ColumnStatistics
         )
     }
@@ -242,6 +248,7 @@ impl AggExpr {
             AggFunc::Avg => "avg",
             AggFunc::StringAgg => "string_agg",
             AggFunc::ApproxDistinct => "approx_count_distinct",
+            AggFunc::ApproxSet => "approx_set",
             AggFunc::ApproxPercentile => "approx_percentile",
             AggFunc::ApproxDistinctState => "approx_count_distinct_state",
             AggFunc::ColumnStatistics => "column_statistics",
@@ -257,7 +264,9 @@ impl AggExpr {
             AggFunc::Count => DataType::Int64,
             AggFunc::ApproxDistinct => DataType::UInt64,
             AggFunc::StringAgg => DataType::Utf8,
-            AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => DataType::Utf8,
+            AggFunc::ApproxSet | AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => {
+                DataType::Utf8
+            }
             AggFunc::ApproxPercentile if self.percentiles.as_ref().is_some_and(|p| p.list) => {
                 percentile_list_type()
             }
@@ -340,6 +349,7 @@ pub enum AggregateState {
     AvgDistinct(DistinctSet),
     /// `APPROX_COUNT_DISTINCT`: the HyperLogLog sketch of the values seen.
     ApproxDistinct(HllSketch),
+    TrinoHyperLogLog(TrinoHyperLogLog),
     /// `APPROX_PERCENTILE`: the KLL sketch of the values seen and what it
     /// answers, carried with the state so a merged group finalises on its
     /// own.
@@ -627,6 +637,7 @@ impl AggregateState {
             (AggFunc::Sum, true) => Self::SumDistinct(DistinctSet::new()),
             (AggFunc::Avg, true) => Self::AvgDistinct(DistinctSet::new()),
             (AggFunc::ApproxDistinct, _) => Self::ApproxDistinct(HllSketch::default_precision()),
+            (AggFunc::ApproxSet, _) => Self::TrinoHyperLogLog(TrinoHyperLogLog::new()),
             (AggFunc::ApproxPercentile, _) => Self::ApproxPercentile {
                 sketch: KllSketch::default_k(),
                 percentiles: expression
@@ -650,6 +661,7 @@ impl AggregateState {
         matches!(
             self,
             Self::ApproxDistinct(_)
+                | Self::TrinoHyperLogLog(_)
                 | Self::ApproxPercentile { .. }
                 | Self::DistinctSketch(_)
                 | Self::ColumnReadProfile(_)
@@ -662,6 +674,7 @@ impl AggregateState {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 sketch.memory_bytes() as u64
             }
+            Self::TrinoHyperLogLog(sketch) => sketch.memory_bytes() as u64,
             Self::ApproxPercentile { sketch, .. } => sketch.memory_bytes() as u64,
             Self::ColumnReadProfile(profile) => profile.memory_bytes() as u64,
             _ => 0,
@@ -675,6 +688,7 @@ impl AggregateState {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct(array, sketch)
             }
+            Self::TrinoHyperLogLog(sketch) => fold_trino_hll(array, sketch),
             Self::ApproxPercentile { sketch, .. } => {
                 kaveon_core::sketch::fold_quantiles(array, sketch)
             }
@@ -697,6 +711,7 @@ impl AggregateState {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct_row(array, row, sketch, text)
             }
+            Self::TrinoHyperLogLog(sketch) => fold_trino_hll_row(array, row, sketch),
             Self::ApproxPercentile { sketch, .. } => {
                 kaveon_core::sketch::fold_quantiles_row(array, row, sketch)
             }
@@ -1180,6 +1195,9 @@ impl AggregateState {
             (Self::ApproxDistinct(sketch), Self::ApproxDistinct(other)) => {
                 sketch.merge(other)?;
             }
+            (Self::TrinoHyperLogLog(sketch), Self::TrinoHyperLogLog(other)) => {
+                sketch.merge(other);
+            }
             (
                 Self::ApproxPercentile {
                     sketch,
@@ -1278,6 +1296,9 @@ impl AggregateState {
             Self::DistinctSketch(sketch) => {
                 Ok(Some(kaveon_core::sketch::base64_encode(&sketch.to_bytes())))
             }
+            Self::TrinoHyperLogLog(sketch) => Ok(Some(kaveon_core::sketch::base64_encode(
+                &sketch.serialize(),
+            ))),
             Self::ColumnReadProfile(profile) => Ok(Some(
                 String::from_utf8(profile.to_json_bytes()?)
                     .map_err(|_| exec_err("column profile JSON is not UTF-8"))?,
@@ -1515,9 +1536,9 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                     percentiles: Percentiles { list: true, .. },
                     ..
                 } => percentile_list_type(),
-                AggregateState::DistinctSketch(_) | AggregateState::ColumnReadProfile(_) => {
-                    DataType::Utf8
-                }
+                AggregateState::DistinctSketch(_)
+                | AggregateState::TrinoHyperLogLog(_)
+                | AggregateState::ColumnReadProfile(_) => DataType::Utf8,
                 AggregateState::DecimalSum { scale, .. } => DataType::Decimal128(38, *scale),
                 AggregateState::IntegerSum { .. } | AggregateState::IntegerSumDistinct(_) => {
                     DataType::Int64
@@ -1847,6 +1868,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
+                    AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HYPERLOGLOG,
                     AggregateState::ColumnReadProfile(_) => STATE_COLUMN_PROFILE,
                 },
                 match state {
@@ -1899,6 +1921,7 @@ pub fn finalize_grouped_aggregate_states(
                     | AggregateState::Utf8Max(_)
                     | AggregateState::StringAgg { .. }
                     | AggregateState::DistinctSketch(_)
+                    | AggregateState::TrinoHyperLogLog(_)
                     | AggregateState::ColumnReadProfile(_) => {
                         state.utf8_result().map(FinalAggregateValue::Utf8)
                     }
@@ -2349,11 +2372,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
             AggregateState::ApproxDistinct(_)
             | AggregateState::ApproxPercentile { .. }
             | AggregateState::DistinctSketch(_)
+            | AggregateState::TrinoHyperLogLog(_)
             | AggregateState::ColumnReadProfile(_) => {
                 kinds.push(match state {
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
+                    AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HYPERLOGLOG,
                     _ => STATE_COLUMN_PROFILE,
                 });
                 sums.push(None);
@@ -2619,6 +2644,7 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                 kind @ (STATE_APPROX_DISTINCT
                 | STATE_APPROX_PERCENTILE
                 | STATE_DISTINCT_SKETCH
+                | STATE_TRINO_HYPERLOGLOG
                 | STATE_COLUMN_PROFILE) => {
                     if distinct.is_null(row) {
                         return Err(exec_err("sketch state payload cannot be null"));
@@ -3306,6 +3332,36 @@ impl HashAggregate {
                 == &DataType::Int64
         {
             return self.collect_coded_string_count_sum_states();
+        }
+        if self.group_by.len() == 1
+            && self.aggregates.len() == 1
+            && matches!(self.aggregates[0].func, AggFunc::Sum)
+            && !self.aggregates[0].distinct
+            && is_string_key_type(
+                self.source
+                    .schema()
+                    .field_with_name(&self.group_by[0])?
+                    .data_type(),
+            )
+            && self
+                .source
+                .schema()
+                .field_with_name(&self.aggregates[0].column)?
+                .data_type()
+                == &DataType::Int64
+        {
+            let key_type = self
+                .source
+                .schema()
+                .field_with_name(&self.group_by[0])?
+                .data_type();
+            if matches!(
+                key_type,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            ) {
+                return self.collect_streaming_text_sum_states();
+            }
+            return self.collect_coded_string_sum_states();
         }
         if let Some(key_types) = self.columnar_key_types() {
             let (groups, mut reservations) = self.collect_columnar(key_types)?;
@@ -4311,6 +4367,279 @@ impl HashAggregate {
         }
         Ok((groups, reservations.into_guards()))
     }
+
+    /// A single SUM(Int64) grouped by text can fold each batch by dictionary
+    /// code before merging its small set of keys into the query-wide map.
+    /// This avoids probing the global group table once per input row while
+    /// retaining exact integer SUM and SQL null semantics.
+    fn collect_coded_string_sum_states(
+        &mut self,
+    ) -> Result<(GroupStateMap, Vec<MemoryReservation>)> {
+        let mut global: AHashMap<GroupKey, DenseCountSumState> = AHashMap::new();
+        let mut global_null = None::<DenseCountSumState>;
+        let mut reservations = ReservationSlab::default();
+        let metrics = self
+            .memory
+            .as_ref()
+            .map(|memory| aggregate_metrics(memory.query()))
+            .transpose()?;
+        let schema = self.source.schema();
+        let key_index = schema
+            .index_of(&self.group_by[0])
+            .expect("validated string group key");
+        let value_index = schema
+            .index_of(&self.aggregates[0].column)
+            .expect("validated sum input");
+
+        while let Some(batch) = self.source.next_batch()? {
+            if let Some(metrics) = &metrics {
+                metrics
+                    .input_rows
+                    .fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
+            }
+            let _input_memory = if self.input_already_reserved {
+                None
+            } else {
+                self.memory
+                    .as_ref()
+                    .map(|account| account.reserve(batch.get_array_memory_size() as u64))
+                    .transpose()?
+            };
+            let key_array = batch.column(key_index);
+            let values = batch.column(value_index).as_primitive::<Int64Type>();
+            let _batch_scratch = self
+                .memory
+                .as_ref()
+                .map(|memory| {
+                    let rows = batch.num_rows() as u64;
+                    memory.reserve(
+                        rows.saturating_mul(
+                            (size_of::<u32>() + size_of::<DenseCountSumState>() + 64) as u64,
+                        )
+                        .saturating_add(key_array.get_array_memory_size() as u64),
+                    )
+                })
+                .transpose()?;
+            let PreparedKeys::Coded { codes, table } = prepare_keys(key_array) else {
+                return Err(exec_err("string group key was not coded"));
+            };
+            let mut dense = vec![DenseCountSumState::default(); table.len()];
+            let mut null = None::<DenseCountSumState>;
+            for (row, code) in codes.iter().enumerate() {
+                if row % 1024 == 0
+                    && let Some(memory) = &self.memory
+                {
+                    memory.check_cancelled()?;
+                }
+                let state = if *code == NULL_CODE {
+                    null.get_or_insert_with(DenseCountSumState::default)
+                } else {
+                    &mut dense[*code as usize]
+                };
+                state.occupied = true;
+                if values.is_valid(row) {
+                    state.sum = state
+                        .sum
+                        .checked_add(i128::from(values.value(row)))
+                        .ok_or_else(|| exec_err("integer SUM overflow"))?;
+                    state.sum_count = state
+                        .sum_count
+                        .checked_add(1)
+                        .ok_or_else(|| exec_err("integer SUM count overflow"))?;
+                }
+            }
+
+            for (key, partial) in table.into_iter().zip(dense) {
+                if !partial.occupied {
+                    continue;
+                }
+                let state = match global.entry(key) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        if let Some(memory) = &self.memory {
+                            reservations.reserve(
+                                memory,
+                                estimated_group_bytes(std::slice::from_ref(entry.key()), 1),
+                            )?;
+                        }
+                        if let Some(metrics) = &metrics {
+                            metrics.groups_created.fetch_add(1, Ordering::Relaxed);
+                        }
+                        entry.insert(DenseCountSumState::default())
+                    }
+                };
+                state.occupied = true;
+                state.sum = state
+                    .sum
+                    .checked_add(partial.sum)
+                    .ok_or_else(|| exec_err("integer SUM overflow"))?;
+                state.sum_count = state
+                    .sum_count
+                    .checked_add(partial.sum_count)
+                    .ok_or_else(|| exec_err("integer SUM count overflow"))?;
+            }
+            if let Some(partial) = null {
+                let state = global_null.get_or_insert_with(DenseCountSumState::default);
+                state.occupied = true;
+                state.sum = state
+                    .sum
+                    .checked_add(partial.sum)
+                    .ok_or_else(|| exec_err("integer SUM overflow"))?;
+                state.sum_count = state
+                    .sum_count
+                    .checked_add(partial.sum_count)
+                    .ok_or_else(|| exec_err("integer SUM count overflow"))?;
+            }
+        }
+
+        let sum_state = |state: DenseCountSumState| {
+            vec![AggregateState::IntegerSum {
+                sum: state.sum,
+                count: state.sum_count,
+            }]
+        };
+        let mut groups = Vec::with_capacity(global.len() + usize::from(global_null.is_some()));
+        groups.extend(
+            global
+                .into_iter()
+                .map(|(key, state)| (vec![key], sum_state(state))),
+        );
+        if let Some(state) = global_null {
+            if let Some(metrics) = &metrics {
+                metrics.groups_created.fetch_add(1, Ordering::Relaxed);
+            }
+            groups.push((vec![GroupKey::Null], sum_state(state)));
+        }
+        Ok((groups, reservations.into_guards()))
+    }
+
+    /// Fold plain text keys directly into the query-wide table in one pass.
+    /// Unlike batch-local coding, this avoids allocating a row-sized code
+    /// vector, a per-batch string hash table, and a second pass over each
+    /// batch. Arc<str> keys support borrowed `&str` lookups, so repeated keys
+    /// do not allocate or copy their text.
+    fn collect_streaming_text_sum_states(
+        &mut self,
+    ) -> Result<(GroupStateMap, Vec<MemoryReservation>)> {
+        let mut key_to_index: AHashMap<Arc<str>, usize> = AHashMap::new();
+        let mut keys = Vec::<Arc<str>>::new();
+        let mut states = Vec::<DenseCountSumState>::new();
+        let mut null_state = None::<DenseCountSumState>;
+        let mut reservations = ReservationSlab::default();
+        let metrics = self
+            .memory
+            .as_ref()
+            .map(|memory| aggregate_metrics(memory.query()))
+            .transpose()?;
+        let schema = self.source.schema();
+        let key_index = schema
+            .index_of(&self.group_by[0])
+            .expect("validated string group key");
+        let value_index = schema
+            .index_of(&self.aggregates[0].column)
+            .expect("validated sum input");
+
+        while let Some(batch) = self.source.next_batch()? {
+            if let Some(metrics) = &metrics {
+                metrics
+                    .input_rows
+                    .fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
+            }
+            let _input_memory = if self.input_already_reserved {
+                None
+            } else {
+                self.memory
+                    .as_ref()
+                    .map(|account| account.reserve(batch.get_array_memory_size() as u64))
+                    .transpose()?
+            };
+            let key_array = batch.column(key_index);
+            let values = batch.column(value_index).as_primitive::<Int64Type>();
+            let mut update = |row: usize, text: Option<&str>| -> Result<()> {
+                if row.is_multiple_of(1024)
+                    && let Some(memory) = &self.memory
+                {
+                    memory.check_cancelled()?;
+                }
+                let state = if let Some(text) = text {
+                    let index = if let Some(index) = key_to_index.get(text) {
+                        *index
+                    } else {
+                        if let Some(memory) = &self.memory {
+                            reservations
+                                .reserve(memory, estimated_text_group_bytes(text.len(), 1))?;
+                        }
+                        let key: Arc<str> = Arc::from(text);
+                        let index = keys.len();
+                        key_to_index.insert(key.clone(), index);
+                        keys.push(key);
+                        states.push(DenseCountSumState::default());
+                        if let Some(metrics) = &metrics {
+                            metrics.groups_created.fetch_add(1, Ordering::Relaxed);
+                        }
+                        index
+                    };
+                    &mut states[index]
+                } else {
+                    null_state.get_or_insert_with(DenseCountSumState::default)
+                };
+                state.occupied = true;
+                if values.is_valid(row) {
+                    state.sum = state
+                        .sum
+                        .checked_add(i128::from(values.value(row)))
+                        .ok_or_else(|| exec_err("integer SUM overflow"))?;
+                    state.sum_count = state
+                        .sum_count
+                        .checked_add(1)
+                        .ok_or_else(|| exec_err("integer SUM count overflow"))?;
+                }
+                Ok(())
+            };
+            match key_array.data_type() {
+                DataType::Utf8 => {
+                    for (row, text) in key_array.as_string::<i32>().iter().enumerate() {
+                        update(row, text)?;
+                    }
+                }
+                DataType::LargeUtf8 => {
+                    for (row, text) in key_array.as_string::<i64>().iter().enumerate() {
+                        update(row, text)?;
+                    }
+                }
+                DataType::Utf8View => {
+                    let strings = key_array
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .expect("Utf8View array must be StringViewArray");
+                    for (row, text) in strings.iter().enumerate() {
+                        update(row, text)?;
+                    }
+                }
+                _ => return Err(exec_err("streaming text SUM received a non-text key")),
+            }
+        }
+
+        let sum_state = |state: DenseCountSumState| {
+            vec![AggregateState::IntegerSum {
+                sum: state.sum,
+                count: state.sum_count,
+            }]
+        };
+        let mut groups = Vec::with_capacity(keys.len() + usize::from(null_state.is_some()));
+        groups.extend(
+            keys.into_iter()
+                .zip(states)
+                .map(|(key, state)| (vec![GroupKey::Utf8(key)], sum_state(state))),
+        );
+        if let Some(state) = null_state {
+            if let Some(metrics) = &metrics {
+                metrics.groups_created.fetch_add(1, Ordering::Relaxed);
+            }
+            groups.push((vec![GroupKey::Null], sum_state(state)));
+        }
+        Ok((groups, reservations.into_guards()))
+    }
 }
 
 /// Encodes each input batch as its own partial — every row a group, or
@@ -4517,6 +4846,16 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
         .map_err(|_| exec_err(format!("aggregate column '{}' not in input", agg.column)))?;
     let data_type = source_schema.field(index).data_type();
     match agg.func {
+        AggFunc::ApproxSet => {
+            if !matches!(
+                logical_data_type(data_type),
+                DataType::Int32 | DataType::Int64
+            ) {
+                return Err(exec_err(format!(
+                    "APPROX_SET currently supports INTEGER and BIGINT inputs, got {data_type}"
+                )));
+            }
+        }
         AggFunc::ApproxDistinct | AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => {
             if !kaveon_core::sketch::sketchable(data_type) {
                 return Err(exec_err(format!(
@@ -4564,6 +4903,55 @@ fn foldable(array: &ArrayRef) -> bool {
         array.data_type(),
         DataType::Int64 | DataType::Int32 | DataType::Float64
     )
+}
+
+fn fold_trino_hll(array: &ArrayRef, sketch: &mut TrinoHyperLogLog) -> Result<()> {
+    match logical_data_type(array.data_type()) {
+        DataType::Int32 => {
+            let values = array.as_primitive::<Int32Type>();
+            for row in 0..values.len() {
+                if row % 1024 == 0 {
+                    crate::expr_eval::check_expression_cancelled()?;
+                }
+                if !values.is_null(row) {
+                    sketch.add_i64(i64::from(values.value(row)));
+                }
+            }
+        }
+        DataType::Int64 => {
+            let values = array.as_primitive::<Int64Type>();
+            for row in 0..values.len() {
+                if row % 1024 == 0 {
+                    crate::expr_eval::check_expression_cancelled()?;
+                }
+                if !values.is_null(row) {
+                    sketch.add_i64(values.value(row));
+                }
+            }
+        }
+        data_type => {
+            return Err(exec_err(format!(
+                "APPROX_SET cannot sketch a column of type {data_type}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn fold_trino_hll_row(array: &ArrayRef, row: usize, sketch: &mut TrinoHyperLogLog) -> Result<()> {
+    if array.is_null(row) {
+        return Ok(());
+    }
+    match logical_data_type(array.data_type()) {
+        DataType::Int32 => sketch.add_i64(i64::from(array.as_primitive::<Int32Type>().value(row))),
+        DataType::Int64 => sketch.add_i64(array.as_primitive::<Int64Type>().value(row)),
+        data_type => {
+            return Err(exec_err(format!(
+                "APPROX_SET cannot sketch a column of type {data_type}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Fold an ungrouped batch into `state` when both sides allow it; returns
@@ -5145,6 +5533,18 @@ fn estimated_group_bytes(key: &[GroupKey], aggregate_count: usize) -> u64 {
         .saturating_add(fixed_keys)
         .saturating_add(key_bytes)
         .saturating_add(accumulators)
+}
+
+fn estimated_text_group_bytes(text_bytes: usize, aggregate_count: usize) -> u64 {
+    HASH_ENTRY_OVERHEAD_BYTES
+        .saturating_add(VECTOR_OVERHEAD_BYTES.saturating_mul(2))
+        .saturating_add(std::mem::size_of::<GroupKey>() as u64)
+        .saturating_add(u64::try_from(text_bytes).unwrap_or(u64::MAX))
+        .saturating_add(
+            u64::try_from(aggregate_count)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(std::mem::size_of::<Accumulator>() as u64),
+        )
 }
 
 fn distinct_value_is_new(state: &AggregateState, value: &AggregateValue) -> bool {
@@ -5995,6 +6395,58 @@ mod tests {
         fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
             Ok(self.batches.pop_front())
         }
+    }
+
+    #[test]
+    fn coded_text_sum_keeps_groups_and_null_sums_across_batches() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("country", DataType::Utf8, true),
+            Field::new("actions", DataType::Int64, true),
+        ]));
+        let first = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![
+                    Some("east"),
+                    None,
+                    Some("east"),
+                    Some("west"),
+                ])),
+                Arc::new(Int64Array::from(vec![Some(7), Some(11), None, Some(-3)])),
+            ],
+        )
+        .unwrap();
+        let second = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![Some("east"), None, Some("west")])),
+                Arc::new(Int64Array::from(vec![Some(13), Some(5), None])),
+            ],
+        )
+        .unwrap();
+        let aggregate = HashAggregate::new(
+            Box::new(Batches {
+                schema,
+                batches: VecDeque::from([first, second]),
+            }),
+            vec!["country".into()],
+            vec![AggExpr::new(AggFunc::Sum, "actions")],
+        )
+        .unwrap();
+
+        let groups = aggregate.into_grouped_states().unwrap();
+        assert!(groups.contains(&GroupedAggregateState {
+            group_keys: vec![AggregateValue::Utf8(String::from("east"))],
+            states: vec![AggregateState::IntegerSum { sum: 20, count: 2 }],
+        }));
+        assert!(groups.contains(&GroupedAggregateState {
+            group_keys: vec![AggregateValue::Utf8(String::from("west"))],
+            states: vec![AggregateState::IntegerSum { sum: -3, count: 1 }],
+        }));
+        assert!(groups.contains(&GroupedAggregateState {
+            group_keys: vec![AggregateValue::Null],
+            states: vec![AggregateState::IntegerSum { sum: 16, count: 2 }],
+        }));
     }
 
     #[test]
@@ -8107,6 +8559,33 @@ mod tests {
                 if group == 1 { &[0, 1] } else { &[2, 3, 4] },
             );
         }
+    }
+
+    #[test]
+    fn approx_set_returns_trino_hll_and_merges_worker_states() {
+        let expression = AggExpr::new(AggFunc::ApproxSet, "x");
+        let left: ArrayRef = Arc::new(Int64Array::from(vec![Some(1)]));
+        let right: ArrayRef = Arc::new(Int64Array::from(vec![Some(2), Some(2)]));
+        let mut partial_a = AggregateState::new(&expression);
+        let mut partial_b = AggregateState::new(&expression);
+        partial_a.fold_sketch(&left).unwrap();
+        partial_b.fold_sketch(&right).unwrap();
+        partial_a.merge(&partial_b).unwrap();
+        assert_eq!(
+            partial_a.utf8_result().unwrap().as_deref(),
+            Some("AgwCAIADRACAIAje")
+        );
+
+        let states = vec![partial_a.clone()];
+        let encoded = encode_aggregate_states(&states).unwrap();
+        assert_eq!(decode_aggregate_states(&encoded).unwrap(), states);
+
+        let grouped = vec![GroupedAggregateState {
+            group_keys: vec![],
+            states,
+        }];
+        let encoded = encode_grouped_aggregate_states(&grouped).unwrap();
+        assert_eq!(decode_grouped_aggregate_states(&encoded).unwrap(), grouped);
     }
 
     #[test]

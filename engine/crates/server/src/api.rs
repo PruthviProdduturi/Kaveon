@@ -592,6 +592,10 @@ struct TaskScanMetrics {
     lane_rows_max: u64,
     lane_read_ns_min: u64,
     lane_read_ns_max: u64,
+    #[serde(default)]
+    parallel_reader_threads: u64,
+    #[serde(default)]
+    max_parallel_reader_calls: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -679,6 +683,11 @@ struct ScanTelemetry {
     lane_rows_max: u64,
     lane_read_ns_min: u64,
     lane_read_ns_max: u64,
+    /// Reader threads configured for this scan and observed overlapping read calls.
+    #[serde(default)]
+    parallel_reader_threads: u64,
+    #[serde(default)]
+    max_parallel_reader_calls: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -4143,14 +4152,14 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "varbinary"
             | "uuid"
             | "ipaddress"
-            | "hyperloglog"
-            | "geometry"
             | "interval year to month"
             | "interval day to second"
             | "timestamp"
             | "timestamp with time zone"
             | "time"
             | "time with time zone" => value,
+            "hyperloglog" | "HyperLogLog" => "HyperLogLog",
+            "Geometry" => "Geometry",
             "varchar" => "varchar",
             _ => return None,
         };
@@ -4257,6 +4266,12 @@ fn trino_expr_type(expression: &Expr) -> String {
             "bigint".to_owned()
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("ST_GEOMETRYFROMTEXT") => {
+            "Geometry".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
+            "HyperLogLog".to_owned()
+        }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_HEX") => {
             "varbinary".to_owned()
         }
@@ -6449,7 +6464,8 @@ async fn shape_trino_response(
                     .any(|prefix| physical_type.starts_with(prefix));
                 let json_text = data_type == "json"
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
-                let typed_text = matches!(data_type.as_str(), "uuid" | "ipaddress")
+                let typed_text = (matches!(data_type.as_str(), "uuid" | "ipaddress" | "Geometry")
+                    || data_type.eq_ignore_ascii_case("hyperloglog"))
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
                 let binary = data_type == "varbinary"
                     && matches!(physical_type, "Binary" | "LargeBinary" | "BinaryView");
@@ -16504,6 +16520,7 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::Count { distinct: true, .. }
             | AggregateExpr::Sum { distinct: true, .. }
             | AggregateExpr::ApproxDistinct { .. }
+            | AggregateExpr::ApproxSet(_)
             | AggregateExpr::ApproxPercentile { .. }
             | AggregateExpr::ApproxDistinctState(_)
             | AggregateExpr::StringAgg { .. }
@@ -17458,6 +17475,8 @@ fn scan_telemetry(metrics: &kaveon_storage::ScanMetrics) -> ScanTelemetry {
         lane_rows_max: snapshot.lane_rows_max,
         lane_read_ns_min: duration_ns(snapshot.lane_elapsed_min),
         lane_read_ns_max: duration_ns(snapshot.lane_elapsed_max),
+        parallel_reader_threads: snapshot.parallel_reader_threads,
+        max_parallel_reader_calls: snapshot.max_parallel_reader_calls,
     }
 }
 
@@ -17526,6 +17545,12 @@ fn merge_task_scan_metrics<'a>(
             duration_ns(snapshot.lane_elapsed_min),
             duration_ns(snapshot.lane_elapsed_max),
         );
+        total.parallel_reader_threads = total
+            .parallel_reader_threads
+            .max(snapshot.parallel_reader_threads);
+        total.max_parallel_reader_calls = total
+            .max_parallel_reader_calls
+            .max(snapshot.max_parallel_reader_calls);
         total
     })
 }
@@ -17693,6 +17718,12 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
                 scan.lane_read_ns_min,
                 scan.lane_read_ns_max,
             );
+            total.parallel_reader_threads = total
+                .parallel_reader_threads
+                .max(scan.parallel_reader_threads);
+            total.max_parallel_reader_calls = total
+                .max_parallel_reader_calls
+                .max(scan.max_parallel_reader_calls);
             total
         });
     let read_elapsed = std::time::Duration::from_nanos(total.read_ns);
@@ -17745,6 +17776,8 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
             lane_rows_max: total.lane_rows_max,
             lane_read_ns_min: total.lane_read_ns_min,
             lane_read_ns_max: total.lane_read_ns_max,
+            parallel_reader_threads: total.parallel_reader_threads,
+            max_parallel_reader_calls: total.max_parallel_reader_calls,
         }],
         true,
     )
@@ -27665,6 +27698,36 @@ mod streamed_root_tests {
         assert_eq!(
             trino_signature_for_sql_type("varbinary"),
             Some(serde_json::json!({"rawType": "varbinary", "arguments": []}))
+        );
+    }
+
+    #[test]
+    fn trino_geometry_from_text_infers_wire_geometry_type() {
+        let metadata = trino_output_metadata("SELECT ST_GeometryFromText('POINT (1 2)') AS shape")
+            .expect("Geometry projection metadata");
+        assert_eq!(
+            metadata,
+            vec![("shape".to_owned(), "Geometry".to_owned(), true)]
+        );
+        assert_eq!(
+            trino_signature_for_sql_type(&metadata[0].1),
+            Some(serde_json::json!({"rawType": "Geometry", "arguments": []}))
+        );
+    }
+
+    #[test]
+    fn trino_approx_set_uses_hyperloglog_wire_type_casing() {
+        let metadata = trino_output_metadata(
+            "SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) AS t(x)",
+        )
+        .expect("HyperLogLog projection metadata");
+        assert_eq!(
+            metadata,
+            vec![("sketch".to_owned(), "HyperLogLog".to_owned(), true)]
+        );
+        assert_eq!(
+            trino_signature_for_sql_type(&metadata[0].1),
+            Some(serde_json::json!({"rawType": "HyperLogLog", "arguments": []}))
         );
     }
 

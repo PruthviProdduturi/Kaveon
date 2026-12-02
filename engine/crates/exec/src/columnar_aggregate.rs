@@ -895,6 +895,56 @@ pub fn supports_aggregate(
     }
 }
 
+/// Read a logical text key, treating null dictionary values like null keys.
+fn text_value_at(array: &ArrayRef, row: usize) -> Result<Option<&str>> {
+    Ok(match array.data_type() {
+        DataType::Utf8 => (!array.is_null(row)).then(|| array.as_string::<i32>().value(row)),
+        DataType::LargeUtf8 => (!array.is_null(row)).then(|| array.as_string::<i64>().value(row)),
+        DataType::Utf8View => (!array.is_null(row)).then(|| {
+            array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .expect("Utf8View key array must be StringViewArray")
+                .value(row)
+        }),
+        DataType::Dictionary(key_type, values)
+            if key_type.as_ref() == &DataType::Int32
+                && matches!(
+                    values.as_ref(),
+                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                ) =>
+        {
+            let dictionary = array
+                .as_any()
+                .downcast_ref::<Int32DictionaryArray>()
+                .ok_or_else(|| exec_err("dictionary text key has an invalid key type"))?;
+            if dictionary.keys().is_null(row) {
+                None
+            } else {
+                let code = dictionary.keys().value(row) as usize;
+                if dictionary.values().is_null(code) {
+                    None
+                } else {
+                    Some(match values.as_ref() {
+                        DataType::Utf8 => dictionary.values().as_string::<i32>().value(code),
+                        DataType::LargeUtf8 => dictionary.values().as_string::<i64>().value(code),
+                        DataType::Utf8View => dictionary
+                            .values()
+                            .as_any()
+                            .downcast_ref::<StringViewArray>()
+                            .ok_or_else(|| {
+                                exec_err("dictionary Utf8View values must be a StringViewArray")
+                            })?
+                            .value(code),
+                        _ => unreachable!("dictionary text type was checked above"),
+                    })
+                }
+            }
+        }
+        other => return Err(exec_err(format!("unsupported text key type {other}"))),
+    })
+}
+
 /// Words per row for one key column of a batch, written into the row-major
 /// scratch at `position` of each row's `stride` words: the key's bits, or
 /// an arena id for text. A null writes `u64::MAX` and sets its bit in the
@@ -1867,6 +1917,18 @@ impl ColumnarGroups {
         }
         if key_columns.len() == 1
             && value_columns.len() == 1
+            && value_columns[0].is_some()
+            && matches!(self.keys.first(), Some(KeyColumn::Text { .. }))
+            && matches!(
+                self.accumulators.first(),
+                Some(AccColumn::IntegerSum { .. })
+            )
+            && value_columns[0].is_some_and(|array| array.data_type() == &DataType::Int64)
+        {
+            return self.push_single_text_sum(&key_columns[0], value_columns[0], rows);
+        }
+        if key_columns.len() == 1
+            && value_columns.len() == 1
             && value_columns[0].is_none()
             && matches!(self.accumulators.first(), Some(AccColumn::Count(_)))
             && matches!(
@@ -2048,58 +2110,9 @@ impl ColumnarGroups {
                 let KeyColumn::Text { arena, .. } = key else {
                     return Err(exec_err("text count fast path requires a text key"));
                 };
-                if array.is_null(row) {
-                    (u64::MAX, true)
-                } else {
-                    let text = match array.data_type() {
-                        DataType::Utf8 => array.as_string::<i32>().value(row),
-                        DataType::LargeUtf8 => array.as_string::<i64>().value(row),
-                        DataType::Utf8View => array
-                            .as_any()
-                            .downcast_ref::<StringViewArray>()
-                            .ok_or_else(|| exec_err("invalid UTF-8 view key array"))?
-                            .value(row),
-                        DataType::Dictionary(key_type, values)
-                            if key_type.as_ref() == &DataType::Int32
-                                && matches!(
-                                    values.as_ref(),
-                                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-                                ) =>
-                        {
-                            let dictionary = array
-                                .as_any()
-                                .downcast_ref::<Int32DictionaryArray>()
-                                .ok_or_else(|| {
-                                    exec_err("dictionary text key has an invalid key type")
-                                })?;
-                            let code = dictionary.keys().value(row) as usize;
-                            match values.as_ref() {
-                                DataType::Utf8 => {
-                                    dictionary.values().as_string::<i32>().value(code)
-                                }
-                                DataType::LargeUtf8 => {
-                                    dictionary.values().as_string::<i64>().value(code)
-                                }
-                                DataType::Utf8View => dictionary
-                                    .values()
-                                    .as_any()
-                                    .downcast_ref::<StringViewArray>()
-                                    .ok_or_else(|| {
-                                        exec_err(
-                                            "dictionary Utf8View values must be a StringViewArray",
-                                        )
-                                    })?
-                                    .value(code),
-                                _ => unreachable!("dictionary text type was checked above"),
-                            }
-                        }
-                        other => {
-                            return Err(exec_err(format!(
-                                "text count fast path received key type {other}"
-                            )));
-                        }
-                    };
-                    (arena.intern(&self.hasher, text)?.0 as u64, false)
+                match text_value_at(array, row)? {
+                    Some(text) => (arena.intern(&self.hasher, text)?.0 as u64, false),
+                    None => (u64::MAX, true),
                 }
             };
             let packed = [word, u64::from(null)];
@@ -2137,6 +2150,94 @@ impl ColumnarGroups {
             };
             if !is_new && let Some(AccColumn::Count(counts)) = self.accumulators.first_mut() {
                 counts[slot as usize] += 1;
+            }
+        }
+        Ok((
+            created,
+            match self.keys.first() {
+                Some(KeyColumn::Text { arena, .. }) => arena.bytes().saturating_sub(before),
+                _ => 0,
+            },
+        ))
+    }
+
+    /// Fused one-text-key SUM(Int64). This shape is common in grouped
+    /// analytical queries. Resolve the text key and update its integer sum in
+    /// one pass instead of materializing packed keys, resolving a second slot
+    /// vector, then walking that vector again for the accumulator update.
+    fn push_single_text_sum(
+        &mut self,
+        key_array: &ArrayRef,
+        value_array: Option<&ArrayRef>,
+        rows: usize,
+    ) -> Result<(usize, u64)> {
+        let value_array =
+            value_array.ok_or_else(|| exec_err("text sum fast path is missing a value"))?;
+        let sum_values = value_array
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .ok_or_else(|| exec_err("text sum fast path requires an Int64 value"))?;
+        let before = match self.keys.first() {
+            Some(KeyColumn::Text { arena, .. }) => arena.bytes(),
+            _ => return Err(exec_err("text sum fast path requires a text key")),
+        };
+        let mut created = 0usize;
+        for row in 0..rows {
+            let (word, null) = {
+                let key = self
+                    .keys
+                    .first_mut()
+                    .ok_or_else(|| exec_err("text sum fast path has no key"))?;
+                let KeyColumn::Text { arena, .. } = key else {
+                    return Err(exec_err("text sum fast path requires a text key"));
+                };
+                match text_value_at(key_array, row)? {
+                    Some(text) => (arena.intern(&self.hasher, text)?.0 as u64, false),
+                    None => (u64::MAX, true),
+                }
+            };
+            let packed = [word, u64::from(null)];
+            let hash = packed_hash(&packed);
+            if self.index.is_full() {
+                let keys = &self.keys;
+                self.index.grow(self.uses_large_integer_growth(), |slot| {
+                    slot_hash(keys, slot as usize)
+                });
+            }
+            let keys = &self.keys;
+            let slot = match self
+                .index
+                .probe(hash, |slot| key_matches(keys, slot as usize, &packed))
+            {
+                Probe::Found(slot) => slot,
+                Probe::Vacant(bucket) => {
+                    let slot = u32::try_from(self.len)
+                        .map_err(|_| exec_err("too many groups for one task"))?;
+                    if let Some(KeyColumn::Text { words, nulls, .. }) = self.keys.first_mut() {
+                        words.push(word as u32);
+                        nulls.push(null);
+                    }
+                    if let Some(AccColumn::IntegerSum { sums, counts }) =
+                        self.accumulators.first_mut()
+                    {
+                        sums.push(0);
+                        counts.push(0);
+                    }
+                    self.index.occupy(bucket, hash, slot);
+                    self.len += 1;
+                    created += 1;
+                    slot
+                }
+            };
+            if sum_values.is_valid(row)
+                && let Some(AccColumn::IntegerSum { sums, counts }) = self.accumulators.first_mut()
+            {
+                sums[slot as usize] = sums[slot as usize]
+                    .checked_add(i128::from(sum_values.value(row)))
+                    .ok_or_else(|| exec_err("integer SUM overflow"))?;
+                counts[slot as usize] = counts[slot as usize]
+                    .checked_add(1)
+                    .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
         }
         Ok((
@@ -3956,6 +4057,46 @@ mod tests {
         assert!(result.contains(&(
             vec![GroupKey::Null],
             vec![AggregateState::IntegerSum { sum: 99, count: 1 }]
+        )));
+    }
+
+    #[test]
+    fn fused_text_sum_path_preserves_null_keys_values_and_batches() {
+        let mut groups = ColumnarGroups::new(
+            &[DataType::Utf8],
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .unwrap();
+        let keys: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("east"),
+            None,
+            Some("east"),
+            Some("west"),
+        ]));
+        let values: ArrayRef = Arc::new(Int64Array::from(vec![Some(7), Some(11), None, Some(-3)]));
+        let (created, _) = groups.push_batch(&[keys], &[Some(&values)], 4).unwrap();
+        assert_eq!(created, 3);
+
+        let more_keys: ArrayRef = Arc::new(StringArray::from(vec![Some("east"), None]));
+        let more_values: ArrayRef = Arc::new(Int64Array::from(vec![Some(13), None]));
+        let (created, _) = groups
+            .push_batch(&[more_keys], &[Some(&more_values)], 2)
+            .unwrap();
+        assert_eq!(created, 0);
+
+        let mut result = groups.into_groups();
+        result.sort_by_key(|(keys, _)| format!("{keys:?}"));
+        assert!(result.contains(&(
+            vec![GroupKey::Utf8(Arc::from("east"))],
+            vec![AggregateState::IntegerSum { sum: 20, count: 2 }]
+        )));
+        assert!(result.contains(&(
+            vec![GroupKey::Utf8(Arc::from("west"))],
+            vec![AggregateState::IntegerSum { sum: -3, count: 1 }]
+        )));
+        assert!(result.contains(&(
+            vec![GroupKey::Null],
+            vec![AggregateState::IntegerSum { sum: 11, count: 1 }]
         )));
     }
 

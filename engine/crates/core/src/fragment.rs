@@ -216,6 +216,8 @@ pub enum AggregateFunction {
     /// `APPROX_COUNT_DISTINCT`: a HyperLogLog sketch of the argument, the
     /// estimate as the result.
     ApproxDistinct,
+    /// Trino-compatible HyperLogLog object returned by `APPROX_SET`.
+    ApproxSet,
     /// `APPROX_PERCENTILE`: a KLL sketch of the argument, the values at
     /// the spec's `percentiles` as the result.
     ApproxPercentile,

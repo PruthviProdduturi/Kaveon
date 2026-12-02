@@ -1634,6 +1634,9 @@ impl Binder<'_> {
                 expr: self.bind_expr(expr, scope, None)?,
                 as_count,
             },
+            AggregateExpr::ApproxSet(expr) => {
+                AggregateExpr::ApproxSet(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::ApproxPercentile { expr, percentiles } => {
                 AggregateExpr::ApproxPercentile {
                     expr: self.bind_expr(expr, scope, None)?,

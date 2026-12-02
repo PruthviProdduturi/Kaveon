@@ -63,6 +63,124 @@ impl TrinoHyperLogLog {
         }
     }
 
+    /// Decode an Airlift V2 sketch previously emitted by this implementation.
+    pub fn from_serialized(bytes: &[u8]) -> crate::Result<Self> {
+        let invalid = || crate::KaveonError::Execution("invalid Trino HyperLogLog payload".into());
+        if bytes.len() < 2 || bytes[1] != PRECISION {
+            return Err(invalid());
+        }
+        match bytes[0] {
+            SPARSE_TAG => {
+                if bytes.len() < 4 {
+                    return Err(invalid());
+                }
+                let count = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+                if bytes.len() != 4 + count * 4 {
+                    return Err(invalid());
+                }
+                let mut sparse = BTreeMap::new();
+                let mut previous = None;
+                for chunk in bytes[4..].as_chunks::<4>().0 {
+                    let entry = u32::from_le_bytes(*chunk);
+                    let bucket = entry >> 6;
+                    let rank = (entry & 0x3f) as u8;
+                    if bucket >= (1 << SPARSE_PREFIX_BITS)
+                        || rank >= 64
+                        || previous.is_some_and(|value| value >= bucket)
+                    {
+                        return Err(invalid());
+                    }
+                    previous = Some(bucket);
+                    sparse.insert(bucket, rank);
+                }
+                Ok(Self {
+                    sparse,
+                    dense: None,
+                })
+            }
+            DENSE_TAG => {
+                let packed_len = BUCKETS / 2;
+                if bytes.len() < 3 + packed_len + 2 || bytes[2] != 0 {
+                    return Err(invalid());
+                }
+                let mut registers = Vec::with_capacity(BUCKETS);
+                for packed in &bytes[3..3 + packed_len] {
+                    registers.push(packed >> 4);
+                    registers.push(packed & 0x0f);
+                }
+                let offset = 3 + packed_len;
+                let count = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as usize;
+                let expected_len = offset + 2 + count * 3;
+                if bytes.len() != expected_len || count > BUCKETS {
+                    return Err(invalid());
+                }
+                let bucket_bytes = &bytes[offset + 2..offset + 2 + count * 2];
+                let overflow_values = &bytes[offset + 2 + count * 2..];
+                let mut seen = std::collections::BTreeSet::new();
+                for (bucket, value) in bucket_bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(overflow_values.iter().copied())
+                {
+                    let bucket = u16::from_le_bytes(*bucket) as usize;
+                    if bucket >= BUCKETS || value == 0 || !seen.insert(bucket) {
+                        return Err(invalid());
+                    }
+                    let register = registers.get_mut(bucket).ok_or_else(invalid)?;
+                    if *register != 15 {
+                        return Err(invalid());
+                    }
+                    *register = register.saturating_add(value);
+                }
+                Ok(Self {
+                    sparse: BTreeMap::new(),
+                    dense: Some(registers),
+                })
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Union another Airlift sketch into this one, bucket-wise maximum.
+    pub fn merge(&mut self, other: &Self) {
+        if self.dense.is_none() && other.dense.is_none() {
+            for (&bucket, &rank) in &other.sparse {
+                self.sparse
+                    .entry(bucket)
+                    .and_modify(|current| *current = (*current).max(rank))
+                    .or_insert(rank);
+            }
+            if self.sparse.len() * 4 > BUCKETS / 2 {
+                self.densify();
+            }
+            return;
+        }
+        if self.dense.is_none() {
+            self.densify();
+        }
+        let mut other = other.clone();
+        if other.dense.is_none() {
+            other.densify();
+        }
+        let registers = self.dense.as_mut().expect("densified above");
+        for (current, incoming) in registers
+            .iter_mut()
+            .zip(other.dense.expect("densified above"))
+        {
+            *current = (*current).max(incoming);
+        }
+    }
+
+    /// Approximate heap bytes occupied by the current register representation.
+    #[must_use]
+    pub fn memory_bytes(&self) -> usize {
+        match &self.dense {
+            Some(registers) => registers.len(),
+            None => self.sparse.len() * (std::mem::size_of::<u32>() + std::mem::size_of::<u8>()),
+        }
+    }
+
     /// Serialize in Airlift's SPARSE_V2 or DENSE_V2 format.
     #[must_use]
     pub fn serialize(&self) -> Vec<u8> {

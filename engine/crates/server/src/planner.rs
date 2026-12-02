@@ -89,6 +89,29 @@ impl Default for FragmentBuildOptions {
 
 const GROUPED_AGGREGATE_STATE_KEY_COLUMN: &str = "group_keys";
 
+/// Whether an aggregate's entire input is a single scan with optional
+/// projection and filtering. Coordinator-local scans already stream batches;
+/// fanning each batch out to parallel partial aggregates adds a hash-and-copy
+/// pass before the aggregate can consume it. Keep this path on the columnar
+/// accumulator and reserve local aggregate fan-out for multi-operator inputs.
+fn is_single_scan_pipeline(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Scan { .. } => true,
+        LogicalPlan::Filter { input, .. } | LogicalPlan::Project { input, .. } => {
+            is_single_scan_pipeline(input)
+        }
+        _ => false,
+    }
+}
+
+fn local_aggregate_parallelism(input: &LogicalPlan, configured: usize) -> usize {
+    if is_single_scan_pipeline(input) {
+        1
+    } else {
+        configured
+    }
+}
+
 pub struct PlannedQuery {
     pub operator: Box<dyn BatchOperator>,
     pub scan_metrics: Vec<kaveon_storage::ScanMetrics>,
@@ -1417,6 +1440,7 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 AggregateExpr::Avg { .. } => AggregateFunction::Avg,
                 AggregateExpr::StringAgg { .. } => AggregateFunction::StringAgg,
                 AggregateExpr::ApproxDistinct { .. } => AggregateFunction::ApproxDistinct,
+                AggregateExpr::ApproxSet(_) => AggregateFunction::ApproxSet,
                 AggregateExpr::ApproxPercentile { .. } => AggregateFunction::ApproxPercentile,
                 AggregateExpr::ApproxDistinctState(_) => AggregateFunction::ApproxDistinctState,
                 AggregateExpr::ColumnStatistics(_) => AggregateFunction::ColumnStatistics,
@@ -2356,7 +2380,9 @@ fn plan_query_with_predicate(
                             scan_metrics: vec![metrics],
                         });
                     }
-                    let mut reader = DeltaTableReader::new(&path);
+                    let mut reader = DeltaTableReader::new(&path)
+                        .with_parallelism(crate::fragment_exec::local_delta_parallel_readers())
+                        .with_batch_size(crate::fragment_exec::local_delta_batch_size());
                     if let Some(predicate) = storage_predicate {
                         reader = reader.with_predicate(predicate.clone());
                     }
@@ -2563,7 +2589,8 @@ fn plan_query_with_predicate(
                 .map(|aggregate| logical_agg_to_exec(aggregate, planned.operator.schema()))
                 .collect::<Result<_>>()?;
 
-            let parallelism = kaveon_exec::local_parallel::query_parallelism(memory)?;
+            let configured_parallelism = kaveon_exec::local_parallel::query_parallelism(memory)?;
+            let parallelism = local_aggregate_parallelism(input, configured_parallelism);
             // Parallel partials account through the query pool; without one
             // (embedded and test plans) the aggregate runs serially.
             let operator = if let Some(pool) = memory.filter(|_| parallelism > 1) {
@@ -2806,6 +2833,7 @@ fn logical_agg_to_exec(
         AggregateExpr::Min(e) => (AggFunc::Min, e, false),
         AggregateExpr::Max(e) => (AggFunc::Max, e, false),
         AggregateExpr::ApproxDistinct { expr, .. } => (AggFunc::ApproxDistinct, expr, false),
+        AggregateExpr::ApproxSet(expr) => (AggFunc::ApproxSet, expr, false),
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
         AggregateExpr::ColumnStatistics(e) => (AggFunc::ColumnStatistics, e, false),
@@ -3029,6 +3057,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn local_single_scan_aggregates_avoid_batch_repartitioning() {
+        let scan = LogicalPlan::Scan {
+            table: "usage.events".into(),
+            alias: None,
+            columns: None,
+        };
+        let filter = LogicalPlan::Filter {
+            input: Box::new(scan.clone()),
+            predicate: Expr::Literal(ScalarValue::Bool(true)),
+        };
+        let projection = LogicalPlan::Project {
+            input: Box::new(filter),
+            columns: vec![Expr::Literal(ScalarValue::Int64(1))],
+        };
+        let multi_operator = LogicalPlan::Distinct {
+            input: Box::new(projection.clone()),
+        };
+
+        assert_eq!(local_aggregate_parallelism(&scan, 4), 1);
+        assert_eq!(local_aggregate_parallelism(&projection, 4), 1);
+        assert_eq!(local_aggregate_parallelism(&multi_operator, 4), 4);
+        assert_eq!(local_aggregate_parallelism(&scan, 1), 1);
     }
 
     fn fixture() -> Fixture {
