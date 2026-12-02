@@ -421,13 +421,53 @@ def columns_equivalent(left, right):
         second_type = second.get("type")
         if not isinstance(first_type, str) or not isinstance(second_type, str):
             return False
-        if first_type.casefold() != second_type.casefold():
+        if normalize_type_name(first_type) != normalize_type_name(second_type):
             return False
         first_signature = {key: value for key, value in first.items() if key != "type"}
         second_signature = {key: value for key, value in second.items() if key != "type"}
         if not equivalent(first_signature, second_signature):
             return False
     return True
+
+
+def normalize_type_name(value):
+    """Normalize insignificant whitespace in SQL type display names.
+
+    Trino releases and compatible servers can render the same nested type as
+    either ``map(varchar(2), integer)`` or ``map(varchar(2),integer)``. The
+    structured ``typeSignature`` remains compared strictly below, so this
+    only removes presentation whitespace around type punctuation. Quoted ROW
+    field names are preserved byte-for-byte.
+    """
+    output = []
+    index = 0
+    quoted = False
+    while index < len(value):
+        char = value[index]
+        if char == '"':
+            output.append(char)
+            if quoted and index + 1 < len(value) and value[index + 1] == '"':
+                output.append('"')
+                index += 2
+                continue
+            quoted = not quoted
+            index += 1
+            continue
+        if quoted or not char.isspace():
+            output.append(char.casefold() if not quoted else char)
+            index += 1
+            continue
+        # Collapse a run, then drop it only when it borders punctuation whose
+        # spacing has no meaning in a SQL type signature.
+        end = index + 1
+        while end < len(value) and value[end].isspace():
+            end += 1
+        previous = output[-1] if output else ""
+        following = value[end] if end < len(value) else ""
+        if previous not in "(," and following not in ",)(":
+            output.append(" ")
+        index = end
+    return "".join(output).strip()
 
 
 def main():

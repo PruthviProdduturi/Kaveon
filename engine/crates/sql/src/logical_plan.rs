@@ -4201,6 +4201,27 @@ fn parse_date_days(value: &str) -> Option<i64> {
     kaveon_core::predicate::date_literal_days(value)
 }
 
+/// Trino treats a TIMESTAMP typed string carrying an offset as
+/// `timestamp with time zone`, even when the type spelling omits that phrase.
+fn timestamp_literal_has_zone(value: &str) -> bool {
+    let value = value.trim();
+    if value.ends_with('Z') || value.ends_with('z') || value.to_ascii_uppercase().ends_with(" UTC")
+    {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    if bytes.len() < 6 {
+        return false;
+    }
+    let suffix = &bytes[bytes.len() - 6..];
+    matches!(suffix[0], b'+' | b'-')
+        && suffix[1].is_ascii_digit()
+        && suffix[2].is_ascii_digit()
+        && suffix[3] == b':'
+        && suffix[4].is_ascii_digit()
+        && suffix[5].is_ascii_digit()
+}
+
 fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
     match expr {
         ast::Expr::Identifier(ident) => Ok(Expr::Column(ident.value.clone())),
@@ -4548,11 +4569,39 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             value,
         } => Ok(Expr::Literal(parse_decimal_literal(value)?)),
 
+        ast::Expr::TypedString { data_type, value }
+            if data_type.to_string().eq_ignore_ascii_case("UUID") =>
+        {
+            uuid::Uuid::parse_str(value)
+                .map_err(|_| sql_err(format!("invalid UUID literal: '{value}'")))?;
+            Ok(Expr::Function {
+                name: "UUID_LITERAL".into(),
+                args: vec![Expr::Literal(ScalarValue::Utf8(value.to_ascii_lowercase()))],
+            })
+        }
+
+        ast::Expr::TypedString { data_type, value }
+            if data_type.to_string().eq_ignore_ascii_case("IPADDRESS") =>
+        {
+            value
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| sql_err(format!("invalid IPADDRESS literal: '{value}'")))?;
+            Ok(Expr::Function {
+                name: "IPADDRESS_LITERAL".into(),
+                args: vec![Expr::Literal(ScalarValue::Utf8(value.clone()))],
+            })
+        }
+
         ast::Expr::TypedString {
             data_type: ast::DataType::Time(_, _),
             value,
         } => Ok(Expr::Function {
-            name: "TIME_LITERAL".into(),
+            name: if timestamp_literal_has_zone(value) {
+                "TIME_WITH_TIME_ZONE_LITERAL"
+            } else {
+                "TIME_LITERAL"
+            }
+            .into(),
             args: vec![Expr::Literal(ScalarValue::Utf8(value.clone()))],
         }),
 
@@ -4576,7 +4625,7 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                 with_timezone: matches!(
                     timezone,
                     ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
-                ),
+                ) || timestamp_literal_has_zone(value),
             },
         }),
 
@@ -4863,9 +4912,7 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
 
         ast::Expr::Floor { expr, field } => lower_ceil_floor("FLOOR", expr, field),
 
-        ast::Expr::Interval(_) => Err(sql_err(
-            "an INTERVAL is only supported added to or subtracted from a date",
-        )),
+        ast::Expr::Interval(interval) => lower_interval_literal(interval),
 
         _ => Err(sql_err(format!("unsupported expression: {expr}"))),
     }
@@ -4946,6 +4993,167 @@ fn is_supported_fixed_timezone(zone: &str) -> bool {
 /// INTERVAL '3' MONTH` is the day number of 1993-10-01); a day past the end
 /// of the target month clamps to that month's last day, as Trino does.
 /// Returns None when neither operand is an interval.
+fn lower_interval_literal(interval: &ast::Interval) -> Result<Expr> {
+    let text = match interval.value.as_ref() {
+        ast::Expr::Value(ast::Value::SingleQuotedString(text)) => text.trim(),
+        ast::Expr::Value(ast::Value::Number(text, _)) => text.as_str(),
+        other => return Err(sql_err(format!("unsupported INTERVAL value: {other}"))),
+    };
+    let (negative, value) = text
+        .strip_prefix('-')
+        .map_or((false, text), |value| (true, value));
+    let (negative, value) = value
+        .strip_prefix('+')
+        .map_or((negative, value), |value| (negative, value));
+
+    if matches!(
+        interval.leading_field,
+        Some(ast::DateTimeField::Year | ast::DateTimeField::Month)
+    ) {
+        let months = match interval.leading_field {
+            Some(ast::DateTimeField::Year)
+                if matches!(interval.last_field, Some(ast::DateTimeField::Month)) =>
+            {
+                let (years, months) = value.split_once('-').ok_or_else(|| {
+                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
+                })?;
+                let years = years.parse::<i64>().map_err(|_| {
+                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
+                })?;
+                let months = months.parse::<i64>().map_err(|_| {
+                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
+                })?;
+                if !(0..12).contains(&months) {
+                    return Err(sql_err(
+                        "year-to-month INTERVAL month component must be 0 through 11",
+                    ));
+                }
+                years
+                    .checked_mul(12)
+                    .and_then(|years| years.checked_add(months))
+                    .ok_or_else(|| sql_err("year-to-month INTERVAL overflows INT64"))?
+            }
+            Some(ast::DateTimeField::Year) if interval.last_field.is_none() => value
+                .parse::<i64>()
+                .ok()
+                .and_then(|years| years.checked_mul(12))
+                .ok_or_else(|| {
+                    sql_err(format!("invalid or overflowing INTERVAL value: '{text}'"))
+                })?,
+            Some(ast::DateTimeField::Month) if interval.last_field.is_none() => value
+                .parse::<i64>()
+                .map_err(|_| sql_err(format!("invalid INTERVAL value: '{text}'")))?,
+            _ => {
+                return Err(sql_err(format!(
+                    "unsupported INTERVAL field range: {interval}"
+                )));
+            }
+        };
+        let months = if negative {
+            months.checked_neg()
+        } else {
+            Some(months)
+        }
+        .ok_or_else(|| sql_err("year-to-month INTERVAL overflows INT64"))?;
+        return Ok(Expr::Function {
+            name: "INTERVAL_YEAR_MONTH_LITERAL".into(),
+            args: vec![Expr::Literal(ScalarValue::Int64(months))],
+        });
+    }
+
+    let micros = parse_interval_day_time_micros(
+        value,
+        interval.leading_field.as_ref(),
+        interval.last_field.as_ref(),
+    )
+    .ok_or_else(|| {
+        sql_err(format!(
+            "invalid or unsupported day-to-second INTERVAL: '{text}'"
+        ))
+    })?;
+    let micros = if negative {
+        micros.checked_neg()
+    } else {
+        Some(micros)
+    }
+    .ok_or_else(|| sql_err("day-to-second INTERVAL overflows INT64"))?;
+    Ok(Expr::Function {
+        name: "INTERVAL_DAY_TIME_LITERAL".into(),
+        args: vec![Expr::Literal(ScalarValue::Int64(micros))],
+    })
+}
+
+fn parse_interval_day_time_micros(
+    value: &str,
+    leading: Option<&ast::DateTimeField>,
+    last: Option<&ast::DateTimeField>,
+) -> Option<i64> {
+    const SECOND: i64 = 1_000_000;
+    let (days, hours, minutes, seconds) = match (leading, last) {
+        (Some(ast::DateTimeField::Day), Some(ast::DateTimeField::Second)) => {
+            let (days, clock) = value.split_once(char::is_whitespace)?;
+            let mut fields = clock.trim().split(':');
+            (
+                days.parse::<i64>().ok()?,
+                fields.next()?.parse::<i64>().ok()?,
+                fields.next()?.parse::<i64>().ok()?,
+                parse_interval_seconds(fields.next()?)?,
+            )
+        }
+        (Some(ast::DateTimeField::Hour), Some(ast::DateTimeField::Second)) => {
+            let mut fields = value.split(':');
+            (
+                0,
+                fields.next()?.parse::<i64>().ok()?,
+                fields.next()?.parse::<i64>().ok()?,
+                parse_interval_seconds(fields.next()?)?,
+            )
+        }
+        (Some(ast::DateTimeField::Minute), Some(ast::DateTimeField::Second)) => {
+            let mut fields = value.split(':');
+            (
+                0,
+                0,
+                fields.next()?.parse::<i64>().ok()?,
+                parse_interval_seconds(fields.next()?)?,
+            )
+        }
+        (Some(ast::DateTimeField::Second), None) => (0, 0, 0, parse_interval_seconds(value)?),
+        (Some(ast::DateTimeField::Day), None) => (value.parse::<i64>().ok()?, 0, 0, 0),
+        (Some(ast::DateTimeField::Hour), None) => (0, value.parse::<i64>().ok()?, 0, 0),
+        (Some(ast::DateTimeField::Minute), None) => (0, 0, value.parse::<i64>().ok()?, 0),
+        (None, None) => (value.parse::<i64>().ok()?, 0, 0, 0),
+        _ => return None,
+    };
+    if !(0..24).contains(&hours)
+        || !(0..60).contains(&minutes)
+        || !(0..60 * SECOND).contains(&seconds)
+    {
+        return None;
+    }
+    days.checked_mul(86_400 * SECOND)?
+        .checked_add(hours.checked_mul(3_600 * SECOND)?)?
+        .checked_add(minutes.checked_mul(60 * SECOND)?)?
+        .checked_add(seconds)
+}
+
+fn parse_interval_seconds(value: &str) -> Option<i64> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let whole = whole.parse::<i64>().ok()?;
+    if !(0..60).contains(&whole)
+        || fraction.len() > 6
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let fraction = if fraction.is_empty() {
+        0
+    } else {
+        format!("{fraction:0<6}").parse::<i64>().ok()?
+    };
+    whole.checked_mul(1_000_000)?.checked_add(fraction)
+}
+
 fn interval_arithmetic(
     left: &ast::Expr,
     op: &ast::BinaryOperator,
@@ -8267,7 +8475,7 @@ mod tests {
     #[test]
     fn timestamp_literals_lower_to_typed_timestamp_casts() {
         let plan = sql_to_logical_plan(
-            "SELECT TIMESTAMP '2026-10-13 12:34:56.789' AS ts, TIMESTAMP WITH TIME ZONE '2026-10-13 12:34:56Z' AS utc_ts FROM t",
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.789' AS ts, TIMESTAMP WITH TIME ZONE '2026-10-13 12:34:56Z' AS utc_ts, TIMESTAMP '2026-10-13 12:34:56.123Z' AS implicit_utc, TIMESTAMP '2026-10-13 12:34:56.123-07:00' AS offset_ts FROM t",
         )
         .unwrap();
         let LogicalPlan::Project { columns, .. } = plan else {
@@ -8298,6 +8506,16 @@ mod tests {
                     ..
                 })
         ));
+        for column in &columns[2..] {
+            assert!(matches!(
+                column,
+                Expr::Alias { expr, .. }
+                    if matches!(expr.as_ref(), Expr::Cast {
+                        data_type: CastTarget::TimestampMicros { with_timezone: true },
+                        ..
+                    })
+            ));
+        }
     }
 
     #[test]
@@ -8441,7 +8659,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("calendar offset overflows"), "{error}");
-        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_err());
+        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_ok());
         assert!(
             sql_to_logical_plan("SELECT x FROM t WHERE d < DATE '1993-07-01' + INTERVAL '1' HOUR")
                 .is_err()

@@ -29,6 +29,10 @@ use crate::aggregate::{
 /// The most key columns a row packs into its hash; wider GROUP BYs take the
 /// row path.
 pub const MAX_KEYS: usize = 8;
+/// Dates in this bounded window use a direct day-to-slot lookup for SUM.
+const DATE32_DIRECT_MIN: i32 = -32_768;
+const DATE32_DIRECT_LEN: usize = 65_536;
+const DIRECT_SLOT_EMPTY: u32 = u32::MAX;
 /// Versioned compact key frame. Schema metadata supplies logical key types.
 pub(crate) const COMPACT_KEY_MAGIC: &[u8; 3] = b"KP2";
 /// Fixed-width non-null primitive key frame. Schema metadata supplies types.
@@ -1564,6 +1568,9 @@ pub struct ColumnarGroups {
     packed: Vec<u64>,
     hashes: Vec<u64>,
     slots: Vec<u32>,
+    date32_sum_slots: Option<Vec<u32>>,
+    date32_sum_touched: Vec<usize>,
+    date32_sum_null_slot: Option<u32>,
     len: usize,
 }
 
@@ -1628,6 +1635,9 @@ impl ColumnarGroups {
             packed: Vec::new(),
             hashes: Vec::new(),
             slots: Vec::new(),
+            date32_sum_slots: None,
+            date32_sum_touched: Vec::new(),
+            date32_sum_null_slot: None,
             len: 0,
         })
     }
@@ -1664,6 +1674,12 @@ impl ColumnarGroups {
             accumulator.clear();
         }
         self.index.clear();
+        if let Some(slots) = self.date32_sum_slots.as_mut() {
+            for index in self.date32_sum_touched.drain(..) {
+                slots[index] = DIRECT_SLOT_EMPTY;
+            }
+        }
+        self.date32_sum_null_slot = None;
         self.len = 0;
     }
 
@@ -1697,6 +1713,29 @@ impl ColumnarGroups {
             .map(AccColumn::slot_bytes)
             .sum::<u64>()
             + INDEX_BUCKET_BYTES_PER_SLOT
+    }
+
+    /// Fixed auxiliary allocation reserved by the aggregate executor before
+    /// the Date32 SUM fast path can initialize its direct lookup.
+    pub fn auxiliary_bytes(&self) -> u64 {
+        let supported = self.keys.len() == 1
+            && self.accumulators.len() == 1
+            && matches!(
+                self.keys.first(),
+                Some(KeyColumn::Integer {
+                    data_type: DataType::Date32,
+                    ..
+                })
+            )
+            && matches!(
+                self.accumulators.first(),
+                Some(AccColumn::IntegerSum { .. })
+            );
+        if supported {
+            (DATE32_DIRECT_LEN * std::mem::size_of::<u32>()) as u64
+        } else {
+            0
+        }
     }
 
     /// Scratch bytes a batch of `rows` takes while it is applied: the
@@ -1792,6 +1831,24 @@ impl ColumnarGroups {
         value_columns: &[Option<&ArrayRef>],
         rows: usize,
     ) -> Result<(usize, u64)> {
+        if key_columns.len() == 1
+            && value_columns.len() == 1
+            && value_columns[0].is_some()
+            && self.accumulators.len() == 1
+            && matches!(
+                self.keys.first(),
+                Some(KeyColumn::Integer {
+                    data_type: DataType::Date32,
+                    ..
+                })
+            )
+            && matches!(
+                self.accumulators.first(),
+                Some(AccColumn::IntegerSum { .. })
+            )
+        {
+            return self.push_single_date32_sum(&key_columns[0], value_columns[0], rows);
+        }
         // ClickBench's q35 shape is the hottest grouped form in practice:
         // one UTF-8 key and COUNT(*).  The general columnar path first writes
         // an interleaved packed-key scratch buffer, hashes it into a second
@@ -1876,6 +1933,102 @@ impl ColumnarGroups {
             accumulator.update(*column, &self.slots)?;
         }
         Ok((created, new_bytes))
+    }
+
+    /// Fused bounded Date32 key SUM(Int64). The slot table avoids a hash
+    /// calculation and probe for every repeated date while retaining the
+    /// ordinary hash index for exchange merges and out-of-window dates.
+    fn push_single_date32_sum(
+        &mut self,
+        key_array: &ArrayRef,
+        value_array: Option<&ArrayRef>,
+        rows: usize,
+    ) -> Result<(usize, u64)> {
+        let keys = key_array
+            .as_any()
+            .downcast_ref::<arrow::array::Date32Array>()
+            .ok_or_else(|| exec_err("Date32 sum fast path received another key type"))?;
+        let values = value_array.ok_or_else(|| exec_err("Date32 sum path is missing a value"))?;
+        let sum_values = values
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .ok_or_else(|| exec_err("Date32 sum fast path received another value type"))?;
+        let large_integer_growth = self.uses_large_integer_growth();
+        let slots = self
+            .date32_sum_slots
+            .get_or_insert_with(|| vec![DIRECT_SLOT_EMPTY; DATE32_DIRECT_LEN]);
+        let mut created = 0usize;
+        for row in 0..rows {
+            let key_null = keys.is_null(row);
+            let key = (!key_null).then(|| keys.value(row));
+            let direct_index = key.and_then(|value| {
+                let offset = value.checked_sub(DATE32_DIRECT_MIN)?;
+                (offset >= 0 && (offset as usize) < DATE32_DIRECT_LEN).then_some(offset as usize)
+            });
+            let cached = if key_null {
+                self.date32_sum_null_slot
+            } else {
+                direct_index.and_then(|index| {
+                    let slot = slots[index];
+                    (slot != DIRECT_SLOT_EMPTY).then_some(slot)
+                })
+            };
+            let slot = if let Some(slot) = cached {
+                slot
+            } else {
+                let word = key.map_or(0, |value| value as i64 as u64);
+                let packed = [word, u64::from(key_null)];
+                let hash = packed_hash(&packed);
+                if self.index.is_full() {
+                    let keys = &self.keys;
+                    self.index
+                        .grow(large_integer_growth, |slot| slot_hash(keys, slot as usize));
+                }
+                let keys_ref = &self.keys;
+                let found = self
+                    .index
+                    .probe(hash, |slot| key_matches(keys_ref, slot as usize, &packed));
+                let slot = match found {
+                    Probe::Found(slot) => slot,
+                    Probe::Vacant(bucket) => {
+                        let slot = u32::try_from(self.len)
+                            .map_err(|_| exec_err("too many groups for one task"))?;
+                        if let Some(KeyColumn::Integer { values, nulls, .. }) =
+                            self.keys.first_mut()
+                        {
+                            values.push(key.map_or(0, i64::from));
+                            nulls.push(key_null);
+                        }
+                        if let Some(AccColumn::IntegerSum { sums, counts }) =
+                            self.accumulators.first_mut()
+                        {
+                            sums.push(0);
+                            counts.push(0);
+                        }
+                        self.index.occupy(bucket, hash, slot);
+                        self.len += 1;
+                        created += 1;
+                        slot
+                    }
+                };
+                if key_null {
+                    self.date32_sum_null_slot = Some(slot);
+                } else if let Some(index) = direct_index {
+                    if slots[index] == DIRECT_SLOT_EMPTY {
+                        self.date32_sum_touched.push(index);
+                    }
+                    slots[index] = slot;
+                }
+                slot
+            };
+            if sum_values.is_valid(row)
+                && let Some(AccColumn::IntegerSum { sums, counts }) = self.accumulators.first_mut()
+            {
+                sums[slot as usize] += i128::from(sum_values.value(row));
+                counts[slot as usize] += 1;
+            }
+        }
+        Ok((created, 0))
     }
 
     /// Fused one-text-key COUNT(*) update.  See the call site for why this is
@@ -3804,6 +3957,86 @@ mod tests {
             vec![GroupKey::Null],
             vec![AggregateState::IntegerSum { sum: 99, count: 1 }]
         )));
+    }
+
+    #[test]
+    fn fused_date32_sum_direct_lookup_preserves_nulls_merge_fallback_and_clear() {
+        let mut groups = ColumnarGroups::new(
+            &[DataType::Date32],
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .unwrap();
+        assert_eq!(groups.auxiliary_bytes(), (DATE32_DIRECT_LEN * 4) as u64);
+        assert!(
+            groups
+                .merge_group(
+                    &[AggregateValue::Int32(12)],
+                    &[AggregateState::IntegerSum { sum: 5, count: 1 }],
+                )
+                .unwrap()
+        );
+
+        let keys: ArrayRef = Arc::new(arrow::array::Date32Array::from(vec![
+            Some(12),
+            Some(12),
+            None,
+            None,
+            Some(32_768),
+            Some(32_768),
+            Some(-32_769),
+        ]));
+        let values: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(7),
+            Some(8),
+            Some(2),
+            None,
+            Some(3),
+            Some(4),
+            Some(9),
+        ]));
+        let (created, _) = groups.push_batch(&[keys], &[Some(&values)], 7).unwrap();
+        assert_eq!(created, 3);
+        assert_eq!(
+            groups.group(0),
+            (
+                vec![GroupKey::Int32(12)],
+                vec![AggregateState::IntegerSum { sum: 20, count: 3 }],
+            )
+        );
+        assert_eq!(
+            groups.group(1),
+            (
+                vec![GroupKey::Null],
+                vec![AggregateState::IntegerSum { sum: 2, count: 1 }],
+            )
+        );
+        assert_eq!(
+            groups.group(2),
+            (
+                vec![GroupKey::Int32(32_768)],
+                vec![AggregateState::IntegerSum { sum: 7, count: 2 }],
+            )
+        );
+        assert_eq!(
+            groups.group(3),
+            (
+                vec![GroupKey::Int32(-32_769)],
+                vec![AggregateState::IntegerSum { sum: 9, count: 1 }],
+            )
+        );
+
+        groups.clear();
+        let repeated: ArrayRef =
+            Arc::new(arrow::array::Date32Array::from(vec![Some(12), Some(12)]));
+        let repeated_values: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), Some(2)]));
+        let (created, _) = groups
+            .push_batch(&[repeated], &[Some(&repeated_values)], 2)
+            .unwrap();
+        assert_eq!(created, 1);
+        assert_eq!(
+            groups.group(0).1,
+            vec![AggregateState::IntegerSum { sum: 3, count: 2 }]
+        );
     }
 
     #[test]

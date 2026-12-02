@@ -3168,6 +3168,11 @@ impl HashAggregate {
             .as_ref()
             .map(|memory| aggregate_metrics(memory.query()))
             .transpose()?;
+        let _auxiliary = self
+            .memory
+            .as_ref()
+            .map(|memory| memory.reserve(groups.auxiliary_bytes()))
+            .transpose()?;
         let schema = self.source.schema();
         let key_indices = self
             .group_by

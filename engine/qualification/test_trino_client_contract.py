@@ -318,6 +318,31 @@ class TrinoClientContractTests(unittest.TestCase):
         different_name["columns"][0]["name"] = "Months"
         self.assertFalse(contract.results_match(reference, different_name))
 
+    def test_nested_type_display_spacing_is_ignored_but_signature_is_strict(self):
+        signature = {"rawType": "map", "arguments": [
+            {"kind": "TYPE", "value": {"rawType": "varchar", "arguments": [
+                {"kind": "LONG", "value": 2},
+            ]}},
+            {"kind": "TYPE", "value": {"rawType": "integer", "arguments": []}},
+        ]}
+        trino_result = {"columns": [{
+            "name": "value", "type": "map(varchar(2), integer)", "typeSignature": signature,
+        }], "rows": [[{"a": 1}]]}
+        kaveon_result = {"columns": [{
+            "name": "value", "type": "MAP ( VARCHAR ( 2 ) ,INTEGER)", "typeSignature": signature,
+        }], "rows": [[{"a": 1}]]}
+        self.assertTrue(contract.results_match(trino_result, kaveon_result))
+
+        different_signature = json.loads(json.dumps(kaveon_result))
+        different_signature["columns"][0]["typeSignature"]["arguments"][1]["value"]["rawType"] = "bigint"
+        self.assertFalse(contract.results_match(trino_result, different_signature))
+
+    def test_type_display_normalization_preserves_quoted_row_field_whitespace(self):
+        self.assertEqual(
+            contract.normalize_type_name('row("field, name" integer, x varchar(2))'),
+            'row("field, name" integer,x varchar(2))',
+        )
+
     def test_scrubbed_http_failure_is_a_mismatch_not_a_pass(self):
         reference = {"columns": [], "rows": []}
         failure = {"client_error": {"type": "HttpError", "status": 500}}

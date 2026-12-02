@@ -4031,6 +4031,20 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .collect())
 }
 
+/// Precision exposed by Trino is the number of fractional-second digits in a
+/// typed temporal literal. The execution representation is microseconds, so
+/// the current Engine can faithfully expose at most six digits.
+fn trino_temporal_literal_precision(value: &str) -> u8 {
+    let Some((_, fraction_and_zone)) = value.split_once('.') else {
+        return 0;
+    };
+    fraction_and_zone
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count()
+        .min(6) as u8
+}
+
 /// Build a Trino type signature from the SQL type text inferred for a
 /// projection expression. This is used to correct Arrow's physical-width type
 /// (for example `List(Int64)`) when SQL literals have narrower Trino types.
@@ -4048,6 +4062,25 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
     }
     fn parse(value: &str) -> Option<serde_json::Value> {
         let value = value.trim();
+        for (prefix, base_type) in [("timestamp(", "timestamp"), ("time(", "time")] {
+            if let Some(rest) = value.strip_prefix(prefix)
+                && let Some((precision, suffix)) = rest.split_once(')')
+            {
+                let with_timezone = suffix.trim() == "with time zone";
+                if suffix.trim().is_empty() || with_timezone {
+                    let raw_type = if with_timezone {
+                        if base_type == "timestamp" {
+                            "timestamp with time zone"
+                        } else {
+                            "time with time zone"
+                        }
+                    } else {
+                        base_type
+                    };
+                    return Some(signature(raw_type, vec![long(precision.parse().ok()?)]));
+                }
+            }
+        }
         if let Some(inner) = value
             .strip_prefix("array(")
             .and_then(|value| value.strip_suffix(')'))
@@ -4113,7 +4146,11 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "hyperloglog"
             | "geometry"
             | "interval year to month"
-            | "interval day to second" => value,
+            | "interval day to second"
+            | "timestamp"
+            | "timestamp with time zone"
+            | "time"
+            | "time with time zone" => value,
             "varchar" => "varchar",
             _ => return None,
         };
@@ -4146,7 +4183,7 @@ fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
 
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
-        Expr::Cast { data_type, .. } => match data_type {
+        Expr::Cast { expr, data_type } => match data_type {
             kaveon_core::CastTarget::Boolean => "boolean",
             kaveon_core::CastTarget::Int8 => "tinyint",
             kaveon_core::CastTarget::Int16 => "smallint",
@@ -4161,12 +4198,19 @@ fn trino_expr_type(expression: &Expr) -> String {
             kaveon_core::CastTarget::Utf8 => "varchar",
             kaveon_core::CastTarget::Date32 => "date",
             kaveon_core::CastTarget::TimeMicros => "time",
-            kaveon_core::CastTarget::TimestampMicros {
-                with_timezone: true,
-            } => "timestamp with time zone",
-            kaveon_core::CastTarget::TimestampMicros {
-                with_timezone: false,
-            } => "timestamp",
+            kaveon_core::CastTarget::TimestampMicros { with_timezone } => {
+                let precision = match expr.as_ref() {
+                    Expr::Literal(ScalarValue::Utf8(value)) => {
+                        trino_temporal_literal_precision(value)
+                    }
+                    _ => 6,
+                };
+                return if *with_timezone {
+                    format!("timestamp({precision}) with time zone")
+                } else {
+                    format!("timestamp({precision})")
+                };
+            }
             kaveon_core::CastTarget::Decimal128 { precision, scale } => {
                 return format!("decimal({precision},{scale})");
             }
@@ -4213,6 +4257,47 @@ fn trino_expr_type(expression: &Expr) -> String {
             "bigint".to_owned()
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_HEX") => {
+            "varbinary".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("UUID_LITERAL") => {
+            "uuid".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("IPADDRESS_LITERAL") => {
+            "ipaddress".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("INTERVAL_YEAR_MONTH_LITERAL") => {
+            "interval year to month".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("INTERVAL_DAY_TIME_LITERAL") => {
+            "interval day to second".to_owned()
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("TIME_LITERAL") => {
+            let precision = args
+                .first()
+                .and_then(|value| match value {
+                    Expr::Literal(ScalarValue::Utf8(value)) => {
+                        Some(trino_temporal_literal_precision(value))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(6);
+            format!("time({precision})")
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("TIME_WITH_TIME_ZONE_LITERAL") =>
+        {
+            let precision = args
+                .first()
+                .and_then(|value| match value {
+                    Expr::Literal(ScalarValue::Utf8(value)) => {
+                        Some(trino_temporal_literal_precision(value))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(6);
+            format!("time({precision}) with time zone")
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
             let element_type = trino_container_element_type(args);
             format!("array({element_type})")
@@ -6026,6 +6111,73 @@ fn split_presented_row_field(field: &str) -> Option<(String, &str)> {
 
 fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) -> serde_json::Value {
     if let Some(inner) = data_type
+        .strip_prefix("array(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return match value {
+            serde_json::Value::Array(values) => serde_json::Value::Array(
+                values
+                    .into_iter()
+                    .map(|item| trino_value_from_presented_type(item, inner))
+                    .collect(),
+            ),
+            other => other,
+        };
+    }
+    if let Some(inner) = data_type
+        .strip_prefix("map(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let args = split_presented_type_arguments(inner);
+        if args.len() != 2 {
+            return value;
+        }
+        return match value {
+            serde_json::Value::Object(values) => serde_json::Value::Object(
+                values
+                    .into_iter()
+                    .map(|(key, item)| (key, trino_value_from_presented_type(item, args[1])))
+                    .collect(),
+            ),
+            other => other,
+        };
+    }
+    if let Some(inner) = data_type
+        .strip_prefix("row(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let fields = split_presented_type_arguments(inner);
+        return match value {
+            // Kaveon's Arrow serializer represents a ROW as an object keyed by
+            // field names. Trino's wire representation for an unnamed ROW is
+            // positional, so convert synthetic fieldN keys before paging the
+            // result to stock Trino clients.
+            serde_json::Value::Object(mut values) => serde_json::Value::Array(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field_type)| {
+                        trino_value_from_presented_type(
+                            values
+                                .remove(&format!("field{index}"))
+                                .unwrap_or(serde_json::Value::Null),
+                            field_type,
+                        )
+                    })
+                    .collect(),
+            ),
+            serde_json::Value::Array(mut values) => {
+                for (index, field_type) in fields.iter().enumerate() {
+                    if let Some(value) = values.get_mut(index) {
+                        *value = trino_value_from_presented_type(value.take(), field_type);
+                    }
+                }
+                serde_json::Value::Array(values)
+            }
+            other => other,
+        };
+    }
+    if let Some(inner) = data_type
         .strip_prefix("List(")
         .and_then(|s| s.strip_suffix(')'))
     {
@@ -6101,7 +6253,7 @@ fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) ->
             other => other,
         };
     }
-    if data_type == "Interval(YearMonth)"
+    if matches!(data_type, "Interval(YearMonth)" | "interval year to month")
         && let (Some(years), Some(months)) = (
             value
                 .get("interval_years")
@@ -6120,10 +6272,12 @@ fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) ->
             absolute_months % 12
         ));
     }
-    if data_type == "Duration(Microsecond)"
-        && let Some(microseconds) = value
-            .get("interval_microseconds")
-            .and_then(serde_json::Value::as_i64)
+    if matches!(
+        data_type,
+        "Duration(Microsecond)" | "interval day to second"
+    ) && let Some(microseconds) = value
+        .get("interval_microseconds")
+        .and_then(serde_json::Value::as_i64)
     {
         // Trino's interval day-to-second wire value has millisecond precision.
         // Match its representation and truncate sub-millisecond Arrow values
@@ -6140,6 +6294,23 @@ fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) ->
         return serde_json::Value::String(format!(
             "{sign}{days} {hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}"
         ));
+    }
+    if data_type.ends_with("with time zone")
+        && data_type.starts_with("timestamp(")
+        && let Some(text) = value.as_str()
+    {
+        let wire = if let Some(text) = text.strip_suffix('Z') {
+            format!("{} UTC", text.replace('T', " "))
+        } else if let Some((index, _)) = text
+            .char_indices()
+            .rev()
+            .find(|(index, ch)| *index > 10 && matches!(ch, '+' | '-'))
+        {
+            format!("{} {}", text[..index].replace('T', " "), &text[index..])
+        } else {
+            text.replace('T', " ")
+        };
+        return serde_json::Value::String(wire);
     }
     value
 }
@@ -6197,7 +6368,12 @@ async fn shape_trino_response(
         };
         if let Some((number, name, kind)) = wire_error {
             let mut error = serde_json::json!({
-                "message": message, "errorCode": number, "errorName": name, "errorType": kind
+                "message": if code == "DIVISION_BY_ZERO" {
+                    "Division by zero"
+                } else {
+                    message
+                },
+                "errorCode": number, "errorName": name, "errorType": kind
             });
             if let Some(position) = value.get("position") {
                 error["errorLocation"] = serde_json::json!({
@@ -6225,17 +6401,7 @@ async fn shape_trino_response(
             .unwrap_or_default();
         // Retain Arrow's original physical types for value conversion below;
         // only the emitted column contract is replaced with SQL semantics.
-        let presented_types = object
-            .get("columns")
-            .and_then(serde_json::Value::as_array)
-            .map(|columns| {
-                columns
-                    .iter()
-                    .map(|column| column.get("type").and_then(serde_json::Value::as_str))
-                    .map(|value| value.map(ToOwned::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut presented_types = trino_result_types(object.get("columns"), submitted_sql);
         // Arrow reports the physical buffer type, which can be wider than the
         // SQL type of a literal expression (`ARRAY[1]` is stored as Int64 but
         // Trino exposes array(integer)). Replace only projections whose type
@@ -6249,6 +6415,24 @@ async fn shape_trino_response(
                     .and_then(serde_json::Value::as_array)
                     .is_some_and(|columns| columns.len() == metadata.len())
             });
+        if let (Some(metadata), Some(columns)) = (
+            inferred_types.as_ref(),
+            object.get("columns").and_then(serde_json::Value::as_array),
+        ) {
+            for (index, (physical, (_, inferred, _))) in columns.iter().zip(metadata).enumerate() {
+                let physical = physical["type"].as_str().unwrap_or_default();
+                let temporal = (physical.starts_with("Timestamp(")
+                    && inferred.starts_with("timestamp("))
+                    || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
+                        && inferred.starts_with("time("))
+                    || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
+                        && inferred.starts_with("time(")
+                        && inferred.ends_with("with time zone"));
+                if temporal && let Some(presented) = presented_types.get_mut(index) {
+                    *presented = inferred.clone();
+                }
+            }
+        }
         if let (Some(metadata), Some(columns)) = (
             inferred_types.as_ref(),
             object
@@ -6265,7 +6449,20 @@ async fn shape_trino_response(
                     .any(|prefix| physical_type.starts_with(prefix));
                 let json_text = data_type == "json"
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
-                if !physical_container && !json_text {
+                let typed_text = matches!(data_type.as_str(), "uuid" | "ipaddress")
+                    && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
+                let binary = data_type == "varbinary"
+                    && matches!(physical_type, "Binary" | "LargeBinary" | "BinaryView");
+                let physical_temporal = (physical_type.starts_with("Timestamp(")
+                    && data_type.starts_with("timestamp("))
+                    || ((physical_type.starts_with("Time32(")
+                        || physical_type.starts_with("Time64("))
+                        && data_type.starts_with("time("))
+                    || (matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View")
+                        && data_type.starts_with("time(")
+                        && data_type.ends_with("with time zone"));
+                if !physical_container && !json_text && !typed_text && !binary && !physical_temporal
+                {
                     continue;
                 }
                 if let Some(signature) = trino_signature_for_sql_type(data_type) {
@@ -6283,7 +6480,7 @@ async fn shape_trino_response(
                     continue;
                 };
                 for (index, data_type) in presented_types.iter().enumerate() {
-                    if let (Some(data_type), Some(value)) = (data_type, cells.get_mut(index)) {
+                    if let Some(value) = cells.get_mut(index) {
                         *value = trino_value_from_presented_type(value.take(), data_type);
                     }
                 }
@@ -6392,6 +6589,51 @@ async fn shape_trino_response(
     (status, Json(value)).into_response()
 }
 
+fn trino_result_types(
+    columns: Option<&serde_json::Value>,
+    submitted_sql: Option<&str>,
+) -> Vec<String> {
+    if let Some(columns) = columns.and_then(serde_json::Value::as_array)
+        && !columns.is_empty()
+    {
+        let mut types = columns
+            .iter()
+            .map(|column| {
+                column
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        if let Some(metadata) = submitted_sql
+            .and_then(|sql| trino_output_metadata(sql).ok())
+            .filter(|metadata| metadata.len() == types.len())
+        {
+            for (index, (column, (_, inferred, _))) in columns.iter().zip(metadata).enumerate() {
+                let physical = column["type"].as_str().unwrap_or_default();
+                let temporal = (physical.starts_with("Timestamp(")
+                    && inferred.starts_with("timestamp("))
+                    || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
+                        && inferred.starts_with("time("))
+                    || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
+                        && inferred.starts_with("time(")
+                        && inferred.ends_with("with time zone"));
+                if temporal {
+                    types[index] = inferred;
+                }
+            }
+        }
+        return types;
+    }
+    submitted_sql
+        .and_then(|sql| trino_output_metadata(sql).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, data_type, _)| data_type)
+        .collect()
+}
+
 /// Convert the native result-page link to the Trino wire shape without ever
 /// forwarding an arbitrary host or route to the client. Native results use a
 /// relative `/v1/query/...` path, but accepting an absolute same-path URL is
@@ -6475,6 +6717,12 @@ async fn get_trino_result_page(
     Extension(identity): Extension<Identity>,
 ) -> Response {
     let origin = state.config.trino_public_origin.clone();
+    let submitted_sql = QUERY_STORE
+        .read()
+        .await
+        .queries
+        .get(&query_id)
+        .map(|record| record.sql.clone());
     let response = get_result_page(
         State(state),
         Path((query_id.clone(), page)),
@@ -6491,7 +6739,7 @@ async fn get_trino_result_page(
     } else {
         response
     };
-    shape_trino_response(response, None, origin.as_deref(), None).await
+    shape_trino_response(response, None, origin.as_deref(), submitted_sql.as_deref()).await
 }
 
 async fn cancel_trino_query(
@@ -27368,6 +27616,59 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_temporal_literals_preserve_precision_and_zoned_wire_values() {
+        let metadata = trino_output_metadata(
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.123' AS local_ts, TIME '12:34:56.789' AS local_time, TIME '12:34:56.789 +05:30' AS offset_time, TIMESTAMP '2026-10-13 12:34:56.123Z' AS utc_ts, TIMESTAMP '2026-10-13 12:34:56.123456-07:00' AS offset_ts",
+        )
+        .expect("temporal projection metadata");
+        assert_eq!(metadata[0].1, "timestamp(3)");
+        assert_eq!(metadata[1].1, "time(3)");
+        assert_eq!(metadata[2].1, "time(3) with time zone");
+        assert_eq!(metadata[3].1, "timestamp(3) with time zone");
+        assert_eq!(metadata[4].1, "timestamp(6) with time zone");
+        assert_eq!(
+            trino_signature_for_sql_type("timestamp(3) with time zone"),
+            Some(serde_json::json!({
+                "rawType": "timestamp with time zone",
+                "arguments": [{"kind": "LONG", "value": 3}]
+            }))
+        );
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!("2026-10-13T12:34:56.123000Z"),
+                "timestamp(3) with time zone",
+            ),
+            serde_json::json!("2026-10-13 12:34:56.123000 UTC")
+        );
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!("2026-10-13T12:34:56.123456-07:00"),
+                "timestamp(6) with time zone",
+            ),
+            serde_json::json!("2026-10-13 12:34:56.123456 -07:00")
+        );
+    }
+
+    #[test]
+    fn trino_typed_uuid_and_binary_functions_infer_reference_types() {
+        let metadata = trino_output_metadata(
+            "SELECT UUID '123e4567-e89b-12d3-a456-426614174000' AS id, IPADDRESS '192.0.2.1' AS address, FROM_HEX('00ff80') AS payload",
+        )
+        .expect("typed UUID and binary projection metadata");
+        assert_eq!(metadata[0].1, "uuid");
+        assert_eq!(metadata[1].1, "ipaddress");
+        assert_eq!(metadata[2].1, "varbinary");
+        assert_eq!(
+            trino_signature_for_sql_type("uuid"),
+            Some(serde_json::json!({"rawType": "uuid", "arguments": []}))
+        );
+        assert_eq!(
+            trino_signature_for_sql_type("varbinary"),
+            Some(serde_json::json!({"rawType": "varbinary", "arguments": []}))
+        );
+    }
+
+    #[test]
     fn trino_describe_output_infers_json_and_cardinality_metadata() {
         let metadata = trino_output_metadata(
             "SELECT JSON_PARSE('{\"x\": 1}') AS document, CARDINALITY(ARRAY[1, 2]) AS size",
@@ -28402,6 +28703,33 @@ mod streamed_root_tests {
 mod trino_result_serialization_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn paged_trino_rows_use_the_sql_row_type_when_the_page_has_no_columns() {
+        let types = trino_result_types(
+            Some(&serde_json::Value::Null),
+            Some("SELECT ROW(1, 'ready') AS state"),
+        );
+        assert_eq!(types, ["row(integer,varchar(5))"]);
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!({"field0": 1, "field1": "ready"}),
+                &types[0],
+            ),
+            serde_json::json!([1, "ready"]),
+        );
+    }
+
+    #[test]
+    fn paged_nested_rows_are_converted_recursively_for_trino_clients() {
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!({"nested": {"field0": [1, null]}}),
+                "map(varchar(6),row(array(bigint)))",
+            ),
+            serde_json::json!({"nested": [[1, null]]}),
+        );
+    }
 
     #[test]
     fn duplicate_arrow_row_names_keep_positional_values_for_trino_clients() {

@@ -1,30 +1,39 @@
 use arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, BooleanBuilder, Date32Array, Date32Builder,
-    Date64Array, Decimal128Array, Decimal128Builder, Float32Array, Float32Builder, Float64Array,
-    Float64Builder, GenericListArray, GenericListBuilder, GenericStringBuilder, Int8Array,
-    Int16Array, Int32Array, Int32Builder, Int32DictionaryArray, Int64Array, Int64Builder,
-    LargeListArray, LargeListBuilder, LargeStringArray, LargeStringBuilder, ListArray, ListBuilder,
-    MapArray, NullBuilder, OffsetSizeTrait, PrimitiveArray, PrimitiveBuilder, StringArray,
-    StringBuilder, StringViewArray, StructArray, Time32MillisecondArray, Time32SecondArray,
-    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
-    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt8Array,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
+    Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, Float32Array, Float32Builder,
+    Float64Array, Float64Builder, GenericListArray, GenericListBuilder, GenericStringBuilder,
+    Int8Array, Int16Array, Int32Array, Int32Builder, Int32DictionaryArray, Int64Array,
+    Int64Builder, LargeListArray, LargeListBuilder, LargeStringArray, LargeStringBuilder,
+    ListArray, ListBuilder, MapArray, NullBuilder, OffsetSizeTrait, PrimitiveArray,
+    PrimitiveBuilder, StringArray, StringBuilder, StringViewArray, StructArray,
+    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
 };
 #[cfg(test)]
 use arrow::array::{Time64NanosecondBuilder, TimestampMillisecondBuilder};
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::compute;
 use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Field, Float32Type, Float64Type,
-    Int8Type, Int16Type, Int32Type, Int64Type, Schema, Time32MillisecondType, Time32SecondType,
-    Time64MicrosecondType, Time64NanosecondType, TimeUnit, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
-    UInt32Type, UInt64Type,
+    ArrowPrimitiveType, DataType, Date32Type, Date64Type, DurationMicrosecondType, Field,
+    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType,
+    Schema, Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
+    TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow::record_batch::RecordBatch;
 use kaveon_core::predicate::{ScalarValue, date_literal_days};
 use kaveon_core::{BinaryOp, CastTarget, DateField, Expr, KaveonError, Result};
 use std::sync::Arc;
+
+fn hex_digit(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
 
 struct ExpressionBudget {
     account: kaveon_core::OperatorMemoryAccount,
@@ -2663,6 +2672,18 @@ fn eval_in_list(
 // ── CAST ────────────────────────────────────────────────────────────────────
 
 fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<ArrayRef> {
+    if let CastTarget::Array(element) = &target
+        && matches!(expr, Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") && args.is_empty())
+    {
+        let field = Arc::new(Field::new("item", element.to_arrow_type(), true));
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(vec![0_i32; batch.num_rows() + 1]));
+        return Ok(Arc::new(ListArray::new(
+            field.clone(),
+            offsets,
+            arrow::array::new_empty_array(field.data_type()),
+            None,
+        )));
+    }
     let arr = evaluate(expr, batch)?;
     if matches!(target, CastTarget::TimeMicros) {
         return cast_to_time_microseconds(&arr, false);
@@ -7124,6 +7145,37 @@ fn null_safe_equal_value(left: &ArrayRef, right: &ArrayRef) -> Result<bool> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
+    if matches!(
+        upper.as_str(),
+        "INTERVAL_YEAR_MONTH_LITERAL" | "INTERVAL_DAY_TIME_LITERAL"
+    ) {
+        check_arity(name, args, 1)?;
+        let months_or_micros = args[0].as_primitive::<Int64Type>();
+        if upper == "INTERVAL_YEAR_MONTH_LITERAL" {
+            let values = (0..num_rows)
+                .map(|row| {
+                    if months_or_micros.is_null(row) {
+                        Ok(None)
+                    } else {
+                        i32::try_from(months_or_micros.value(row))
+                            .map(Some)
+                            .map_err(|_| KaveonError::Execution(
+                                "year-to-month INTERVAL exceeds Arrow's signed 32-bit month range".into(),
+                            ))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Arc::new(PrimitiveArray::<IntervalYearMonthType>::from(
+                values,
+            )));
+        }
+        let values = (0..num_rows)
+            .map(|row| (!months_or_micros.is_null(row)).then(|| months_or_micros.value(row)))
+            .collect::<Vec<_>>();
+        return Ok(Arc::new(PrimitiveArray::<DurationMicrosecondType>::from(
+            values,
+        )));
+    }
     if let Some(spec) = upper.strip_prefix("KAVEON_CAST_TEXT_") {
         let (length, kind) = spec.rsplit_once('_').ok_or_else(|| {
             KaveonError::Execution(format!("invalid sized text cast target: {name}"))
@@ -7142,6 +7194,51 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         };
         check_arity(name, args, 1)?;
         return eval_sized_text_cast(&args[0], length, fixed_width);
+    }
+    if matches!(upper.as_str(), "UUID_LITERAL" | "IPADDRESS_LITERAL") {
+        check_arity(name, args, 1)?;
+        if upper == "IPADDRESS_LITERAL" {
+            let values = as_string_array(&args[0])?;
+            for row in 0..values.len() {
+                if !values.is_null(row) && values.value(row).parse::<std::net::IpAddr>().is_err() {
+                    return Err(KaveonError::Execution(format!(
+                        "invalid IPADDRESS literal: '{}'",
+                        values.value(row)
+                    )));
+                }
+            }
+        }
+        return Ok(Arc::clone(&args[0]));
+    }
+    if upper == "FROM_HEX" {
+        check_arity(name, args, 1)?;
+        let source = as_string_array(&args[0])?;
+        let mut output = BinaryBuilder::with_capacity(num_rows, source.values().len() / 2);
+        for row in 0..num_rows {
+            if source.is_null(row) {
+                output.append_null();
+                continue;
+            }
+            let text = source.value(row).as_bytes();
+            if text.len() % 2 != 0 {
+                return Err(KaveonError::Execution(format!(
+                    "FROM_HEX requires an even number of hexadecimal digits, got {}",
+                    text.len()
+                )));
+            }
+            let mut bytes = Vec::with_capacity(text.len() / 2);
+            for pair in text.as_chunks::<2>().0 {
+                let high = hex_digit(pair[0]).ok_or_else(|| {
+                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
+                })?;
+                let low = hex_digit(pair[1]).ok_or_else(|| {
+                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
+                })?;
+                bytes.push((high << 4) | low);
+            }
+            output.append_value(bytes);
+        }
+        return Ok(Arc::new(output.finish()));
     }
     if matches!(
         upper.as_str(),
@@ -13716,6 +13813,26 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .collect::<Result<Vec<_>>>()?;
             Ok(Arc::new(Time64MicrosecondArray::from(result)))
         }
+        "TIME_WITH_TIME_ZONE_LITERAL" => {
+            check_arity(name, args, 1)?;
+            let values = as_string_array(&args[0])?;
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        return Ok(None);
+                    }
+                    parse_time_with_zone_literal(values.value(row))
+                        .map(Some)
+                        .ok_or_else(|| {
+                            KaveonError::Execution(format!(
+                                "invalid TIME WITH TIME ZONE literal: '{}'",
+                                values.value(row)
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(StringArray::from(result)))
+        }
         "TIME_FROM_PARTS" => {
             check_arity(name, args, 5)?;
             eval_time_from_parts(&args[0], &args[1], &args[2], &args[3], &args[4], num_rows)
@@ -16432,6 +16549,44 @@ fn parse_time_literal(text: &str) -> Option<i64> {
     Some(((hour * 3600 + minute * 60 + second) * 1_000_000) + micros)
 }
 
+fn parse_time_with_zone_literal(text: &str) -> Option<String> {
+    let (clock, zone) = text.trim().rsplit_once(' ')?;
+    let zone = match zone {
+        "Z" | "z" | "UTC" | "utc" => "+00:00",
+        zone => zone,
+    };
+    let (sign, offset) = if let Some(offset) = zone.strip_prefix('+') {
+        (1_i8, offset)
+    } else {
+        (-1_i8, zone.strip_prefix('-')?)
+    };
+    let (offset_hours, offset_minutes) = offset.split_once(':')?;
+    if offset_hours.len() != 2 || offset_minutes.len() != 2 {
+        return None;
+    }
+    let offset_hours = offset_hours.parse::<u8>().ok()?;
+    let offset_minutes = offset_minutes.parse::<u8>().ok()?;
+    if offset_hours > 14 || offset_minutes > 59 || (offset_hours == 14 && offset_minutes != 0) {
+        return None;
+    }
+    let fraction = clock
+        .split_once('.')
+        .map(|(_, fraction)| fraction)
+        .unwrap_or_default();
+    if fraction.len() > 6 {
+        return None;
+    }
+    let micros = parse_time_literal(clock)?;
+    let hours = micros / 3_600_000_000;
+    let minutes = micros / 60_000_000 % 60;
+    let seconds = micros / 1_000_000 % 60;
+    let fraction = micros % 1_000_000;
+    let sign = if sign < 0 { '-' } else { '+' };
+    Some(format!(
+        "{hours:02}:{minutes:02}:{seconds:02}.{fraction:06}{sign}{offset_hours:02}:{offset_minutes:02}"
+    ))
+}
+
 fn cast_to_time_microseconds(array: &ArrayRef, safe: bool) -> Result<ArrayRef> {
     match array.data_type() {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
@@ -18302,6 +18457,25 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_with_time_zone_literal_keeps_wall_time_and_offset() {
+        assert_eq!(
+            parse_time_with_zone_literal("12:34:56.789 +05:30").as_deref(),
+            Some("12:34:56.789000+05:30")
+        );
+        assert_eq!(
+            parse_time_with_zone_literal("00:00:00Z"),
+            None,
+            "the typed literal requires a separated zone token"
+        );
+        assert_eq!(
+            parse_time_with_zone_literal("23:59:59.123456 -07:00").as_deref(),
+            Some("23:59:59.123456-07:00")
+        );
+        assert!(parse_time_with_zone_literal("12:34:56.1234567 +05:30").is_none());
+        assert!(parse_time_with_zone_literal("12:34:56 +14:01").is_none());
+    }
 
     #[test]
     fn text_value_reads_utf8_view_values() {

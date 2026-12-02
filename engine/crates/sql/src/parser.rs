@@ -25,7 +25,8 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     // leave numeric/list brackets untouched so ARRAY[...] remains available
     // for the syntax that explicitly supports it.
     let bracket_normalized = normalize_bracket_identifiers(sql);
-    let json_exists_normalized = normalize_json_exists_error_clauses(&bracket_normalized)?;
+    let ipaddress_normalized = normalize_ipaddress_typed_literals(&bracket_normalized);
+    let json_exists_normalized = normalize_json_exists_error_clauses(&ipaddress_normalized)?;
     let json_clauses_normalized = normalize_json_null_clauses(&json_exists_normalized)?;
     let json_unique_normalized = normalize_json_object_unique_keys(&json_clauses_normalized)?;
     let json_returning_normalized = normalize_json_returning(&json_unique_normalized);
@@ -91,6 +92,15 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     {
         return Ok(statements);
     }
+    // Trino writes collection cast targets as ARRAY(type). DuckDB's ordinary
+    // grammar requires ARRAY<type>; sqlparser's ClickHouse dialect retains
+    // the Trino parenthesized form. Keep this retry scoped to type syntax so
+    // all other statements remain on the primary grammar.
+    if upper.contains(" AS ARRAY(")
+        && let Ok(statements) = Parser::parse_sql(&ClickHouseDialect {}, &normalized)
+    {
+        return Ok(statements);
+    }
     match Parser::parse_sql(&dialect, &normalized) {
         Ok(statements) => Ok(statements),
         Err(primary) if normalized.to_ascii_uppercase().contains("WITH OFFSET") => {
@@ -122,6 +132,68 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
             }
             Err(KaveonError::Sql(primary.to_string()))
         }
+    }
+}
+
+/// sqlparser does not recognize Trino's IPADDRESS typed-literal spelling.
+/// Rewrite only an unquoted IPADDRESS keyword immediately followed by a SQL
+/// string into an equivalent function call; quoted text and comments remain
+/// byte-for-byte unchanged.
+fn normalize_ipaddress_typed_literals(sql: &str) -> String {
+    const KEYWORD: &str = "IPADDRESS";
+    let bytes = sql.as_bytes();
+    let mut output = String::with_capacity(sql.len());
+    let mut cursor = 0;
+    let mut copied = 0;
+    while cursor < bytes.len() {
+        if matches!(bytes[cursor], b'\'' | b'"' | b'`') {
+            cursor = quoted_sql_end(sql, cursor);
+            continue;
+        }
+        if bytes[cursor..].starts_with(b"--") {
+            cursor += 2;
+            while cursor < bytes.len() && !matches!(bytes[cursor], b'\r' | b'\n') {
+                cursor += 1;
+            }
+            continue;
+        }
+        if bytes[cursor..].starts_with(b"/*") {
+            cursor += 2;
+            while cursor + 1 < bytes.len() && !bytes[cursor..].starts_with(b"*/") {
+                cursor += 1;
+            }
+            cursor = (cursor + 2).min(bytes.len());
+            continue;
+        }
+        let end = cursor + KEYWORD.len();
+        if matches!(bytes[cursor], b'I' | b'i')
+            && end <= bytes.len()
+            && sql[cursor..end].eq_ignore_ascii_case(KEYWORD)
+            && (cursor == 0 || !is_sql_word_byte(bytes[cursor - 1]))
+            && (end == bytes.len() || !is_sql_word_byte(bytes[end]))
+        {
+            let mut literal = end;
+            while literal < bytes.len() && bytes[literal].is_ascii_whitespace() {
+                literal += 1;
+            }
+            if literal < bytes.len() && bytes[literal] == b'\'' {
+                let literal_end = quoted_sql_end(sql, literal);
+                output.push_str(&sql[copied..cursor]);
+                output.push_str("IPADDRESS_LITERAL(");
+                output.push_str(&sql[literal..literal_end]);
+                output.push(')');
+                cursor = literal_end;
+                copied = literal_end;
+                continue;
+            }
+        }
+        cursor += 1;
+    }
+    if copied == 0 {
+        sql.to_owned()
+    } else {
+        output.push_str(&sql[copied..]);
+        output
     }
 }
 
@@ -4610,6 +4682,27 @@ mod tests {
             normalize_bracket_identifiers("SELECT '[year]' FROM t"),
             "SELECT '[year]' FROM t"
         );
+    }
+
+    #[test]
+    fn ipaddress_typed_literals_are_rewritten_without_touching_text_or_comments() {
+        let sql = "SELECT IPADDRESS '192.0.2.1' AS address, 'IPADDRESS' AS text -- IPADDRESS '203.0.113.1'";
+        let normalized = normalize_ipaddress_typed_literals(sql);
+        assert_eq!(
+            normalized,
+            "SELECT IPADDRESS_LITERAL('192.0.2.1') AS address, 'IPADDRESS' AS text -- IPADDRESS '203.0.113.1'"
+        );
+        let statements = parse_sql(sql).expect("Trino IPADDRESS literal should parse");
+        assert_eq!(statements.len(), 1);
+    }
+
+    #[test]
+    fn trino_parenthesized_empty_array_casts_parse() {
+        let statements = parse_sql(
+            "SELECT CAST(ARRAY[] AS ARRAY(VARCHAR)) AS empty_array, CAST(NULL AS ARRAY(BIGINT)) AS null_array",
+        )
+        .expect("Trino ARRAY(type) cast syntax should parse");
+        assert_eq!(statements.len(), 1);
     }
 
     #[test]
