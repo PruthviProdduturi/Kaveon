@@ -13,6 +13,7 @@ pub mod shape;
 pub mod sketch;
 pub mod statistics;
 pub mod telemetry;
+pub mod trino_hll;
 pub mod types;
 
 pub use atomic::{try_update_u64, try_update_usize};
@@ -63,3 +64,4 @@ pub use statistics::{
 pub use telemetry::{
     NodeMetrics, OperatorMetrics, PlanMetricsSnapshot, PlanNode, PlanNodeId, PlanPhase, ScanMetrics,
 };
+pub use trino_hll::TrinoHyperLogLog;
