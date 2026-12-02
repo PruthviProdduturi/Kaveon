@@ -1,6 +1,13 @@
 target
 **/target
+target-*
+**/target-*
 .git
 **/*.log
+qualification
 qualification/venv
 qualification/**/__pycache__
+tmp
+**/tmp
+kaveon-catalog.db*
+query-history*.jsonl*

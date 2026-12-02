@@ -2,6 +2,14 @@
 //! arrays store the values but carry no declared maximum character count.
 use crate::logical_plan::{AggregateExpr, LogicalPlan};
 use kaveon_core::{Expr, predicate::ScalarValue};
+use std::collections::HashMap;
+
+/// Explicit bounded-VARCHAR lengths from the SQL catalog, keyed by a
+/// qualified or unqualified table name and then every column name. `None`
+/// represents a column without a supported VARCHAR bound (including CHAR,
+/// unbounded VARCHAR, and non-string types). Names are matched without case
+/// sensitivity. Callers must not derive widths by inspecting rows.
+pub type SourceColumnWidths = HashMap<String, Vec<(String, Option<u32>)>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Width {
@@ -78,11 +86,42 @@ fn expression(expr: &Expr, input: &[Field]) -> Width {
                         _ => Width::Unknown,
                     }
                 }
+                // SUBSTR and SUBSTRING return the declared type width of
+                // their input string. The requested slice length constrains
+                // values, not Trino's result signature.
+                ("SUBSTR" | "SUBSTRING", [source, ..]) => expression(source, input),
+                // A regex extraction is a substring of its source, so its
+                // maximum character width cannot exceed the source width.
+                ("REGEXP_EXTRACT", [source, ..]) => expression(source, input),
+                // Trino reserves up to twelve output characters per input
+                // character: four UTF-8 bytes, each percent-encoded as %HH.
+                ("URL_ENCODE", [source]) => match expression(source, input) {
+                    Width::Bounded(width) => Width::Bounded(width.saturating_mul(12)),
+                    Width::Null => Width::Null,
+                    Width::Unknown => Width::Unknown,
+                },
+                // URLDecoder cannot produce more characters than the encoded
+                // input contains, including replacement characters for invalid
+                // UTF-8 byte sequences.
+                ("URL_DECODE", [source]) => expression(source, input),
                 ("COALESCE", args) => args
                     .iter()
                     .fold(Width::Null, |w, e| w.common(expression(e, input))),
                 _ => Width::Unknown,
             }
+        }
+        Expr::WindowFunction { name, args, .. }
+            if matches!(
+                name.as_str(),
+                "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "LAG" | "LEAD"
+            ) =>
+        {
+            // These window functions return a value selected from their
+            // input column. Preserve its declared VARCHAR bound just as a
+            // direct projection does; the window frame affects which value
+            // is selected, not the type of that value.
+            args.first()
+                .map_or(Width::Unknown, |value| expression(value, input))
         }
         _ => Width::Unknown,
     }
@@ -98,16 +137,73 @@ fn merge(mut left: Vec<Field>, right: Vec<Field>) -> Option<Vec<Field>> {
     Some(left)
 }
 
-fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
+fn source_width(widths: &SourceColumnWidths, table: &str, column: &str) -> Option<Option<u32>> {
+    let columns = source_columns(widths, table)?;
+    columns
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(column))
+        .map(|(_, width)| *width)
+}
+
+fn source_columns<'a>(
+    widths: &'a SourceColumnWidths,
+    table: &str,
+) -> Option<&'a [(String, Option<u32>)]> {
+    widths
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(table))
+        .map(|(_, columns)| columns.as_slice())
+        .or_else(|| {
+            let basename = table.rsplit('.').next().unwrap_or(table);
+            let mut candidates = widths.iter().filter(|(name, _)| {
+                name.eq_ignore_ascii_case(basename)
+                    || name
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|part| part.eq_ignore_ascii_case(basename))
+            });
+            let first = candidates.next().map(|(_, columns)| columns.as_slice())?;
+            candidates.next().is_none().then_some(first)
+        })
+}
+
+fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Option<Vec<Field>> {
     use LogicalPlan::*;
     match plan {
-        Scan { columns, .. } => Some(
-            columns
-                .as_ref()?
-                .iter()
-                .map(|n| (n.clone(), Width::Unknown))
-                .collect(),
-        ),
+        Scan {
+            table,
+            alias,
+            columns,
+        } => {
+            let declared = source_widths.and_then(|widths| source_columns(widths, table));
+            let names = columns.as_ref().map(|names| names.as_slice());
+            let names: Vec<String> = match names {
+                Some(names) => names.to_vec(),
+                None => declared?.iter().map(|(name, _)| name.clone()).collect(),
+            };
+            Some(
+                names
+                    .iter()
+                    .map(|column| {
+                        let width = source_widths
+                            .and_then(|widths| source_width(widths, table, column))
+                            .flatten()
+                            .map_or(Width::Unknown, Width::Bounded);
+                        // The binder names joined scan fields with the SQL
+                        // relation qualifier: an explicit alias, or the
+                        // table's basename when it has none. `table` itself
+                        // remains fully qualified for catalog lookup, but
+                        // using that path here prevents bound references such
+                        // as `supplier.s_name` from matching
+                        // `kaveon.default.supplier.s_name` after a join.
+                        let relation = alias
+                            .as_deref()
+                            .unwrap_or_else(|| table.rsplit('.').next().unwrap_or(table));
+                        (format!("{relation}.{column}"), width)
+                    })
+                    .collect(),
+            )
+        }
         Unnest {
             expressions,
             columns,
@@ -136,7 +232,7 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
             Some(fields)
         }
         Project { input, columns } => {
-            let input = schema(input);
+            let input = schema(input, source_widths);
             let mut fields = Vec::new();
             for e in columns {
                 if matches!(e, Expr::Star) {
@@ -152,7 +248,7 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
             group_by,
             aggregates,
         } => {
-            let input = schema(input).unwrap_or_default();
+            let input = schema(input, source_widths).unwrap_or_default();
             Some(
                 group_by
                     .iter()
@@ -173,8 +269,31 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
             using_columns,
             ..
         } if using_columns.is_none() => {
-            let mut fields = schema(left)?;
-            fields.extend(schema(right)?);
+            let mut fields = schema(left, source_widths)?;
+            fields.extend(schema(right, source_widths)?);
+            Some(fields)
+        }
+        Join {
+            left,
+            right,
+            using_columns: Some(using_columns),
+            ..
+        } => {
+            // A USING join exposes the left key as its single unqualified
+            // output key and suppresses the matching right key. Keep the
+            // remaining relation fields so bounded VARCHAR metadata can
+            // flow through projections above the join.
+            let mut fields = schema(left, source_widths)?;
+            fields.extend(
+                schema(right, source_widths)?
+                    .into_iter()
+                    .filter(|(field, _)| {
+                        let unqualified = field.rsplit('.').next().unwrap_or(field);
+                        !using_columns
+                            .iter()
+                            .any(|key| key.eq_ignore_ascii_case(unqualified))
+                    }),
+            );
             Some(fields)
         }
         Filter { input, .. }
@@ -183,21 +302,26 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
         | Limit { input, .. }
         | Distinct { input }
         | SemiJoin { left: input, .. }
-        | AntiJoin { left: input, .. } => schema(input),
+        | AntiJoin { left: input, .. } => schema(input, source_widths),
         Union { inputs, .. } => {
             let (first, rest) = inputs.split_first()?;
-            rest.iter()
-                .try_fold(schema(first)?, |l, r| merge(l, schema(r)?))
+            rest.iter().try_fold(schema(first, source_widths)?, |l, r| {
+                merge(l, schema(r, source_widths)?)
+            })
         }
         Except { left, right, .. } | Intersect { left, right, .. } => {
-            merge(schema(left)?, schema(right)?)
+            merge(schema(left, source_widths)?, schema(right, source_widths)?)
         }
         Window {
             input,
             window_exprs,
         } => {
-            let mut fields = schema(input)?;
-            fields.extend(window_exprs.iter().map(|e| (name(e), Width::Unknown)));
+            let mut fields = schema(input, source_widths)?;
+            let window_fields = window_exprs
+                .iter()
+                .map(|e| (name(e), expression(e, &fields)))
+                .collect::<Vec<_>>();
+            fields.extend(window_fields);
             Some(fields)
         }
         Join { .. } => None,
@@ -206,7 +330,21 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
 
 /// Ordinal bounds known from SQL types, including empty inputs and typed NULL.
 pub fn output_bounds(plan: &LogicalPlan) -> Vec<Option<u32>> {
-    schema(plan)
+    output_bounds_with_source_widths(plan, &SourceColumnWidths::new())
+}
+
+/// Ordinal bounded-VARCHAR lengths for SQL output expressions, augmented with
+/// catalog declarations for direct source-column projections. The map can use
+/// the `Scan.table` name exactly, or a basename when that name is unique in
+/// the map. It must include every column in each source table; use `None` for
+/// columns that are not bounded VARCHARs. In particular CHAR widths remain
+/// unbound here so a caller cannot label a `CHAR(n)` result as `VARCHAR(n)`.
+/// Widths are never read from data values.
+pub fn output_bounds_with_source_widths(
+    plan: &LogicalPlan,
+    source_widths: &SourceColumnWidths,
+) -> Vec<Option<u32>> {
+    schema(plan, Some(source_widths))
         .unwrap_or_default()
         .into_iter()
         .map(|(_, w)| match w {
@@ -218,7 +356,7 @@ pub fn output_bounds(plan: &LogicalPlan) -> Vec<Option<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::output_bounds;
+    use super::{SourceColumnWidths, output_bounds, output_bounds_with_source_widths};
     use crate::logical_plan::trino_logical_plan;
 
     #[test]
@@ -238,8 +376,24 @@ mod tests {
                 vec![Some(8)],
             ),
             (
+                "SELECT REGEXP_EXTRACT('café-42', '([0-9]+)', 1)",
+                vec![Some(7)],
+            ),
+            (
+                "SELECT URL_ENCODE('abc'), URL_ENCODE('日本'), URL_DECODE('%FF')",
+                vec![Some(36), Some(24), Some(3)],
+            ),
+            (
+                "SELECT URL_ENCODE(CAST(NULL AS VARCHAR(7))), URL_DECODE(CAST(NULL AS VARCHAR(9)))",
+                vec![Some(84), Some(9)],
+            ),
+            (
                 "SELECT CAST('a' AS VARCHAR(5)) UNION ALL SELECT CAST('b' AS VARCHAR)",
                 vec![None],
+            ),
+            (
+                "SELECT id, LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c')) AS t(id, peer, value) ORDER BY id",
+                vec![None, Some(1)],
             ),
             (
                 "SELECT k, COUNT(*), SUM(v) FROM (VALUES ('a',1),('a',NULL),('b',2)) t(k,v) GROUP BY k ORDER BY k",
@@ -249,9 +403,279 @@ mod tests {
                 "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2,'p'),(2,'qr')) b(k,y) ON a.x=b.k",
                 vec![None, Some(2)],
             ),
+            (
+                "SELECT id, l_value, r_value FROM (VALUES (1, 'left-one'), (2, 'left-two')) AS l(id, l_value) JOIN (VALUES (1, 'right-one'), (3, 'right-three')) AS r(id, r_value) USING (id) ORDER BY id",
+                vec![None, Some(8), Some(11)],
+            ),
         ] {
             let plan = trino_logical_plan(sql, &[], &Default::default(), false).unwrap();
             assert_eq!(output_bounds(&plan), expected, "{sql}: {plan:?}");
         }
+    }
+
+    #[test]
+    fn direct_source_projection_uses_only_explicit_catalog_widths() {
+        let plan = trino_logical_plan(
+            "SELECT l_returnflag, l_linestatus FROM lineitem",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(output_bounds(&plan), vec![None, None]);
+        let widths = SourceColumnWidths::from([(
+            "tpch.public.lineitem".into(),
+            vec![
+                ("l_returnflag".into(), Some(1)),
+                ("l_linestatus".into(), Some(1)),
+                ("note".into(), None),
+                ("fixed_code".into(), None), // CHAR is intentionally unsupported here.
+            ],
+        )]);
+        assert_eq!(
+            output_bounds_with_source_widths(&plan, &widths),
+            vec![Some(1), Some(1)]
+        );
+
+        let alias_plan = trino_logical_plan(
+            "SELECT l.l_returnflag FROM tpch.public.lineitem AS l",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            output_bounds_with_source_widths(&alias_plan, &widths),
+            vec![Some(1)]
+        );
+
+        // A bounded declaration is schema metadata, not a claim about the
+        // observed strings. An undeclared width remains unbounded.
+        let unknown =
+            trino_logical_plan("SELECT note FROM lineitem", &[], &Default::default(), false)
+                .unwrap();
+        assert_eq!(
+            output_bounds_with_source_widths(&unknown, &widths),
+            vec![None]
+        );
+        let char_column = trino_logical_plan(
+            "SELECT fixed_code FROM lineitem",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            output_bounds_with_source_widths(&char_column, &widths),
+            vec![None],
+            "CHAR must not be surfaced as a VARCHAR bound"
+        );
+
+        let star = trino_logical_plan(
+            "SELECT * FROM tpch.public.lineitem",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            output_bounds_with_source_widths(&star, &widths),
+            vec![Some(1), Some(1), None, None]
+        );
+    }
+
+    #[test]
+    fn substr_preserves_catalog_varchar_width_through_grouping() {
+        let plan = trino_logical_plan(
+            "SELECT country_code FROM (SELECT SUBSTR(c_phone, 1, 2) AS country_code FROM customer) t GROUP BY country_code",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        let widths = SourceColumnWidths::from([(
+            "customer".to_owned(),
+            vec![("c_phone".to_owned(), Some(15))],
+        )]);
+        assert_eq!(
+            output_bounds_with_source_widths(&plan, &widths),
+            vec![Some(15)],
+            "the substring value is at most two characters, but its SQL signature retains VARCHAR(15)"
+        );
+    }
+
+    #[test]
+    fn joined_source_projection_keeps_catalog_widths_with_qualified_scan_names() {
+        use crate::logical_plan::{JoinType, LogicalPlan};
+        use kaveon_core::Expr;
+
+        let widths = SourceColumnWidths::from([
+            (
+                "kaveon.default.supplier".to_owned(),
+                vec![("s_name".to_owned(), Some(25))],
+            ),
+            (
+                "kaveon.default.nation".to_owned(),
+                vec![("n_name".to_owned(), Some(25))],
+            ),
+        ]);
+        let joined = LogicalPlan::Join {
+            left: Box::new(LogicalPlan::Scan {
+                table: "kaveon.default.supplier".to_owned(),
+                alias: None,
+                columns: None,
+            }),
+            right: Box::new(LogicalPlan::Scan {
+                table: "kaveon.default.nation".to_owned(),
+                alias: None,
+                columns: None,
+            }),
+            join_type: JoinType::Inner,
+            condition: None,
+            assert_single_match: false,
+            using_columns: None,
+            distribution: crate::logical_plan::JoinDistribution::Partitioned,
+        };
+        let plan = LogicalPlan::Project {
+            input: Box::new(joined),
+            columns: vec![
+                Expr::Column("supplier.s_name".to_owned()),
+                Expr::Column("nation.n_name".to_owned()),
+            ],
+        };
+
+        assert_eq!(
+            output_bounds_with_source_widths(&plan, &widths),
+            vec![Some(25), Some(25)]
+        );
+    }
+
+    #[test]
+    fn joined_source_projection_uses_explicit_scan_aliases() {
+        use crate::logical_plan::{JoinType, LogicalPlan};
+        use kaveon_core::Expr;
+
+        let widths = SourceColumnWidths::from([
+            (
+                "kaveon.default.supplier".to_owned(),
+                vec![("s_name".to_owned(), Some(25))],
+            ),
+            (
+                "kaveon.default.nation".to_owned(),
+                vec![("n_name".to_owned(), Some(25))],
+            ),
+        ]);
+        let joined = LogicalPlan::Join {
+            left: Box::new(LogicalPlan::Scan {
+                table: "kaveon.default.supplier".to_owned(),
+                alias: Some("s".to_owned()),
+                columns: None,
+            }),
+            right: Box::new(LogicalPlan::Scan {
+                table: "kaveon.default.nation".to_owned(),
+                alias: Some("n".to_owned()),
+                columns: None,
+            }),
+            join_type: JoinType::Inner,
+            condition: None,
+            assert_single_match: false,
+            using_columns: None,
+            distribution: crate::logical_plan::JoinDistribution::Partitioned,
+        };
+        let plan = LogicalPlan::Project {
+            input: Box::new(joined),
+            columns: vec![
+                Expr::Column("s.s_name".to_owned()),
+                Expr::Column("n.n_name".to_owned()),
+            ],
+        };
+
+        assert_eq!(
+            output_bounds_with_source_widths(&plan, &widths),
+            vec![Some(25), Some(25)]
+        );
+    }
+
+    #[test]
+    fn tpch_q2_join_projection_preserves_trino_varchar_widths() {
+        // Pinned Trino 483 Q2 output: s_name, n_name, p_mfgr, s_address,
+        // s_phone, s_comment are varchar(25/25/25/40/15/101). Keep this
+        // full correlated five-table shape here because its original result
+        // lost these widths when joined scans were qualified by table name.
+        let sql = "SELECT s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment FROM part, supplier, partsupp, nation, region WHERE p_partkey = ps_partkey AND s_suppkey = ps_suppkey AND p_size = 15 AND p_type LIKE '%BRASS' AND s_nationkey = n_nationkey AND n_regionkey = r_regionkey AND r_name = 'EUROPE' AND ps_supplycost = (SELECT min(ps_supplycost) FROM partsupp, supplier, nation, region WHERE p_partkey = ps_partkey AND s_suppkey = ps_suppkey AND s_nationkey = n_nationkey AND n_regionkey = r_regionkey AND r_name = 'EUROPE') ORDER BY s_acctbal DESC, n_name, s_name, p_partkey LIMIT 100";
+        let plan = trino_logical_plan(sql, &[], &Default::default(), false).unwrap();
+        let widths = SourceColumnWidths::from([
+            (
+                "part".to_owned(),
+                vec![
+                    ("p_partkey".to_owned(), None),
+                    ("p_mfgr".to_owned(), Some(25)),
+                    ("p_size".to_owned(), None),
+                    ("p_type".to_owned(), Some(25)),
+                ],
+            ),
+            (
+                "supplier".to_owned(),
+                vec![
+                    ("s_suppkey".to_owned(), None),
+                    ("s_acctbal".to_owned(), None),
+                    ("s_name".to_owned(), Some(25)),
+                    ("s_address".to_owned(), Some(40)),
+                    ("s_phone".to_owned(), Some(15)),
+                    ("s_nationkey".to_owned(), None),
+                    ("s_comment".to_owned(), Some(101)),
+                ],
+            ),
+            (
+                "partsupp".to_owned(),
+                vec![
+                    ("ps_partkey".to_owned(), None),
+                    ("ps_suppkey".to_owned(), None),
+                    ("ps_supplycost".to_owned(), None),
+                ],
+            ),
+            (
+                "nation".to_owned(),
+                vec![
+                    ("n_nationkey".to_owned(), None),
+                    ("n_name".to_owned(), Some(25)),
+                    ("n_regionkey".to_owned(), None),
+                ],
+            ),
+            (
+                "region".to_owned(),
+                vec![
+                    ("r_regionkey".to_owned(), None),
+                    ("r_name".to_owned(), Some(25)),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            output_bounds_with_source_widths(&plan, &widths),
+            vec![
+                None,
+                Some(25),
+                Some(25),
+                None,
+                Some(25),
+                Some(40),
+                Some(15),
+                Some(101)
+            ],
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn value_preserving_window_functions_keep_varchar_bounds() {
+        let plan = trino_logical_plan(
+            "SELECT id, LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c')) AS t(id, peer, value) ORDER BY id",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(output_bounds(&plan), vec![None, Some(1)]);
     }
 }

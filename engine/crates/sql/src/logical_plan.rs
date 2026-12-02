@@ -66,6 +66,23 @@ pub enum AggregateExpr {
         expr: Expr,
         distinct: bool,
     },
+    /// Numerically stable population/sample standard deviation and variance.
+    StddevPop {
+        expr: Expr,
+        distinct: bool,
+    },
+    StddevSamp {
+        expr: Expr,
+        distinct: bool,
+    },
+    VariancePop {
+        expr: Expr,
+        distinct: bool,
+    },
+    VarianceSamp {
+        expr: Expr,
+        distinct: bool,
+    },
     /// `STRING_AGG([DISTINCT] expr, literal_separator)`, optionally ordered by
     /// the same value expression through SQL Server's `WITHIN GROUP` clause.
     StringAgg {
@@ -77,8 +94,24 @@ pub enum AggregateExpr {
         /// the order key so distributed merges can retain exact semantics.
         order_desc: Option<bool>,
     },
+    /// ARRAY_AGG over supported scalar values. Ordered forms retain every SQL
+    /// order key so execution can preserve typed ordering and tie-breaks.
+    ArrayAgg {
+        expr: Expr,
+        distinct: bool,
+        order_by: Vec<OrderKey>,
+        /// SQL FILTER predicate. ARRAY_AGG retains included NULL values, so
+        /// the predicate cannot be lowered to a CASE on the value argument.
+        filter: Option<Expr>,
+        /// Internal column name for distinct ARRAY_AGG calls with identical
+        /// value arguments.
+        output_alias: Option<String>,
+    },
     Min(Expr),
     Max(Expr),
+    BoolAnd(Expr),
+    BoolOr(Expr),
+    Every(Expr),
     /// `APPROX_COUNT_DISTINCT(expr)` (`APPROX_DISTINCT` in Trino's name):
     /// the distinct count from a HyperLogLog sketch. `as_count` marks a
     /// `COUNT(DISTINCT expr)` the `approximate` session setting turned
@@ -88,8 +121,6 @@ pub enum AggregateExpr {
         expr: Expr,
         as_count: bool,
     },
-    /// `APPROX_SET(expr)`: Trino-compatible HyperLogLog object.
-    ApproxSet(Expr),
     /// `APPROX_PERCENTILE(expr, p)` or `APPROX_PERCENTILE(expr, ARRAY[p, …])`:
     /// the values at the fractions from a KLL sketch.
     ApproxPercentile {
@@ -99,6 +130,8 @@ pub enum AggregateExpr {
     /// `APPROX_COUNT_DISTINCT_STATE(expr)`: the HyperLogLog sketch itself,
     /// as base64 text of its compact encoding, mergeable with any other.
     ApproxDistinctState(Expr),
+    /// Trino `APPROX_SET(expr)`: an Airlift-compatible HyperLogLog value.
+    ApproxSet(Expr),
     /// `COLUMN_STATISTICS(expr)`: the column's read profile over the rows
     /// aggregated — null count, exact bounds, the distinct-count and
     /// quantile sketches — as the JSON `ANALYZE` stores per column.
@@ -112,13 +145,21 @@ impl AggregateExpr {
             Self::Count { .. } => "COUNT",
             Self::Sum { .. } => "SUM",
             Self::Avg { .. } => "AVG",
+            Self::StddevPop { .. } => "STDDEV_POP",
+            Self::StddevSamp { .. } => "STDDEV_SAMP",
+            Self::VariancePop { .. } => "VAR_POP",
+            Self::VarianceSamp { .. } => "VAR_SAMP",
             Self::StringAgg { .. } => "STRING_AGG",
+            Self::ArrayAgg { .. } => "ARRAY_AGG",
             Self::Min(_) => "MIN",
             Self::Max(_) => "MAX",
+            Self::BoolAnd(_) => "BOOL_AND",
+            Self::BoolOr(_) => "BOOL_OR",
+            Self::Every(_) => "EVERY",
             Self::ApproxDistinct { .. } => "APPROX_COUNT_DISTINCT",
-            Self::ApproxSet(_) => "APPROX_SET",
             Self::ApproxPercentile { .. } => "APPROX_PERCENTILE",
             Self::ApproxDistinctState(_) => "APPROX_COUNT_DISTINCT_STATE",
+            Self::ApproxSet(_) => "APPROX_SET",
             Self::ColumnStatistics(_) => "COLUMN_STATISTICS",
         }
     }
@@ -129,13 +170,21 @@ impl AggregateExpr {
             Self::Count { expr, .. }
             | Self::Sum { expr, .. }
             | Self::Avg { expr, .. }
+            | Self::StddevPop { expr, .. }
+            | Self::StddevSamp { expr, .. }
+            | Self::VariancePop { expr, .. }
+            | Self::VarianceSamp { expr, .. }
             | Self::StringAgg { expr, .. }
+            | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BoolAnd(expr)
+            | Self::BoolOr(expr)
+            | Self::Every(expr)
             | Self::ApproxDistinct { expr, .. }
-            | Self::ApproxSet(expr)
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
+            | Self::ApproxSet(expr)
             | Self::ColumnStatistics(expr) => expr,
         }
     }
@@ -145,13 +194,21 @@ impl AggregateExpr {
             Self::Count { expr, .. }
             | Self::Sum { expr, .. }
             | Self::Avg { expr, .. }
+            | Self::StddevPop { expr, .. }
+            | Self::StddevSamp { expr, .. }
+            | Self::VariancePop { expr, .. }
+            | Self::VarianceSamp { expr, .. }
             | Self::StringAgg { expr, .. }
+            | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BoolAnd(expr)
+            | Self::BoolOr(expr)
+            | Self::Every(expr)
             | Self::ApproxDistinct { expr, .. }
-            | Self::ApproxSet(expr)
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
+            | Self::ApproxSet(expr)
             | Self::ColumnStatistics(expr) => expr,
         }
     }
@@ -191,10 +248,48 @@ impl AggregateExpr {
         args
     }
 
+    /// Any additional source expressions required by the aggregate operator.
+    pub fn ordering_expressions(&self) -> Vec<&Expr> {
+        match self {
+            Self::ArrayAgg { order_by, .. } => order_by.iter().map(|(expr, _, _)| expr).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The call as an expression, as a projection writes it.
     pub fn as_function(&self) -> Expr {
+        if let Self::ArrayAgg {
+            expr,
+            distinct,
+            filter: Some(filter),
+            order_by,
+            ..
+        } = self
+        {
+            let mut args = vec![
+                expr.clone(),
+                filter.clone(),
+                Expr::Literal(ScalarValue::Bool(*distinct)),
+            ];
+            args.extend(
+                order_by
+                    .iter()
+                    .map(|(key, ascending, nulls_first)| Expr::Function {
+                        name: "__KAVEON_ARRAY_AGG_ORDER_KEY".into(),
+                        args: vec![
+                            key.clone(),
+                            Expr::Literal(ScalarValue::Bool(*ascending)),
+                            Expr::Literal(ScalarValue::Bool(*nulls_first)),
+                        ],
+                    }),
+            );
+            return Expr::Function {
+                name: "__KAVEON_FILTERED_ARRAY_AGG".into(),
+                args,
+            };
+        }
         Expr::Function {
-            name: self.function_name().into(),
+            name: self.written_name().into(),
             args: self.arguments(),
         }
     }
@@ -202,6 +297,13 @@ impl AggregateExpr {
     /// The output column the planners name this aggregate by when the
     /// statement gives no alias.
     pub fn output_name(&self) -> String {
+        if let Self::ArrayAgg {
+            output_alias: Some(name),
+            ..
+        } = self
+        {
+            return name.clone();
+        }
         kaveon_core::aggregate_output_name(self.written_name(), &self.arguments())
     }
 
@@ -209,7 +311,7 @@ impl AggregateExpr {
     pub fn is_approximate(&self) -> bool {
         matches!(
             self,
-            Self::ApproxDistinct { .. } | Self::ApproxSet(_) | Self::ApproxPercentile { .. }
+            Self::ApproxDistinct { .. } | Self::ApproxPercentile { .. }
         )
     }
 
@@ -268,6 +370,9 @@ pub enum LogicalPlan {
         right: Box<LogicalPlan>,
         join_type: JoinType,
         condition: Option<Expr>,
+        /// The right side is a scalar subquery: each left row may match at
+        /// most one right row or execution fails with SUBQUERY_MULTIPLE_ROWS.
+        assert_single_match: bool,
         /// Column names from `JOIN ... USING`; used by binding to suppress
         /// the duplicate right-hand output columns for wildcard projections.
         using_columns: Option<Vec<String>>,
@@ -530,9 +635,38 @@ pub fn trino_logical_plan(
     named_parameters: &HashMap<String, ParameterValue>,
     approximate: bool,
 ) -> Result<LogicalPlan> {
+    trino_logical_plan_with_session_timezone(sql, parameters, named_parameters, approximate, "UTC")
+}
+
+/// Trino protocol planning with the request's session zone embedded into
+/// AT TIME ZONE expressions. Trino first interprets an unzoned timestamp in
+/// the session zone, then renders that instant in the requested zone.
+pub fn trino_logical_plan_with_session_timezone(
+    sql: &str,
+    parameters: &[ParameterValue],
+    named_parameters: &HashMap<String, ParameterValue>,
+    approximate: bool,
+    session_timezone: &str,
+) -> Result<LogicalPlan> {
     let mut statements = parse_sql(sql)?;
     bind_parameters(&mut statements, parameters, named_parameters)?;
     crate::trino_arithmetic::bind(&mut statements);
+    let session_timezone = session_timezone.trim();
+    if session_timezone.is_empty() {
+        return Err(sql_err("Trino session time zone must not be empty"));
+    }
+    let _ = visit_expressions_mut(&mut statements, &mut |expression: &mut ast::Expr| {
+        if let ast::Expr::AtTimeZone { time_zone, .. } = expression
+            && let ast::Expr::Value(
+                ast::Value::SingleQuotedString(target) | ast::Value::DoubleQuotedString(target),
+            ) = time_zone.as_ref()
+        {
+            **time_zone = ast::Expr::Value(ast::Value::SingleQuotedString(format!(
+                "__KAVEON_TZ_SESSION__{session_timezone}__TARGET__{target}"
+            )));
+        }
+        ControlFlow::<(), ()>::Continue(())
+    });
     lower_statements(statements, true, approximate)
 }
 
@@ -901,7 +1035,10 @@ fn query_to_plan(query: &ast::Query, parent: &Lowering) -> Result<LogicalPlan> {
     };
 
     let (plan, visible) = match &query.order_by {
-        Some(ob) => build_order_by(plan, &ob.exprs, &bindings)?,
+        Some(ob) => {
+            let expanded = expand_tsql_order_by_all(query, ob)?;
+            build_order_by(plan, expanded.as_deref().unwrap_or(&ob.exprs), &bindings)?
+        }
         None => (plan, None),
     };
     // T-SQL's `TOP n`, which sqlparser hands back on the Select and which
@@ -1159,6 +1296,12 @@ fn select_to_plan_with_bindings(
     ctes: &Lowering,
 ) -> Result<(LogicalPlan, ExpressionBindings)> {
     let select = expand_named_windows(select)?;
+    reject_having_aggregate_alias(&select)?;
+    if select.into.is_some() {
+        return Err(sql_err(
+            "SELECT INTO is not supported; it requires transactional table creation and insertion",
+        ));
+    }
     let qualify = select.qualify.as_ref().map(ast_expr_to_expr).transpose()?;
     // Projection scalar subqueries are lowered after the outer aggregation and
     // window stages.  That keeps their single-row relation available to the
@@ -1176,7 +1319,8 @@ fn select_to_plan_with_bindings(
 
     let has_aggregates = select.projection.iter().any(contains_aggregate_select_item)
         || select.having.as_ref().is_some_and(contains_aggregate_expr)
-        || matches!(&select.group_by, ast::GroupByExpr::Expressions(exprs, _) if !exprs.is_empty());
+        || matches!(&select.group_by, ast::GroupByExpr::Expressions(exprs, _) if !exprs.is_empty())
+        || matches!(&select.group_by, ast::GroupByExpr::All(_));
 
     let plan = if has_aggregates {
         build_aggregate(plan, &select, ctes.approximate)?
@@ -1258,8 +1402,12 @@ fn attach_projection_scalars(plan: LogicalPlan, scalars: Vec<LogicalPlan>) -> Lo
         .fold(plan, |left, right| LogicalPlan::Join {
             left: Box::new(left),
             right: Box::new(right),
-            join_type: JoinType::Cross,
-            condition: None,
+            // A scalar subquery with no rows evaluates to NULL.  Keep the
+            // outer row and null-extend the scalar column instead of letting
+            // a CROSS JOIN silently discard it.
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+            assert_single_match: true,
             using_columns: None,
             distribution: JoinDistribution::Partitioned,
         })
@@ -1279,8 +1427,9 @@ fn computes_with_aggregate(item: &ast::SelectItem) -> bool {
     !matches!(expr, ast::Expr::Function(_)) && contains_aggregate_expr(expr)
 }
 
-/// The scalar subqueries of a HAVING join the aggregate's output: one
-/// single-row relation per subquery, cross-joined below the HAVING filter.
+/// The scalar subqueries of a HAVING join the aggregate's output below the
+/// filter. A left join preserves the outer aggregate row when a scalar
+/// subquery returns no rows, as SQL requires, and supplies NULL to HAVING.
 fn attach_having_scalars(plan: LogicalPlan, scalars: Vec<LogicalPlan>) -> LogicalPlan {
     if scalars.is_empty() {
         return plan;
@@ -1294,8 +1443,9 @@ fn attach_having_scalars(plan: LogicalPlan, scalars: Vec<LogicalPlan>) -> Logica
                 input = LogicalPlan::Join {
                     left: Box::new(input),
                     right: Box::new(scalar),
-                    join_type: JoinType::Cross,
-                    condition: None,
+                    join_type: JoinType::Left,
+                    condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+                    assert_single_match: true,
                     using_columns: None,
                     distribution: JoinDistribution::Partitioned,
                 };
@@ -1389,6 +1539,7 @@ fn build_from_clause(select: &ast::Select, ctes: &Lowering) -> Result<LogicalPla
             right: Box::new(right),
             join_type: JoinType::Cross,
             condition: None,
+            assert_single_match: false,
             using_columns: None,
             distribution: JoinDistribution::Partitioned,
         };
@@ -1441,8 +1592,24 @@ fn is_array_unnest_expression(expression: &Expr) -> bool {
                     || name.eq_ignore_ascii_case("MAP_ENTRIES")
                     || name.eq_ignore_ascii_case("ARRAY_HISTOGRAM")
                     || name.eq_ignore_ascii_case("SPLIT")
+                    || name.eq_ignore_ascii_case("TSQL_STRING_SPLIT")
                     || name.eq_ignore_ascii_case("MAP")
         )
+}
+
+fn validate_tsql_string_split_separator(expressions: &[Expr]) -> Result<()> {
+    // SQL Server and Fabric define STRING_SPLIT's separator as one character.
+    // SPLIT is more general, so an invalid literal must not silently acquire
+    // SPLIT's multi-character or empty-separator semantics.
+    let Some(Expr::Literal(ScalarValue::Utf8(separator))) = expressions.get(1) else {
+        return Ok(());
+    };
+    if separator.chars().count() != 1 || separator.contains('\0') {
+        return Err(sql_err(
+            "STRING_SPLIT separator must be one non-NUL character",
+        ));
+    }
+    Ok(())
 }
 
 /// Trino exposes maps directly to `UNNEST`, yielding one row field for the
@@ -1612,6 +1779,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                         ast_expr_to_expr(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                validate_tsql_string_split_separator(&expressions)?;
                 let with_ordinality = if let Some(argument) = function.args.get(2) {
                     let ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(value)) = argument
                     else {
@@ -1630,7 +1798,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                     false
                 };
                 let split = Expr::Function {
-                    name: "SPLIT".into(),
+                    name: "TSQL_STRING_SPLIT".into(),
                     args: expressions,
                 };
                 if expression_contains_column(&split) {
@@ -1983,6 +2151,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                     ast_expr_to_expr(value)
                 })
                 .collect::<Result<Vec<_>>>()?;
+            validate_tsql_string_split_separator(&expressions)?;
             let with_ordinality = if let Some(argument) = args.get(2) {
                 let ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(value)) = argument else {
                     return Err(sql_err("STRING_SPLIT ordinal mode must be literal 0 or 1"));
@@ -1998,7 +2167,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                 false
             };
             let split = Expr::Function {
-                name: "SPLIT".into(),
+                name: "TSQL_STRING_SPLIT".into(),
                 args: expressions,
             };
             if expression_contains_column(&split) && !*lateral {
@@ -2235,6 +2404,7 @@ fn apply_joins(mut left: LogicalPlan, joins: &[ast::Join], ctes: &Lowering) -> R
                 right: Box::new(right),
                 join_type: JoinType::Cross,
                 condition: None,
+                assert_single_match: false,
                 using_columns: using_columns.clone(),
                 distribution: JoinDistribution::Partitioned,
             };
@@ -2248,6 +2418,7 @@ fn apply_joins(mut left: LogicalPlan, joins: &[ast::Join], ctes: &Lowering) -> R
                 right: Box::new(right),
                 join_type,
                 condition,
+                assert_single_match: false,
                 using_columns,
                 distribution: JoinDistribution::Partitioned,
             };
@@ -2531,8 +2702,9 @@ fn extract_subquery_predicates(
                 *plan = LogicalPlan::Join {
                     left: Box::new(current),
                     right: Box::new(scalar),
-                    join_type: JoinType::Cross,
-                    condition: None,
+                    join_type: JoinType::Left,
+                    condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+                    assert_single_match: true,
                     using_columns: None,
                     distribution: JoinDistribution::Partitioned,
                 };
@@ -2546,7 +2718,7 @@ fn extract_subquery_predicates(
 /// Each scalar subquery in `expr` becomes one column of a single-row
 /// relation, handed to `sink` to join into the query, and the expression
 /// refers to that column. `x < (SELECT avg(y) FROM t)` is `x <
-/// __kaveon_scalar_0` beside a cross join with the one-row aggregate; the
+/// __kaveon_scalar_0` beside a null-preserving join with the scalar relation; the
 /// binder later turns a subquery correlated with the query into a join on
 /// the correlation. Only subqueries in comparison positions are lowered;
 /// one nested deeper keeps its error.
@@ -2633,10 +2805,36 @@ fn replace_scalar_subqueries(
     })
 }
 
-/// The subquery's plan as a single-row relation whose one column is
-/// `name`: an ungrouped aggregate (possibly under HAVING) selecting one
-/// expression. Anything else could yield several rows, which a scalar
-/// position cannot take.
+/// Whether this relation can produce at most one row without inspecting data.
+/// Scalar lowering uses this proof to admit safe LIMIT > 1 shapes (for
+/// example, LIMIT 2 over a global aggregate) without accepting a relation
+/// that may duplicate its outer row.
+fn scalar_relation_at_most_one(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Aggregate { group_by, .. } => group_by.is_empty(),
+        // These operators can filter or reshape rows, but cannot increase the
+        // input cardinality. In particular, HAVING may remove the global
+        // aggregate row, so the scalar attachment must preserve NULL-fill.
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Project { input, .. }
+        | LogicalPlan::Distinct { input }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. } => scalar_relation_at_most_one(input),
+        LogicalPlan::Limit { input, count } => *count <= 1 || scalar_relation_at_most_one(input),
+        // Constant ARRAY UNNEST has no more rows than its literal arguments.
+        LogicalPlan::Unnest { expressions, .. } => expressions.iter().all(|expr| {
+            matches!(
+                expr,
+                Expr::Function { name, args } if name == "ARRAY" && args.len() <= 1
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// The subquery's plan as a relation with its value exposed as `name`. The
+/// enclosing scalar join supplies NULL when this relation is empty and checks
+/// cardinality at execution time.
 fn scalar_subquery_plan(plan: LogicalPlan, name: &str) -> Result<LogicalPlan> {
     if let LogicalPlan::Limit { input, count } = &plan
         && *count > 0
@@ -2813,30 +3011,7 @@ fn scalar_subquery_plan(plan: LogicalPlan, name: &str) -> Result<LogicalPlan> {
     if matches!(column, Expr::Star) {
         return Err(sql_err("a scalar subquery must select exactly one column"));
     }
-    fn single_row(plan: &LogicalPlan) -> bool {
-        match plan {
-            LogicalPlan::Aggregate { group_by, .. } => group_by.is_empty(),
-            // A HAVING filter over an ungrouped aggregate still emits one
-            // row (possibly with NULL aggregate values). A WHERE filter over
-            // a constant relation can emit zero rows, so it is not safe to
-            // model as a cross-joined scalar without an Apply/null-fill
-            // operator.
-            LogicalPlan::Filter { input, .. } => {
-                matches!(input.as_ref(), LogicalPlan::Aggregate { group_by, .. } if group_by.is_empty())
-            }
-            // `SELECT 42` and constant `UNNEST(ARRAY[...])` relations are
-            // statically single-row when every array has at most one value.
-            LogicalPlan::Unnest { expressions, .. } => expressions.iter().all(|expr| {
-                matches!(
-                    expr,
-                    Expr::Function { name, args }
-                        if name == "ARRAY" && args.len() <= 1
-                )
-            }),
-            _ => false,
-        }
-    }
-    if zero_limit || (positive_offset && single_row(&input)) {
+    if zero_limit || (positive_offset && scalar_relation_at_most_one(&input)) {
         return Ok(LogicalPlan::Unnest {
             expressions: vec![Expr::Function {
                 name: "ARRAY".to_owned(),
@@ -2854,7 +3029,7 @@ fn scalar_subquery_plan(plan: LogicalPlan, name: &str) -> Result<LogicalPlan> {
         ));
     }
     if let Some(count) = bounded_limit
-        && !single_row(&input)
+        && !scalar_relation_at_most_one(&input)
     {
         let source = LogicalPlan::Project {
             input,
@@ -2873,11 +3048,6 @@ fn scalar_subquery_plan(plan: LogicalPlan, name: &str) -> Result<LogicalPlan> {
                 name: name.to_owned(),
             }],
         });
-    }
-    if !single_row(&input) {
-        return Err(sql_err(
-            "a scalar subquery must be an ungrouped aggregate, so that it yields one row",
-        ));
     }
     let expr = match column {
         Expr::Alias { expr, .. } => (**expr).clone(),
@@ -2970,8 +3140,53 @@ fn build_aggregate(
             });
             (group_by_ast, sets)
         }
-        ast::GroupByExpr::All(_) => {
-            return Err(sql_err("GROUP BY ALL is not supported"));
+        ast::GroupByExpr::All(modifiers) => {
+            if !modifiers.is_empty() {
+                return Err(sql_err(
+                    "GROUP BY ALL does not support ROLLUP, CUBE, or other grouping modifiers",
+                ));
+            }
+            let mut keys = Vec::new();
+            let mut aliases = std::collections::HashSet::new();
+            let mut found_aggregate = false;
+            for item in &select.projection {
+                let (expr, alias) = match item {
+                    ast::SelectItem::UnnamedExpr(expr) => (expr, None),
+                    ast::SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias)),
+                    ast::SelectItem::Wildcard(_) | ast::SelectItem::QualifiedWildcard(_, _) => {
+                        return Err(sql_err(
+                            "GROUP BY ALL requires an explicit, non-wildcard select list",
+                        ));
+                    }
+                };
+                if let Some(alias) = alias
+                    && !aliases.insert(alias.value.to_lowercase())
+                {
+                    return Err(sql_err("GROUP BY ALL requires unique select-list aliases"));
+                }
+                match expr {
+                    ast::Expr::Identifier(_) | ast::Expr::CompoundIdentifier(_) => {
+                        keys.push(expr.clone());
+                    }
+                    ast::Expr::Function(function)
+                        if function.over.is_none()
+                            && is_aggregate_function(&canonical_function_name(function)) =>
+                    {
+                        found_aggregate = true;
+                    }
+                    _ => {
+                        return Err(sql_err(
+                            "GROUP BY ALL currently supports column projections and direct aggregate calls",
+                        ));
+                    }
+                }
+            }
+            if keys.is_empty() && !found_aggregate {
+                return Err(sql_err(
+                    "GROUP BY ALL requires a projected column or aggregate",
+                ));
+            }
+            (keys, None)
         }
     };
     let group_by: Vec<Expr> = if grouping_sets_ast.is_some() {
@@ -3134,7 +3349,13 @@ fn build_aggregate(
                     1
                 };
                 group_by.push(Expr::Alias {
-                    expr: Box::new(Expr::Literal(ScalarValue::Int64(flag))),
+                    // Trino's GROUPING() metadata is INTEGER. Keep its
+                    // synthesized branch marker at that width instead of
+                    // inheriting the engine's default BIGINT literal type.
+                    expr: Box::new(Expr::Cast {
+                        expr: Box::new(Expr::Literal(ScalarValue::Int64(flag))),
+                        data_type: CastTarget::Int32,
+                    }),
                     name: grouping_marker_name(column),
                 });
             }
@@ -3274,6 +3495,46 @@ fn build_having(
     }
 }
 
+/// Trino does not resolve SELECT-list aliases in HAVING. Reject a reference to
+/// an aggregate alias during analysis so it keeps the standard
+/// COLUMN_NOT_FOUND identity instead of failing later as an internal bind or
+/// execution error.
+fn reject_having_aggregate_alias(select: &ast::Select) -> Result<()> {
+    let Some(having) = &select.having else {
+        return Ok(());
+    };
+    let aggregate_aliases = select
+        .projection
+        .iter()
+        .filter_map(|item| match item {
+            ast::SelectItem::ExprWithAlias { expr, alias } if contains_aggregate_expr(expr) => {
+                Some(alias.value.to_ascii_lowercase())
+            }
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    if aggregate_aliases.is_empty() {
+        return Ok(());
+    }
+
+    let mut expression = having.clone();
+    let mut missing = None;
+    let _ = visit_expressions_mut(&mut expression, &mut |node: &mut ast::Expr| {
+        let ast::Expr::Identifier(identifier) = node else {
+            return ControlFlow::<()>::Continue(());
+        };
+        if aggregate_aliases.contains(&identifier.value.to_ascii_lowercase()) {
+            missing = Some(identifier.value.clone());
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    match missing {
+        Some(name) => Err(KaveonError::ColumnNotFound(name)),
+        None => Ok(()),
+    }
+}
+
 type ExpressionBindings = Vec<(Expr, Expr)>;
 
 /// Keep the SQL quantifier in references until binding selects the accumulator.
@@ -3366,10 +3627,43 @@ fn lower_aggregate_expressions(
             mut group_by,
             mut aggregates,
         } => {
+            let mut output_groups: HashMap<String, Vec<usize>> = HashMap::new();
+            for (index, aggregate) in aggregates.iter().enumerate() {
+                output_groups
+                    .entry(aggregate.output_name())
+                    .or_default()
+                    .push(index);
+            }
+            for (base_name, indexes) in output_groups {
+                let has_distinct_calls = indexes.iter().enumerate().any(|(offset, index)| {
+                    indexes[offset + 1..]
+                        .iter()
+                        .any(|other| aggregates[*index] != aggregates[*other])
+                });
+                if has_distinct_calls
+                    && indexes
+                        .iter()
+                        .all(|index| matches!(aggregates[*index], AggregateExpr::ArrayAgg { .. }))
+                {
+                    for index in indexes {
+                        if let AggregateExpr::ArrayAgg { output_alias, .. } = &mut aggregates[index]
+                        {
+                            *output_alias = Some(format!("__kaveon_aggregate_{index}_{base_name}"));
+                        }
+                    }
+                }
+            }
             let complex = group_by.iter().any(|e| !matches!(e, Expr::Column(_)))
-                || aggregates
-                    .iter()
-                    .any(|a| !matches!(a.argument(), Expr::Column(_) | Expr::Star));
+                || aggregates.iter().any(|a| {
+                    !matches!(a.argument(), Expr::Column(_) | Expr::Star)
+                        || matches!(
+                            a,
+                            AggregateExpr::ArrayAgg {
+                                filter: Some(_),
+                                ..
+                            }
+                        )
+                });
             let mut output_names = std::collections::HashMap::new();
             let colliding = aggregates.len() > 1
                 && aggregates.iter().any(|aggregate| {
@@ -3382,15 +3676,16 @@ fn lower_aggregate_expressions(
             let deduplicated_count =
                 aggregates.len() == 1 && matches!(input.as_ref(), LogicalPlan::Distinct { .. });
             let projection_reference = |aggregate: &AggregateExpr| {
-                let call = Expr::Function {
-                    name: aggregate.written_name().into(),
-                    args: aggregate.arguments(),
-                };
+                let call = aggregate.as_function();
                 if matches!(
                     aggregate,
                     AggregateExpr::Count { distinct: true, .. }
                         | AggregateExpr::Sum { distinct: true, .. }
                         | AggregateExpr::Avg { distinct: true, .. }
+                        | AggregateExpr::StddevPop { distinct: true, .. }
+                        | AggregateExpr::StddevSamp { distinct: true, .. }
+                        | AggregateExpr::VariancePop { distinct: true, .. }
+                        | AggregateExpr::VarianceSamp { distinct: true, .. }
                         | AggregateExpr::ApproxDistinct { as_count: true, .. }
                 ) || (deduplicated_count && matches!(aggregate, AggregateExpr::Count { .. }))
                 {
@@ -3464,6 +3759,28 @@ fn lower_aggregate_expressions(
                     name: name.clone(),
                 });
                 *aggregate.argument_mut() = Expr::Column(name.clone());
+                if let AggregateExpr::ArrayAgg { order_by, .. } = aggregate {
+                    for (key_index, (expression, _, _)) in order_by.iter_mut().enumerate() {
+                        let key_name = format!("__kaveon_order_{i}_{key_index}");
+                        projection.push(Expr::Alias {
+                            expr: Box::new(expression.clone()),
+                            name: key_name.clone(),
+                        });
+                        *expression = Expr::Column(key_name);
+                    }
+                }
+                if let AggregateExpr::ArrayAgg {
+                    filter: Some(filter),
+                    ..
+                } = aggregate
+                {
+                    let filter_name = format!("__kaveon_filter_{i}");
+                    projection.push(Expr::Alias {
+                        expr: Box::new(filter.clone()),
+                        name: filter_name.clone(),
+                    });
+                    *filter = Expr::Column(filter_name);
+                }
                 let output = Expr::Column(aggregate.output_name());
                 if let Some(ordinary) = ordinary {
                     bindings.push((ordinary, output.clone()));
@@ -3549,7 +3866,14 @@ fn replace_bound_expression(expr: Expr, bindings: &ExpressionBindings) -> Expr {
                         }),
                     };
                 }
-                replace_bound_expression(value, bindings)
+                // Trino exposes GROUPING and GROUPING_ID as INTEGER. The
+                // weighted sum is constructed with BIGINT literals to avoid
+                // intermediate overflow; narrow only the final mask to the
+                // protocol's declared result type.
+                Expr::Cast {
+                    expr: Box::new(replace_bound_expression(value, bindings)),
+                    data_type: CastTarget::Int32,
+                }
             } else {
                 Expr::Function {
                     name,
@@ -3716,6 +4040,89 @@ fn ast_projection_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         });
     }
     ast_expr_to_expr(expr)
+}
+
+/// Fabric's `ORDER BY ALL` sorts by each explicitly projected expression, in
+/// projection order. Keep this expansion T-SQL-specific: generic `ORDER BY`
+/// behavior and its dialect-specific NULL defaults are unchanged.
+fn expand_tsql_order_by_all(
+    query: &ast::Query,
+    order_by: &ast::OrderBy,
+) -> Result<Option<Vec<ast::OrderByExpr>>> {
+    let is_all_expr = |item: &ast::OrderByExpr| {
+        matches!(
+            &item.expr,
+            ast::Expr::Identifier(identifier)
+                if identifier.quote_style.is_none() && identifier.value.eq_ignore_ascii_case("ALL")
+        )
+    };
+    if !order_by.exprs.iter().any(is_all_expr) {
+        return Ok(None);
+    }
+    if order_by.exprs.len() != 1 || !is_all_expr(&order_by.exprs[0]) {
+        return Err(sql_err(
+            "ORDER BY ALL cannot be combined with other sort keys",
+        ));
+    }
+
+    if order_by.interpolate.is_some()
+        || order_by.exprs[0].with_fill.is_some()
+        || order_by.exprs[0].nulls_first.is_some()
+    {
+        return Err(sql_err(
+            "ORDER BY ALL does not support interpolation, WITH FILL, or explicit NULL ordering",
+        ));
+    }
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(sql_err("ORDER BY ALL requires a SELECT query body"));
+    };
+    if select.projection.is_empty()
+        || select.projection.iter().any(|item| {
+            matches!(
+                item,
+                ast::SelectItem::Wildcard(_) | ast::SelectItem::QualifiedWildcard(_, _)
+            )
+        })
+    {
+        return Err(sql_err(
+            "ORDER BY ALL requires an explicit, non-wildcard select list",
+        ));
+    }
+
+    // Duplicate aliases make the projected result ambiguous for clients and
+    // for downstream order-key binding. Fail closed rather than guessing.
+    let mut aliases = std::collections::HashSet::new();
+    for item in &select.projection {
+        if let ast::SelectItem::ExprWithAlias { alias, .. } = item
+            && !aliases.insert(alias.value.to_lowercase())
+        {
+            return Err(sql_err("ORDER BY ALL requires unique select-list aliases"));
+        }
+    }
+
+    let requested = &order_by.exprs[0];
+    let asc = requested.asc.unwrap_or(true);
+    // Fabric defines NULL as the lowest value for this shorthand, irrespective
+    // of direction: first in ASC and last in DESC.
+    let nulls_first = Some(asc);
+    let mut expanded = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        let expr = match item {
+            ast::SelectItem::UnnamedExpr(expr) | ast::SelectItem::ExprWithAlias { expr, .. } => {
+                expr.clone()
+            }
+            ast::SelectItem::Wildcard(_) | ast::SelectItem::QualifiedWildcard(_, _) => {
+                unreachable!("wildcards rejected above")
+            }
+        };
+        expanded.push(ast::OrderByExpr {
+            expr,
+            asc: Some(asc),
+            nulls_first,
+            with_fill: None,
+        });
+    }
+    Ok(Some(expanded))
 }
 
 /// The sorted plan and, when a key had to be carried through the
@@ -4134,6 +4541,13 @@ fn build_limit_offset(
             let LogicalPlan::Sort { input, order_by } = plan else {
                 return Err(sql_err("FETCH WITH TIES requires an ORDER BY clause"));
             };
+            // The tie-breaking rank is an implementation detail. Preserve
+            // the sorted input's output columns so the rank does not become
+            // part of the SQL result schema. The outer ORDER BY may have
+            // carried additional non-visible keys; retain those here so its
+            // existing final projection can still remove them afterwards.
+            let visible_columns = plan_output_columns(&input)
+                .map(|columns| columns.into_iter().map(Expr::Column).collect::<Vec<_>>());
             let rank = Expr::WindowFunction {
                 name: "RANK".to_owned(),
                 args: Vec::new(),
@@ -4165,9 +4579,16 @@ fn build_limit_offset(
                     count: offset_count,
                 }
             };
-            Ok(LogicalPlan::Sort {
+            let sorted = LogicalPlan::Sort {
                 input: Box::new(bounded),
                 order_by,
+            };
+            Ok(match visible_columns {
+                Some(columns) => LogicalPlan::Project {
+                    input: Box::new(sorted),
+                    columns,
+                },
+                None => sorted,
             })
         }
     }
@@ -4206,25 +4627,22 @@ fn parse_date_days(value: &str) -> Option<i64> {
     kaveon_core::predicate::date_literal_days(value)
 }
 
-/// Trino treats a TIMESTAMP typed string carrying an offset as
-/// `timestamp with time zone`, even when the type spelling omits that phrase.
-fn timestamp_literal_has_zone(value: &str) -> bool {
+fn timestamp_literal_has_explicit_zone(value: &str) -> bool {
     let value = value.trim();
-    if value.ends_with('Z') || value.ends_with('z') || value.to_ascii_uppercase().ends_with(" UTC")
-    {
-        return true;
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() < 6 {
-        return false;
-    }
-    let suffix = &bytes[bytes.len() - 6..];
-    matches!(suffix[0], b'+' | b'-')
-        && suffix[1].is_ascii_digit()
-        && suffix[2].is_ascii_digit()
-        && suffix[3] == b':'
-        && suffix[4].is_ascii_digit()
-        && suffix[5].is_ascii_digit()
+    value.ends_with('Z')
+        || value.ends_with('z')
+        || value
+            .char_indices()
+            .any(|(index, character)| index > 10 && matches!(character, '+' | '-'))
+}
+
+fn time_literal_has_explicit_zone(value: &str) -> bool {
+    let value = value.trim();
+    value.ends_with('Z')
+        || value.ends_with('z')
+        || value
+            .char_indices()
+            .any(|(index, character)| index > 7 && matches!(character, '+' | '-'))
 }
 
 fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
@@ -4538,11 +4956,9 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             })
         }
 
-        // Keep SQL Server's `AT TIME ZONE` bounded to explicit fixed-offset
-        // zones.  IANA/Windows zone databases and DST gap/overlap rules are
-        // deliberately outside the Engine's deterministic timestamp
-        // contract; rejecting them here is safer than silently applying a
-        // host-local timezone.
+        // `AT TIME ZONE` accepts deterministic UTC/fixed-offset zones and
+        // literal IANA region IDs. The executor resolves region rules from its
+        // pinned timezone database, never from host-local timezone state.
         ast::Expr::AtTimeZone {
             timestamp,
             time_zone,
@@ -4552,13 +4968,27 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                 | ast::Expr::Value(ast::Value::DoubleQuotedString(value)) => value.trim(),
                 other => {
                     return Err(sql_err(format!(
-                        "AT TIME ZONE requires a literal fixed offset or UTC zone, got {other}"
+                        "AT TIME ZONE requires a literal UTC, fixed-offset, or IANA zone, got {other}"
                     )));
                 }
             };
-            if !is_supported_fixed_timezone(zone) {
+            if let Some(zone_context) = zone.strip_prefix("__KAVEON_TZ_SESSION__") {
+                let (session_timezone, target_timezone) = zone_context
+                    .split_once("__TARGET__")
+                    .ok_or_else(|| sql_err("invalid internal AT TIME ZONE session context"))?;
+                if target_timezone.is_empty() || session_timezone.is_empty() {
+                    return Err(sql_err("AT TIME ZONE requires non-empty zone identifiers"));
+                }
+                return Ok(Expr::Function {
+                    name: format!(
+                        "AT_TIME_ZONE_SESSION__{session_timezone}__TARGET__{target_timezone}"
+                    ),
+                    args: vec![ast_expr_to_expr(timestamp)?],
+                });
+            }
+            if !is_supported_fixed_timezone(zone) && !is_well_formed_iana_timezone_id(zone) {
                 return Err(sql_err(format!(
-                    "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{zone}'"
+                    "AT TIME ZONE requires UTC, a fixed offset (+HH:MM/-HH:MM), or an IANA region ID, got '{zone}'"
                 )));
             }
             Ok(Expr::Function {
@@ -4574,39 +5004,36 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             value,
         } => Ok(Expr::Literal(parse_decimal_literal(value)?)),
 
-        ast::Expr::TypedString { data_type, value }
-            if data_type.to_string().eq_ignore_ascii_case("UUID") =>
-        {
-            uuid::Uuid::parse_str(value)
+        // Trino UUID literals retain their distinct client-facing type while
+        // using canonical text as the Arrow execution representation.
+        ast::Expr::TypedString {
+            data_type: ast::DataType::Uuid,
+            value,
+        } => {
+            let uuid = uuid::Uuid::parse_str(value)
                 .map_err(|_| sql_err(format!("invalid UUID literal: '{value}'")))?;
             Ok(Expr::Function {
                 name: "UUID_LITERAL".into(),
-                args: vec![Expr::Literal(ScalarValue::Utf8(value.to_ascii_lowercase()))],
-            })
-        }
-
-        ast::Expr::TypedString { data_type, value }
-            if data_type.to_string().eq_ignore_ascii_case("IPADDRESS") =>
-        {
-            value
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| sql_err(format!("invalid IPADDRESS literal: '{value}'")))?;
-            Ok(Expr::Function {
-                name: "IPADDRESS_LITERAL".into(),
-                args: vec![Expr::Literal(ScalarValue::Utf8(value.clone()))],
+                args: vec![Expr::Literal(ScalarValue::Utf8(uuid.to_string()))],
             })
         }
 
         ast::Expr::TypedString {
-            data_type: ast::DataType::Time(_, _),
+            data_type: ast::DataType::Time(_, timezone),
             value,
         } => Ok(Expr::Function {
-            name: if timestamp_literal_has_zone(value) {
-                "TIME_WITH_TIME_ZONE_LITERAL"
+            // Arrow's Time64 has no timezone field. Keep zoned TIME literals
+            // as canonical text so their fixed offset survives execution and
+            // Trino wire serialization instead of silently dropping it.
+            name: if matches!(
+                timezone,
+                ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
+            ) || time_literal_has_explicit_zone(value)
+            {
+                "TIME_WITH_TIME_ZONE_LITERAL".into()
             } else {
-                "TIME_LITERAL"
-            }
-            .into(),
+                "TIME_LITERAL".into()
+            },
             args: vec![Expr::Literal(ScalarValue::Utf8(value.clone()))],
         }),
 
@@ -4630,7 +5057,7 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                 with_timezone: matches!(
                     timezone,
                     ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
-                ) || timestamp_literal_has_zone(value),
+                ) || timestamp_literal_has_explicit_zone(value),
             },
         }),
 
@@ -4917,7 +5344,7 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
 
         ast::Expr::Floor { expr, field } => lower_ceil_floor("FLOOR", expr, field),
 
-        ast::Expr::Interval(interval) => lower_interval_literal(interval),
+        ast::Expr::Interval(interval) => interval_literal_to_expr(interval.clone()),
 
         _ => Err(sql_err(format!("unsupported expression: {expr}"))),
     }
@@ -4991,6 +5418,69 @@ fn is_supported_fixed_timezone(zone: &str) -> bool {
     matches!((hour, minute), (Some(hour), Some(minute)) if hour <= 14 && minute < 60 && (hour < 14 || minute == 0))
 }
 
+fn is_well_formed_iana_timezone_id(zone: &str) -> bool {
+    let zone = zone.trim();
+    zone.contains('/')
+        && zone.split('/').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.')
+                })
+        })
+}
+
+/// Keep Trino interval literals as typed runtime expressions. Arrow has
+/// physical interval/duration types, so these must not be lowered to an
+/// integer or a date-shaped value merely to get through projection.
+fn interval_literal_to_expr(interval: ast::Interval) -> Result<Expr> {
+    let text = match interval.value.as_ref() {
+        ast::Expr::Value(ast::Value::SingleQuotedString(text)) => text.clone(),
+        other => {
+            return Err(sql_err(format!(
+                "INTERVAL value must be a string literal, got {other}"
+            )));
+        }
+    };
+    let precision = interval.fractional_seconds_precision.unwrap_or(3);
+    let (name, max_precision) = match (&interval.leading_field, &interval.last_field) {
+        (Some(ast::DateTimeField::Year), Some(ast::DateTimeField::Month)) => {
+            if interval.leading_precision.is_some() {
+                return Err(sql_err(
+                    "YEAR TO MONTH interval does not accept a precision",
+                ));
+            }
+            // sqlparser models an omitted fractional precision as 3 even on
+            // non-second intervals, where that metadata is irrelevant.
+            ("INTERVAL_YEAR_TO_MONTH_LITERAL", 6)
+        }
+        (Some(ast::DateTimeField::Day), Some(ast::DateTimeField::Second)) => {
+            if interval.leading_precision.is_some() {
+                return Err(sql_err(
+                    "DAY TO SECOND interval leading precision is unsupported",
+                ));
+            }
+            ("INTERVAL_DAY_TO_SECOND_LITERAL", 6)
+        }
+        _ => {
+            return Err(sql_err(format!(
+                "unsupported INTERVAL field range: {interval}"
+            )));
+        }
+    };
+    if precision > max_precision {
+        return Err(sql_err(format!(
+            "INTERVAL fractional seconds precision {precision} exceeds supported precision {max_precision}"
+        )));
+    }
+    Ok(Expr::Function {
+        name: name.into(),
+        args: vec![
+            Expr::Literal(ScalarValue::Utf8(text)),
+            Expr::Literal(ScalarValue::Int64(precision as i64)),
+        ],
+    })
+}
+
 /// `date + INTERVAL 'n' DAY` and `date - INTERVAL 'n' DAY` lower to
 /// arithmetic on the day number, so any date expression takes a day
 /// interval. Month and year intervals shift the calendar, which the Engine
@@ -4998,167 +5488,6 @@ fn is_supported_fixed_timezone(zone: &str) -> bool {
 /// INTERVAL '3' MONTH` is the day number of 1993-10-01); a day past the end
 /// of the target month clamps to that month's last day, as Trino does.
 /// Returns None when neither operand is an interval.
-fn lower_interval_literal(interval: &ast::Interval) -> Result<Expr> {
-    let text = match interval.value.as_ref() {
-        ast::Expr::Value(ast::Value::SingleQuotedString(text)) => text.trim(),
-        ast::Expr::Value(ast::Value::Number(text, _)) => text.as_str(),
-        other => return Err(sql_err(format!("unsupported INTERVAL value: {other}"))),
-    };
-    let (negative, value) = text
-        .strip_prefix('-')
-        .map_or((false, text), |value| (true, value));
-    let (negative, value) = value
-        .strip_prefix('+')
-        .map_or((negative, value), |value| (negative, value));
-
-    if matches!(
-        interval.leading_field,
-        Some(ast::DateTimeField::Year | ast::DateTimeField::Month)
-    ) {
-        let months = match interval.leading_field {
-            Some(ast::DateTimeField::Year)
-                if matches!(interval.last_field, Some(ast::DateTimeField::Month)) =>
-            {
-                let (years, months) = value.split_once('-').ok_or_else(|| {
-                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
-                })?;
-                let years = years.parse::<i64>().map_err(|_| {
-                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
-                })?;
-                let months = months.parse::<i64>().map_err(|_| {
-                    sql_err(format!("invalid year-to-month INTERVAL value: '{text}'"))
-                })?;
-                if !(0..12).contains(&months) {
-                    return Err(sql_err(
-                        "year-to-month INTERVAL month component must be 0 through 11",
-                    ));
-                }
-                years
-                    .checked_mul(12)
-                    .and_then(|years| years.checked_add(months))
-                    .ok_or_else(|| sql_err("year-to-month INTERVAL overflows INT64"))?
-            }
-            Some(ast::DateTimeField::Year) if interval.last_field.is_none() => value
-                .parse::<i64>()
-                .ok()
-                .and_then(|years| years.checked_mul(12))
-                .ok_or_else(|| {
-                    sql_err(format!("invalid or overflowing INTERVAL value: '{text}'"))
-                })?,
-            Some(ast::DateTimeField::Month) if interval.last_field.is_none() => value
-                .parse::<i64>()
-                .map_err(|_| sql_err(format!("invalid INTERVAL value: '{text}'")))?,
-            _ => {
-                return Err(sql_err(format!(
-                    "unsupported INTERVAL field range: {interval}"
-                )));
-            }
-        };
-        let months = if negative {
-            months.checked_neg()
-        } else {
-            Some(months)
-        }
-        .ok_or_else(|| sql_err("year-to-month INTERVAL overflows INT64"))?;
-        return Ok(Expr::Function {
-            name: "INTERVAL_YEAR_MONTH_LITERAL".into(),
-            args: vec![Expr::Literal(ScalarValue::Int64(months))],
-        });
-    }
-
-    let micros = parse_interval_day_time_micros(
-        value,
-        interval.leading_field.as_ref(),
-        interval.last_field.as_ref(),
-    )
-    .ok_or_else(|| {
-        sql_err(format!(
-            "invalid or unsupported day-to-second INTERVAL: '{text}'"
-        ))
-    })?;
-    let micros = if negative {
-        micros.checked_neg()
-    } else {
-        Some(micros)
-    }
-    .ok_or_else(|| sql_err("day-to-second INTERVAL overflows INT64"))?;
-    Ok(Expr::Function {
-        name: "INTERVAL_DAY_TIME_LITERAL".into(),
-        args: vec![Expr::Literal(ScalarValue::Int64(micros))],
-    })
-}
-
-fn parse_interval_day_time_micros(
-    value: &str,
-    leading: Option<&ast::DateTimeField>,
-    last: Option<&ast::DateTimeField>,
-) -> Option<i64> {
-    const SECOND: i64 = 1_000_000;
-    let (days, hours, minutes, seconds) = match (leading, last) {
-        (Some(ast::DateTimeField::Day), Some(ast::DateTimeField::Second)) => {
-            let (days, clock) = value.split_once(char::is_whitespace)?;
-            let mut fields = clock.trim().split(':');
-            (
-                days.parse::<i64>().ok()?,
-                fields.next()?.parse::<i64>().ok()?,
-                fields.next()?.parse::<i64>().ok()?,
-                parse_interval_seconds(fields.next()?)?,
-            )
-        }
-        (Some(ast::DateTimeField::Hour), Some(ast::DateTimeField::Second)) => {
-            let mut fields = value.split(':');
-            (
-                0,
-                fields.next()?.parse::<i64>().ok()?,
-                fields.next()?.parse::<i64>().ok()?,
-                parse_interval_seconds(fields.next()?)?,
-            )
-        }
-        (Some(ast::DateTimeField::Minute), Some(ast::DateTimeField::Second)) => {
-            let mut fields = value.split(':');
-            (
-                0,
-                0,
-                fields.next()?.parse::<i64>().ok()?,
-                parse_interval_seconds(fields.next()?)?,
-            )
-        }
-        (Some(ast::DateTimeField::Second), None) => (0, 0, 0, parse_interval_seconds(value)?),
-        (Some(ast::DateTimeField::Day), None) => (value.parse::<i64>().ok()?, 0, 0, 0),
-        (Some(ast::DateTimeField::Hour), None) => (0, value.parse::<i64>().ok()?, 0, 0),
-        (Some(ast::DateTimeField::Minute), None) => (0, 0, value.parse::<i64>().ok()?, 0),
-        (None, None) => (value.parse::<i64>().ok()?, 0, 0, 0),
-        _ => return None,
-    };
-    if !(0..24).contains(&hours)
-        || !(0..60).contains(&minutes)
-        || !(0..60 * SECOND).contains(&seconds)
-    {
-        return None;
-    }
-    days.checked_mul(86_400 * SECOND)?
-        .checked_add(hours.checked_mul(3_600 * SECOND)?)?
-        .checked_add(minutes.checked_mul(60 * SECOND)?)?
-        .checked_add(seconds)
-}
-
-fn parse_interval_seconds(value: &str) -> Option<i64> {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    let whole = whole.parse::<i64>().ok()?;
-    if !(0..60).contains(&whole)
-        || fraction.len() > 6
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let fraction = if fraction.is_empty() {
-        0
-    } else {
-        format!("{fraction:0<6}").parse::<i64>().ok()?
-    };
-    whole.checked_mul(1_000_000)?.checked_add(fraction)
-}
-
 fn interval_arithmetic(
     left: &ast::Expr,
     op: &ast::BinaryOperator,
@@ -5505,6 +5834,7 @@ fn custom_cast_target(name: &str) -> Result<CastTarget> {
 fn ast_value_to_expr(value: &ast::Value) -> Result<Expr> {
     match value {
         ast::Value::Number(n, _) => {
+            let integer_digits = n.trim_start_matches(['+', '-']);
             if let Ok(i) = n.parse::<i64>() {
                 Ok(Expr::Literal(ScalarValue::Int64(i)))
             } else if n.contains('.') {
@@ -5524,6 +5854,14 @@ fn ast_value_to_expr(value: &ast::Value) -> Result<Expr> {
                 } else {
                     Err(sql_err(format!("invalid number: {n}")))
                 }
+            } else if !integer_digits.is_empty()
+                && integer_digits.len() <= 38
+                && integer_digits.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                // Preserve integral literals wider than BIGINT as exact
+                // Decimal128 values. Parsing them as f64 loses integer bits
+                // before an explicit cast (for example UINT64's maximum).
+                parse_decimal_literal(n).map(Expr::Literal)
             } else if let Ok(f) = n.parse::<f64>() {
                 Ok(Expr::Literal(ScalarValue::Float64(f)))
             } else {
@@ -5707,6 +6045,94 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         ast::FunctionArguments::None => Vec::new(),
         _ => return Err(sql_err(format!("unsupported function arguments in {name}"))),
     };
+
+    if name == "WITH_TIMEZONE" {
+        if args.len() != 2 {
+            return Err(sql_err(
+                "with_timezone requires a timestamp and literal zone",
+            ));
+        }
+        let zone = match &args[1] {
+            Expr::Literal(ScalarValue::Utf8(zone))
+                if is_supported_fixed_timezone(zone) || is_well_formed_iana_timezone_id(zone) =>
+            {
+                zone.trim().to_owned()
+            }
+            Expr::Literal(ScalarValue::Utf8(zone)) => {
+                return Err(sql_err(format!("invalid time zone identifier '{zone}'")));
+            }
+            _ => return Err(sql_err("with_timezone requires a literal zone")),
+        };
+        return Ok(Expr::Function {
+            name: format!("WITH_TIMEZONE_{zone}"),
+            args: vec![args.remove(0)],
+        });
+    }
+
+    // IS_JSON_SCALAR has only a JSON overload in Trino.  Literal arguments
+    // have already been typed by this lowering pass, so reject a known wrong
+    // overload during analysis with the protocol-stable FUNCTION_NOT_FOUND
+    // identity instead of allowing the row evaluator to report a VARCHAR
+    // execution mismatch.  Column argument types are resolved later from the
+    // relation schema and remain on the normal planner path.
+    if name == "IS_JSON_SCALAR"
+        && matches!(
+            args.first(),
+            Some(Expr::Literal(
+                ScalarValue::Int64(_)
+                    | ScalarValue::Float64(_)
+                    | ScalarValue::Bool(_)
+                    | ScalarValue::Decimal128 { .. }
+                    | ScalarValue::Decimal256 { .. }
+            )) | Some(Expr::Cast {
+                data_type: CastTarget::Int8
+                    | CastTarget::Int16
+                    | CastTarget::Int32
+                    | CastTarget::Int64
+                    | CastTarget::UInt8
+                    | CastTarget::UInt16
+                    | CastTarget::UInt32
+                    | CastTarget::UInt64
+                    | CastTarget::Float32
+                    | CastTarget::Float64
+                    | CastTarget::Decimal128 { .. },
+                ..
+            })
+        )
+    {
+        let actual_type = match args.first() {
+            Some(Expr::Literal(ScalarValue::Int64(_))) => "BIGINT",
+            Some(Expr::Literal(ScalarValue::Float64(_))) => "DOUBLE",
+            Some(Expr::Literal(ScalarValue::Bool(_))) => "BOOLEAN",
+            Some(Expr::Literal(
+                ScalarValue::Decimal128 { .. } | ScalarValue::Decimal256 { .. },
+            )) => "DECIMAL",
+            Some(Expr::Cast {
+                data_type: CastTarget::Int8 | CastTarget::Int16 | CastTarget::Int32,
+                ..
+            }) => "INTEGER",
+            Some(Expr::Cast {
+                data_type: CastTarget::Int64 | CastTarget::UInt64,
+                ..
+            }) => "BIGINT",
+            Some(Expr::Cast {
+                data_type: CastTarget::UInt8 | CastTarget::UInt16 | CastTarget::UInt32,
+                ..
+            }) => "INTEGER",
+            Some(Expr::Cast {
+                data_type: CastTarget::Float32 | CastTarget::Float64,
+                ..
+            }) => "DOUBLE",
+            Some(Expr::Cast {
+                data_type: CastTarget::Decimal128 { .. },
+                ..
+            }) => "DECIMAL",
+            _ => unreachable!("IS_JSON_SCALAR literal type was checked above"),
+        };
+        return Err(KaveonError::FunctionNotFound(format!(
+            "IS_JSON_SCALAR({actual_type})"
+        )));
+    }
 
     if matches!(written_name.as_str(), "YEAR" | "MONTH" | "DAY") {
         if args.len() != 1 {
@@ -6587,6 +7013,28 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         };
     }
 
+    let array_agg_filter = if name == "ARRAY_AGG" {
+        if func.over.is_some() && func.filter.is_some() {
+            return Err(sql_err("ARRAY_AGG FILTER with OVER is unsupported"));
+        }
+        func.filter
+            .as_ref()
+            .map(|filter| ast_expr_to_expr(filter))
+            .transpose()?
+            .map(|filter| {
+                if supported_array_agg_filter(&filter) {
+                    Ok(filter)
+                } else {
+                    Err(sql_err(
+                        "ARRAY_AGG FILTER supports only column predicates, comparisons, AND/OR/NOT, IS NULL, BETWEEN, and IN",
+                    ))
+                }
+            })
+            .transpose()?
+    } else {
+        None
+    };
+
     // Trino's COUNT_IF(predicate) is COUNT(*) FILTER (WHERE predicate).
     // Lower it to the existing null-preserving COUNT path so local,
     // distributed, spill, and window execution retain one implementation.
@@ -6626,7 +7074,11 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         // parameters such as APPROX_PERCENTILE's percentile (or percentile
         // array) so the projection still names the same aggregate output as
         // the aggregate collector below.
-        let filtered = aggregate_filter_expr(&name, argument, filter)?;
+        let filtered = if name == "ARRAY_AGG" {
+            argument
+        } else {
+            aggregate_filter_expr(&name, argument, filter)?
+        };
         if args.is_empty() {
             args = vec![filtered];
         } else {
@@ -6826,6 +7278,80 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
     if written_name == "LISTAGG" && name == "STRING_AGG" && args.len() == 1 {
         args.push(Expr::Literal(ScalarValue::Utf8(String::new())));
     }
+    // GROUPING(x, y, ...) is the Trino spelling of GROUPING_ID(x, y, ...).
+    // The existing GROUPING_ID lowering computes the bit vector using the
+    // grouping-set markers, so preserve the distinction for one argument and
+    // normalize only the multi-key form.
+    if name == "GROUPING" && args.len() > 1 {
+        name = "GROUPING_ID".into();
+    }
+    if name == "ARRAY_AGG"
+        && let Some(filter) = array_agg_filter
+    {
+        let value = args
+            .first()
+            .cloned()
+            .ok_or_else(|| sql_err("ARRAY_AGG requires exactly one value expression"))?;
+        let distinct = matches!(
+            &func.args,
+            ast::FunctionArguments::List(list)
+                if list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct)
+        );
+        let order_by = match &func.args {
+            ast::FunctionArguments::List(list) => {
+                let clauses = list
+                    .clauses
+                    .iter()
+                    .filter_map(|clause| match clause {
+                        ast::FunctionArgumentClause::OrderBy(order_by) => Some(order_by),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if clauses.len() > 1 {
+                    return Err(sql_err("ARRAY_AGG accepts one ORDER BY clause"));
+                }
+                clauses
+                    .first()
+                    .map(|order_by| {
+                        order_by
+                            .iter()
+                            .map(|order| {
+                                Ok((
+                                    ast_expr_to_expr(&order.expr)?,
+                                    !matches!(order.asc, Some(false)),
+                                    order
+                                        .nulls_first
+                                        .unwrap_or(matches!(order.asc, Some(false))),
+                                ))
+                            })
+                            .collect::<Result<Vec<_>>>()
+                    })
+                    .transpose()?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(key, ascending, nulls_first)| Expr::Function {
+                        name: "__KAVEON_ARRAY_AGG_ORDER_KEY".into(),
+                        args: vec![
+                            key,
+                            Expr::Literal(ScalarValue::Bool(ascending)),
+                            Expr::Literal(ScalarValue::Bool(nulls_first)),
+                        ],
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        return Ok(Expr::Function {
+            name: "__KAVEON_FILTERED_ARRAY_AGG".into(),
+            args: {
+                let mut marker_args =
+                    vec![value, filter, Expr::Literal(ScalarValue::Bool(distinct))];
+                marker_args.extend(order_by);
+                marker_args
+            },
+        });
+    }
+
     let call = Expr::Function { name, args };
     if matches!(written_name.as_str(), "COUNT" | "SUM" | "AVG")
         && matches!(&func.args, ast::FunctionArguments::List(list)
@@ -7193,6 +7719,39 @@ fn aggregate_filter_expr(name: &str, argument: Expr, filter: &ast::Expr) -> Resu
     })
 }
 
+/// The first ARRAY_AGG FILTER contract accepts simple, deterministic
+/// predicates that can be materialized as a BOOLEAN input column. Keep this
+/// allowlist explicit: unsupported expression forms must fail during binding
+/// instead of being silently rewritten to CASE/NULL.
+fn supported_array_agg_filter(expr: &Expr) -> bool {
+    match expr {
+        Expr::Column(_) | Expr::Literal(ScalarValue::Bool(_)) => true,
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+            right,
+        } => supported_array_agg_filter(left) && supported_array_agg_filter(right),
+        Expr::And(left, right) | Expr::Or(left, right) => {
+            supported_array_agg_filter(left) && supported_array_agg_filter(right)
+        }
+        Expr::Not(inner) | Expr::IsNull(inner) | Expr::IsNotNull(inner) => {
+            supported_array_agg_filter(inner)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            supported_array_agg_filter(expr)
+                && supported_array_agg_filter(low)
+                && supported_array_agg_filter(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            supported_array_agg_filter(expr) && list.iter().all(supported_array_agg_filter)
+        }
+        _ => false,
+    }
+}
+
 /// A percentile as written (`0.5`, `1`, `ARRAY[0.9, 0.99]`) with its
 /// numbers as doubles: the form [`AggregateExpr::arguments`] renders, so a
 /// projection's call and the aggregate it stands for are the same
@@ -7234,7 +7793,7 @@ fn collect_grouping_columns_from_ast_expr(expr: &ast::Expr, out: &mut Vec<String
                 let ast::FunctionArguments::List(args) = &func.args else {
                     return Err(sql_err(format!("{name} requires grouping columns")));
                 };
-                if args.args.is_empty() || (name == "GROUPING" && args.args.len() != 1) {
+                if args.args.is_empty() {
                     return Err(sql_err(format!("{name} requires grouping columns")));
                 }
                 for argument in &args.args {
@@ -7381,6 +7940,66 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 if distinct && approximate {
                     return Err(sql_err(format!("DISTINCT is not supported for {name}")));
                 }
+                let array_agg_order = if name == "ARRAY_AGG" {
+                    let ast::FunctionArguments::List(args) = &func.args else {
+                        return Err(sql_err("ARRAY_AGG requires exactly one value expression"));
+                    };
+                    if args.args.len() != 1 {
+                        return Err(sql_err("ARRAY_AGG requires exactly one value expression"));
+                    }
+                    let clauses = args
+                        .clauses
+                        .iter()
+                        .filter_map(|clause| match clause {
+                            ast::FunctionArgumentClause::OrderBy(order_by) => Some(order_by),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    if clauses.len() > 1 {
+                        return Err(sql_err("ARRAY_AGG accepts one ORDER BY clause"));
+                    }
+                    let mut keys = Vec::new();
+                    if let Some(order_by) = clauses.first() {
+                        keys = order_by
+                            .iter()
+                            .map(|order| {
+                                Ok((
+                                    ast_expr_to_expr(&order.expr)?,
+                                    !matches!(order.asc, Some(false)),
+                                    order
+                                        .nulls_first
+                                        .unwrap_or(matches!(order.asc, Some(false))),
+                                ))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                    }
+                    if distinct && keys.iter().any(|(key, _, _)| key != &arg) {
+                        return Err(sql_err(
+                            "ARRAY_AGG(DISTINCT ...) ORDER BY expressions must match its value",
+                        ));
+                    }
+                    Some(keys)
+                } else {
+                    None
+                };
+                let array_agg_filter = if name == "ARRAY_AGG" {
+                    func.filter
+                        .as_ref()
+                        .map(|filter| ast_expr_to_expr(filter))
+                        .transpose()?
+                        .map(|filter| {
+                            if supported_array_agg_filter(&filter) {
+                                Ok(filter)
+                            } else {
+                                Err(sql_err(
+                                    "ARRAY_AGG FILTER supports only column predicates, comparisons, AND/OR/NOT, IS NULL, BETWEEN, and IN",
+                                ))
+                            }
+                        })
+                        .transpose()?
+                } else {
+                    None
+                };
                 let arg = if name == "COUNT_IF" {
                     if matches!(&arg, Expr::Star) {
                         return Err(sql_err("COUNT_IF requires a boolean argument"));
@@ -7395,6 +8014,8 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         when_then: vec![(condition, Expr::Literal(ScalarValue::Int64(1)))],
                         else_expr: Some(Box::new(Expr::Literal(ScalarValue::Null))),
                     }
+                } else if name == "ARRAY_AGG" {
+                    arg
                 } else if let Some(filter) = &func.filter {
                     aggregate_filter_expr(&name, arg, filter)?
                 } else {
@@ -7410,6 +8031,22 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         distinct,
                     },
                     "AVG" => AggregateExpr::Avg {
+                        expr: arg,
+                        distinct,
+                    },
+                    "STDDEV_POP" => AggregateExpr::StddevPop {
+                        expr: arg,
+                        distinct,
+                    },
+                    "STDDEV_SAMP" => AggregateExpr::StddevSamp {
+                        expr: arg,
+                        distinct,
+                    },
+                    "VAR_POP" => AggregateExpr::VariancePop {
+                        expr: arg,
+                        distinct,
+                    },
+                    "VAR_SAMP" => AggregateExpr::VarianceSamp {
                         expr: arg,
                         distinct,
                     },
@@ -7472,18 +8109,28 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                             order_desc,
                         }
                     }
+                    "ARRAY_AGG" => AggregateExpr::ArrayAgg {
+                        expr: arg,
+                        distinct,
+                        order_by: array_agg_order.unwrap_or_default(),
+                        filter: array_agg_filter,
+                        output_alias: None,
+                    },
                     "MIN" => AggregateExpr::Min(arg),
                     "MAX" => AggregateExpr::Max(arg),
+                    "BOOL_AND" => AggregateExpr::BoolAnd(arg),
+                    "BOOL_OR" => AggregateExpr::BoolOr(arg),
+                    "EVERY" => AggregateExpr::Every(arg),
                     "APPROX_COUNT_DISTINCT" => AggregateExpr::ApproxDistinct {
                         expr: arg,
                         as_count: false,
                     },
-                    "APPROX_SET" => AggregateExpr::ApproxSet(arg),
                     "APPROX_PERCENTILE" => AggregateExpr::ApproxPercentile {
                         expr: arg,
                         percentiles: approx_percentiles(func)?,
                     },
                     "APPROX_COUNT_DISTINCT_STATE" => AggregateExpr::ApproxDistinctState(arg),
+                    "APPROX_SET" => AggregateExpr::ApproxSet(arg),
                     "COLUMN_STATISTICS" => AggregateExpr::ColumnStatistics(arg),
                     _ => unreachable!(),
                 };
@@ -7527,7 +8174,12 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
 fn canonical_function_name(func: &ast::Function) -> String {
     let name = func.name.to_string().to_uppercase();
     match name.as_str() {
+        "STDDEV" => "STDDEV_SAMP".to_owned(),
+        "VARIANCE" => "VAR_SAMP".to_owned(),
         "APPROX_DISTINCT" => "APPROX_COUNT_DISTINCT".to_owned(),
+        // Trino exposes this array function as NGRAMS; retain the existing
+        // ARRAY_NGRAMS executor implementation as the canonical Engine name.
+        "NGRAMS" => "ARRAY_NGRAMS".to_owned(),
         // Keep SQL Server ISNULL distinct from COALESCE. Both are
         // null-coalescing functions, but ISNULL has exactly two arguments and
         // preserves the first argument's type; silently rewriting it obscures
@@ -7938,6 +8590,11 @@ fn validate_uncorrelated(plan: &LogicalPlan) -> Result<()> {
             } => {
                 expressions.extend(group_by);
                 expressions.extend(aggregates.iter().map(AggregateExpr::argument));
+                expressions.extend(
+                    aggregates
+                        .iter()
+                        .flat_map(AggregateExpr::ordering_expressions),
+                );
                 visit(input, relations, expressions);
             }
             LogicalPlan::Limit { input, .. }
@@ -8075,6 +8732,18 @@ fn sql_err(msg: impl Into<String>) -> KaveonError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_json_scalar_rejects_known_numeric_literal_overload_during_analysis() {
+        let error = sql_to_logical_plan("SELECT IS_JSON_SCALAR(42)").unwrap_err();
+        assert!(matches!(error, KaveonError::FunctionNotFound(ref message)
+            if message == "IS_JSON_SCALAR(BIGINT)"));
+
+        let error = trino_logical_plan("SELECT IS_JSON_SCALAR(42)", &[], &HashMap::new(), false)
+            .unwrap_err();
+        assert!(matches!(error, KaveonError::FunctionNotFound(ref message)
+            if message == "IS_JSON_SCALAR(INTEGER)"));
+    }
 
     #[test]
     fn union_defaults_to_distinct_and_set_quantifiers_are_preserved() {
@@ -8479,9 +9148,56 @@ mod tests {
     }
 
     #[test]
+    fn time_with_time_zone_literal_keeps_its_distinct_runtime_expression() {
+        let plan = sql_to_logical_plan("SELECT TIME '12:34:56.789 +05:30' AS t").unwrap();
+        let LogicalPlan::Project { columns, .. } = plan else {
+            panic!("projection");
+        };
+        assert!(matches!(
+            &columns[0],
+            Expr::Alias { expr, name }
+                if name == "t"
+                    && matches!(expr.as_ref(), Expr::Function { name, .. } if name == "TIME_WITH_TIME_ZONE_LITERAL")
+        ));
+    }
+
+    #[test]
+    fn year_month_and_day_second_interval_literals_keep_typed_runtime_expressions() {
+        let plan = sql_to_logical_plan(
+            "SELECT INTERVAL '2-3' YEAR TO MONTH AS months, INTERVAL '3 04:05:06.789' DAY TO SECOND AS duration",
+        )
+        .unwrap();
+        let LogicalPlan::Project { columns, .. } = plan else {
+            panic!("projection");
+        };
+        assert!(matches!(
+            &columns[0],
+            Expr::Alias { expr, name }
+                if name == "months"
+                    && matches!(expr.as_ref(), Expr::Function { name, .. } if name == "INTERVAL_YEAR_TO_MONTH_LITERAL")
+        ));
+        assert!(matches!(
+            &columns[1],
+            Expr::Alias { expr, name }
+                if name == "duration"
+                    && matches!(expr.as_ref(), Expr::Function { name, .. } if name == "INTERVAL_DAY_TO_SECOND_LITERAL")
+        ));
+    }
+
+    #[test]
+    fn unsupported_interval_ranges_and_precision_fail_during_analysis() {
+        for sql in [
+            "SELECT INTERVAL '1' YEAR",
+            "SELECT INTERVAL '1 02:03:04.1234567' DAY TO SECOND(7)",
+        ] {
+            assert!(sql_to_logical_plan(sql).is_err(), "{sql}");
+        }
+    }
+
+    #[test]
     fn timestamp_literals_lower_to_typed_timestamp_casts() {
         let plan = sql_to_logical_plan(
-            "SELECT TIMESTAMP '2026-10-13 12:34:56.789' AS ts, TIMESTAMP WITH TIME ZONE '2026-10-13 12:34:56Z' AS utc_ts, TIMESTAMP '2026-10-13 12:34:56.123Z' AS implicit_utc, TIMESTAMP '2026-10-13 12:34:56.123-07:00' AS offset_ts FROM t",
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.789' AS ts, TIMESTAMP '2026-10-13 12:34:56Z' AS utc_ts FROM t",
         )
         .unwrap();
         let LogicalPlan::Project { columns, .. } = plan else {
@@ -8512,16 +9228,6 @@ mod tests {
                     ..
                 })
         ));
-        for column in &columns[2..] {
-            assert!(matches!(
-                column,
-                Expr::Alias { expr, .. }
-                    if matches!(expr.as_ref(), Expr::Cast {
-                        data_type: CastTarget::TimestampMicros { with_timezone: true },
-                        ..
-                    })
-            ));
-        }
     }
 
     #[test]
@@ -8665,7 +9371,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("calendar offset overflows"), "{error}");
-        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_ok());
+        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_err());
         assert!(
             sql_to_logical_plan("SELECT x FROM t WHERE d < DATE '1993-07-01' + INTERVAL '1' HOUR")
                 .is_err()
@@ -8785,10 +9491,35 @@ mod tests {
     fn unsupported_grouping_modifiers_fail_closed() {
         for sql in [
             "SELECT country, COUNT(*) FROM u GROUP BY country WITH TOTALS",
-            "SELECT country, COUNT(*) FROM u GROUP BY ALL",
             "SELECT country, COUNT(*) FROM u GROUP BY ROLLUP(country), region WITH CUBE",
         ] {
             assert!(sql_to_logical_plan(sql).is_err(), "{sql} must fail closed");
+        }
+    }
+
+    #[test]
+    fn fabric_group_by_all_groups_simple_projected_columns() {
+        let plan = sql_to_logical_plan("SELECT country AS area, COUNT(*) AS n FROM u GROUP BY ALL")
+            .expect("GROUP BY ALL should infer the projected column key");
+        let rendered = format!("{plan:?}");
+        assert!(
+            rendered.contains("group_by: [Column(\"country\")]"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Count"), "{rendered}");
+    }
+
+    #[test]
+    fn fabric_group_by_all_rejects_ambiguous_and_unsupported_shapes() {
+        for sql in [
+            "SELECT *, COUNT(*) FROM u GROUP BY ALL",
+            "SELECT country AS x, region AS X, COUNT(*) FROM u GROUP BY ALL",
+            "SELECT LOWER(country), COUNT(*) FROM u GROUP BY ALL",
+            "SELECT country, COUNT(*) FROM u GROUP BY ALL WITH ROLLUP",
+        ] {
+            let error = sql_to_logical_plan(sql)
+                .expect_err("unsupported GROUP BY ALL shape must fail explicitly");
+            assert!(error.to_string().contains("GROUP BY ALL"), "{error}");
         }
     }
 
@@ -9041,6 +9772,21 @@ mod tests {
             rendered.contains("ordinality_column: \"ord\""),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn parses_trino_correlated_unnest_without_lateral_keyword() {
+        let plan = sql_to_logical_plan(
+            "SELECT source_id, item, ordinality FROM (VALUES (1, ARRAY[10, 20]), (2, ARRAY[30])) AS source(source_id, items) CROSS JOIN UNNEST(items) WITH ORDINALITY AS expanded(item, ordinality) ORDER BY source_id, ordinality",
+        )
+        .expect("Trino treats UNNEST in a join as implicitly lateral");
+        let rendered = format!("{plan:?}");
+        assert!(rendered.contains("with_ordinality: true"), "{rendered}");
+        assert!(
+            rendered.contains("ordinality_column: \"ordinality\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("items"), "{rendered}");
     }
 
     #[test]
@@ -9683,7 +10429,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_at_time_zone_for_fixed_offsets_and_rejects_named_zones() {
+    fn lowers_at_time_zone_for_fixed_offsets_and_iana_zone_ids() {
         let plan = sql_to_logical_plan(
             "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE '+05:30' FROM events",
         )
@@ -9691,12 +10437,66 @@ mod tests {
         let rendered = format!("{plan:?}");
         assert!(rendered.contains("AT_TIME_ZONE"), "{rendered}");
         assert!(rendered.contains("+05:30"), "{rendered}");
-        let error = sql_to_logical_plan(
+        let named = sql_to_logical_plan(
             "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE 'America/Los_Angeles' FROM events",
         )
-        .expect_err("named zones must remain outside the fixed-offset contract")
+        .expect("literal IANA regions are supported");
+        let rendered = format!("{named:?}");
+        assert!(
+            rendered.contains("AT_TIME_ZONE_America/Los_Angeles"),
+            "{rendered}"
+        );
+        let error = sql_to_logical_plan(
+            "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE zone FROM events",
+        )
+        .expect_err("the zone must be a literal for deterministic result metadata")
         .to_string();
-        assert!(error.contains("fixed offset"), "{error}");
+        assert!(error.contains("literal"), "{error}");
+    }
+
+    #[test]
+    fn lowers_with_timezone_with_a_literal_iana_zone() {
+        let plan = sql_to_logical_plan(
+            "SELECT with_timezone(CAST(event_time AS TIMESTAMP), 'America/Los_Angeles') FROM events",
+        )
+        .expect("literal-zone with_timezone is supported");
+        let rendered = format!("{plan:?}");
+        assert!(
+            rendered.contains("WITH_TIMEZONE_America/Los_Angeles"),
+            "{rendered}"
+        );
+        let error = sql_to_logical_plan(
+            "SELECT with_timezone(CAST(event_time AS TIMESTAMP), zone) FROM events",
+        )
+        .expect_err("dynamic zone expressions do not provide stable result metadata")
+        .to_string();
+        assert!(error.contains("literal zone"), "{error}");
+    }
+
+    #[test]
+    fn trino_at_time_zone_embeds_request_session_timezone() {
+        let sql = "SELECT TIMESTAMP '2024-03-10 01:30:00' AT TIME ZONE 'America/Los_Angeles' AS before_dst, TIMESTAMP '2024-03-10 03:30:00' AT TIME ZONE 'America/Los_Angeles' AS after_dst";
+        for (session_timezone, marker) in [
+            (
+                "UTC",
+                "AT_TIME_ZONE_SESSION__UTC__TARGET__America/Los_Angeles",
+            ),
+            (
+                "America/Los_Angeles",
+                "AT_TIME_ZONE_SESSION__America/Los_Angeles__TARGET__America/Los_Angeles",
+            ),
+        ] {
+            let plan = trino_logical_plan_with_session_timezone(
+                sql,
+                &[],
+                &HashMap::new(),
+                false,
+                session_timezone,
+            )
+            .expect("Trino request timezone is included in AT TIME ZONE planning");
+            let rendered = format!("{plan:?}");
+            assert!(rendered.contains(marker), "{rendered}");
+        }
     }
 
     #[test]
@@ -9802,12 +10602,12 @@ mod tests {
         let LogicalPlan::Join {
             left,
             right,
-            join_type: JoinType::Cross,
-            condition: None,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
             ..
         } = *input
         else {
-            panic!("cross join with the one-row aggregate");
+            panic!("left join preserves the outer row when the scalar is empty");
         };
         assert!(matches!(*left, LogicalPlan::Scan { .. }));
         let LogicalPlan::Project { input, columns } = *right else {
@@ -9842,14 +10642,11 @@ mod tests {
             *second,
             Expr::BinaryOp { right, .. } if *right == Expr::Column("__kaveon_scalar_1".into())
         ));
-        // A subquery that could yield several rows is refused.
-        for sql in [
-            "SELECT a FROM t WHERE b > (SELECT b FROM t)",
-            "SELECT a FROM t WHERE b > (SELECT max(b) FROM t GROUP BY c)",
-            "SELECT a FROM t WHERE b > (SELECT max(b), min(b) FROM t)",
-        ] {
-            assert!(sql_to_logical_plan(sql).is_err(), "{sql}");
-        }
+        // A subquery that could yield several rows is planned with a runtime
+        // cardinality assertion; only a shape with multiple output columns is
+        // rejected during planning.
+        let sql = "SELECT a FROM t WHERE b > (SELECT max(b), min(b) FROM t)";
+        assert!(sql_to_logical_plan(sql).is_err(), "{sql}");
         let plan = sql_to_logical_plan("SELECT (SELECT max(b) FROM t) AS max_b FROM t")
             .expect("single-row scalar projections are supported");
         let LogicalPlan::Project { input, columns } = plan else {
@@ -9865,12 +10662,12 @@ mod tests {
         let LogicalPlan::Join {
             left,
             right,
-            join_type: JoinType::Cross,
-            condition: None,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
             ..
         } = *input
         else {
-            panic!("projection scalar should cross join its one-row relation");
+            panic!("projection scalar should null-extend its one-row relation");
         };
         assert!(matches!(*left, LogicalPlan::Scan { .. }));
         assert!(matches!(*right, LogicalPlan::Project { .. }));
@@ -9887,36 +10684,54 @@ mod tests {
                 name: "answer".into(),
             }]
         );
-        let LogicalPlan::Join { right, .. } = *input else {
+        let LogicalPlan::Join {
+            right,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+            ..
+        } = *input
+        else {
             panic!("literal scalar should cross join its one-row relation");
         };
         assert!(matches!(*right, LogicalPlan::Project { .. }));
-        assert!(sql_to_logical_plan("SELECT (SELECT 42 WHERE false) FROM t").is_err());
+        let empty = sql_to_logical_plan("SELECT (SELECT 42 WHERE false) FROM t")
+            .expect("a zero-row scalar subquery is NULL, not a planning error");
+        let LogicalPlan::Project { input, .. } = empty else {
+            panic!("projection");
+        };
+        let LogicalPlan::Join {
+            right,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+            ..
+        } = *input
+        else {
+            panic!("empty scalar must preserve the outer row with a left join");
+        };
+        assert!(matches!(*right, LogicalPlan::Project { .. }));
     }
 
     #[test]
-    fn scalar_subquery_rejects_non_single_row_shapes_with_actionable_errors() {
-        let cases = [
-            (
-                "SELECT a FROM t WHERE b > (SELECT b FROM t)",
-                "a scalar subquery must be an ungrouped aggregate, so that it yields one row",
-            ),
-            (
-                "SELECT a FROM t WHERE b > (SELECT max(b), min(b) FROM t)",
-                "a scalar subquery must select exactly one column",
-            ),
-            (
-                "SELECT (SELECT b FROM t) FROM t",
-                "a scalar subquery must be an ungrouped aggregate, so that it yields one row",
-            ),
+    fn scalar_subquery_accepts_multirow_capable_shapes_with_runtime_assertion() {
+        let sqls = [
+            "SELECT a FROM t WHERE b > (SELECT b FROM t)",
+            "SELECT a FROM t WHERE b > (SELECT max(b) FROM t GROUP BY c)",
+            "SELECT (SELECT b FROM t) FROM t",
+            "SELECT (SELECT b FROM t LIMIT 2) FROM t",
+            "SELECT (SELECT b FROM t ORDER BY b LIMIT 2) FROM t",
+            "SELECT (SELECT b FROM t OFFSET 1 LIMIT 2) FROM t",
         ];
-        for (sql, expected) in cases {
-            let error = sql_to_logical_plan(sql).expect_err(sql);
+        for sql in sqls {
+            let plan = sql_to_logical_plan(sql).expect(sql);
+            let debug = format!("{plan:?}");
             assert!(
-                error.to_string().contains(expected),
-                "{sql}: expected `{expected}` in `{error}`"
+                debug.contains("assert_single_match: true"),
+                "{sql}: {debug}"
             );
         }
+        let error = sql_to_logical_plan("SELECT a FROM t WHERE b > (SELECT max(b), min(b) FROM t)")
+            .expect_err("scalar subqueries still require exactly one output column");
+        assert!(error.to_string().contains("must select exactly one column"));
     }
 
     #[test]
@@ -9926,6 +10741,36 @@ mod tests {
         let debug = format!("{plan:?}");
         assert!(debug.contains("__kaveon_scalar_0"), "{debug}");
         assert!(!debug.contains("Limit"), "{debug}");
+
+        let plan = sql_to_logical_plan("SELECT (SELECT avg(b) FROM t LIMIT 2) AS answer FROM t")
+            .expect("LIMIT 2 cannot make a global aggregate emit more than one row");
+        let debug = format!("{plan:?}");
+        assert!(debug.contains("__kaveon_scalar_0"), "{debug}");
+        assert!(!debug.contains("Limit"), "{debug}");
+    }
+
+    #[test]
+    fn scalar_aggregate_having_can_return_zero_rows_and_is_null_extended() {
+        let plan = sql_to_logical_plan(
+            "SELECT (SELECT max(b) FROM t HAVING max(b) > 100) AS answer FROM t",
+        )
+        .expect("HAVING can remove the aggregate row; scalar semantics require NULL");
+        let LogicalPlan::Project { input, .. } = plan else {
+            panic!("projection");
+        };
+        let LogicalPlan::Join {
+            right,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
+            ..
+        } = *input
+        else {
+            panic!("zero-row aggregate scalar must preserve the outer row");
+        };
+        let LogicalPlan::Project { input, .. } = *right else {
+            panic!("scalar projection");
+        };
+        assert!(matches!(*input, LogicalPlan::Filter { .. }));
     }
 
     #[test]
@@ -10301,7 +11146,8 @@ mod tests {
         let LogicalPlan::Join {
             left,
             right,
-            join_type: JoinType::Cross,
+            join_type: JoinType::Left,
+            condition: Some(Expr::Literal(ScalarValue::Bool(true))),
             ..
         } = *input
         else {
@@ -10484,6 +11330,8 @@ mod tests {
         .unwrap();
         let debug = format!("{plan:?}");
         assert!(debug.contains("__kaveon_grouping_region"), "{debug}");
+        assert!(debug.contains("data_type: Int32"), "{debug}");
+        assert!(debug.contains("Cast {"), "{debug}");
         assert!(!debug.contains("name: \"GROUPING\""), "{debug}");
     }
 
@@ -10496,7 +11344,31 @@ mod tests {
         let debug = format!("{plan:?}");
         assert!(debug.contains("__kaveon_grouping_region"), "{debug}");
         assert!(debug.contains("__kaveon_grouping_platform"), "{debug}");
+        assert!(debug.contains("data_type: Int32"), "{debug}");
         assert!(!debug.contains("name: \"GROUPING_ID\""), "{debug}");
+    }
+
+    #[test]
+    fn grouping_multi_argument_form_uses_grouping_id_bit_order() {
+        let plan = sql_to_logical_plan(
+            "SELECT GROUPING(region, platform), COUNT(*) FROM events GROUP BY CUBE (region, platform)",
+        )
+        .unwrap();
+        let debug = format!("{plan:?}");
+        assert!(debug.contains("__kaveon_grouping_region"), "{debug}");
+        assert!(debug.contains("__kaveon_grouping_platform"), "{debug}");
+        assert!(debug.contains("data_type: Int32"), "{debug}");
+        assert!(!debug.contains("name: \"GROUPING\""), "{debug}");
+        assert!(!debug.contains("name: \"GROUPING_ID\""), "{debug}");
+    }
+
+    #[test]
+    fn having_aggregate_alias_is_reported_as_column_not_found() {
+        let error = sql_to_logical_plan(
+            "SELECT k, COUNT(*) AS n FROM (VALUES ('a'), ('a'), ('b')) AS t(k) GROUP BY k HAVING n > 1 ORDER BY k",
+        )
+        .unwrap_err();
+        assert!(matches!(error, KaveonError::ColumnNotFound(ref name) if name == "n"));
     }
 
     #[test]
@@ -11449,11 +12321,77 @@ mod tests {
     }
 
     #[test]
+    fn tsql_order_by_all_expands_in_projection_order_and_keeps_null_lowest() {
+        for (sql, direction, nulls_first) in [
+            (
+                "SELECT country, actions FROM t ORDER BY ALL",
+                "true",
+                "true",
+            ),
+            (
+                "SELECT country, actions FROM t ORDER BY ALL DESC",
+                "false",
+                "false",
+            ),
+        ] {
+            let plan = sql_to_logical_plan(sql).expect("ORDER BY ALL should lower");
+            let rendered = format!("{plan:?}");
+            assert!(
+                rendered.contains(&format!("Column(\"country\"), {direction}, {nulls_first}")),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains(&format!("Column(\"actions\"), {direction}, {nulls_first}")),
+                "{rendered}"
+            );
+            assert!(
+                rendered.find("Column(\"country\")").unwrap()
+                    < rendered.find("Column(\"actions\")").unwrap(),
+                "keys must follow projection order: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn tsql_order_by_all_rejects_wildcards_and_mixed_order_keys() {
+        for sql in [
+            "SELECT * FROM t ORDER BY ALL",
+            "SELECT country FROM t ORDER BY ALL, actions",
+            "SELECT country FROM t ORDER BY country, ALL",
+            "SELECT country FROM t ORDER BY ALL NULLS FIRST",
+        ] {
+            let error = sql_to_logical_plan(sql)
+                .expect_err("unsupported ORDER BY ALL shape must fail explicitly");
+            assert!(error.to_string().contains("ORDER BY ALL"), "{error}");
+        }
+    }
+
+    #[test]
     fn string_split_allows_default_alias_columns() {
         let plan = sql_to_logical_plan("SELECT value FROM STRING_SPLIT('a,b', ',') AS parts")
             .expect("STRING_SPLIT should provide its default value output");
         let rendered = format!("{plan:?}");
         assert!(rendered.contains("SPLIT"), "{rendered}");
+    }
+
+    #[test]
+    fn tsql_string_split_rejects_invalid_literal_separator_width() {
+        for sql in [
+            "SELECT value FROM STRING_SPLIT('a,b', '') AS parts(value)",
+            "SELECT value FROM STRING_SPLIT('a||b', '||') AS parts(value)",
+        ] {
+            let result = sql_to_logical_plan(sql);
+            assert!(result.is_err(), "invalid T-SQL separator accepted: {sql}");
+        }
+        sql_to_logical_plan("SELECT value FROM STRING_SPLIT('aéb', 'é') AS parts(value)")
+            .expect("a one-character Unicode separator is valid");
+    }
+
+    #[test]
+    fn select_into_fails_closed_instead_of_becoming_a_read_only_select() {
+        let result = sql_to_logical_plan("SELECT 1 AS id INTO created_table");
+        let error = result.expect_err("SELECT INTO must not silently lose its write");
+        assert!(error.to_string().contains("SELECT INTO is not supported"));
     }
 
     #[test]
@@ -11655,6 +12593,27 @@ mod tests {
     }
 
     #[test]
+    fn preserves_wide_integer_literal_exactly_for_uint64_cast() {
+        let plan =
+            sql_to_logical_plan("SELECT CAST(18446744073709551615 AS UINT64) FROM t").unwrap();
+        let LogicalPlan::Project { columns, .. } = plan else {
+            panic!("expected Project");
+        };
+        let Expr::Cast { expr, data_type } = &columns[0] else {
+            panic!("expected UINT64 cast, got {:?}", columns[0]);
+        };
+        assert_eq!(data_type, &CastTarget::UInt64);
+        assert!(matches!(
+            expr.as_ref(),
+            Expr::Literal(ScalarValue::Decimal128 {
+                value: 18_446_744_073_709_551_615,
+                precision: 20,
+                scale: 0,
+            })
+        ));
+    }
+
+    #[test]
     fn expands_direct_and_chained_named_windows() {
         let plan = sql_to_logical_plan(
             "SELECT SUM(amount) OVER ordered, ROW_NUMBER() OVER partitioned FROM t WINDOW base AS (PARTITION BY region), partitioned AS (base), ordered AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
@@ -11670,6 +12629,18 @@ mod tests {
             "{debug}"
         );
         assert!(debug.contains("Rows"), "{debug}");
+    }
+
+    #[test]
+    fn expands_named_window_over_values_source() {
+        let plan = sql_to_logical_plan(
+            "SELECT x, SUM(x) OVER w FROM (VALUES (1),(2)) t(x) WINDOW w AS (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        )
+        .unwrap();
+        let debug = format!("{plan:?}");
+        assert!(debug.contains("WindowFunction"), "{debug}");
+        assert!(debug.contains("Column(\"x\")"), "{debug}");
+        assert!(debug.contains("UnboundedPreceding"), "{debug}");
     }
 
     #[test]
@@ -12171,6 +13142,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_trino_uuid_literal_with_canonical_value() {
+        let plan = sql_to_logical_plan("SELECT UUID '123E4567-E89B-12D3-A456-426614174000' AS id")
+            .unwrap();
+        let debug = format!("{plan:?}");
+        assert!(
+            debug.contains("Function { name: \"UUID_LITERAL\""),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("123e4567-e89b-12d3-a456-426614174000"),
+            "{debug}"
+        );
+        assert!(sql_to_logical_plan("SELECT UUID 'not-a-uuid'").is_err());
+    }
+
+    #[test]
+    fn parses_trino_ipaddress_literal_with_canonical_value() {
+        let plan = sql_to_logical_plan("SELECT IPADDRESS '192.0.2.1' AS address").unwrap();
+        let debug = format!("{plan:?}");
+        assert!(
+            debug.contains("Function { name: \"IPADDRESS_LITERAL\""),
+            "{debug}"
+        );
+        assert!(debug.contains("192.0.2.1"), "{debug}");
+    }
+
+    #[test]
     fn qualifies_after_window_evaluation() {
         let plan = sql_to_logical_plan(
             "SELECT row_number() OVER (PARTITION BY region ORDER BY user_id) AS rn FROM events QUALIFY rn = 1",
@@ -12350,6 +13348,169 @@ mod tests {
     }
 
     #[test]
+    fn parses_stddev_and_variance_aliases_with_sample_semantics() {
+        let (_, aggregates) = aggregates_of(
+            "SELECT STDDEV(x), STDDEV_SAMP(x), STDDEV_POP(x), VARIANCE(x), VAR_SAMP(x), VAR_POP(x) FROM t",
+        );
+        assert!(matches!(
+            aggregates.as_slice(),
+            [
+                AggregateExpr::StddevSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::StddevSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::StddevPop {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VarianceSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VarianceSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VariancePop {
+                    distinct: false,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn parses_array_agg_order_key_direction_and_null_placement() {
+        let (_, aggregates) = aggregates_of(
+            "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS FIRST) FROM (VALUES (1, 2)) t(x, y)",
+        );
+        assert!(matches!(
+            aggregates.as_slice(),
+            [AggregateExpr::ArrayAgg {
+                expr: Expr::Column(value),
+                order_by,
+                ..
+            }] if value == "x" && order_by == &vec![(Expr::Column("y".into()), true, true)]
+        ));
+
+        let (_, aggregates) =
+            aggregates_of("SELECT ARRAY_AGG(x ORDER BY y DESC) FROM (VALUES (1, 2)) t(x, y)");
+        assert!(matches!(
+            aggregates.as_slice(),
+            [AggregateExpr::ArrayAgg { order_by, .. }]
+                if order_by == &vec![(Expr::Column("y".into()), false, true)]
+        ));
+
+        let (_, aggregates) = aggregates_of(
+            "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS FIRST, z DESC NULLS LAST) FROM (VALUES (1, 2, 3)) t(x, y, z)",
+        );
+        assert!(matches!(
+            aggregates.as_slice(),
+            [AggregateExpr::ArrayAgg { order_by, .. }]
+                if order_by == &vec![
+                    (Expr::Column("y".into()), true, true),
+                    (Expr::Column("z".into()), false, false),
+                ]
+        ));
+    }
+
+    #[test]
+    fn computed_array_agg_argument_keeps_multiple_order_keys_in_projected_input() {
+        let sql = "SELECT ARRAY_AGG(CAST(x AS INTEGER) ORDER BY y ASC NULLS LAST, z DESC NULLS FIRST) FROM (VALUES (10, 2, 1)) t(x, y, z)";
+        let plan = trino_logical_plan(sql, &[], &HashMap::new(), false).unwrap();
+        let rendered = format!("{plan:?}");
+        assert!(rendered.contains("__kaveon_order_0_0"), "{rendered}");
+        assert!(rendered.contains("__kaveon_order_0_1"), "{rendered}");
+        assert!(
+            rendered.contains(
+                "order_by: [(Column(\"__kaveon_order_0_0\"), true, false), (Column(\"__kaveon_order_0_1\"), false, true)]"
+            ),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn array_agg_distinct_is_preserved_and_requires_order_key_to_match_value() {
+        let sql = "SELECT ARRAY_AGG(DISTINCT x ORDER BY x) FROM t";
+        let plan = sql_to_logical_plan(sql).unwrap();
+        let rendered = format!("{plan:?}");
+        assert!(
+            rendered.contains("ArrayAgg { expr: Column(\"x\"), distinct: true"),
+            "{rendered}"
+        );
+
+        let invalid = "SELECT ARRAY_AGG(DISTINCT x ORDER BY y) FROM t";
+        let error = sql_to_logical_plan(invalid).unwrap_err().to_string();
+        assert!(
+            error.contains("ORDER BY expressions must match"),
+            "{invalid}: {error}"
+        );
+    }
+
+    #[test]
+    fn trino_dialect_collects_stddev_and_variance_as_aggregates() {
+        let plan = trino_logical_plan(
+            "SELECT STDDEV_POP(x), STDDEV_SAMP(x), VAR_POP(x), VAR_SAMP(x), STDDEV(x), VARIANCE(x) FROM (VALUES (1.0), (2.0), (3.0)) t(x)",
+            &[],
+            &HashMap::new(),
+            false,
+        )
+        .expect("Trino variance aggregates should lower through the aggregate planner");
+        let LogicalPlan::Project { input, .. } = plan else {
+            panic!("expected projection over aggregate");
+        };
+        let LogicalPlan::Aggregate { aggregates, .. } = *input else {
+            panic!("variance calls must not remain scalar expressions");
+        };
+        assert!(matches!(
+            aggregates.as_slice(),
+            [
+                AggregateExpr::StddevPop {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::StddevSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VariancePop {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VarianceSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::StddevSamp {
+                    distinct: false,
+                    ..
+                },
+                AggregateExpr::VarianceSamp {
+                    distinct: false,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn parses_distinct_statistical_aggregates() {
+        let (_, aggregates) =
+            aggregates_of("SELECT STDDEV_SAMP(DISTINCT x), VAR_POP(DISTINCT x) FROM t");
+        assert!(matches!(
+            aggregates.as_slice(),
+            [
+                AggregateExpr::StddevSamp { distinct: true, .. },
+                AggregateExpr::VariancePop { distinct: true, .. }
+            ]
+        ));
+    }
+
+    #[test]
     fn parses_distinct_extrema_as_regular_extrema() {
         for sql in [
             "SELECT MIN(DISTINCT amount) FROM t",
@@ -12370,6 +13531,70 @@ mod tests {
         )
         .unwrap();
         assert!(format!("{plan:?}").contains("Case {"));
+    }
+
+    #[test]
+    fn array_agg_filter_is_preserved_as_a_distinct_typed_predicate() {
+        let sql = "SELECT ARRAY_AGG(v) AS all_values, ARRAY_AGG(v) FILTER (WHERE keep) AS kept_values FROM events";
+        let (_, aggregates) = aggregates_of(sql);
+        assert!(matches!(
+            aggregates.as_slice(),
+            [
+                AggregateExpr::ArrayAgg { filter: None, .. },
+                AggregateExpr::ArrayAgg {
+                    filter: Some(Expr::Column(name)),
+                    ..
+                }
+            ] if name == "__kaveon_filter_1"
+        ));
+
+        let plan = sql_to_logical_plan(sql).unwrap();
+        let rendered = format!("{plan:?}");
+        assert!(rendered.contains("__kaveon_filter_1"), "{rendered}");
+        assert!(
+            rendered.contains("__kaveon_aggregate_0_array_agg_v"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("__kaveon_aggregate_1_array_agg_v"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Case {"), "{rendered}");
+    }
+
+    #[test]
+    fn filtered_array_agg_projection_identity_includes_order_keys() {
+        let sql = "SELECT ARRAY_AGG(v ORDER BY a) FILTER (WHERE keep) AS by_a, ARRAY_AGG(v ORDER BY b) FILTER (WHERE keep) AS by_b FROM events";
+        let plan = sql_to_logical_plan(sql).unwrap();
+        let rendered = format!("{plan:?}");
+        assert!(rendered.contains("__kaveon_order_0_0"), "{rendered}");
+        assert!(rendered.contains("__kaveon_order_1_0"), "{rendered}");
+        assert!(
+            rendered.contains("output_alias: Some(\"__kaveon_aggregate_0_array_agg_v\")"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("output_alias: Some(\"__kaveon_aggregate_1_array_agg_v\")"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("name: \"by_a\""), "{rendered}");
+        assert!(rendered.contains("name: \"by_b\""), "{rendered}");
+    }
+
+    #[test]
+    fn array_agg_filter_rejects_unqualified_predicate_forms() {
+        for predicate in [
+            "name LIKE 'A%'",
+            "LOWER(name) = 'a'",
+            "CASE WHEN keep THEN true ELSE false END",
+        ] {
+            let sql = format!("SELECT ARRAY_AGG(v) FILTER (WHERE {predicate}) FROM events");
+            let error = sql_to_logical_plan(&sql).unwrap_err().to_string();
+            assert!(
+                error.contains("ARRAY_AGG FILTER supports only"),
+                "{sql}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -12448,6 +13673,25 @@ mod tests {
         )
         .unwrap();
         assert!(format!("{filtered:?}").contains("And("));
+    }
+
+    #[test]
+    fn lowers_trino_boolean_aggregate_names_and_filter() {
+        let sql = "SELECT BOOL_AND(active), BOOL_OR(active) FILTER (WHERE region = 'EU'), EVERY(active) FROM events";
+        let (_columns, aggregates) = aggregates_of(sql);
+        assert!(matches!(
+            aggregates.as_slice(),
+            [
+                AggregateExpr::BoolAnd(_),
+                AggregateExpr::BoolOr(_),
+                AggregateExpr::Every(_)
+            ]
+        ));
+        let plan = sql_to_logical_plan(sql).unwrap();
+        assert!(format!("{plan:?}").contains("Case {"));
+        assert_eq!(aggregates[0].written_name(), "BOOL_AND");
+        assert_eq!(aggregates[1].written_name(), "BOOL_OR");
+        assert_eq!(aggregates[2].written_name(), "EVERY");
     }
 
     #[test]
@@ -12540,14 +13784,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_approx_set_as_a_sketch_returning_aggregate() {
+    fn parses_trino_approx_set_as_a_sketch_returning_aggregate() {
         let (columns, aggregates) =
-            aggregates_of("SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) AS t(x)");
-        assert_eq!(columns.len(), 1);
-        assert!(
-            matches!(aggregates.as_slice(), [AggregateExpr::ApproxSet(Expr::Column(name))] if name == "x")
-        );
+            aggregates_of("SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) t(x)");
+        assert!(matches!(
+            aggregates.as_slice(),
+            [AggregateExpr::ApproxSet(Expr::Column(name))] if name == "x"
+        ));
         assert_eq!(aggregates[0].function_name(), "APPROX_SET");
+        assert!(matches!(
+            columns.as_slice(),
+            [Expr::Alias { name, .. }] if name == "sketch"
+        ));
     }
 
     #[test]
@@ -12741,6 +13989,29 @@ mod tests {
             expr,
             Expr::Function { name, args } if name == "ARRAY" && args.len() == 2
         )));
+    }
+
+    #[test]
+    fn trino_nested_values_uses_integer_literals_while_native_values_remains_bigint() {
+        let sql = "SELECT x FROM (VALUES (1)) AS t(x)";
+        let trino = trino_logical_plan(sql, &[], &HashMap::new(), false).unwrap();
+        let trino_debug = format!("{trino:?}");
+        assert!(trino_debug.contains("data_type: Int32"), "{trino_debug}");
+
+        let native = sql_to_logical_plan(sql).unwrap();
+        let native_debug = format!("{native:?}");
+        assert!(native_debug.contains("Int64(1)"), "{native_debug}");
+        assert!(!native_debug.contains("data_type: Int32"), "{native_debug}");
+
+        let wide = trino_logical_plan(
+            "SELECT x FROM (VALUES (2147483648)) AS t(x)",
+            &[],
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        let wide_debug = format!("{wide:?}");
+        assert!(wide_debug.contains("Int64(2147483648)"), "{wide_debug}");
     }
 
     #[test]

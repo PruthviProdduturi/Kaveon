@@ -229,8 +229,12 @@ impl IncrementalAggregateMerger {
             }
             // The batch's worst case — every row a new group — is covered
             // before it is applied; the groups it made are charged after.
-            self.reservations
-                .ensure(memory, (rows as u64).saturating_mul(*slot_bytes))?;
+            self.reservations.ensure(
+                memory,
+                (rows as u64)
+                    .saturating_mul(*slot_bytes)
+                    .saturating_add(groups.auxiliary_bytes()),
+            )?;
             Some(memory.reserve(groups.scratch_bytes(rows))?)
         } else {
             None
@@ -323,8 +327,12 @@ impl IncrementalAggregateMerger {
                 *growth = Some(memory.reserve(doubling)?);
                 *growth_reserved_at = groups.capacity();
             }
-            self.reservations
-                .ensure(memory, (rows as u64).saturating_mul(*slot_bytes))?;
+            self.reservations.ensure(
+                memory,
+                (rows as u64)
+                    .saturating_mul(*slot_bytes)
+                    .saturating_add(groups.auxiliary_bytes()),
+            )?;
             Some(memory.reserve(groups.scratch_bytes(rows))?)
         } else {
             None
@@ -417,6 +425,14 @@ impl IncrementalAggregateMerger {
                 // into an existing one is charged by what it grew after.
                 if existing.is_none() {
                     growth = growth.saturating_add(state.sketch_bytes());
+                    growth =
+                        growth.saturating_add(state.array_agg_retained_bytes().unwrap_or_default());
+                } else if let Some(slot) = existing {
+                    let current = self.states[slot as usize]
+                        .get(position)
+                        .ok_or_else(|| error("aggregate state count mismatch"))?;
+                    growth = growth
+                        .saturating_add(current.array_agg_merge_growth(state)?.unwrap_or_default());
                 }
                 if let Some(values) = distinct_values(state) {
                     let previous = existing
@@ -546,6 +562,7 @@ fn distinct_values(state: &AggregateState) -> Option<&AHashSet<AggregateValue>> 
         | AggregateState::SumDistinct(values)
         | AggregateState::AvgDistinct(values)
         | AggregateState::IntegerSumDistinct(values) => Some(values),
+        AggregateState::MomentsDistinct(state) => Some(&state.values),
         AggregateState::Exact { distinct, .. } => distinct.as_ref(),
         _ => None,
     }
@@ -614,6 +631,47 @@ mod tests {
             drop(guards);
             assert_eq!(pool.snapshot().current_bytes, 0);
         }
+    }
+
+    #[test]
+    fn array_agg_partial_merges_charge_both_keys_and_values_until_release() {
+        let mut left_expr =
+            crate::aggregate::AggExpr::new(crate::aggregate::AggFunc::ArrayAgg, "value");
+        left_expr.array_agg_order_by = Some(vec![("sort_key".into(), true, false)]);
+        let mut left = AggregateState::new(&left_expr);
+        for row in 0..8_i64 {
+            left.update_array_agg(AggregateValue::Int64(row), vec![AggregateValue::Int64(row)])
+                .unwrap();
+        }
+        let mut right = AggregateState::new(&left_expr);
+        for row in 8..16_i64 {
+            right
+                .update_array_agg(AggregateValue::Int64(row), vec![AggregateValue::Int64(row)])
+                .unwrap();
+        }
+
+        let pool = QueryMemoryPool::new("incremental-array-agg", 2 * 1024 * 1024).unwrap();
+        let mut merger =
+            IncrementalAggregateMerger::new(Some(pool.operator("final-array-agg").unwrap()));
+        merger.push_batch(&batch(left)).unwrap();
+        merger.push_batch(&batch(right)).unwrap();
+        let (groups, guards) = merger.finish().unwrap();
+        assert_eq!(groups.len(), 1);
+        let AggregateState::ArrayAgg {
+            values,
+            accounted_bytes,
+            ..
+        } = &groups[0].states[0]
+        else {
+            panic!("expected merged ARRAY_AGG state");
+        };
+        assert_eq!(values.len(), 16);
+        assert!(accounted_bytes > &0);
+        assert!(pool.snapshot().current_bytes > 0);
+        assert!(pool.snapshot().peak_bytes <= pool.snapshot().limit_bytes);
+        drop(groups);
+        drop(guards);
+        assert_eq!(pool.snapshot().current_bytes, 0);
     }
 
     #[test]

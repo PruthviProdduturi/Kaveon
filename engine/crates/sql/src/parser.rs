@@ -24,9 +24,9 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     // scalar function ARRAY. Quote identifier-shaped brackets before parsing;
     // leave numeric/list brackets untouched so ARRAY[...] remains available
     // for the syntax that explicitly supports it.
-    let bracket_normalized = normalize_bracket_identifiers(sql);
-    let ipaddress_normalized = normalize_ipaddress_typed_literals(&bracket_normalized);
-    let json_exists_normalized = normalize_json_exists_error_clauses(&ipaddress_normalized)?;
+    let ipaddress_normalized = normalize_trino_ipaddress_literals(sql);
+    let bracket_normalized = normalize_bracket_identifiers(&ipaddress_normalized);
+    let json_exists_normalized = normalize_json_exists_error_clauses(&bracket_normalized)?;
     let json_clauses_normalized = normalize_json_null_clauses(&json_exists_normalized)?;
     let json_unique_normalized = normalize_json_object_unique_keys(&json_clauses_normalized)?;
     let json_returning_normalized = normalize_json_returning(&json_unique_normalized);
@@ -55,12 +55,12 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
         None => normalized,
     };
     reject_unsupported_tsql_relational_forms(&normalized)?;
-    // BigQuery's grammar retains a table-shaped UNNEST node when the function
-    // is correlated. DuckDB parses the same spelling as a generic function,
-    // which cannot carry ordinality metadata.
-    if contains_lateral_unnest(sql)
-        && let Ok(statements) = Parser::parse_sql(&BigQueryDialect {}, &normalized)
-    {
+    // BigQuery's grammar retains a table-shaped UNNEST node for correlated
+    // table functions, including Trino's implicit-lateral `JOIN UNNEST` form.
+    // DuckDB parses the same spelling as a generic function, which cannot
+    // carry ordinality metadata.
+    let has_unnest = contains_lateral_unnest(sql) || contains_implicit_join_unnest(sql);
+    if has_unnest && let Ok(statements) = Parser::parse_sql(&BigQueryDialect {}, &normalized) {
         return Ok(statements);
     }
     // Databricks is the sqlparser dialect that exposes the standard
@@ -92,11 +92,11 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     {
         return Ok(statements);
     }
-    // Trino writes collection cast targets as ARRAY(type). DuckDB's ordinary
-    // grammar requires ARRAY<type>; sqlparser's ClickHouse dialect retains
-    // the Trino parenthesized form. Keep this retry scoped to type syntax so
-    // all other statements remain on the primary grammar.
-    if upper.contains(" AS ARRAY(")
+    // DuckDB's grammar rejects a zero-element ARRAY constructor even when a
+    // surrounding CAST supplies its element type. The ClickHouse grammar
+    // accepts Trino's parenthesized ARRAY target; keep this retry gated to an
+    // actual empty constructor so DuckDB remains authoritative elsewhere.
+    if contains_empty_array_constructor(&normalized)
         && let Ok(statements) = Parser::parse_sql(&ClickHouseDialect {}, &normalized)
     {
         return Ok(statements);
@@ -135,66 +135,52 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     }
 }
 
-/// sqlparser does not recognize Trino's IPADDRESS typed-literal spelling.
-/// Rewrite only an unquoted IPADDRESS keyword immediately followed by a SQL
-/// string into an equivalent function call; quoted text and comments remain
-/// byte-for-byte unchanged.
-fn normalize_ipaddress_typed_literals(sql: &str) -> String {
-    const KEYWORD: &str = "IPADDRESS";
+fn contains_empty_array_constructor(sql: &str) -> bool {
     let bytes = sql.as_bytes();
-    let mut output = String::with_capacity(sql.len());
     let mut cursor = 0;
-    let mut copied = 0;
     while cursor < bytes.len() {
-        if matches!(bytes[cursor], b'\'' | b'"' | b'`') {
+        if bytes[cursor] == b'\'' || bytes[cursor] == b'"' || bytes[cursor] == b'`' {
             cursor = quoted_sql_end(sql, cursor);
             continue;
         }
-        if bytes[cursor..].starts_with(b"--") {
+        if bytes.get(cursor..cursor + 2) == Some(b"--") {
             cursor += 2;
-            while cursor < bytes.len() && !matches!(bytes[cursor], b'\r' | b'\n') {
+            while cursor < bytes.len() && bytes[cursor] != b'\n' {
                 cursor += 1;
             }
             continue;
         }
-        if bytes[cursor..].starts_with(b"/*") {
-            cursor += 2;
-            while cursor + 1 < bytes.len() && !bytes[cursor..].starts_with(b"*/") {
-                cursor += 1;
-            }
-            cursor = (cursor + 2).min(bytes.len());
-            continue;
-        }
-        let end = cursor + KEYWORD.len();
-        if matches!(bytes[cursor], b'I' | b'i')
-            && end <= bytes.len()
-            && sql[cursor..end].eq_ignore_ascii_case(KEYWORD)
-            && (cursor == 0 || !is_sql_word_byte(bytes[cursor - 1]))
-            && (end == bytes.len() || !is_sql_word_byte(bytes[end]))
+        let start = cursor;
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
         {
-            let mut literal = end;
-            while literal < bytes.len() && bytes[literal].is_ascii_whitespace() {
-                literal += 1;
-            }
-            if literal < bytes.len() && bytes[literal] == b'\'' {
-                let literal_end = quoted_sql_end(sql, literal);
-                output.push_str(&sql[copied..cursor]);
-                output.push_str("IPADDRESS_LITERAL(");
-                output.push_str(&sql[literal..literal_end]);
-                output.push(')');
-                cursor = literal_end;
-                copied = literal_end;
-                continue;
-            }
+            cursor += 1;
         }
-        cursor += 1;
+        if cursor == start {
+            cursor += 1;
+            continue;
+        }
+        if !sql[start..cursor].eq_ignore_ascii_case("ARRAY")
+            || start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+        {
+            continue;
+        }
+        let mut next = cursor;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        if bytes.get(next) != Some(&b'[') {
+            continue;
+        }
+        next += 1;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        if bytes.get(next) == Some(&b']') {
+            return true;
+        }
     }
-    if copied == 0 {
-        sql.to_owned()
-    } else {
-        output.push_str(&sql[copied..]);
-        output
-    }
+    false
 }
 
 /// SQL Server clients often prepend session prologues before a read. These
@@ -1486,17 +1472,33 @@ fn normalize_json_null_clauses(sql: &str) -> Result<String> {
             break;
         };
         let inner = normalize_json_null_clauses(&sql[open + 1..close])?;
-        let (inner, strict, defaults) = strip_json_null_clauses(&inner)?;
-        let typed_default = defaults.as_ref().and_then(|_| split_json_returning(&inner));
-        let function_name = if defaults.is_some() {
+        let clauses = strip_json_null_clauses(&inner)?;
+        let inner = clauses.inner;
+        let strict = clauses.strict;
+        let defaults = clauses.defaults;
+        let actions = clauses.actions;
+        let action_function = actions.as_ref().is_some_and(|(empty, error)| {
+            (empty.0 == "NULL" && error.0 == "ERROR")
+                || (empty.0 == "ERROR" && error.0 == "NULL")
+                || (empty.0 == "DEFAULT" && error.0 == "ERROR")
+                || (empty.0 == "ERROR" && error.0 == "DEFAULT")
+                || (empty.0 == "DEFAULT" && error.0 == "DEFAULT")
+        });
+        let try_returning = actions.as_ref().is_some_and(|(_, error)| error.0 == "NULL");
+        let typed_returning = (defaults.is_some() || action_function || try_returning)
+            .then(|| split_json_returning(&inner))
+            .flatten();
+        let function_name = if action_function {
+            format!("{name}_ACTIONS")
+        } else if defaults.is_some() {
             format!("{name}_DEFAULT")
         } else if strict {
             format!("{name}_STRICT")
         } else {
             name
         };
-        if let Some((arguments, _)) = typed_default.as_ref() {
-            output.push_str("CAST(");
+        if let Some((arguments, _)) = typed_returning.as_ref() {
+            output.push_str(if try_returning { "TRY_CAST(" } else { "CAST(" });
             output.push_str(&function_name);
             output.push('(');
             output.push_str(arguments.trim_end());
@@ -1505,14 +1507,27 @@ fn normalize_json_null_clauses(sql: &str) -> Result<String> {
             output.push('(');
             output.push_str(&inner);
         }
-        if let Some((empty_default, error_default)) = defaults {
+        if !action_function && let Some((empty_default, error_default)) = defaults {
             output.push_str(", ");
             output.push_str(empty_default.as_deref().unwrap_or("NULL"));
             output.push_str(", ");
             output.push_str(error_default.as_deref().unwrap_or("NULL"));
         }
+        if action_function {
+            let (empty_action, error_action) = actions
+                .as_ref()
+                .expect("action function requires two explicit JSON actions");
+            output.push_str(", '");
+            output.push_str(&empty_action.0);
+            output.push_str("', ");
+            output.push_str(empty_action.1.as_deref().unwrap_or("NULL"));
+            output.push_str(", '");
+            output.push_str(&error_action.0);
+            output.push_str("', ");
+            output.push_str(error_action.1.as_deref().unwrap_or("NULL"));
+        }
         output.push(')');
-        if let Some((_, data_type)) = typed_default {
+        if let Some((_, data_type)) = typed_returning {
             output.push_str(" AS ");
             output.push_str(&data_type);
             output.push(')');
@@ -1523,16 +1538,26 @@ fn normalize_json_null_clauses(sql: &str) -> Result<String> {
 }
 
 type JsonClauseDefaults = Option<(Option<String>, Option<String>)>;
+type JsonAction = (String, Option<String>);
 
-fn strip_json_null_clauses(inner: &str) -> Result<(String, bool, JsonClauseDefaults)> {
+struct StrippedJsonClauses {
+    inner: String,
+    strict: bool,
+    defaults: JsonClauseDefaults,
+    actions: Option<(JsonAction, JsonAction)>,
+}
+
+fn strip_json_null_clauses(inner: &str) -> Result<StrippedJsonClauses> {
     let bytes = inner.as_bytes();
     let mut ranges = Vec::new();
     let mut strict = false;
-    let mut null = false;
     let mut empty_default = None;
     let mut error_default = None;
+    let mut empty_action = None;
+    let mut error_action = None;
     let mut cursor = 0;
     let mut depth = 0usize;
+    let mut action_prefix_order = None;
     while cursor < bytes.len() {
         match bytes[cursor] {
             b'\'' | b'"' => cursor = quoted_sql_end(inner, cursor),
@@ -1545,7 +1570,9 @@ fn strip_json_null_clauses(inner: &str) -> Result<(String, bool, JsonClauseDefau
                 cursor += 1;
             }
             _ if depth == 0 && json_is_sql_word_at(inner, cursor, "ON") => {
-                let start = cursor;
+                let on_start = cursor;
+                let prefix_action = preceding_json_action(inner, on_start);
+                let prefix_order = *action_prefix_order.get_or_insert(prefix_action.is_some());
                 cursor += 2;
                 cursor = skip_sql_space(inner, cursor);
                 let kind = if json_is_sql_word_at(inner, cursor, "EMPTY") {
@@ -1558,16 +1585,55 @@ fn strip_json_null_clauses(inner: &str) -> Result<(String, bool, JsonClauseDefau
                     ));
                 };
                 cursor += kind[3..].len();
+                if prefix_order {
+                    let Some((action, action_start, default)) = prefix_action else {
+                        return Err(KaveonError::Sql(format!(
+                            "invalid JSON {kind} clause; expected NULL, ERROR, or a literal DEFAULT before ON"
+                        )));
+                    };
+                    let parsed_action = if action.eq_ignore_ascii_case("NULL") {
+                        ("NULL".to_owned(), None)
+                    } else if action.eq_ignore_ascii_case("DEFAULT") {
+                        let Some(default) = default else {
+                            return Err(KaveonError::Sql(format!(
+                                "invalid JSON {kind} DEFAULT clause; expected a SQL literal before ON"
+                            )));
+                        };
+                        ("DEFAULT".to_owned(), Some(default))
+                    } else {
+                        strict = true;
+                        ("ERROR".to_owned(), None)
+                    };
+                    let action_slot = if kind == "ON EMPTY" {
+                        &mut empty_action
+                    } else {
+                        &mut error_action
+                    };
+                    if action_slot.is_some() {
+                        return Err(KaveonError::Sql(format!("duplicate JSON {kind} clause")));
+                    }
+                    if parsed_action.0 == "DEFAULT" {
+                        if kind == "ON EMPTY" {
+                            empty_default = parsed_action.1.clone();
+                        } else {
+                            error_default = parsed_action.1.clone();
+                        }
+                    }
+                    *action_slot = Some(parsed_action);
+                    ranges.push((action_start, cursor));
+                    continue;
+                }
                 cursor = skip_sql_space(inner, cursor);
-                let Some((action, action_end)) = take_sql_word(inner, cursor) else {
+                let Some((action, mut action_end)) = take_sql_word(inner, cursor) else {
                     return Err(KaveonError::Sql(format!(
                         "invalid JSON {kind} clause; expected NULL"
                     )));
                 };
-                if action.eq_ignore_ascii_case("NULL") {
-                    null = true;
+                let parsed_action = if action.eq_ignore_ascii_case("NULL") {
+                    ("NULL".to_owned(), None)
                 } else if action.eq_ignore_ascii_case("ERROR") {
                     strict = true;
+                    ("ERROR".to_owned(), None)
                 } else if action.eq_ignore_ascii_case("DEFAULT") {
                     cursor = skip_sql_space(inner, action_end);
                     let Some((literal, literal_end)) = take_json_default_literal(inner, cursor)
@@ -1576,54 +1642,128 @@ fn strip_json_null_clauses(inner: &str) -> Result<(String, bool, JsonClauseDefau
                             "unsupported JSON {kind} DEFAULT expression; only SQL literals are supported"
                         )));
                     };
-                    if kind == "ON EMPTY" {
-                        if empty_default.is_some() {
-                            return Err(KaveonError::Sql("duplicate JSON ON EMPTY clause".into()));
-                        }
-                        empty_default = Some(literal);
-                    } else {
-                        if error_default.is_some() {
-                            return Err(KaveonError::Sql("duplicate JSON ON ERROR clause".into()));
-                        }
-                        error_default = Some(literal);
-                    }
-                    cursor = literal_end;
-                    ranges.push((start, cursor));
-                    continue;
+                    action_end = literal_end;
+                    ("DEFAULT".to_owned(), Some(literal))
                 } else {
                     return Err(KaveonError::Sql(format!(
                         "unsupported JSON {kind} clause action '{action}'; only NULL, ERROR, or a literal DEFAULT is supported"
                     )));
+                };
+                let action_slot = if kind == "ON EMPTY" {
+                    &mut empty_action
+                } else {
+                    &mut error_action
+                };
+                if action_slot.is_some() {
+                    return Err(KaveonError::Sql(format!("duplicate JSON {kind} clause")));
+                }
+                *action_slot = Some(parsed_action.clone());
+                if parsed_action.0 == "DEFAULT" {
+                    if kind == "ON EMPTY" {
+                        empty_default = parsed_action.1.clone();
+                    } else {
+                        error_default = parsed_action.1.clone();
+                    }
                 }
                 cursor = action_end;
-                ranges.push((start, cursor));
+                ranges.push((on_start, cursor));
             }
             _ => cursor += 1,
         }
-    }
-    if strict && null {
-        return Err(KaveonError::Sql(
-            "JSON ON EMPTY/ON ERROR clauses must use the same action".into(),
-        ));
-    }
-    if (empty_default.is_some() || error_default.is_some()) && (strict || null) {
-        return Err(KaveonError::Sql(
-            "JSON DEFAULT clauses cannot be combined with NULL or ERROR clauses".into(),
-        ));
     }
     if !ranges.is_empty() {
         let mut result = inner.to_owned();
         for (start, end) in ranges.into_iter().rev() {
             result.replace_range(start..end, "");
         }
+        let actions = match (empty_action, error_action) {
+            (Some(empty), Some(error)) => Some((empty, error)),
+            _ => None,
+        };
         let defaults = if empty_default.is_some() || error_default.is_some() {
             Some((empty_default, error_default))
         } else {
             None
         };
-        return Ok((result, strict, defaults));
+        return Ok(StrippedJsonClauses {
+            inner: result,
+            strict,
+            defaults,
+            actions,
+        });
     }
-    Ok((inner.to_owned(), strict, None))
+    Ok(StrippedJsonClauses {
+        inner: inner.to_owned(),
+        strict,
+        defaults: None,
+        actions: None,
+    })
+}
+
+fn preceding_json_action(sql: &str, on_start: usize) -> Option<(String, usize, Option<String>)> {
+    let bytes = sql.as_bytes();
+    let mut value_end = on_start;
+    while value_end > 0 && bytes[value_end - 1].is_ascii_whitespace() {
+        value_end -= 1;
+    }
+    let value_start = if value_end > 0 && matches!(bytes[value_end - 1], b'\'' | b'"') {
+        // Find the quoted SQL literal whose closing delimiter ends this token.
+        // Scanning forward preserves doubled quotes and SQL backslash escapes.
+        let mut found = None;
+        let mut cursor = 0;
+        while cursor < value_end {
+            if matches!(bytes[cursor], b'\'' | b'"') {
+                let end = quoted_sql_end(sql, cursor);
+                if end == value_end {
+                    found = Some(cursor);
+                    break;
+                }
+                cursor = end;
+            } else {
+                cursor += 1;
+            }
+        }
+        found?
+    } else {
+        let mut start = value_end;
+        while start > 0
+            && (bytes[start - 1].is_ascii_alphanumeric() || b".+-".contains(&bytes[start - 1]))
+        {
+            start -= 1;
+        }
+        start
+    };
+    let mut action_end = value_start;
+    while action_end > 0 && bytes[action_end - 1].is_ascii_whitespace() {
+        action_end -= 1;
+    }
+    let mut action_start = action_end;
+    while action_start > 0
+        && (bytes[action_start - 1].is_ascii_alphabetic() || bytes[action_start - 1] == b'_')
+    {
+        action_start -= 1;
+    }
+    if sql[action_start..action_end].eq_ignore_ascii_case("DEFAULT")
+        && (action_start == 0 || !bytes[action_start - 1].is_ascii_alphanumeric())
+    {
+        let default = take_json_default_literal(sql, value_start)
+            .filter(|(_, parsed_end)| *parsed_end == value_end)
+            .map(|(literal, _)| literal);
+        return Some(("DEFAULT".to_owned(), action_start, default));
+    }
+
+    let mut action_end = value_end;
+    while action_end > 0
+        && (bytes[action_end - 1].is_ascii_alphabetic() || bytes[action_end - 1] == b'_')
+    {
+        action_end -= 1;
+    }
+    if action_end == value_end || (action_end > 0 && bytes[action_end - 1] == b'.') {
+        return None;
+    }
+    let action = &sql[action_end..value_end];
+    (action.eq_ignore_ascii_case("NULL") || action.eq_ignore_ascii_case("ERROR"))
+        .then(|| (action.to_owned(), action_end, None))
 }
 
 /// Consume the narrow literal form accepted after a SQL/JSON DEFAULT action.
@@ -2103,6 +2243,19 @@ fn contains_lateral_unnest(sql: &str) -> bool {
         .any(|window| window[0] == "LATERAL" && window[1].starts_with("UNNEST"))
 }
 
+/// Trino treats an UNNEST relation after JOIN as implicitly lateral. Keep the
+/// BigQuery grammar retry scoped to that table shape; standalone UNNEST and
+/// scalar `IN UNNEST(...)` forms retain the primary parser's existing errors
+/// and lowering behavior.
+fn contains_implicit_join_unnest(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    upper
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|window| window[0] == "JOIN" && window[1].starts_with("UNNEST"))
+}
+
 /// The upstream parser represents `LATERAL UNNEST(...)` as a generic table
 /// function, which has no `WITH ORDINALITY`/`WITH OFFSET` field. Removing the
 /// redundant lateral keyword for this one table-shaped form lets it produce
@@ -2226,6 +2379,106 @@ fn contains_sql_word(sql: &[u8], word: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// sqlparser's dialects do not consistently recognize Trino's IPADDRESS
+/// typed-literal syntax. Normalize only the literal form to the internal
+/// scalar constructor, while leaving occurrences in strings, identifiers,
+/// and comments untouched.
+fn normalize_trino_ipaddress_literals(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut copied = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' | b'"' | b'`' => {
+                let quote = bytes[index];
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == quote {
+                        if bytes.get(index + 1) == Some(&quote) {
+                            index += 2;
+                            continue;
+                        }
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            b'[' => {
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b']' {
+                        if bytes.get(index + 1) == Some(&b']') {
+                            index += 2;
+                            continue;
+                        }
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index + 1 < bytes.len() {
+                    if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                        index += 2;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            _ if index + b"IPADDRESS".len() <= bytes.len()
+                && bytes[index..index + b"IPADDRESS".len()].eq_ignore_ascii_case(b"IPADDRESS")
+                && is_sql_word_at(bytes, index, b"IPADDRESS") =>
+            {
+                let mut literal_start = index + b"IPADDRESS".len();
+                while literal_start < bytes.len() && bytes[literal_start].is_ascii_whitespace() {
+                    literal_start += 1;
+                }
+                if bytes.get(literal_start) != Some(&b'\'') {
+                    index += b"IPADDRESS".len();
+                    continue;
+                }
+                let mut literal_end = literal_start + 1;
+                while literal_end < bytes.len() {
+                    if bytes[literal_end] == b'\'' {
+                        if bytes.get(literal_end + 1) == Some(&b'\'') {
+                            literal_end += 2;
+                            continue;
+                        }
+                        literal_end += 1;
+                        break;
+                    }
+                    literal_end += 1;
+                }
+                if literal_end <= bytes.len()
+                    && bytes.get(literal_end.saturating_sub(1)) == Some(&b'\'')
+                {
+                    out.push_str(&sql[copied..index]);
+                    out.push_str("IPADDRESS_LITERAL(");
+                    out.push_str(&sql[literal_start..literal_end]);
+                    out.push(')');
+                    copied = literal_end;
+                    index = literal_end;
+                } else {
+                    index += b"IPADDRESS".len();
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    out.push_str(&sql[copied..]);
+    out
 }
 
 fn is_sql_word_byte(byte: u8) -> bool {
@@ -4636,6 +4889,40 @@ fn sql_error(message: &str) -> KaveonError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn normalizes_trino_ipaddress_literals_without_touching_quoted_text() {
+        assert_eq!(
+            normalize_trino_ipaddress_literals(
+                "SELECT IPADDRESS '192.0.2.1', 'IPADDRESS ''198.51.100.1''', \"IPADDRESS '203.0.113.1'\" -- IPADDRESS '1.1.1.1'\n"
+            ),
+            "SELECT IPADDRESS_LITERAL('192.0.2.1'), 'IPADDRESS ''198.51.100.1''', \"IPADDRESS '203.0.113.1'\" -- IPADDRESS '1.1.1.1'\n"
+        );
+    }
+
+    #[test]
+    fn typed_empty_array_uses_the_compatible_sql_grammar() {
+        let sql = "SELECT CARDINALITY(CAST(ARRAY[] AS ARRAY(INTEGER))) AS empty_length";
+        let parsed = parse_sql(sql).expect("typed empty ARRAY constructor should parse");
+        assert_eq!(parsed.len(), 1);
+        assert!(
+            crate::logical_plan::sql_to_logical_plan(sql).is_ok(),
+            "typed empty ARRAY should bind through its CAST"
+        );
+    }
+
+    #[test]
+    fn empty_array_detector_ignores_strings_comments_and_identifiers() {
+        for sql in [
+            "SELECT 'ARRAY[]'",
+            "SELECT xARRAY[] FROM t",
+            "SELECT 1 -- ARRAY[]\n",
+            "SELECT ARRAY[1]",
+        ] {
+            assert!(!contains_empty_array_constructor(sql), "false match: {sql}");
+        }
+        assert!(contains_empty_array_constructor("SELECT ARRAY [ ]"));
+    }
+
     /// Every statement passes through `normalize_bracket_identifiers`, and it
     /// used to rebuild the string with `u8 as char` -- a Latin-1 conversion --
     /// so every multi-byte UTF-8 sequence came out as one character per byte.
@@ -4682,27 +4969,6 @@ mod tests {
             normalize_bracket_identifiers("SELECT '[year]' FROM t"),
             "SELECT '[year]' FROM t"
         );
-    }
-
-    #[test]
-    fn ipaddress_typed_literals_are_rewritten_without_touching_text_or_comments() {
-        let sql = "SELECT IPADDRESS '192.0.2.1' AS address, 'IPADDRESS' AS text -- IPADDRESS '203.0.113.1'";
-        let normalized = normalize_ipaddress_typed_literals(sql);
-        assert_eq!(
-            normalized,
-            "SELECT IPADDRESS_LITERAL('192.0.2.1') AS address, 'IPADDRESS' AS text -- IPADDRESS '203.0.113.1'"
-        );
-        let statements = parse_sql(sql).expect("Trino IPADDRESS literal should parse");
-        assert_eq!(statements.len(), 1);
-    }
-
-    #[test]
-    fn trino_parenthesized_empty_array_casts_parse() {
-        let statements = parse_sql(
-            "SELECT CAST(ARRAY[] AS ARRAY(VARCHAR)) AS empty_array, CAST(NULL AS ARRAY(BIGINT)) AS null_array",
-        )
-        .expect("Trino ARRAY(type) cast syntax should parse");
-        assert_eq!(statements.len(), 1);
     }
 
     #[test]
@@ -4899,6 +5165,23 @@ mod tests {
     }
 
     #[test]
+    fn json_empty_and_error_actions_remain_independent() {
+        let statements = parse_sql(
+            "SELECT JSON_VALUE(payload, '$.missing' RETURNING BIGINT NULL ON EMPTY ERROR ON ERROR), JSON_VALUE(payload, '$.invalid' RETURNING BIGINT NULL ON EMPTY NULL ON ERROR) FROM t",
+        )
+        .expect("independent JSON_VALUE actions should parse");
+        let rendered = statements[0].to_string();
+        assert!(
+            rendered.contains("CAST(JSON_VALUE_ACTIONS(payload, '$.missing', 'NULL', NULL, 'ERROR', NULL) AS BIGINT)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("TRY_CAST(JSON_VALUE(payload, '$.invalid') AS BIGINT)"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
     fn json_default_literal_lowers_to_bounded_evaluator_function() {
         let statements = parse_sql(
             "SELECT JSON_VALUE(payload, '$.missing' ON EMPTY DEFAULT 'fallback' ON ERROR DEFAULT 'bad'), JSON_QUERY(payload, '$.missing' ON EMPTY DEFAULT NULL) FROM t",
@@ -4906,7 +5189,9 @@ mod tests {
         .expect("literal JSON DEFAULT clauses should parse");
         let rendered = statements[0].to_string();
         assert!(
-            rendered.contains("JSON_VALUE_DEFAULT(payload, '$.missing', 'fallback', 'bad')"),
+            rendered.contains(
+                "JSON_VALUE_ACTIONS(payload, '$.missing', 'DEFAULT', 'fallback', 'DEFAULT', 'bad')"
+            ),
             "{rendered}"
         );
         assert!(
@@ -4948,6 +5233,67 @@ mod tests {
             rendered
                 .contains("CAST(JSON_VALUE_DEFAULT(payload, '$.missing', '0', NULL) AS BIGINT)"),
             "{rendered}"
+        );
+    }
+
+    #[test]
+    fn json_returning_with_action_first_empty_default_lowers_through_cast() {
+        let statements = parse_sql(
+            "SELECT JSON_VALUE('{}', 'lax $.n' RETURNING BIGINT DEFAULT 9 ON EMPTY) AS n FROM t",
+        )
+        .expect("typed JSON_VALUE with an action-first literal empty default should parse");
+        let rendered = statements[0].to_string();
+        assert!(
+            rendered.contains("CAST(JSON_VALUE_DEFAULT('{}', 'lax $.n', 9, NULL) AS BIGINT) AS n"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn json_action_first_empty_and_error_defaults_lower_to_actions() {
+        let statements = parse_sql(
+            "SELECT JSON_VALUE(payload, '$.n' DEFAULT 9 ON EMPTY DEFAULT 0 ON ERROR) FROM t",
+        )
+        .expect("action-first literal defaults should parse without a RETURNING cast");
+        let rendered = statements[0].to_string();
+        assert!(
+            rendered.contains("JSON_VALUE_ACTIONS(payload, '$.n', 'DEFAULT', 9, 'DEFAULT', 0)"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn json_returning_with_empty_and_error_defaults_lowers_to_typed_actions() {
+        let statements = parse_sql(
+            "SELECT JSON_VALUE('{\"amount\":\"12.50\"}', '$.amount' RETURNING DECIMAL(6,2)) AS amount, JSON_VALUE('{}', 'lax $.n' RETURNING BIGINT DEFAULT 9 ON EMPTY DEFAULT 0 ON ERROR) AS n FROM t",
+        )
+        .expect("typed JSON_VALUE with empty and error defaults should parse");
+        let rendered = statements[0].to_string();
+        assert!(
+            rendered.contains(
+                "CAST(JSON_VALUE_ACTIONS('{}', 'lax $.n', 'DEFAULT', 9, 'DEFAULT', 0) AS BIGINT) AS n"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "CAST(JSON_VALUE('{\"amount\":\"12.50\"}', '$.amount') AS DECIMAL(6,2)) AS amount"
+            ),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn json_returning_with_expression_default_remains_rejected() {
+        let error = parse_sql(
+            "SELECT JSON_VALUE(payload, '$.n' RETURNING BIGINT DEFAULT fallback ON EMPTY) FROM t",
+        )
+        .expect_err("arbitrary typed JSON defaults must not be accepted");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a SQL literal before ON"),
+            "{error}"
         );
     }
 

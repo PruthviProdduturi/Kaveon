@@ -121,20 +121,26 @@ fn plan_with_predicate(
             right,
             join_type,
             condition,
+            assert_single_match,
             ..
         } => {
             let left_qualifier = relation_qualifier(left);
             let right_qualifier = relation_qualifier(right);
             let left = plan_to_operator(left, catalog)?;
             let right = plan_to_operator(right, catalog)?;
-            Ok(Box::new(HashJoin::try_new_qualified(
-                left,
-                right,
-                physical_join_type(*join_type),
-                join_keys(condition.as_ref())?,
-                left_qualifier.as_deref(),
-                right_qualifier.as_deref(),
-            )?))
+            let (keys, residual) = join_keys_and_residual(condition.as_ref())?;
+            Ok(Box::new(
+                HashJoin::try_new_qualified_with_residual(
+                    left,
+                    right,
+                    physical_join_type(*join_type),
+                    keys,
+                    left_qualifier.as_deref(),
+                    right_qualifier.as_deref(),
+                    residual,
+                )?
+                .with_single_match_assertion(*assert_single_match),
+            ))
         }
 
         LogicalPlan::Filter { input, predicate } => {
@@ -385,12 +391,19 @@ fn logical_agg_to_exec(
         AggregateExpr::Sum { expr, distinct } => (AggFunc::Sum, expr, *distinct),
         AggregateExpr::Avg { expr, distinct } => (AggFunc::Avg, expr, *distinct),
         AggregateExpr::StringAgg { expr, distinct, .. } => (AggFunc::StringAgg, expr, *distinct),
+        AggregateExpr::ArrayAgg { expr, distinct, .. } => (AggFunc::ArrayAgg, expr, *distinct),
         AggregateExpr::Min(e) => (AggFunc::Min, e, false),
         AggregateExpr::Max(e) => (AggFunc::Max, e, false),
+        AggregateExpr::BoolAnd(e) | AggregateExpr::Every(e) => (AggFunc::BoolAnd, e, false),
+        AggregateExpr::BoolOr(e) => (AggFunc::BoolOr, e, false),
+        AggregateExpr::StddevPop { expr, distinct } => (AggFunc::StddevPop, expr, *distinct),
+        AggregateExpr::StddevSamp { expr, distinct } => (AggFunc::StddevSamp, expr, *distinct),
+        AggregateExpr::VariancePop { expr, distinct } => (AggFunc::VariancePop, expr, *distinct),
+        AggregateExpr::VarianceSamp { expr, distinct } => (AggFunc::VarianceSamp, expr, *distinct),
         AggregateExpr::ApproxDistinct { expr, .. } => (AggFunc::ApproxDistinct, expr, false),
-        AggregateExpr::ApproxSet(expr) => (AggFunc::ApproxSet, expr, false),
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
+        AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
         AggregateExpr::ColumnStatistics(e) => (AggFunc::ColumnStatistics, e, false),
     };
 
@@ -423,6 +436,33 @@ fn logical_agg_to_exec(
         }
         expression.delimiter = Some(value.clone());
         expression.string_agg_order_desc = *order_desc;
+    }
+    if let AggregateExpr::ArrayAgg { order_by, .. } = agg {
+        let mut resolved = Vec::with_capacity(order_by.len());
+        for (order_expression, ascending, nulls_first) in order_by {
+            let Expr::Column(name) = order_expression else {
+                return Err(KaveonError::Execution(
+                    "ARRAY_AGG ORDER BY currently requires column references".into(),
+                ));
+            };
+            let column = resolve_column_name(input_schema, name)?;
+            resolved.push((column, *ascending, *nulls_first));
+        }
+        if !resolved.is_empty() {
+            expression.array_agg_order_by = Some(resolved);
+        }
+    }
+    if let AggregateExpr::ArrayAgg {
+        filter: Some(filter),
+        ..
+    } = agg
+    {
+        let Expr::Column(name) = filter else {
+            return Err(KaveonError::Execution(
+                "ARRAY_AGG FILTER requires a materialized BOOLEAN input column".into(),
+            ));
+        };
+        expression.array_agg_filter = Some(resolve_column_name(input_schema, name)?);
     }
     if let AggregateExpr::ApproxPercentile { percentiles, .. } = agg {
         expression.percentiles = Some(percentiles.clone());
@@ -476,30 +516,46 @@ fn physical_join_type(join_type: JoinType) -> PhysicalJoinType {
     }
 }
 
-fn join_keys(condition: Option<&Expr>) -> Result<Vec<(String, String)>> {
-    match condition {
-        None => Ok(Vec::new()),
-        Some(Expr::BinaryOp {
-            left,
-            op: kaveon_core::BinaryOp::Eq,
-            right,
-        }) => match (left.as_ref(), right.as_ref()) {
-            (Expr::Column(left), Expr::Column(right)) => {
-                Ok(vec![(unqualify(left), unqualify(right))])
-            }
-            _ => Err(KaveonError::Execution(
-                "join equality keys must be column references".into(),
-            )),
-        },
-        Some(Expr::And(left, right)) => {
-            let mut keys = join_keys(Some(left))?;
-            keys.extend(join_keys(Some(right))?);
-            Ok(keys)
+type JoinKeysAndResidual = (Vec<(String, String)>, Option<Expr>);
+
+fn join_keys_and_residual(condition: Option<&Expr>) -> Result<JoinKeysAndResidual> {
+    fn flatten(expr: &Expr, terms: &mut Vec<Expr>) {
+        if let Expr::And(left, right) = expr {
+            flatten(left, terms);
+            flatten(right, terms);
+        } else {
+            terms.push(expr.clone());
         }
-        Some(_) => Err(KaveonError::Execution(
-            "only equality join conditions are supported".into(),
-        )),
     }
+    let mut terms = Vec::new();
+    if let Some(condition) = condition {
+        flatten(condition, &mut terms);
+    }
+    let mut keys = Vec::new();
+    let mut residuals = Vec::new();
+    for term in terms {
+        match term {
+            Expr::BinaryOp {
+                left,
+                op: kaveon_core::BinaryOp::Eq,
+                right,
+            } => match (left.as_ref(), right.as_ref()) {
+                (Expr::Column(left), Expr::Column(right)) => {
+                    keys.push((unqualify(left), unqualify(right)));
+                }
+                _ => residuals.push(Expr::BinaryOp {
+                    left,
+                    op: kaveon_core::BinaryOp::Eq,
+                    right,
+                }),
+            },
+            other => residuals.push(other),
+        }
+    }
+    let residual = residuals
+        .into_iter()
+        .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)));
+    Ok((keys, residual))
 }
 
 fn unqualify(column: &str) -> String {

@@ -9,6 +9,7 @@ from comparison_gate import evaluate
 def analytics(ratio=1.9):
     return {"same_file_correctness": True, "fair_performance_comparison": True,
             "publication_workload_gate": True,
+            "workers": 0, "trino_active_nodes": 1,
             "cases": [{"passed": True, "result_sha256": "a" * 64}],
             "throughput": {"passed": True, "kaveon_over_trino": ratio}}
 
@@ -52,6 +53,15 @@ class ComparisonGateTests(unittest.TestCase):
         result = evaluate(analytics(), transactional)
         self.assertFalse(result["qualified"])
         self.assertFalse(result["transactions_vs_postgresql"]["checks"]["bounded_point_read"])
+
+    def test_two_worker_analytics_report_cannot_qualify_as_single_node_comparison(self):
+        distributed = analytics()
+        distributed["workers"] = 2
+        # Historical reports may say these flags are true; topology remains
+        # the authoritative check and archived artifacts remain untouched.
+        result = evaluate(distributed, transactions())
+        self.assertFalse(result["qualified"])
+        self.assertFalse(result["analytics_vs_trino"]["checks"]["single_node_topology_matched"])
 
 
 if __name__ == "__main__":

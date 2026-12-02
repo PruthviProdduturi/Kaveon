@@ -65,6 +65,7 @@ pub fn push_filter_down(plan: LogicalPlan) -> LogicalPlan {
             condition,
             distribution,
             using_columns,
+            assert_single_match,
         } => LogicalPlan::Join {
             left: Box::new(push_filter_down(*left)),
             right: Box::new(push_filter_down(*right)),
@@ -72,6 +73,7 @@ pub fn push_filter_down(plan: LogicalPlan) -> LogicalPlan {
             condition,
             using_columns,
             distribution,
+            assert_single_match,
         },
         LogicalPlan::SemiJoin {
             left,
@@ -169,6 +171,9 @@ fn prune_columns(plan: LogicalPlan, required: Option<HashSet<String>>) -> Logica
             }
             for aggregate in &aggregates {
                 collect_columns(aggregate.argument(), &mut input_columns);
+                for expression in aggregate.ordering_expressions() {
+                    collect_columns(expression, &mut input_columns);
+                }
             }
             LogicalPlan::Aggregate {
                 input: Box::new(prune_columns(*input, Some(input_columns))),
@@ -238,6 +243,7 @@ fn prune_columns(plan: LogicalPlan, required: Option<HashSet<String>>) -> Logica
             condition,
             distribution,
             using_columns,
+            assert_single_match,
         } => {
             // Everything above is needed: every input keeps every column.
             let Some(mut columns) = required else {
@@ -248,6 +254,7 @@ fn prune_columns(plan: LogicalPlan, required: Option<HashSet<String>>) -> Logica
                     condition,
                     using_columns,
                     distribution,
+                    assert_single_match,
                 };
             };
             if let Some(condition) = &condition {
@@ -285,6 +292,7 @@ fn prune_columns(plan: LogicalPlan, required: Option<HashSet<String>>) -> Logica
                 condition,
                 using_columns,
                 distribution,
+                assert_single_match,
             }
         }
         // A semi or anti join emits its left input's rows, which need what
@@ -534,6 +542,143 @@ fn expression_qualifier(expression: &Expr) -> Option<String> {
         .then_some(first)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReferencedJoinSide {
+    Left,
+    Right,
+    Both,
+    Unknown,
+}
+
+/// Classify a predicate by the qualified scan aliases it references. This
+/// deliberately fails closed for unqualified columns and duplicate aliases
+/// across the two inputs.
+fn referenced_join_side(
+    expression: &Expr,
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+) -> ReferencedJoinSide {
+    let (Some(left_qualifiers), Some(right_qualifiers)) =
+        (scan_qualifiers(left), scan_qualifiers(right))
+    else {
+        return ReferencedJoinSide::Unknown;
+    };
+    if !left_qualifiers.is_disjoint(&right_qualifiers) {
+        return ReferencedJoinSide::Unknown;
+    }
+
+    let mut columns = HashSet::new();
+    collect_columns(expression, &mut columns);
+    if columns.is_empty() {
+        return ReferencedJoinSide::Unknown;
+    }
+    let mut on_left = false;
+    let mut on_right = false;
+    for column in columns {
+        let Some((qualifier, _)) = column.rsplit_once('.') else {
+            return ReferencedJoinSide::Unknown;
+        };
+        if left_qualifiers.contains(qualifier) {
+            on_left = true;
+        } else if right_qualifiers.contains(qualifier) {
+            on_right = true;
+        } else {
+            return ReferencedJoinSide::Unknown;
+        }
+    }
+    match (on_left, on_right) {
+        (true, false) => ReferencedJoinSide::Left,
+        (false, true) => ReferencedJoinSide::Right,
+        (true, true) => ReferencedJoinSide::Both,
+        (false, false) => ReferencedJoinSide::Unknown,
+    }
+}
+
+/// A top-level projection gives the exact names visible from a derived input.
+/// This is used only to prove that a predicate above a LEFT JOIN belongs to
+/// its preserved side; unknown projection expressions disable the rewrite.
+fn projected_output_names(plan: &LogicalPlan) -> Option<HashSet<String>> {
+    let LogicalPlan::Project { columns, .. } = plan else {
+        return None;
+    };
+    columns
+        .iter()
+        .map(|expression| match expression {
+            Expr::Column(name) => Some(name.clone()),
+            Expr::Alias { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn predicate_is_only_on_preserved_side(
+    expression: &Expr,
+    left: &LogicalPlan,
+    right_output_names: &HashSet<String>,
+) -> bool {
+    let Some(left_qualifiers) = scan_qualifiers(left) else {
+        return false;
+    };
+    let mut columns = HashSet::new();
+    collect_columns(expression, &mut columns);
+    !columns.is_empty()
+        && columns.iter().all(|column| {
+            column
+                .rsplit_once('.')
+                .is_some_and(|(qualifier, _)| left_qualifiers.contains(qualifier))
+                && !right_output_names.contains(column)
+        })
+}
+
+/// The narrow, semantics-preserving equality form admitted as a join key.
+/// Expressions, unqualified names, and self-joins with ambiguous aliases are
+/// left as residual predicates.
+fn orient_cross_join_equi_predicate(
+    expression: &Expr,
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+) -> Option<Expr> {
+    let Expr::BinaryOp {
+        left: first,
+        op: BinaryOp::Eq,
+        right: second,
+    } = expression
+    else {
+        return None;
+    };
+    let (Expr::Column(first), Expr::Column(second)) = (first.as_ref(), second.as_ref()) else {
+        return None;
+    };
+    let (Some((first_qualifier, _)), Some((second_qualifier, _))) =
+        (first.rsplit_once('.'), second.rsplit_once('.'))
+    else {
+        return None;
+    };
+    let (Some(left_qualifiers), Some(right_qualifiers)) =
+        (scan_qualifiers(left), scan_qualifiers(right))
+    else {
+        return None;
+    };
+    if !left_qualifiers.is_disjoint(&right_qualifiers) {
+        return None;
+    }
+    if left_qualifiers.contains(first_qualifier) && right_qualifiers.contains(second_qualifier) {
+        Some(expression.clone())
+    } else if left_qualifiers.contains(second_qualifier)
+        && right_qualifiers.contains(first_qualifier)
+    {
+        // SQL predicate operand order is arbitrary, while the hash-join
+        // planner expects its first equality operand from the physical left.
+        Some(Expr::BinaryOp {
+            left: Box::new(Expr::Column(second.clone())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column(first.clone())),
+        })
+    } else {
+        None
+    }
+}
+
 fn conjuncts(expression: Expr, into: &mut Vec<Expr>) {
     match expression {
         Expr::And(left, right) => {
@@ -542,6 +687,89 @@ fn conjuncts(expression: Expr, into: &mut Vec<Expr>) {
         }
         other => into.push(other),
     }
+}
+
+fn disjuncts(expression: Expr, into: &mut Vec<Expr>) {
+    match expression {
+        Expr::Or(left, right) => {
+            disjuncts(*left, into);
+            disjuncts(*right, into);
+        }
+        other => into.push(other),
+    }
+}
+
+fn disjoin(mut expressions: Vec<Expr>) -> Option<Expr> {
+    let mut result = expressions.pop()?;
+    while let Some(expression) = expressions.pop() {
+        result = Expr::Or(Box::new(expression), Box::new(result));
+    }
+    Some(result)
+}
+
+/// Pull an equality that appears in every disjunct of a CROSS JOIN filter
+/// into the join key, leaving the branch-specific predicates as a residual
+/// filter. This turns patterns such as `(a.id=b.id AND p1) OR
+/// (a.id=b.id AND p2)` into an equijoin plus `(p1 OR p2)` without expanding
+/// or otherwise changing the original disjunction.
+fn extract_common_disjunctive_join_keys(
+    expression: &Expr,
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+) -> Option<(Vec<Expr>, Expr)> {
+    let mut branches = Vec::new();
+    disjuncts(expression.clone(), &mut branches);
+    if branches.len() < 2 {
+        return None;
+    }
+
+    let mut branch_parts = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let mut parts = Vec::new();
+        conjuncts(branch, &mut parts);
+        branch_parts.push(parts);
+    }
+
+    let candidates = branch_parts[0]
+        .iter()
+        .filter_map(|part| orient_cross_join_equi_predicate(part, left, right))
+        .collect::<Vec<_>>();
+    let common = candidates
+        .into_iter()
+        .filter(|candidate| {
+            branch_parts.iter().skip(1).all(|parts| {
+                parts.iter().any(|part| {
+                    orient_cross_join_equi_predicate(part, left, right).as_ref() == Some(candidate)
+                })
+            })
+        })
+        .fold(Vec::<Expr>::new(), |mut keys, candidate| {
+            if !keys.contains(&candidate) {
+                keys.push(candidate);
+            }
+            keys
+        });
+    if common.is_empty() {
+        return None;
+    }
+
+    let mut residual_branches = Vec::with_capacity(branch_parts.len());
+    for parts in branch_parts {
+        let residual = parts
+            .into_iter()
+            .filter(|part| {
+                !orient_cross_join_equi_predicate(part, left, right)
+                    .as_ref()
+                    .is_some_and(|key| common.contains(key))
+            })
+            .collect::<Vec<_>>();
+        // Avoid manufacturing a boolean literal for an empty branch. The
+        // ordinary single-equality rewrite can still handle that case.
+        let residual = conjoin(residual)?;
+        residual_branches.push(residual);
+    }
+
+    Some((common, disjoin(residual_branches)?))
 }
 
 fn conjoin(mut expressions: Vec<Expr>) -> Option<Expr> {
@@ -679,6 +907,15 @@ pub fn to_storage_predicate(expr: &Expr) -> Option<StoragePredicate> {
     storage_predicate(expr, false)
 }
 
+/// A storage predicate equivalent to the complete expression, or `None` if
+/// any part of the expression would need to remain in an executor Filter.
+/// Unlike [`to_storage_predicate`], this never drops an unsupported AND
+/// conjunct, so callers may use it to replace the Filter only when the
+/// storage reader also confirms it can evaluate the predicate exactly.
+pub fn to_exact_storage_predicate(expr: &Expr) -> Option<StoragePredicate> {
+    storage_predicate(expr, true)
+}
+
 fn storage_predicate(expr: &Expr, exact: bool) -> Option<StoragePredicate> {
     match expr {
         Expr::BinaryOp { left, op, right } => comparison(left, *op, right),
@@ -792,6 +1029,21 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
                     input: Box::new(push_filter_into(rewritten, *input)),
                     columns,
                 }
+            } else if let LogicalPlan::Aggregate { group_by, .. } = input.as_ref()
+                && let Some((pushed, remaining)) =
+                    rewrite_group_key_alias_filter(&predicate, &columns, group_by)
+            {
+                let project = LogicalPlan::Project {
+                    input: Box::new(push_filter_into(pushed, *input)),
+                    columns,
+                };
+                match remaining {
+                    Some(predicate) => LogicalPlan::Filter {
+                        input: Box::new(project),
+                        predicate,
+                    },
+                    None => project,
+                }
             } else {
                 LogicalPlan::Filter {
                     input: Box::new(LogicalPlan::Project { input, columns }),
@@ -803,6 +1055,65 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
             input: Box::new(push_filter_into(predicate, *input)),
             order_by,
         },
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggregates,
+        } => {
+            // A predicate on a plain grouping key has the same truth value
+            // for every row in its group, so it can run before aggregation.
+            // Keep aggregate-output predicates above the aggregate, and do
+            // not cross a global aggregate (which emits a row for empty input).
+            let group_columns = group_by
+                .iter()
+                .filter_map(|expression| match expression {
+                    Expr::Column(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>();
+            if group_by.is_empty() {
+                return LogicalPlan::Filter {
+                    input: Box::new(LogicalPlan::Aggregate {
+                        input,
+                        group_by,
+                        aggregates,
+                    }),
+                    predicate,
+                };
+            }
+            let mut parts = Vec::new();
+            conjuncts(predicate, &mut parts);
+            let (mut pushed, mut remaining) = (Vec::new(), Vec::new());
+            for part in parts {
+                let mut references = HashSet::new();
+                collect_columns(&part, &mut references);
+                let direct_group_filter =
+                    !references.is_empty() && references.is_subset(&group_columns);
+                let expression_group_filter =
+                    !direct_group_filter && predicate_uses_only_group_expressions(&part, &group_by);
+                if direct_group_filter || expression_group_filter {
+                    pushed.push(part);
+                } else {
+                    remaining.push(part);
+                }
+            }
+            let input = match conjoin(pushed) {
+                Some(predicate) => push_group_key_input_filter(predicate, *input, &group_by),
+                None => *input,
+            };
+            let aggregate = LogicalPlan::Aggregate {
+                input: Box::new(input),
+                group_by,
+                aggregates,
+            };
+            match conjoin(remaining) {
+                Some(predicate) => LogicalPlan::Filter {
+                    input: Box::new(aggregate),
+                    predicate,
+                },
+                None => aggregate,
+            }
+        }
         LogicalPlan::Filter {
             input,
             predicate: inner,
@@ -814,6 +1125,7 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
             condition,
             distribution,
             using_columns,
+            assert_single_match,
         } => {
             // A conjunct that references one side only moves below the join.
             // An outer join keeps the preserved side's rows whatever the
@@ -827,8 +1139,31 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
             };
             let left_qualifier = plan_qualifier(&left);
             let right_qualifier = plan_qualifier(&right);
+            let right_output_names = (join_type == JoinType::Left)
+                .then(|| projected_output_names(&right))
+                .flatten();
             let mut parts = Vec::new();
             conjuncts(predicate, &mut parts);
+            let mut cross_join_keys = Vec::new();
+            if join_type == JoinType::Cross
+                && condition.is_none()
+                && using_columns.is_none()
+                && !assert_single_match
+            {
+                let mut rewritten_parts = Vec::with_capacity(parts.len());
+                for part in parts {
+                    if matches!(part, Expr::Or(_, _))
+                        && let Some((keys, residual)) =
+                            extract_common_disjunctive_join_keys(&part, &left, &right)
+                    {
+                        cross_join_keys.extend(keys);
+                        rewritten_parts.push(residual);
+                    } else {
+                        rewritten_parts.push(part);
+                    }
+                }
+                parts = rewritten_parts;
+            }
             let (mut left_parts, mut right_parts, mut remaining) = (vec![], vec![], vec![]);
             for part in parts {
                 let qualifier = expression_qualifier(&part);
@@ -836,6 +1171,37 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
                     left_parts.push(part);
                 } else if into_right && qualifier.is_some() && qualifier == right_qualifier {
                     right_parts.push(part);
+                } else if join_type == JoinType::Left
+                    && right_output_names.as_ref().is_some_and(|names| {
+                        predicate_is_only_on_preserved_side(&part, &left, names)
+                    })
+                {
+                    // A predicate over columns visible only from the
+                    // preserved input remains valid when evaluated before a
+                    // LEFT JOIN. Exact right-side projection names are
+                    // required because scalar subqueries can reuse aliases
+                    // from the outer query internally.
+                    left_parts.push(part);
+                } else if matches!(join_type, JoinType::Inner | JoinType::Cross) {
+                    match referenced_join_side(&part, &left, &right) {
+                        ReferencedJoinSide::Left => left_parts.push(part),
+                        ReferencedJoinSide::Right => right_parts.push(part),
+                        ReferencedJoinSide::Both
+                            if join_type == JoinType::Cross
+                                && condition.is_none()
+                                && using_columns.is_none()
+                                && !assert_single_match =>
+                        {
+                            if let Some(key) =
+                                orient_cross_join_equi_predicate(&part, &left, &right)
+                            {
+                                cross_join_keys.push(key);
+                            } else {
+                                remaining.push(part);
+                            }
+                        }
+                        _ => remaining.push(part),
+                    }
                 } else {
                     remaining.push(part);
                 }
@@ -886,6 +1252,14 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
                 Some(predicate) => push_filter_into(predicate, *right),
                 None => *right,
             };
+            let (join_type, condition) = if cross_join_keys.is_empty() {
+                (join_type, condition)
+            } else {
+                // CROSS JOIN plus WHERE a.key = b.key has the same truth
+                // table as an INNER JOIN on that equality, including NULL
+                // keys (neither form preserves NULL = NULL).
+                (JoinType::Inner, conjoin(cross_join_keys))
+            };
             let join = LogicalPlan::Join {
                 left: Box::new(left),
                 right: Box::new(right),
@@ -893,6 +1267,7 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
                 condition,
                 using_columns,
                 distribution,
+                assert_single_match,
             };
             match conjoin(remaining) {
                 Some(predicate) => LogicalPlan::Filter {
@@ -1050,10 +1425,10 @@ fn rewrite_for_projection(predicate: &Expr, columns: &[Expr]) -> Option<Expr> {
     let mut names = HashMap::new();
     for expression in columns {
         match expression {
-            Expr::Column(name) => insert_unique(&mut names, name, name)?,
+            Expr::Column(name) => insert_unique(&mut names, name, Expr::Column(name.clone()))?,
             Expr::Alias { expr, name } => {
                 let source = column_name(expr)?;
-                insert_unique(&mut names, name, &source)?;
+                insert_unique(&mut names, name, Expr::Column(source))?;
             }
             _ => {}
         }
@@ -1061,16 +1436,207 @@ fn rewrite_for_projection(predicate: &Expr, columns: &[Expr]) -> Option<Expr> {
     rewrite_columns(predicate, &names)
 }
 
-fn insert_unique(names: &mut HashMap<String, String>, output: &str, source: &str) -> Option<()> {
-    if names.insert(output.to_owned(), source.to_owned()).is_some() {
+fn rewrite_group_key_alias_filter(
+    predicate: &Expr,
+    columns: &[Expr],
+    group_by: &[Expr],
+) -> Option<(Expr, Option<Expr>)> {
+    let mut names = HashMap::new();
+    for expression in columns {
+        match expression {
+            Expr::Column(name) if group_by.iter().any(|key| key == expression) => {
+                insert_unique(&mut names, name, Expr::Column(name.clone()))?;
+            }
+            Expr::Alias { expr, name }
+                if group_by.iter().any(|key| key == expr.as_ref())
+                    && deterministic_pushdown_expr(expr) =>
+            {
+                insert_unique(&mut names, name, expr.as_ref().clone())?;
+            }
+            Expr::Alias { expr, name }
+                if group_by
+                    .iter()
+                    .any(|key| matches!(key, Expr::Column(group_name) if group_name == name))
+                    && deterministic_pushdown_expr(expr) =>
+            {
+                insert_unique(&mut names, name, expr.as_ref().clone())?;
+            }
+            _ => {}
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+
+    let mut parts = Vec::new();
+    conjuncts(predicate.clone(), &mut parts);
+    let (mut pushed, mut remaining) = (Vec::new(), Vec::new());
+    for part in parts {
+        let mut references = HashSet::new();
+        collect_columns(&part, &mut references);
+        let rewritten = if !references.is_empty()
+            && references
+                .iter()
+                .all(|reference| names.contains_key(reference))
+        {
+            rewrite_columns(&part, &names)
+        } else {
+            None
+        };
+        match rewritten {
+            Some(rewritten)
+                if predicate_uses_only_group_expressions(
+                    &rewritten,
+                    &names.values().cloned().collect::<Vec<_>>(),
+                ) =>
+            {
+                pushed.push(rewritten);
+            }
+            _ => remaining.push(part),
+        }
+    }
+    let pushed = conjoin(pushed)?;
+    Some((pushed, conjoin(remaining)))
+}
+
+/// When an aggregate groups by a column produced by its input projection,
+/// rewrite that projected key only after the aggregate has established that
+/// the predicate belongs to a grouping key. This allows deterministic
+/// computed keys to filter rows before aggregation without rewriting arbitrary
+/// computed projection filters.
+fn push_group_key_input_filter(
+    predicate: Expr,
+    input: LogicalPlan,
+    group_by: &[Expr],
+) -> LogicalPlan {
+    let LogicalPlan::Project { input, columns } = input else {
+        return push_filter_into(predicate, input);
+    };
+    let Some((pushed, remaining)) = rewrite_group_key_alias_filter(&predicate, &columns, group_by)
+    else {
+        return push_filter_into(predicate, LogicalPlan::Project { input, columns });
+    };
+    let project = LogicalPlan::Project {
+        input: Box::new(push_filter_into(pushed, *input)),
+        columns,
+    };
+    match remaining {
+        Some(predicate) => LogicalPlan::Filter {
+            input: Box::new(project),
+            predicate,
+        },
+        None => project,
+    }
+}
+
+/// A deliberately small purity check for moving a computed group-key
+/// predicate from group output to input rows. Function and window calls are
+/// excluded because this layer has no volatility metadata for them.
+fn deterministic_pushdown_expr(expression: &Expr) -> bool {
+    match expression {
+        Expr::Column(_) | Expr::Literal(_) => true,
+        Expr::BinaryOp { left, right, .. } | Expr::And(left, right) | Expr::Or(left, right) => {
+            deterministic_pushdown_expr(left) && deterministic_pushdown_expr(right)
+        }
+        Expr::IsNull(inner)
+        | Expr::IsNotNull(inner)
+        | Expr::Not(inner)
+        | Expr::Alias { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. }
+        | Expr::Extract { expr: inner, .. } => deterministic_pushdown_expr(inner),
+        Expr::Case {
+            operand,
+            when_then,
+            else_expr,
+        } => {
+            operand.as_deref().is_none_or(deterministic_pushdown_expr)
+                && when_then.iter().all(|(when, then)| {
+                    deterministic_pushdown_expr(when) && deterministic_pushdown_expr(then)
+                })
+                && else_expr.as_deref().is_none_or(deterministic_pushdown_expr)
+        }
+        Expr::Like { expr, pattern, .. } => {
+            deterministic_pushdown_expr(expr) && deterministic_pushdown_expr(pattern)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            deterministic_pushdown_expr(expr)
+                && deterministic_pushdown_expr(low)
+                && deterministic_pushdown_expr(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            deterministic_pushdown_expr(expr) && list.iter().all(deterministic_pushdown_expr)
+        }
+        Expr::Function { name, args } if matches!(name.as_str(), "UPPER" | "LOWER") => {
+            args.iter().all(deterministic_pushdown_expr)
+        }
+        Expr::Function { .. } | Expr::WindowFunction { .. } | Expr::Star => false,
+    }
+}
+
+fn predicate_uses_only_group_expressions(predicate: &Expr, group_by: &[Expr]) -> bool {
+    if !deterministic_pushdown_expr(predicate) {
+        return false;
+    }
+    fn visit(expression: &Expr, group_by: &[Expr]) -> bool {
+        if group_by
+            .iter()
+            .any(|key| key == expression && deterministic_pushdown_expr(key))
+        {
+            return true;
+        }
+        match expression {
+            Expr::Column(_) | Expr::Star | Expr::Function { .. } | Expr::WindowFunction { .. } => {
+                false
+            }
+            Expr::Literal(_) => true,
+            Expr::BinaryOp { left, right, .. } | Expr::And(left, right) | Expr::Or(left, right) => {
+                visit(left, group_by) && visit(right, group_by)
+            }
+            Expr::IsNull(inner)
+            | Expr::IsNotNull(inner)
+            | Expr::Not(inner)
+            | Expr::Alias { expr: inner, .. }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::Extract { expr: inner, .. } => visit(inner, group_by),
+            Expr::Case {
+                operand,
+                when_then,
+                else_expr,
+            } => {
+                operand
+                    .as_deref()
+                    .is_none_or(|value| visit(value, group_by))
+                    && when_then
+                        .iter()
+                        .all(|(when, then)| visit(when, group_by) && visit(then, group_by))
+                    && else_expr
+                        .as_deref()
+                        .is_none_or(|value| visit(value, group_by))
+            }
+            Expr::Like { expr, pattern, .. } => visit(expr, group_by) && visit(pattern, group_by),
+            Expr::Between {
+                expr, low, high, ..
+            } => visit(expr, group_by) && visit(low, group_by) && visit(high, group_by),
+            Expr::InList { expr, list, .. } => {
+                visit(expr, group_by) && list.iter().all(|item| visit(item, group_by))
+            }
+        }
+    }
+    visit(predicate, group_by)
+}
+
+fn insert_unique(names: &mut HashMap<String, Expr>, output: &str, source: Expr) -> Option<()> {
+    if names.insert(output.to_owned(), source).is_some() {
         return None;
     }
     Some(())
 }
 
-fn rewrite_columns(expr: &Expr, names: &HashMap<String, String>) -> Option<Expr> {
+fn rewrite_columns(expr: &Expr, names: &HashMap<String, Expr>) -> Option<Expr> {
     match expr {
-        Expr::Column(name) => names.get(name).cloned().map(Expr::Column),
+        Expr::Column(name) => names.get(name).cloned(),
         Expr::Literal(value) => Some(Expr::Literal(value.clone())),
         Expr::BinaryOp { left, op, right } => Some(Expr::BinaryOp {
             left: Box::new(rewrite_columns(left, names)?),
@@ -1218,6 +1784,7 @@ fn column_name(expr: &Expr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaveon_sql::logical_plan::AggregateExpr;
 
     fn column(name: &str) -> Expr {
         Expr::Column(name.to_owned())
@@ -1255,6 +1822,7 @@ mod tests {
             }),
             join_type: JoinType::Inner,
             condition: Some(compare(column("r.id"), BinaryOp::Eq, column("l.id"))),
+            assert_single_match: false,
             using_columns: None,
             distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
         };
@@ -1295,6 +1863,7 @@ mod tests {
             }),
             join_type: JoinType::Inner,
             condition: Some(compare(column("l.id"), BinaryOp::Eq, column("r.id"))),
+            assert_single_match: false,
             using_columns: None,
             distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
         };
@@ -1401,6 +1970,21 @@ mod tests {
     }
 
     #[test]
+    fn exact_storage_predicate_refuses_partial_conjuncts() {
+        let supported = compare(column("amount"), BinaryOp::Gt, int(10));
+        let unsupported = compare(
+            compare(column("amount"), BinaryOp::Plus, int(1)),
+            BinaryOp::Lt,
+            int(100),
+        );
+        let partial = Expr::And(Box::new(supported.clone()), Box::new(unsupported));
+
+        assert!(to_storage_predicate(&partial).is_some());
+        assert!(to_exact_storage_predicate(&partial).is_none());
+        assert!(to_exact_storage_predicate(&supported).is_some());
+    }
+
+    #[test]
     fn pushes_filter_through_sort_to_scan_boundary() {
         let plan = LogicalPlan::Filter {
             input: Box::new(LogicalPlan::Sort {
@@ -1462,6 +2046,258 @@ mod tests {
         assert!(
             matches!(push_filter_down(plan), LogicalPlan::Filter { input, .. } if matches!(*input, LogicalPlan::Project { .. }))
         );
+    }
+
+    #[test]
+    fn pushes_group_key_filter_below_aggregate_but_keeps_aggregate_filter_above() {
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(aliased("events", "e")),
+            group_by: vec![column("e.region")],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let group_filter = compare(
+            column("e.region"),
+            BinaryOp::Eq,
+            Expr::Literal(ScalarValue::Utf8("west".into())),
+        );
+        let aggregate_filter = compare(column("count"), BinaryOp::Gt, int(2));
+        let plan = LogicalPlan::Filter {
+            input: Box::new(aggregate),
+            predicate: Expr::And(Box::new(group_filter), Box::new(aggregate_filter.clone())),
+        };
+
+        let LogicalPlan::Filter { input, predicate } = push_filter_down(plan) else {
+            panic!("aggregate-output filter must remain above the aggregate")
+        };
+        assert_eq!(predicate, aggregate_filter);
+        let LogicalPlan::Aggregate { input, .. } = *input else {
+            panic!("aggregate must remain below the aggregate-output filter")
+        };
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("group-key predicate should be pushed into aggregate input")
+        };
+        assert!(matches!(*input, LogicalPlan::Scan { .. }));
+        assert!(
+            matches!(predicate, Expr::BinaryOp { left, .. } if matches!(*left, Expr::Column(ref name) if name == "region"))
+        );
+    }
+
+    #[test]
+    fn pushes_aliased_group_key_filter_through_projection_but_keeps_measure_filter() {
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(scan()),
+            group_by: vec![column("region")],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let projected = LogicalPlan::Project {
+            input: Box::new(aggregate),
+            columns: vec![
+                Expr::Alias {
+                    expr: Box::new(column("region")),
+                    name: "area".to_owned(),
+                },
+                Expr::Alias {
+                    expr: Box::new(column("count")),
+                    name: "n".to_owned(),
+                },
+            ],
+        };
+        let group_filter = compare(
+            column("area"),
+            BinaryOp::Eq,
+            Expr::Literal(ScalarValue::Utf8("west".into())),
+        );
+        let measure_filter = compare(column("n"), BinaryOp::Gt, int(2));
+        let plan = LogicalPlan::Filter {
+            input: Box::new(projected),
+            predicate: Expr::And(Box::new(group_filter), Box::new(measure_filter.clone())),
+        };
+
+        let LogicalPlan::Project { input, .. } = push_filter_down(plan) else {
+            panic!("projection should remain the output boundary")
+        };
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("aggregate-output predicate must remain above the aggregate")
+        };
+        assert!(
+            matches!(predicate, Expr::BinaryOp { left, .. } if matches!(*left, Expr::Column(ref name) if name == "count"))
+        );
+        let LogicalPlan::Aggregate { input, .. } = *input else {
+            panic!("aggregate must remain below the measure predicate")
+        };
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("aliased group predicate should pass through to the aggregate input")
+        };
+        assert!(matches!(*input, LogicalPlan::Scan { .. }));
+        assert!(
+            matches!(predicate, Expr::BinaryOp { left, .. } if matches!(*left, Expr::Column(ref name) if name == "region"))
+        );
+    }
+
+    #[test]
+    fn pushes_deterministic_expression_group_alias_filter_below_aggregate() {
+        let group_key = compare(column("amount"), BinaryOp::Plus, int(1));
+        let aggregate_input = LogicalPlan::Project {
+            input: Box::new(scan()),
+            columns: vec![Expr::Alias {
+                expr: Box::new(group_key.clone()),
+                name: "__kaveon_group_0".to_owned(),
+            }],
+        };
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(aggregate_input),
+            group_by: vec![column("__kaveon_group_0")],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let projected = LogicalPlan::Project {
+            input: Box::new(aggregate),
+            columns: vec![
+                Expr::Alias {
+                    expr: Box::new(column("__kaveon_group_0")),
+                    name: "adjusted".to_owned(),
+                },
+                Expr::Alias {
+                    expr: Box::new(column("count")),
+                    name: "n".to_owned(),
+                },
+            ],
+        };
+        let key_filter = compare(column("adjusted"), BinaryOp::Gt, int(10));
+        let measure_filter = compare(column("n"), BinaryOp::Gt, int(2));
+        let plan = LogicalPlan::Filter {
+            input: Box::new(projected),
+            predicate: Expr::And(Box::new(key_filter), Box::new(measure_filter.clone())),
+        };
+
+        let LogicalPlan::Project { input, .. } = push_filter_down(plan) else {
+            panic!("output projection should remain the root")
+        };
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("aggregate-output predicate must remain above the aggregate")
+        };
+        assert_eq!(predicate, compare(column("count"), BinaryOp::Gt, int(2)));
+        let LogicalPlan::Aggregate { input, .. } = *input else {
+            panic!("aggregate should remain below its output predicate")
+        };
+        let LogicalPlan::Project { input, .. } = *input else {
+            panic!("group-key projection should remain below the aggregate")
+        };
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("computed grouping-key filter should reach the source")
+        };
+        assert!(matches!(*input, LogicalPlan::Scan { .. }));
+        assert!(matches!(
+            predicate,
+            Expr::BinaryOp { left, op: BinaryOp::Gt, .. }
+                if *left == compare(column("amount"), BinaryOp::Plus, int(1))
+        ));
+    }
+
+    #[test]
+    fn does_not_push_computed_group_alias_when_key_contains_function() {
+        let group_key = Expr::Function {
+            name: "unknown_volatile_function".to_owned(),
+            args: vec![column("amount")],
+        };
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(LogicalPlan::Project {
+                input: Box::new(scan()),
+                columns: vec![Expr::Alias {
+                    expr: Box::new(group_key),
+                    name: "__kaveon_group_0".to_owned(),
+                }],
+            }),
+            group_by: vec![column("__kaveon_group_0")],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let projected = LogicalPlan::Project {
+            input: Box::new(aggregate),
+            columns: vec![Expr::Alias {
+                expr: Box::new(column("__kaveon_group_0")),
+                name: "group_value".to_owned(),
+            }],
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(projected),
+            predicate: compare(column("group_value"), BinaryOp::Gt, int(10)),
+        };
+
+        let LogicalPlan::Project { input, .. } = push_filter_down(plan) else {
+            panic!("output projection should remain the root")
+        };
+        let LogicalPlan::Aggregate { input, .. } = *input else {
+            panic!("aggregate should remain below the projection")
+        };
+        assert!(matches!(
+            *input,
+            LogicalPlan::Filter { input, .. }
+                if matches!(*input, LogicalPlan::Project { input: ref source, .. }
+                    if matches!(source.as_ref(), LogicalPlan::Scan { .. }))
+        ));
+    }
+
+    #[test]
+    fn keeps_aggregate_output_filter_above_projection_and_aggregate() {
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(scan()),
+            group_by: vec![column("region")],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let projected = LogicalPlan::Project {
+            input: Box::new(aggregate),
+            columns: vec![Expr::Alias {
+                expr: Box::new(column("count")),
+                name: "n".to_owned(),
+            }],
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(projected),
+            predicate: compare(column("n"), BinaryOp::Gt, int(2)),
+        };
+
+        assert!(matches!(
+            push_filter_down(plan),
+            LogicalPlan::Project { input, .. }
+                if matches!(*input, LogicalPlan::Filter { input: ref aggregate, .. }
+                    if matches!(aggregate.as_ref(), LogicalPlan::Aggregate { input: source, .. }
+                        if matches!(source.as_ref(), LogicalPlan::Scan { .. })))
+        ));
+    }
+
+    #[test]
+    fn does_not_push_group_predicate_through_global_aggregate() {
+        let aggregate = LogicalPlan::Aggregate {
+            input: Box::new(scan()),
+            group_by: vec![],
+            aggregates: vec![AggregateExpr::Count {
+                expr: Expr::Star,
+                distinct: false,
+            }],
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(aggregate),
+            predicate: compare(column("count"), BinaryOp::Gt, int(0)),
+        };
+
+        assert!(matches!(
+            push_filter_down(plan),
+            LogicalPlan::Filter { input, .. } if matches!(*input, LogicalPlan::Aggregate { input: ref aggregate_input, .. } if matches!(aggregate_input.as_ref(), LogicalPlan::Scan { .. }))
+        ));
     }
 
     #[test]
@@ -1636,9 +2472,24 @@ mod tests {
                 BinaryOp::Eq,
                 column("u.user_id"),
             )),
+            assert_single_match: false,
             using_columns: None,
             distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
         }
+    }
+    fn cross_join(left: LogicalPlan, right: LogicalPlan) -> LogicalPlan {
+        LogicalPlan::Join {
+            left: Box::new(left),
+            right: Box::new(right),
+            join_type: JoinType::Cross,
+            condition: None,
+            assert_single_match: false,
+            using_columns: None,
+            distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
+        }
+    }
+    fn conjunction(expressions: Vec<Expr>) -> Expr {
+        conjoin(expressions).expect("at least one expression")
     }
     fn filtered_scan(plan: &LogicalPlan) -> Option<(&Expr, &LogicalPlan)> {
         match plan {
@@ -1765,6 +2616,7 @@ mod tests {
                         BinaryOp::Eq,
                         column("u.user_id"),
                     )),
+                    assert_single_match: false,
                     using_columns: None,
                     distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
                 }),
@@ -1791,6 +2643,342 @@ mod tests {
                 ]),
             ]
         );
+    }
+
+    #[test]
+    fn comma_join_equalities_become_inner_join_keys_and_residual_stays_above() {
+        let plan = LogicalPlan::Filter {
+            input: Box::new(cross_join(aliased("events", "e"), aliased("users", "u"))),
+            predicate: conjunction(vec![
+                compare(column("e.user_id"), BinaryOp::Eq, column("u.user_id")),
+                compare(column("e.country"), BinaryOp::Ne, column("u.country")),
+            ]),
+        };
+
+        let LogicalPlan::Filter { input, predicate } = push_filter_down(plan) else {
+            panic!("non-equality cross-side predicate must remain a filter");
+        };
+        assert_eq!(
+            predicate,
+            compare(column("e.country"), BinaryOp::Ne, column("u.country"))
+        );
+        let LogicalPlan::Join {
+            join_type,
+            condition,
+            ..
+        } = *input
+        else {
+            panic!("the comma join becomes an equijoin");
+        };
+        assert_eq!(join_type, JoinType::Inner);
+        assert_eq!(
+            condition,
+            Some(compare(
+                column("e.user_id"),
+                BinaryOp::Eq,
+                column("u.user_id")
+            ))
+        );
+    }
+
+    #[test]
+    fn comma_join_reorients_q17_equality_to_physical_inputs() {
+        let plan = LogicalPlan::Filter {
+            input: Box::new(cross_join(
+                aliased("lineitem", "lineitem"),
+                aliased("part", "part"),
+            )),
+            predicate: compare(
+                column("part.p_partkey"),
+                BinaryOp::Eq,
+                column("lineitem.l_partkey"),
+            ),
+        };
+
+        let LogicalPlan::Join {
+            join_type,
+            condition,
+            ..
+        } = push_filter_down(plan)
+        else {
+            panic!("the comma join becomes an equijoin");
+        };
+        assert_eq!(join_type, JoinType::Inner);
+        assert_eq!(
+            condition,
+            Some(compare(
+                column("lineitem.l_partkey"),
+                BinaryOp::Eq,
+                column("part.p_partkey"),
+            ))
+        );
+    }
+
+    #[test]
+    fn repeated_equality_in_or_branches_becomes_join_key() {
+        let equality = || {
+            compare(
+                column("part.p_partkey"),
+                BinaryOp::Eq,
+                column("lineitem.l_partkey"),
+            )
+        };
+        let branch = |brand: &str, size: i64| {
+            conjunction(vec![
+                equality(),
+                compare(
+                    column("part.p_brand"),
+                    BinaryOp::Eq,
+                    Expr::Literal(ScalarValue::Utf8(brand.to_owned())),
+                ),
+                compare(column("part.p_size"), BinaryOp::Le, int(size)),
+            ])
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(cross_join(
+                aliased("lineitem", "lineitem"),
+                aliased("part", "part"),
+            )),
+            predicate: Expr::Or(
+                Box::new(branch("Brand#12", 5)),
+                Box::new(Expr::Or(
+                    Box::new(branch("Brand#23", 10)),
+                    Box::new(branch("Brand#34", 15)),
+                )),
+            ),
+        };
+
+        let LogicalPlan::Join {
+            right,
+            join_type,
+            condition,
+            ..
+        } = push_filter_down(plan)
+        else {
+            panic!("the cross join becomes an equijoin");
+        };
+        assert_eq!(join_type, JoinType::Inner);
+        assert_eq!(
+            condition,
+            Some(compare(
+                column("lineitem.l_partkey"),
+                BinaryOp::Eq,
+                column("part.p_partkey"),
+            ))
+        );
+        let (predicate, _) = filtered_scan(&right).expect("OR predicate is pushed to part scan");
+        let Expr::Or(first, second) = predicate else {
+            panic!("the branch predicates remain disjunctive");
+        };
+        assert!(matches!(**first, Expr::And(_, _)));
+        assert!(matches!(**second, Expr::Or(_, _)));
+    }
+
+    #[test]
+    fn q2_correlated_scalar_shape_converts_outer_comma_join_chain() {
+        let outer = cross_join(
+            cross_join(
+                cross_join(
+                    cross_join(aliased("part", "part"), aliased("supplier", "supplier")),
+                    aliased("partsupp", "partsupp"),
+                ),
+                aliased("nation", "nation"),
+            ),
+            aliased("region", "region"),
+        );
+        let scalar = LogicalPlan::Project {
+            input: Box::new(LogicalPlan::Aggregate {
+                input: Box::new(aliased("partsupp", "subquery_partsupp")),
+                group_by: vec![column("subquery_partsupp.ps_partkey")],
+                aggregates: vec![AggregateExpr::Min(column(
+                    "subquery_partsupp.ps_supplycost",
+                ))],
+            }),
+            columns: vec![
+                Expr::Alias {
+                    expr: Box::new(column("min_supplycost")),
+                    name: "__kaveon_scalar_0".into(),
+                },
+                Expr::Alias {
+                    expr: Box::new(column("subquery_partsupp.ps_partkey")),
+                    name: "__kaveon_corr_0".into(),
+                },
+            ],
+        };
+        let output_columns = vec![
+            Expr::Alias {
+                expr: Box::new(column("supplier.s_acctbal")),
+                name: "s_acctbal".into(),
+            },
+            Expr::Alias {
+                expr: Box::new(column("supplier.s_name")),
+                name: "s_name".into(),
+            },
+            Expr::Alias {
+                expr: Box::new(column("nation.n_name")),
+                name: "n_name".into(),
+            },
+            Expr::Alias {
+                expr: Box::new(column("part.p_partkey")),
+                name: "p_partkey".into(),
+            },
+        ];
+        let plan = LogicalPlan::Project {
+            input: Box::new(LogicalPlan::Filter {
+                input: Box::new(LogicalPlan::Join {
+                    left: Box::new(outer),
+                    right: Box::new(scalar),
+                    join_type: JoinType::Left,
+                    condition: Some(compare(
+                        column("part.p_partkey"),
+                        BinaryOp::Eq,
+                        column("__kaveon_corr_0"),
+                    )),
+                    assert_single_match: true,
+                    using_columns: None,
+                    distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
+                }),
+                predicate: conjunction(vec![
+                    compare(
+                        column("part.p_partkey"),
+                        BinaryOp::Eq,
+                        column("partsupp.ps_partkey"),
+                    ),
+                    compare(
+                        column("supplier.s_suppkey"),
+                        BinaryOp::Eq,
+                        column("partsupp.ps_suppkey"),
+                    ),
+                    compare(
+                        column("supplier.s_nationkey"),
+                        BinaryOp::Eq,
+                        column("nation.n_nationkey"),
+                    ),
+                    compare(
+                        column("nation.n_regionkey"),
+                        BinaryOp::Eq,
+                        column("region.r_regionkey"),
+                    ),
+                    compare(column("part.p_size"), BinaryOp::Eq, int(15)),
+                    Expr::Like {
+                        expr: Box::new(column("part.p_type")),
+                        pattern: Box::new(Expr::Literal(ScalarValue::Utf8("%BRASS".into()))),
+                        negated: false,
+                        case_insensitive: false,
+                    },
+                    compare(
+                        column("region.r_name"),
+                        BinaryOp::Eq,
+                        Expr::Literal(ScalarValue::Utf8("EUROPE".into())),
+                    ),
+                    compare(
+                        column("partsupp.ps_supplycost"),
+                        BinaryOp::Eq,
+                        column("__kaveon_scalar_0"),
+                    ),
+                ]),
+            }),
+            columns: output_columns.clone(),
+        };
+
+        let LogicalPlan::Project { input, columns } = push_filter_down(plan) else {
+            panic!("Q2 output projection must remain in place");
+        };
+        assert_eq!(columns, output_columns);
+        let LogicalPlan::Filter { input, predicate } = *input else {
+            panic!("the scalar comparison must remain above its LEFT JOIN");
+        };
+        assert_eq!(
+            predicate,
+            compare(
+                column("partsupp.ps_supplycost"),
+                BinaryOp::Eq,
+                column("__kaveon_scalar_0"),
+            )
+        );
+        let LogicalPlan::Join {
+            left,
+            right,
+            join_type: JoinType::Left,
+            condition: Some(condition),
+            ..
+        } = *input
+        else {
+            panic!("scalar attachment must remain a LEFT JOIN");
+        };
+        assert_eq!(
+            condition,
+            compare(
+                column("part.p_partkey"),
+                BinaryOp::Eq,
+                column("__kaveon_corr_0")
+            )
+        );
+        assert!(matches!(*right, LogicalPlan::Project { .. }));
+
+        fn assert_join_chain(plan: &LogicalPlan, joins: &mut usize, crosses: &mut usize) {
+            match plan {
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    join_type,
+                    condition,
+                    ..
+                } => {
+                    match join_type {
+                        JoinType::Inner => {
+                            assert!(!join_equality_pairs(condition).is_empty());
+                            *joins += 1;
+                        }
+                        JoinType::Cross => {
+                            assert!(condition.is_none());
+                            *crosses += 1;
+                        }
+                        other => panic!("unexpected join type in Q2 scan chain: {other:?}"),
+                    }
+                    assert_join_chain(left, joins, crosses);
+                    assert_join_chain(right, joins, crosses);
+                }
+                LogicalPlan::Filter { input, .. } => assert_join_chain(input, joins, crosses),
+                LogicalPlan::Scan { .. } => {}
+                other => panic!("unexpected Q2 outer-plan node: {other:?}"),
+            }
+        }
+        let (mut joins, mut crosses) = (0, 0);
+        assert_join_chain(&left, &mut joins, &mut crosses);
+        assert_eq!(joins, 3);
+        assert_eq!(crosses, 1, "part and supplier have no direct equality edge");
+    }
+
+    #[test]
+    fn comma_join_rewrite_does_not_cross_an_outer_join_boundary() {
+        let plan = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Join {
+                left: Box::new(aliased("events", "e")),
+                right: Box::new(aliased("users", "u")),
+                join_type: JoinType::Left,
+                condition: None,
+                assert_single_match: false,
+                using_columns: None,
+                distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
+            }),
+            predicate: compare(column("e.id"), BinaryOp::Eq, column("u.id")),
+        };
+        let LogicalPlan::Filter { input, predicate } = push_filter_down(plan) else {
+            panic!("cross-side predicate must remain above the outer join");
+        };
+        assert_eq!(
+            predicate,
+            compare(column("e.id"), BinaryOp::Eq, column("u.id"))
+        );
+        assert!(matches!(
+            *input,
+            LogicalPlan::Join {
+                join_type: JoinType::Left,
+                condition: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1860,6 +3048,7 @@ mod tests {
             right: Box::new(aliased("orders", "o")),
             join_type: JoinType::Inner,
             condition: Some(condition),
+            assert_single_match: false,
             using_columns: None,
             distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
         };
@@ -1872,6 +3061,7 @@ mod tests {
             right: Box::new(aliased("lineitem", "l")),
             join_type: JoinType::Inner,
             condition: Some(condition),
+            assert_single_match: false,
             using_columns: None,
             distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
         };
@@ -1922,6 +3112,7 @@ mod tests {
                     BinaryOp::Eq,
                     column("o.o_custkey"),
                 )),
+                assert_single_match: false,
                 using_columns: None,
                 distribution: kaveon_sql::logical_plan::JoinDistribution::Partitioned,
             }),

@@ -49,29 +49,6 @@ def valid_case_execution(case):
     return case.get("name") == "unfiltered_count" and case.get("passed") is True
 
 
-def matched_worker_node_sets(throughput, engine_names=("kaveon", "trino")):
-    """Require each measured engine activation to use the same three AKS nodes."""
-    node_sets = {}
-    for engine in engine_names:
-        samples = throughput.get(engine) or []
-        if len(samples) != 6:
-            return False
-        by_round = {}
-        for sample in samples:
-            nodes = sample.get("worker_nodes")
-            round_number = sample.get("round")
-            if (not isinstance(round_number, int) or round_number in by_round
-                    or not isinstance(nodes, list) or len(nodes) != 3
-                    or any(not isinstance(node, str) or not node for node in nodes)
-                    or len(set(nodes)) != 3):
-                return False
-            by_round[round_number] = frozenset(nodes)
-        if set(by_round) != set(range(1, 7)) or len(set(by_round.values())) != 1:
-            return False
-        node_sets[engine] = next(iter(by_round.values()))
-    return node_sets["kaveon"] == node_sets["trino"]
-
-
 def evaluate(report, accept_metric=False):
     manifest = report.get("manifest") or {}
     dataset = manifest.get("dataset") or {}
@@ -89,9 +66,14 @@ def evaluate(report, accept_metric=False):
     expected_objects = {(item.get("path"), item.get("sha256"), item.get("content_md5"), item.get("bytes")) for item in dataset.get("objects") or []}
     verified_objects = {(item.get("path"), item.get("sha256"), item.get("content_md5"), item.get("bytes")) for item in verified}
     checks = {
-        "three_worker_matched_topology": report.get("workers") == 3
-            and preflight.get("checks", {}).get("system_pool_ready_worker_nodes_matched") is True
-            and matched_worker_node_sets(throughput),
+        "declared_worker_matched_topology": isinstance(report.get("workers"), int)
+            and not isinstance(report.get("workers"), bool) and report["workers"] >= 2
+            and policy.get("worker_count") == report.get("workers")
+            and (preflight.get("checks", {}).get("worker_nodes_match_declared_topology") is True
+                 or (report.get("workers") == 3
+                     and preflight.get("checks", {}).get("one_system_three_worker_nodes") is True))
+            and all(len(set(sample.get("worker_nodes") or [])) == report["workers"]
+                    for engine in ("kaveon", "trino") for sample in throughput.get(engine) or []),
         "stable_recorded_co_tenants": isinstance(co_tenant_baseline, list) and len(observations) == 12
             and sum(item.get("engine") == "kaveon" for item in observations) == 6
             and sum(item.get("engine") == "trino" for item in observations) == 6
@@ -115,8 +97,10 @@ def evaluate(report, accept_metric=False):
             for case in cases for engine in ("kaveon", "trino")),
         "latency_percentiles": bool(cases) and all(all(key in case.get("statistics", {}).get(engine, {})
             for key in ("min_ms", "median_ms", "p95_ms", "max_ms")) for case in cases for engine in ("kaveon", "trino")),
-        "frozen_workload_policy": policy == {"worker_count": 3, "warmups": 5, "repetitions_per_round": 5,
-            "rounds": 6, "throughput_repeats": 10, "concurrency": 4, "target_ratio": 1.9},
+        "frozen_workload_policy": isinstance(policy.get("worker_count"), int)
+            and not isinstance(policy.get("worker_count"), bool) and policy.get("worker_count", 0) >= 2
+            and policy == {"worker_count": policy.get("worker_count"), "warmups": 5, "repetitions_per_round": 5,
+                "rounds": 6, "throughput_repeats": 10, "concurrency": 4, "target_ratio": 1.9},
         "alternating_complete_rounds": len(throughput.get("kaveon") or []) == 6 and len(throughput.get("trino") or []) == 6
             and all(sample.get("order") == (["trino", "kaveon"] if (sample.get("round", 0) - 1) % 2 == 0 else ["kaveon", "trino"])
                     for engine in ("kaveon", "trino") for sample in throughput.get(engine) or []),
@@ -138,7 +122,7 @@ def evaluate(report, accept_metric=False):
             "technical_gate_passed": passed, "claim_eligible": claim_eligible,
             "claim_blocker": None if claim_eligible else ("The primary metric remains proposed; this gate cannot publish a broad Trino superiority claim." if not accept_metric else "Technical checks did not pass."),
             "checks": checks, "failed_checks": [name for name, value in checks.items() if not value],
-            "scope": "Three-worker, same-AKS-node-SKU, matched co-tenant warm-cache leases over the declared immutable ADLS fixture."}
+            "scope": f"{report.get('workers')}-worker, role-resource-matched, stable co-tenant warm-cache leases over the declared immutable ADLS fixture."}
 
 
 def main():

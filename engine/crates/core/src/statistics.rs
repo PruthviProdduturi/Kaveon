@@ -489,6 +489,110 @@ impl FileStatistics {
             StoragePredicate::Not(_) | StoragePredicate::Like { .. } => true,
         }
     }
+
+    /// Whether every row in this file is proven to satisfy `predicate`.
+    /// Unknown, incomplete, or potentially truncated statistics fail closed.
+    /// This is useful for removing a filter only when doing so cannot change
+    /// SQL's three-valued predicate result for any row in the file.
+    pub fn all_rows_match(&self, names: &[String], predicate: &StoragePredicate) -> bool {
+        if self.rows == 0 {
+            return true;
+        }
+        let column = |name: &str| {
+            names
+                .iter()
+                .position(|column| column == name)
+                .and_then(|index| self.columns.get(index))
+        };
+        match predicate {
+            StoragePredicate::Compare {
+                column: name,
+                op,
+                value,
+            } => {
+                let Some(bounds) = column(name) else {
+                    return false;
+                };
+                if bounds.null_count != Some(0) {
+                    return false;
+                }
+                let (Some(min), Some(max)) = (&bounds.min, &bounds.max) else {
+                    return false;
+                };
+                // Delta text bounds may be truncated. Restrict proof to
+                // integral, date, and Boolean facts whose serialized bounds
+                // preserve their exact ordering.
+                if !matches!(
+                    min,
+                    StatValue::Int(_) | StatValue::Date(_) | StatValue::Bool(_)
+                ) || !matches!(
+                    max,
+                    StatValue::Int(_) | StatValue::Date(_) | StatValue::Bool(_)
+                ) {
+                    return false;
+                }
+                let (Some(min), Some(max)) = (min.to_scalar(), max.to_scalar()) else {
+                    return false;
+                };
+                let (Some(min_order), Some(max_order)) =
+                    (scalar_cmp(&min, value), scalar_cmp(&max, value))
+                else {
+                    return false;
+                };
+                match op {
+                    CompareOp::Eq => min_order == Ordering::Equal && max_order == Ordering::Equal,
+                    CompareOp::Ne => max_order == Ordering::Less || min_order == Ordering::Greater,
+                    CompareOp::Lt => max_order == Ordering::Less,
+                    CompareOp::Le => max_order != Ordering::Greater,
+                    CompareOp::Gt => min_order == Ordering::Greater,
+                    CompareOp::Ge => min_order != Ordering::Less,
+                }
+            }
+            StoragePredicate::IsNull { column: name } => {
+                column(name).is_some_and(|bounds| bounds.null_count == Some(self.rows))
+            }
+            StoragePredicate::IsNotNull { column: name } => {
+                column(name).is_some_and(|bounds| bounds.null_count == Some(0))
+            }
+            StoragePredicate::In {
+                column: name,
+                values,
+            } => {
+                let Some(bounds) = column(name) else {
+                    return false;
+                };
+                if bounds.null_count != Some(0) {
+                    return false;
+                }
+                let (Some(min), Some(max)) = (&bounds.min, &bounds.max) else {
+                    return false;
+                };
+                if !matches!(
+                    min,
+                    StatValue::Int(_) | StatValue::Date(_) | StatValue::Bool(_)
+                ) || !matches!(
+                    max,
+                    StatValue::Int(_) | StatValue::Date(_) | StatValue::Bool(_)
+                ) {
+                    return false;
+                }
+                let (Some(min), Some(max)) = (min.to_scalar(), max.to_scalar()) else {
+                    return false;
+                };
+                scalar_cmp(&min, &max) == Some(Ordering::Equal)
+                    && values
+                        .iter()
+                        .any(|value| scalar_cmp(&min, value) == Some(Ordering::Equal))
+            }
+            StoragePredicate::And(children) => children
+                .iter()
+                .all(|child| self.all_rows_match(names, child)),
+            StoragePredicate::Or(children) => children
+                .iter()
+                .any(|child| self.all_rows_match(names, child)),
+            StoragePredicate::Not(_) | StoragePredicate::Like { .. } => false,
+        }
+    }
 }
 
 /// Whether a range `[min, max]` may hold a value satisfying `op value`;
@@ -911,6 +1015,36 @@ mod tests {
             .1,
             0
         );
+    }
+
+    #[test]
+    fn all_rows_match_requires_complete_null_free_exact_typed_bounds() {
+        let stats = stats();
+        let names = vec!["id".to_owned(), "name".to_owned()];
+        let file = &stats.per_file[0];
+        let within_bounds = StoragePredicate::And(vec![
+            compare("id", CompareOp::Ge, ScalarValue::Int64(1)),
+            compare("id", CompareOp::Le, ScalarValue::Int64(4)),
+        ]);
+        assert!(file.all_rows_match(&names, &within_bounds));
+        assert!(!file.all_rows_match(&names, &compare("id", CompareOp::Ge, ScalarValue::Int64(2))));
+        assert!(!file.all_rows_match(
+            &names,
+            &compare("name", CompareOp::Ge, ScalarValue::Utf8("apple".into()))
+        ));
+        assert!(!stats.per_file[1].all_rows_match(
+            &names,
+            &StoragePredicate::IsNotNull {
+                column: "name".into()
+            }
+        ));
+        assert!(file.all_rows_match(
+            &names,
+            &StoragePredicate::Or(vec![
+                within_bounds.clone(),
+                compare("id", CompareOp::Eq, ScalarValue::Int64(99)),
+            ])
+        ));
     }
 
     #[test]

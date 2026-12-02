@@ -33,7 +33,15 @@ pub(crate) const TAG_DISTINCT_SKETCH: u8 = 19;
 pub(crate) const TAG_COLUMN_PROFILE: u8 = 20;
 pub(crate) const TAG_STRING_AGG: u8 = 21;
 pub(crate) const TAG_STRING_AGG_ORDERED: u8 = 22;
-pub(crate) const TAG_TRINO_HYPERLOGLOG: u8 = 23;
+pub(crate) const TAG_BOOL_AND: u8 = 23;
+pub(crate) const TAG_BOOL_OR: u8 = 24;
+pub(crate) const TAG_MOMENTS: u8 = 25;
+const TAG_ARRAY_AGG_LEGACY: u8 = 26;
+pub(crate) const TAG_ARRAY_AGG: u8 = 27;
+const TAG_ARRAY_AGG_DISTINCT: u8 = 28;
+const TAG_MOMENTS_DISTINCT: u8 = 29;
+const TAG_DECIMAL_AVG: u8 = 30;
+const TAG_TRINO_HLL: u8 = 31;
 
 /// The payload of a sketch state, the same under both state encodings.
 pub(crate) fn sketch_payload(state: &AggregateState) -> Result<Vec<u8>> {
@@ -69,12 +77,12 @@ pub(crate) fn sketch_state(tag: u8, bytes: &[u8]) -> Result<AggregateState> {
         TAG_DISTINCT_SKETCH => Ok(AggregateState::DistinctSketch(HllSketch::from_bytes(
             bytes,
         )?)),
-        TAG_TRINO_HYPERLOGLOG => Ok(AggregateState::TrinoHyperLogLog(
-            TrinoHyperLogLog::from_serialized(bytes)?,
-        )),
         TAG_COLUMN_PROFILE => Ok(AggregateState::ColumnReadProfile(Box::new(
             kaveon_storage::ColumnReadProfile::from_json_bytes(bytes)?,
         ))),
+        TAG_TRINO_HLL => Ok(AggregateState::TrinoHyperLogLog(
+            kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(bytes)?,
+        )),
         TAG_APPROX_PERCENTILE => {
             let mut input = Input(bytes);
             let sketch = KllSketch::from_bytes(input.payload()?)?;
@@ -118,9 +126,53 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                 out.extend(sum.to_le_bytes());
                 out.extend(count.to_le_bytes());
             }
+            AggregateState::Moments {
+                function,
+                count,
+                mean,
+                m2,
+            } => {
+                out.push(TAG_MOMENTS);
+                out.push(match function {
+                    AggFunc::StddevPop => 0,
+                    AggFunc::StddevSamp => 1,
+                    AggFunc::VariancePop => 2,
+                    AggFunc::VarianceSamp => 3,
+                    _ => return Err(exec_err("invalid statistical aggregate function")),
+                });
+                out.extend(count.to_le_bytes());
+                out.extend(mean.to_le_bytes());
+                out.extend(m2.to_le_bytes());
+            }
+            AggregateState::MomentsDistinct(state) => {
+                out.push(TAG_MOMENTS_DISTINCT);
+                out.push(match state.function {
+                    AggFunc::StddevPop => 0,
+                    AggFunc::StddevSamp => 1,
+                    AggFunc::VariancePop => 2,
+                    AggFunc::VarianceSamp => 3,
+                    _ => return Err(exec_err("invalid statistical aggregate function")),
+                });
+                out.extend(state.count.to_le_bytes());
+                out.extend(state.mean.to_le_bytes());
+                out.extend(state.m2.to_le_bytes());
+                validate_moment_distinct_values(&state.values, state.count)?;
+                payload(out, &encode_distinct_values(&state.values)?)?;
+            }
             AggregateState::Count(count) => {
                 out.push(TAG_COUNT);
                 out.extend(count.to_le_bytes());
+            }
+            AggregateState::BoolAnd(value) | AggregateState::BoolOr(value) => {
+                out.push(if matches!(state, AggregateState::BoolAnd(_)) {
+                    TAG_BOOL_AND
+                } else {
+                    TAG_BOOL_OR
+                });
+                out.push(u8::from(value.is_some()));
+                if let Some(value) = value {
+                    out.push(u8::from(*value));
+                }
             }
             AggregateState::Min(value) | AggregateState::Max(value) => {
                 out.push(if matches!(state, AggregateState::Min(_)) {
@@ -180,6 +232,52 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
             AggregateState::StringAgg { .. } => {
                 return Err(exec_err("invalid ordered STRING_AGG state"));
             }
+            AggregateState::ArrayAgg {
+                values,
+                accounted_bytes,
+                ordering,
+                distinct_values,
+            } => {
+                let estimated_bytes = values.iter().fold(0_u64, |total, (key, value)| {
+                    total
+                        .saturating_add(array_agg_pair_bytes(key, value))
+                        .saturating_add(
+                            distinct_values
+                                .as_ref()
+                                .map_or(0, |_| estimated_distinct_value_bytes(value)),
+                        )
+                });
+                let distinct_valid = distinct_values.as_ref().is_none_or(|seen| {
+                    seen.len() == values.len()
+                        && values.iter().all(|(_, value)| seen.contains(value))
+                });
+                if estimated_bytes != *accounted_bytes
+                    || estimated_bytes > MAX_ARRAY_AGG_STATE_BYTES
+                    || values.len() > MAX_ORDERED_STRING_AGG_VALUES
+                    || ordering.len() > MAX_ARRAY_AGG_ORDER_KEYS
+                    || values.iter().any(|(keys, _)| keys.len() != ordering.len())
+                    || !distinct_valid
+                {
+                    return Err(exec_err("invalid ARRAY_AGG state size"));
+                }
+                out.push(if distinct_values.is_some() {
+                    TAG_ARRAY_AGG_DISTINCT
+                } else {
+                    TAG_ARRAY_AGG
+                });
+                length(out, ordering.len())?;
+                for (ascending, nulls_first) in ordering {
+                    out.push(u8::from(*ascending));
+                    out.push(u8::from(*nulls_first));
+                }
+                let width = ordering.len().saturating_add(1);
+                let mut pairs = Vec::with_capacity(values.len().saturating_mul(width));
+                for (key, value) in values {
+                    pairs.extend(key.iter().cloned());
+                    pairs.push(value.clone());
+                }
+                payload(out, &encode_group_keys(&pairs)?)?;
+            }
             AggregateState::CountDistinct(values)
             | AggregateState::SumDistinct(values)
             | AggregateState::AvgDistinct(values)
@@ -194,6 +292,12 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
             }
             AggregateState::DecimalSum { sum, count, scale } => {
                 out.push(TAG_DECIMAL_SUM);
+                out.extend(sum.to_le_bytes());
+                out.extend(count.to_le_bytes());
+                out.push(*scale as u8);
+            }
+            AggregateState::DecimalAvg { sum, count, scale } => {
+                out.push(TAG_DECIMAL_AVG);
                 out.extend(sum.to_le_bytes());
                 out.extend(count.to_le_bytes());
                 out.push(*scale as u8);
@@ -215,15 +319,15 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                 }
             }
             AggregateState::ApproxDistinct(_)
+            | AggregateState::TrinoHyperLogLog(_)
             | AggregateState::ApproxPercentile { .. }
             | AggregateState::DistinctSketch(_)
-            | AggregateState::TrinoHyperLogLog(_)
             | AggregateState::ColumnReadProfile(_) => {
                 out.push(match state {
                     AggregateState::ApproxDistinct(_) => TAG_APPROX_DISTINCT,
+                    AggregateState::TrinoHyperLogLog(_) => TAG_TRINO_HLL,
                     AggregateState::ApproxPercentile { .. } => TAG_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => TAG_DISTINCT_SKETCH,
-                    AggregateState::TrinoHyperLogLog(_) => TAG_TRINO_HYPERLOGLOG,
                     _ => TAG_COLUMN_PROFILE,
                 });
                 payload(out, &sketch_payload(state)?)?;
@@ -239,6 +343,7 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                     AggFunc::Sum => 0,
                     AggFunc::Min => 1,
                     AggFunc::Max => 2,
+                    AggFunc::Avg => 3,
                     _ => return Err(exec_err("invalid exact function")),
                 });
                 out.push(u8::from(scale.is_some()));
@@ -287,7 +392,49 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     AggregateState::Avg { sum, count }
                 }
             }
+            TAG_MOMENTS | TAG_MOMENTS_DISTINCT => {
+                let function = match input.byte()? {
+                    0 => AggFunc::StddevPop,
+                    1 => AggFunc::StddevSamp,
+                    2 => AggFunc::VariancePop,
+                    3 => AggFunc::VarianceSamp,
+                    _ => return Err(exec_err("invalid statistical aggregate function")),
+                };
+                let count = u64::from_le_bytes(input.fixed()?);
+                let mean = f64::from_le_bytes(input.fixed()?);
+                let m2 = f64::from_le_bytes(input.fixed()?);
+                if tag == TAG_MOMENTS_DISTINCT {
+                    let values = decode_distinct_values(input.payload()?)?;
+                    validate_moment_distinct_values(&values, count)?;
+                    AggregateState::MomentsDistinct(Box::new(MomentsDistinctState {
+                        function,
+                        count,
+                        mean,
+                        m2,
+                        values,
+                    }))
+                } else {
+                    AggregateState::Moments {
+                        function,
+                        count,
+                        mean,
+                        m2,
+                    }
+                }
+            }
             TAG_COUNT => AggregateState::Count(u64::from_le_bytes(input.fixed()?)),
+            TAG_BOOL_AND | TAG_BOOL_OR => {
+                let value = if input.flag()? {
+                    Some(input.flag()?)
+                } else {
+                    None
+                };
+                if tag == TAG_BOOL_AND {
+                    AggregateState::BoolAnd(value)
+                } else {
+                    AggregateState::BoolOr(value)
+                }
+            }
             TAG_MIN | TAG_MAX => {
                 let value = if input.flag()? {
                     Some(f64::from_le_bytes(input.fixed()?))
@@ -375,6 +522,67 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     ordered_desc: Some(*descending),
                 }
             }
+            TAG_ARRAY_AGG | TAG_ARRAY_AGG_LEGACY | TAG_ARRAY_AGG_DISTINCT => {
+                let ordering = if tag == TAG_ARRAY_AGG_LEGACY {
+                    vec![(input.flag()?, input.flag()?)]
+                } else {
+                    let count = input.u32()? as usize;
+                    if count > MAX_ARRAY_AGG_ORDER_KEYS {
+                        return Err(exec_err("invalid ARRAY_AGG ordering key count"));
+                    }
+                    (0..count)
+                        .map(|_| Ok((input.flag()?, input.flag()?)))
+                        .collect::<Result<Vec<_>>>()?
+                };
+                let pairs = decode_group_keys(input.payload()?)?;
+                let width = ordering.len().saturating_add(1);
+                if pairs.len() % width != 0 || pairs.len() / width > MAX_ORDERED_STRING_AGG_VALUES {
+                    return Err(exec_err("invalid ARRAY_AGG state payload"));
+                }
+                let values = pairs
+                    .chunks_exact(width)
+                    .map(|pair| {
+                        (
+                            pair[..ordering.len()].to_vec(),
+                            pair[ordering.len()].clone(),
+                        )
+                    })
+                    .collect();
+                let accounted_bytes = pairs
+                    .chunks_exact(width)
+                    .map(|pair| {
+                        array_agg_pair_bytes(&pair[..ordering.len()], &pair[ordering.len()])
+                            .saturating_add(if tag == TAG_ARRAY_AGG_DISTINCT {
+                                estimated_distinct_value_bytes(&pair[ordering.len()])
+                            } else {
+                                0
+                            })
+                    })
+                    .fold(0_u64, u64::saturating_add);
+                if accounted_bytes > MAX_ARRAY_AGG_STATE_BYTES {
+                    return Err(exec_err(
+                        "ARRAY_AGG state exceeds the 16 MiB per-group limit",
+                    ));
+                }
+                let distinct_values = if tag == TAG_ARRAY_AGG_DISTINCT {
+                    let values = pairs
+                        .chunks_exact(width)
+                        .map(|pair| pair[ordering.len()].clone())
+                        .collect::<DistinctSet>();
+                    if values.len() != pairs.len() / width {
+                        return Err(exec_err("duplicate value in ARRAY_AGG DISTINCT state"));
+                    }
+                    Some(Box::new(values))
+                } else {
+                    None
+                };
+                AggregateState::ArrayAgg {
+                    values,
+                    accounted_bytes,
+                    ordering,
+                    distinct_values,
+                }
+            }
             TAG_COUNT_DISTINCT | TAG_SUM_DISTINCT | TAG_AVG_DISTINCT | TAG_INTEGER_SUM_DISTINCT => {
                 let values = decode_distinct_values(input.payload()?)?;
                 match tag {
@@ -384,7 +592,7 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     _ => AggregateState::IntegerSumDistinct(values),
                 }
             }
-            TAG_DECIMAL_SUM | TAG_INTEGER_SUM => {
+            TAG_DECIMAL_SUM | TAG_DECIMAL_AVG | TAG_INTEGER_SUM => {
                 let sum = i128::from_le_bytes(input.fixed()?);
                 let count = u64::from_le_bytes(input.fixed()?);
                 if tag == TAG_DECIMAL_SUM {
@@ -393,6 +601,12 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                         return Err(exec_err("invalid decimal SUM scale"));
                     }
                     AggregateState::DecimalSum { sum, count, scale }
+                } else if tag == TAG_DECIMAL_AVG {
+                    let scale = input.byte()? as i8;
+                    if !(-38..=38).contains(&scale) {
+                        return Err(exec_err("invalid decimal AVG scale"));
+                    }
+                    AggregateState::DecimalAvg { sum, count, scale }
                 } else {
                     AggregateState::IntegerSum { sum, count }
                 }
@@ -412,13 +626,14 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
             TAG_APPROX_DISTINCT
             | TAG_APPROX_PERCENTILE
             | TAG_DISTINCT_SKETCH
-            | TAG_COLUMN_PROFILE
-            | TAG_TRINO_HYPERLOGLOG => sketch_state(tag, input.payload()?)?,
+            | TAG_COLUMN_PROFILE => sketch_state(tag, input.payload()?)?,
+            TAG_TRINO_HLL => sketch_state(tag, input.payload()?)?,
             TAG_EXACT => {
                 let function = match input.byte()? {
                     0 => AggFunc::Sum,
                     1 => AggFunc::Min,
                     2 => AggFunc::Max,
+                    3 => AggFunc::Avg,
                     _ => return Err(exec_err("invalid exact function")),
                 };
                 let scale = if input.flag()? {
@@ -436,7 +651,9 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                 } else {
                     None
                 };
-                if distinct.is_some() && (value.is_some() || function != AggFunc::Sum) {
+                if distinct.is_some()
+                    && (value.is_some() || !matches!(function, AggFunc::Sum | AggFunc::Avg))
+                {
                     return Err(exec_err("invalid exact distinct state"));
                 }
                 let mut state = AggregateState::Exact {
@@ -582,6 +799,19 @@ mod tests {
             AggregateState::Min(None),
             AggregateState::Max(Some(-3.5)),
             AggregateState::Avg { sum: 4.5, count: 3 },
+            AggregateState::Moments {
+                function: AggFunc::StddevSamp,
+                count: 3,
+                mean: 2.0,
+                m2: 2.0,
+            },
+            AggregateState::MomentsDistinct(Box::new(MomentsDistinctState {
+                function: AggFunc::VariancePop,
+                count: 2,
+                mean: 6.0,
+                m2: 18.0,
+                values: values.clone(),
+            })),
             AggregateState::CountDistinct(values.clone()),
             AggregateState::SumDistinct(values.clone()),
             AggregateState::AvgDistinct(values.clone()),
@@ -590,6 +820,11 @@ mod tests {
                 sum: i128::MAX,
                 count: 7,
                 scale: 4,
+            },
+            AggregateState::DecimalAvg {
+                sum: -123,
+                count: 7,
+                scale: 2,
             },
             AggregateState::IntegerSum {
                 sum: i128::MIN,
@@ -619,6 +854,13 @@ mod tests {
                 let mut sketch = HllSketch::default_precision();
                 for value in 0..10_000 {
                     sketch.insert_text(&value.to_string());
+                }
+                sketch
+            }),
+            AggregateState::TrinoHyperLogLog({
+                let mut sketch = kaveon_core::trino_hll::TrinoHyperLogLog::default();
+                for value in 1..=512 {
+                    sketch.add_i64(value);
                 }
                 sketch
             }),
@@ -669,6 +911,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_single_key_array_agg_tag_26_still_decodes() {
+        let values = [AggregateValue::Int64(7), AggregateValue::Int64(2)];
+        let mut bytes = MAGIC.to_vec();
+        length(&mut bytes, 1).unwrap();
+        bytes.push(TAG_ARRAY_AGG_LEGACY);
+        bytes.push(1); // ascending
+        bytes.push(0); // nulls last
+        payload(&mut bytes, &encode_group_keys(&values).unwrap()).unwrap();
+
+        let decoded = decode(&bytes).unwrap();
+        let [
+            AggregateState::ArrayAgg {
+                values, ordering, ..
+            },
+        ] = decoded.as_slice()
+        else {
+            panic!("legacy ARRAY_AGG state did not decode");
+        };
+        assert_eq!(ordering, &vec![(true, false)]);
+        assert_eq!(
+            values,
+            &vec![(vec![AggregateValue::Int64(7)], AggregateValue::Int64(2))]
+        );
+    }
+
+    #[test]
     fn compact_decoder_rejects_truncation_counts_tags_flags_and_trailing_bytes() {
         let good = encode(&[AggregateState::Count(7)]).unwrap();
         for end in 0..good.len() {
@@ -698,11 +966,16 @@ mod tests {
         ]))])
         .unwrap();
 
-        // The payload starts after MAGIC, state count, tag and payload length:
-        // count (8), item length (8), then the typed value tag. Replacing the
-        // tag with NULL while retaining the integer bytes must fail closed.
+        // Corrupt the distinct-value type tag while retaining its payload.
+        // Locate the nested state codec marker instead of depending on the
+        // codec's internal offsets, which may evolve independently.
         let mut invalid_value = good.clone();
-        invalid_value[29] = VALUE_NULL;
+        let distinct_magic = b"KVDST\0\0\x01";
+        let payload_start = invalid_value
+            .windows(distinct_magic.len())
+            .position(|window| window == distinct_magic)
+            .expect("encoded integer distinct state has its version marker");
+        invalid_value[payload_start + distinct_magic.len()] = VALUE_NULL;
         assert!(decode(&invalid_value).is_err());
 
         // A declared payload larger than the remaining frame must never cause

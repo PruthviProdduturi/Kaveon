@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
 
 #[cfg(test)]
 use ahash::AHashSet;
-use arrow::array::{ArrayRef, Float64Array, UInt64Array};
+use arrow::array::{ArrayRef, Float32Array, Float64Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use kaveon_core::{
-    AggregateFunction, AggregateMode, BatchOperator, BatchSource, CatalogManager, DataFormat,
-    ExchangeId, ExecutableFragment, Expr, FragmentNode, FragmentNodeId, FragmentOperator,
-    KaveonError, Partitioning, QueryMemoryPool, Result, ScalarValue, ScanFile, ScanListing,
-    SplitDescriptor,
+    AggregateFunction, AggregateMode, BatchOperator, BatchSource, CatalogManager, CompareOp,
+    DataFormat, ExchangeId, ExecutableFragment, Expr, FragmentNode, FragmentNodeId,
+    FragmentOperator, KaveonError, Partitioning, QueryMemoryPool, Result, ScalarValue, ScanFile,
+    ScanListing, SplitDescriptor, StoragePredicate,
 };
 use kaveon_exec::aggregate::{
     AggExpr, AggFunc, AggregateState, FinalAggregateValue, GroupedAggregateState, HashAggregate,
@@ -39,22 +40,6 @@ use kaveon_storage::{
     AdlsParquetReader, AssignedFile, AssignedFiles, DeltaTableReader, ObjectDeltaReader,
     ObjectDirectoryReader, ObjectParquetReader, ParquetReader, ScanMetrics, ScanPartition,
 };
-
-pub(crate) fn local_delta_parallel_readers() -> usize {
-    std::env::var("KAVEON_LOCAL_DELTA_PARALLEL_READERS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(1)
-        .clamp(1, 8)
-}
-
-pub(crate) fn local_delta_batch_size() -> usize {
-    std::env::var("KAVEON_DELTA_BATCH_SIZE")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|size| matches!(*size, 8_192 | 16_384 | 32_768 | 65_536))
-        .unwrap_or(8_192)
-}
 
 pub struct ExchangeBatches {
     pub schema: SchemaRef,
@@ -85,6 +70,10 @@ pub trait ExchangeInputProvider {
 pub struct FragmentExecution {
     pub result_schema: SchemaRef,
     pub result_batches: Vec<RecordBatch>,
+    /// Reservations held for batches retained in `result_batches`. Keeping
+    /// these beside the batches accounts their memory for the lifetime of the
+    /// fragment result, including after the root operator has advanced.
+    pub(crate) _result_memory: Vec<kaveon_core::MemoryReservation>,
     pub exchange_outputs: BTreeMap<ExchangeId, ExchangeOutputBatches>,
     pub scan_metrics: Vec<kaveon_storage::ScanMetrics>,
     pub scan_metrics_complete: bool,
@@ -219,6 +208,7 @@ pub fn execute_fragment_streaming_root(
         return Ok(FragmentExecution {
             result_schema: Arc::clone(&schema),
             result_batches: Vec::new(),
+            _result_memory: Vec::new(),
             exchange_outputs: BTreeMap::from([(
                 output.exchange_id.clone(),
                 ExchangeOutputBatches {
@@ -242,16 +232,16 @@ pub fn execute_fragment_streaming_root(
     )?;
     let result_schema = Arc::clone(operator.schema());
     let scan_metrics_complete = has_complete_scan_metrics(scan_count, scan_metrics.len());
-    let result_batches = match root_sink {
+    let (result_batches, result_memory) = match root_sink {
         Some(root_sink) => {
             root_sink.open(&result_schema)?;
             while let Some(batch) = operator.next_batch()? {
                 root_sink.write(&batch)?;
             }
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
         None => {
-            let mut batches = collect(&mut *operator)?;
+            let (mut batches, reservations) = collect(&mut *operator, memory)?;
             // Preserve the result schema even when this fragment's scan
             // partition produced no rows. Distributed callers need a typed
             // empty batch to combine empty worker partitions without losing
@@ -259,12 +249,13 @@ pub fn execute_fragment_streaming_root(
             if batches.is_empty() {
                 batches.push(RecordBatch::new_empty(Arc::clone(&result_schema)));
             }
-            batches
+            (batches, reservations)
         }
     };
     Ok(FragmentExecution {
         result_schema,
         result_batches,
+        _result_memory: result_memory,
         exchange_outputs: BTreeMap::new(),
         scan_metrics,
         scan_metrics_complete,
@@ -285,8 +276,165 @@ enum DirectoryRead {
 /// groups), so the worker never lists the table directory after planning.
 struct AssignedParquetSource {
     schema: SchemaRef,
-    readers: Vec<kaveon_storage::ParquetBatchIterator>,
+    serial_readers: Option<Vec<Box<dyn BatchSource + Send>>>,
+    serial_next_reader: usize,
+    receivers: Vec<mpsc::Receiver<Result<(usize, AssignedReadEvent)>>>,
     next_reader: usize,
+    split_count: usize,
+    held: Option<kaveon_core::MemoryReservation>,
+    workers: Vec<JoinHandle<()>>,
+    reader_call_metrics: Option<ScanMetrics>,
+}
+
+/// Read independent local source partitions concurrently, but expose their
+/// batches in partition order. Each worker has a one-batch channel, and a
+/// query memory reservation is held until the consumer advances. This follows
+/// the `BatchSource` consume-before-next contract: a caller retaining a batch
+/// across the next pull must reserve that retained result separately. The
+/// channel and reservation together bound read-ahead by `parallelism` decoded
+/// batches.
+pub(crate) fn bounded_ordered_local_sources(
+    readers: Vec<Box<dyn BatchSource + Send>>,
+    parallelism: usize,
+    memory: &QueryMemoryPool,
+    thread_name: &'static str,
+    reader_call_metrics: Option<ScanMetrics>,
+) -> Result<Box<dyn BatchSource>> {
+    let Some(first) = readers.first() else {
+        return Err(exec_err(
+            "parallel local source requires at least one reader",
+        ));
+    };
+    let schema = first.schema().clone();
+    if readers.iter().any(|reader| reader.schema() != &schema) {
+        return Err(exec_err(
+            "parallel local source partitions have different schemas",
+        ));
+    }
+    let split_count = readers.len();
+    let parallelism = parallelism.max(1).min(split_count);
+    if parallelism == 1 {
+        return Ok(Box::new(AssignedParquetSource {
+            schema,
+            serial_readers: Some(readers),
+            serial_next_reader: 0,
+            receivers: Vec::new(),
+            next_reader: 0,
+            split_count,
+            held: None,
+            workers: Vec::new(),
+            reader_call_metrics,
+        }));
+    }
+    let memory = memory.operator("local-source-read-ahead")?;
+    let mut worker_readers = (0..parallelism).map(|_| Vec::new()).collect::<Vec<_>>();
+    for (index, reader) in readers.into_iter().enumerate() {
+        worker_readers[index % parallelism].push((index, reader));
+    }
+    let mut receivers = Vec::with_capacity(parallelism);
+    let mut workers = Vec::with_capacity(parallelism);
+    for assigned in worker_readers {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(usize, AssignedReadEvent)>>(1);
+        let memory = memory.clone();
+        let reader_call_metrics = reader_call_metrics.clone();
+        let worker = thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || {
+                for (index, mut reader) in assigned {
+                    loop {
+                        if let Err(error) = memory.check_cancelled() {
+                            let _ = sender.send(Err(error));
+                            return;
+                        }
+                        let activity = reader_call_metrics
+                            .as_ref()
+                            .map(ScanMetrics::reader_call_started);
+                        let next = reader.next_batch();
+                        drop(activity);
+                        match next {
+                            Ok(Some(batch)) => {
+                                let reservation =
+                                    match memory.reserve(batch.get_array_memory_size() as u64) {
+                                        Ok(reservation) => Some(reservation),
+                                        Err(error) => {
+                                            let _ = sender.send(Err(error));
+                                            return;
+                                        }
+                                    };
+                                if sender
+                                    .send(Ok((index, AssignedReadEvent::Batch(batch, reservation))))
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                let _ = sender.send(Err(error));
+                                return;
+                            }
+                        }
+                    }
+                    if sender.send(Ok((index, AssignedReadEvent::End))).is_err() {
+                        return;
+                    }
+                }
+            });
+        match worker {
+            Ok(worker) => workers.push(worker),
+            Err(error) => {
+                drop(receiver);
+                drop(receivers);
+                for worker in workers.drain(..) {
+                    let _ = worker.join();
+                }
+                return Err(error.into());
+            }
+        }
+        receivers.push(receiver);
+    }
+    Ok(Box::new(AssignedParquetSource {
+        schema,
+        serial_readers: None,
+        serial_next_reader: 0,
+        receivers,
+        next_reader: 0,
+        split_count,
+        held: None,
+        workers,
+        reader_call_metrics,
+    }))
+}
+
+/// Measure actual `next_batch` overlap for a serial local reader path too, so
+/// scan telemetry can distinguish observed concurrency 1 from an unmeasured
+/// scan (`0`).
+pub(crate) fn observe_local_reader_calls(
+    source: Box<dyn BatchSource>,
+    metrics: ScanMetrics,
+) -> Box<dyn BatchSource> {
+    Box::new(ObservedLocalReaderSource { source, metrics })
+}
+
+struct ObservedLocalReaderSource {
+    source: Box<dyn BatchSource>,
+    metrics: ScanMetrics,
+}
+
+impl BatchSource for ObservedLocalReaderSource {
+    fn schema(&self) -> &SchemaRef {
+        self.source.schema()
+    }
+
+    fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+        let _active_call = self.metrics.reader_call_started();
+        self.source.next_batch()
+    }
+}
+
+enum AssignedReadEvent {
+    Batch(RecordBatch, Option<kaveon_core::MemoryReservation>),
+    End,
 }
 
 impl kaveon_core::BatchSource for AssignedParquetSource {
@@ -295,14 +443,61 @@ impl kaveon_core::BatchSource for AssignedParquetSource {
     }
 
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
-        loop {
-            let Some(reader) = self.readers.get_mut(self.next_reader) else {
-                return Ok(None);
-            };
-            if let Some(batch) = reader.next_batch()? {
-                return Ok(Some(batch));
+        if let Some(readers) = &mut self.serial_readers {
+            loop {
+                let Some(reader) = readers.get_mut(self.serial_next_reader) else {
+                    return Ok(None);
+                };
+                let activity = self
+                    .reader_call_metrics
+                    .as_ref()
+                    .map(ScanMetrics::reader_call_started);
+                let next = reader.next_batch();
+                drop(activity);
+                if let Some(batch) = next? {
+                    return Ok(Some(batch));
+                }
+                self.serial_next_reader += 1;
             }
-            self.next_reader += 1;
+        }
+        // The previous batch has left the source and has been handed to its
+        // consumer. Release the source's read-ahead reservation now.
+        self.held = None;
+        loop {
+            if self.next_reader >= self.split_count {
+                return Ok(None);
+            }
+            let receiver = &self.receivers[self.next_reader % self.receivers.len()];
+            match receiver.recv().map_err(|_| {
+                exec_err("assigned Parquet reader stopped before completing its split")
+            })?? {
+                (index, AssignedReadEvent::Batch(batch, reservation))
+                    if index == self.next_reader =>
+                {
+                    self.held = reservation;
+                    return Ok(Some(batch));
+                }
+                (index, AssignedReadEvent::End) if index == self.next_reader => {
+                    self.next_reader += 1;
+                }
+                (index, _) => {
+                    return Err(exec_err(format!(
+                        "assigned Parquet reader returned split {index} while split {} was expected",
+                        self.next_reader
+                    )));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for AssignedParquetSource {
+    fn drop(&mut self) {
+        // Closing every bounded receiver unblocks workers that are backpressured
+        // while sending batches for a later split, after which they join cleanly.
+        self.receivers.clear();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
         }
     }
 }
@@ -311,6 +506,8 @@ fn assigned_local_parquet_source(
     scan: &kaveon_core::ScanSpec,
     splits: &[SplitDescriptor],
     metrics: &ScanMetrics,
+    parallelism: usize,
+    memory: Option<&QueryMemoryPool>,
 ) -> Result<Option<Box<dyn kaveon_core::BatchSource>>> {
     if splits.is_empty()
         || splits
@@ -319,11 +516,14 @@ fn assigned_local_parquet_source(
     {
         return Ok(None);
     }
-    let mut readers = Vec::with_capacity(splits.len());
+    let mut readers: Vec<Box<dyn BatchSource + Send>> = Vec::with_capacity(splits.len());
     let mut schema = None;
     for split in splits {
         let mut reader =
             ParquetReader::new(local_path(&split.source_uri)?).with_metrics(metrics.clone());
+        if let Some(batch_size_rows) = scan.batch_size_rows {
+            reader = reader.with_batch_size(batch_size_rows);
+        }
         if !scan.projection.is_empty() {
             reader = reader.with_columns(scan.projection.clone());
         }
@@ -350,15 +550,105 @@ fn assigned_local_parquet_source(
         } else {
             schema = Some(source.schema().clone());
         }
-        readers.push(source);
+        readers.push(Box::new(source));
     }
     let Some(schema) = schema else {
         return Ok(None);
     };
+    let split_count = readers.len();
+    let parallelism = parallelism.max(1).min(readers.len());
+    if parallelism == 1 {
+        return Ok(Some(Box::new(AssignedParquetSource {
+            schema,
+            serial_readers: Some(readers),
+            serial_next_reader: 0,
+            receivers: Vec::new(),
+            next_reader: 0,
+            split_count,
+            held: None,
+            workers: Vec::new(),
+            reader_call_metrics: None,
+        })));
+    }
+    let memory = memory
+        .map(|pool| pool.operator("assigned-parquet-read-ahead"))
+        .transpose()?;
+    let mut worker_readers = (0..parallelism).map(|_| Vec::new()).collect::<Vec<_>>();
+    for (index, reader) in readers.into_iter().enumerate() {
+        worker_readers[index % parallelism].push((index, reader));
+    }
+    let mut receivers = Vec::with_capacity(parallelism);
+    let mut workers = Vec::with_capacity(parallelism);
+    for assigned in worker_readers {
+        let (sender, receiver) = mpsc::sync_channel::<Result<(usize, AssignedReadEvent)>>(1);
+        let memory = memory.clone();
+        let worker = thread::Builder::new()
+            .name("kaveon-parquet-split-reader".into())
+            .spawn(move || {
+                for (index, mut reader) in assigned {
+                    loop {
+                        if let Some(memory) = &memory
+                            && let Err(error) = memory.check_cancelled()
+                        {
+                            let _ = sender.send(Err(error));
+                            return;
+                        }
+                        match reader.next_batch() {
+                            Ok(Some(batch)) => {
+                                let reservation = match &memory {
+                                    Some(memory) => {
+                                        match memory.reserve(batch.get_array_memory_size() as u64) {
+                                            Ok(reservation) => Some(reservation),
+                                            Err(error) => {
+                                                let _ = sender.send(Err(error));
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    None => None,
+                                };
+                                if sender
+                                    .send(Ok((index, AssignedReadEvent::Batch(batch, reservation))))
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                let _ = sender.send(Err(error));
+                                return;
+                            }
+                        }
+                    }
+                    if sender.send(Ok((index, AssignedReadEvent::End))).is_err() {
+                        return;
+                    }
+                }
+            });
+        match worker {
+            Ok(worker) => workers.push(worker),
+            Err(error) => {
+                drop(receiver);
+                drop(receivers);
+                for worker in workers.drain(..) {
+                    let _ = worker.join();
+                }
+                return Err(error.into());
+            }
+        }
+        receivers.push(receiver);
+    }
     Ok(Some(Box::new(AssignedParquetSource {
         schema,
-        readers,
+        serial_readers: None,
+        serial_next_reader: 0,
+        receivers,
         next_reader: 0,
+        split_count,
+        held: None,
+        workers,
+        reader_call_metrics: None,
     })))
 }
 
@@ -427,7 +717,7 @@ fn direct_grouping_keys(
     else {
         return Vec::new();
     };
-    group_by
+    let mut keys: Vec<String> = group_by
         .iter()
         .filter_map(|key| {
             let Expr::Column(name) = &key.expression else {
@@ -444,7 +734,156 @@ fn direct_grouping_keys(
                 })
                 .then(|| name.clone())
         })
-        .collect()
+        .collect();
+
+    // A compact Parquet dictionary can also make a simple text equality
+    // predicate cheaper to decode and evaluate. The reader verifies the
+    // physical dictionary encoding for every row group before changing the
+    // Arrow representation; if any group does not qualify, it keeps Utf8.
+    let simple_aggregate_arguments = aggregates.iter().all(|aggregate| {
+        matches!(
+            &aggregate.argument,
+            None | Some(Expr::Star) | Some(Expr::Column(_))
+        )
+    });
+    if simple_aggregate_arguments
+        && let Some(FragmentOperator::Scan(spec)) = nodes.get(&scan).map(|node| &node.operator)
+    {
+        let aggregate_columns: Vec<&str> = aggregates
+            .iter()
+            .filter_map(|aggregate| match &aggregate.argument {
+                Some(Expr::Column(column)) => Some(column.rsplit('.').next().unwrap_or(column)),
+                _ => None,
+            })
+            .collect();
+        append_text_equality_candidates(&mut keys, spec.predicate.as_ref(), &aggregate_columns);
+    }
+    keys
+}
+
+fn append_text_equality_candidates(
+    candidates: &mut Vec<String>,
+    predicate: Option<&StoragePredicate>,
+    aggregate_columns: &[&str],
+) {
+    let Some(predicate) = predicate else {
+        return;
+    };
+    match predicate {
+        StoragePredicate::And(children) => {
+            for child in children {
+                append_text_equality_candidates(candidates, Some(child), aggregate_columns);
+            }
+        }
+        StoragePredicate::Compare {
+            column,
+            op: CompareOp::Eq,
+            value: ScalarValue::Utf8(_),
+        } if !candidates.iter().any(|candidate| candidate == column)
+            && !aggregate_columns.iter().any(|aggregate_column| {
+                *aggregate_column == column.rsplit('.').next().unwrap_or(column)
+            }) =>
+        {
+            candidates.push(column.clone());
+        }
+        _ => {}
+    }
+}
+
+fn local_delta_parallel_readers() -> Result<usize> {
+    const MAX_READERS: usize = 4;
+    match std::env::var("KAVEON_LOCAL_DELTA_PARALLEL_READERS") {
+        Ok(value) => {
+            let readers = value.trim().parse::<usize>().map_err(|_| {
+                KaveonError::Execution(format!(
+                    "KAVEON_LOCAL_DELTA_PARALLEL_READERS must be an integer from 1 to {MAX_READERS}"
+                ))
+            })?;
+            if !(1..=MAX_READERS).contains(&readers) {
+                return Err(KaveonError::Execution(format!(
+                    "KAVEON_LOCAL_DELTA_PARALLEL_READERS must be from 1 to {MAX_READERS}"
+                )));
+            }
+            Ok(readers)
+        }
+        Err(std::env::VarError::NotPresent) => Ok(1),
+        Err(_) => Err(KaveonError::Execution(
+            "KAVEON_LOCAL_DELTA_PARALLEL_READERS must contain Unicode".into(),
+        )),
+    }
+}
+
+fn sole_fragment_consumer<'a>(
+    input: FragmentNodeId,
+    nodes: &HashMap<FragmentNodeId, &'a FragmentNode>,
+) -> Option<&'a FragmentNode> {
+    let mut consumers = nodes.values().filter(|node| node.inputs.contains(&input));
+    let consumer = consumers.next()?;
+    consumers.next().is_none().then_some(consumer)
+}
+
+/// Read-ahead is used only by a single exact partial aggregate consumer,
+/// optionally behind a unary filter chain. Worker lanes are split into
+/// contiguous ranges and emitted in range order, preserving the serial file
+/// and batch order. Approximate, ordered, and floating-point aggregates retain
+/// the ordinary serial scan path.
+fn local_delta_read_ahead_is_exact(
+    scan: FragmentNodeId,
+    nodes: &HashMap<FragmentNodeId, &FragmentNode>,
+    schema: &Schema,
+) -> bool {
+    let mut input = scan;
+    let aggregates = loop {
+        let Some(node) = sole_fragment_consumer(input, nodes) else {
+            return false;
+        };
+        if node.inputs.as_slice() != [input] {
+            return false;
+        }
+        match &node.operator {
+            // A pushed or residual filter does not reorder rows. Permit a
+            // unary filter chain while keeping every intermediate node's
+            // consumer unique; branching plans must retain the serial scan.
+            FragmentOperator::Filter { .. } => input = node.id,
+            FragmentOperator::Aggregate {
+                mode: AggregateMode::Partial,
+                aggregates,
+                ..
+            } => break aggregates,
+            _ => return false,
+        }
+    };
+    if aggregates.is_empty() {
+        return false;
+    }
+    aggregates.iter().all(|aggregate| {
+        if aggregate.distinct {
+            return false;
+        }
+        match aggregate.function {
+            AggregateFunction::Count | AggregateFunction::Min | AggregateFunction::Max => true,
+            AggregateFunction::Sum => {
+                let Some(Expr::Column(column)) = &aggregate.argument else {
+                    return false;
+                };
+                let column = column.rsplit('.').next().unwrap_or(column);
+                schema.field_with_name(column).is_ok_and(|field| {
+                    matches!(
+                        field.data_type(),
+                        DataType::Int8
+                            | DataType::Int16
+                            | DataType::Int32
+                            | DataType::Int64
+                            | DataType::UInt8
+                            | DataType::UInt16
+                            | DataType::UInt32
+                            | DataType::UInt64
+                    )
+                })
+            }
+            _ => false,
+        }
+    })
 }
 
 fn compile_node(
@@ -464,9 +903,14 @@ fn compile_node(
                 && matches!(scan.format, DataFormat::Parquet | DataFormat::Delta)
             {
                 let metrics = ScanMetrics::default();
-                if let Some(source) =
-                    assigned_local_parquet_source(scan, &scan.assigned_splits, &metrics)?
-                {
+                let parallelism = kaveon_exec::local_parallel::query_parallelism(memory)?;
+                if let Some(source) = assigned_local_parquet_source(
+                    scan,
+                    &scan.assigned_splits,
+                    &metrics,
+                    parallelism,
+                    memory,
+                )? {
                     scan_metrics.push(metrics);
                     return Ok(Box::new(ScanOperator::new(source, None)?));
                 }
@@ -496,6 +940,9 @@ fn compile_node(
                         {
                             let mut reader = ObjectDirectoryReader::from_uri(&scan.source_uri)?
                                 .with_metrics(metrics.clone());
+                            if let Some(batch_size_rows) = scan.batch_size_rows {
+                                reader = reader.with_batch_size(batch_size_rows);
+                            }
                             reader = match read {
                                 DirectoryRead::Assigned(assigned) => {
                                     reader.with_assigned_files(assigned)
@@ -521,6 +968,9 @@ fn compile_node(
                         }
                         let path = local_path(&scan.source_uri)?;
                         let mut reader = ParquetReader::new(path).with_metrics(metrics.clone());
+                        if let Some(batch_size_rows) = scan.batch_size_rows {
+                            reader = reader.with_batch_size(batch_size_rows);
+                        }
                         reader = match read {
                             DirectoryRead::Assigned(assigned) => {
                                 reader.with_assigned_files(assigned)
@@ -544,6 +994,9 @@ fn compile_node(
                     if scan.source_uri.starts_with("s3://") {
                         let mut reader = ObjectParquetReader::from_uri(&scan.source_uri)?
                             .with_partition(scan_partition);
+                        if let Some(batch_size_rows) = scan.batch_size_rows {
+                            reader = reader.with_batch_size(batch_size_rows);
+                        }
                         if let Some(schema) = catalog_schema {
                             reader = reader.with_catalog_schema(schema);
                         }
@@ -564,6 +1017,9 @@ fn compile_node(
                     if scan.source_uri.starts_with("abfss://") {
                         let mut reader = AdlsParquetReader::from_abfss_uri(&scan.source_uri)?
                             .with_partition(scan_partition);
+                        if let Some(batch_size_rows) = scan.batch_size_rows {
+                            reader = reader.with_batch_size(batch_size_rows);
+                        }
                         if let Some(schema) = catalog_schema {
                             reader = reader.with_catalog_schema(schema);
                         }
@@ -583,6 +1039,9 @@ fn compile_node(
                     }
                     let path = local_path(&scan.source_uri)?;
                     let mut reader = ParquetReader::new(path).with_partition(scan_partition);
+                    if let Some(batch_size_rows) = scan.batch_size_rows {
+                        reader = reader.with_batch_size(batch_size_rows);
+                    }
                     if let Some(schema) = catalog_schema {
                         reader = reader.with_catalog_schema(schema);
                     }
@@ -605,6 +1064,9 @@ fn compile_node(
                         let mut reader = ObjectDeltaReader::from_uri(&scan.source_uri)?
                             .with_partition(scan_partition)
                             .with_metrics(metrics.clone());
+                        if let Some(batch_size_rows) = scan.batch_size_rows {
+                            reader = reader.with_batch_size(batch_size_rows);
+                        }
                         if let Some(predicate) = &scan.predicate {
                             reader = reader.with_predicate(predicate.clone());
                         }
@@ -614,17 +1076,19 @@ fn compile_node(
                         if !scan.projection.is_empty() {
                             reader = reader.with_columns(scan.projection.clone());
                         }
-                        let source = reader.read_blocking()?;
+                        let keys = direct_grouping_keys(id, nodes);
+                        let source = reader.read_for_grouping(&keys)?;
                         scan_metrics.push(metrics);
                         return Ok(Box::new(ScanOperator::new(Box::new(source), None)?));
                     }
                     let metrics = ScanMetrics::default();
                     let path = local_path(&scan.source_uri)?;
-                    let mut reader = DeltaTableReader::new(path)
-                        .with_parallelism(local_delta_parallel_readers())
-                        .with_batch_size(local_delta_batch_size())
+                    let mut reader = DeltaTableReader::new(&path)
                         .with_partition(scan_partition)
                         .with_metrics(metrics.clone());
+                    if let Some(batch_size_rows) = scan.batch_size_rows {
+                        reader = reader.with_batch_size(batch_size_rows);
+                    }
                     if let Some(predicate) = &scan.predicate {
                         reader = reader.with_predicate(predicate.clone());
                     }
@@ -635,13 +1099,81 @@ fn compile_node(
                         reader = reader.with_columns(scan.projection.clone());
                     }
                     let keys = direct_grouping_keys(id, nodes);
-                    let source = reader.read_for_grouping(&keys)?;
+                    let requested_readers = if memory.is_some() {
+                        local_delta_parallel_readers()?
+                    } else {
+                        1
+                    };
+                    let snapshot = if requested_readers > 1 {
+                        Some(Arc::new(reader.snapshot()?))
+                    } else {
+                        None
+                    };
+                    let parallel_readers = snapshot.as_ref().and_then(|snapshot| {
+                        let schema = snapshot.schema.as_ref()?;
+                        if !local_delta_read_ahead_is_exact(id, nodes, schema) {
+                            return None;
+                        }
+                        let assigned_file_count = snapshot
+                            .files
+                            .iter()
+                            .enumerate()
+                            .filter(|(ordinal, _)| scan_partition.contains(*ordinal))
+                            .count();
+                        let reader_count = requested_readers.min(assigned_file_count);
+                        (reader_count > 1).then_some((snapshot, reader_count, assigned_file_count))
+                    });
+                    let source: Box<dyn BatchSource> =
+                        if let Some((snapshot, reader_count, assigned_file_count)) =
+                            parallel_readers
+                        {
+                            let mut readers: Vec<Box<dyn BatchSource + Send>> =
+                                Vec::with_capacity(reader_count);
+                            let base_files_per_reader = assigned_file_count / reader_count;
+                            let extra_files = assigned_file_count % reader_count;
+                            for lane in 0..reader_count {
+                                let start = lane * base_files_per_reader + lane.min(extra_files);
+                                let end =
+                                    start + base_files_per_reader + usize::from(lane < extra_files);
+                                let mut lane_reader = DeltaTableReader::new(&path)
+                                    .with_snapshot(Arc::clone(snapshot))
+                                    .with_partition(scan_partition)
+                                    .with_partition_file_range(start, end)
+                                    .with_metrics(metrics.clone());
+                                if let Some(batch_size_rows) = scan.batch_size_rows {
+                                    lane_reader = lane_reader.with_batch_size(batch_size_rows);
+                                }
+                                if let Some(predicate) = &scan.predicate {
+                                    lane_reader = lane_reader.with_predicate(predicate.clone());
+                                }
+                                if !scan.projection.is_empty() {
+                                    lane_reader = lane_reader.with_columns(scan.projection.clone());
+                                }
+                                readers.push(Box::new(lane_reader.read_for_grouping(&keys)?));
+                            }
+                            crate::fragment_exec::bounded_ordered_local_sources(
+                                readers,
+                                reader_count,
+                                memory.expect("parallel Delta readers require query memory"),
+                                "worker-delta-file-read",
+                                Some(metrics.clone()),
+                            )?
+                        } else {
+                            let reader = match snapshot.as_ref() {
+                                Some(snapshot) => reader.with_snapshot(Arc::clone(snapshot)),
+                                None => reader,
+                            };
+                            Box::new(reader.read_for_grouping(&keys)?)
+                        };
                     scan_metrics.push(metrics);
-                    Box::new(source)
+                    source
                 }
                 DataFormat::Iceberg => {
                     let mut reader = kaveon_storage::IcebergReader::new(&scan.source_uri)
                         .with_partition(scan_partition);
+                    if let Some(batch_size_rows) = scan.batch_size_rows {
+                        reader = reader.with_batch_size(batch_size_rows);
+                    }
                     if let Some(id) = scan.iceberg_snapshot_id {
                         reader = reader.with_snapshot_id(id);
                     }
@@ -1059,12 +1591,13 @@ fn compile_node(
                 // partitions to disk when the budget refuses it. A
                 // broadcast build is the same rows on every task, so each
                 // task spills its own.
-                return kaveon_exec::partitioned::semi_join(
+                return kaveon_exec::partitioned::semi_join_with_null_aware(
                     left,
                     right,
                     left_key.clone(),
                     right_key.clone(),
                     join.join_type == kaveon_core::JoinType::Anti,
+                    join.null_aware,
                     join.residual.clone(),
                     memory
                         .map(|memory| memory.operator("fragment-semi-join"))
@@ -1102,7 +1635,7 @@ fn compile_node(
                 scan_metrics,
             )?;
             let keys = left_keys.into_iter().zip(right_keys).collect();
-            kaveon_exec::partitioned::hash_join_with_residual(
+            kaveon_exec::partitioned::hash_join_with_residual_and_assert_single_match(
                 left,
                 right,
                 join_type(join.join_type)?,
@@ -1113,6 +1646,7 @@ fn compile_node(
                 memory
                     .map(|memory| memory.operator("fragment-hash-join"))
                     .transpose()?,
+                join.assert_single_match,
             )
         }
         FragmentOperator::Window { window_exprs } => {
@@ -1367,12 +1901,19 @@ fn aggregate_bindings(
                 AggregateFunction::Sum => (AggFunc::Sum, false),
                 AggregateFunction::Min => (AggFunc::Min, false),
                 AggregateFunction::Max => (AggFunc::Max, false),
+                AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),
+                AggregateFunction::BoolOr => (AggFunc::BoolOr, false),
                 AggregateFunction::Avg => (AggFunc::Avg, false),
+                AggregateFunction::StddevPop => (AggFunc::StddevPop, aggregate.distinct),
+                AggregateFunction::StddevSamp => (AggFunc::StddevSamp, aggregate.distinct),
+                AggregateFunction::VariancePop => (AggFunc::VariancePop, aggregate.distinct),
+                AggregateFunction::VarianceSamp => (AggFunc::VarianceSamp, aggregate.distinct),
                 AggregateFunction::StringAgg => (AggFunc::StringAgg, false),
+                AggregateFunction::ArrayAgg => (AggFunc::ArrayAgg, false),
                 AggregateFunction::ApproxDistinct => (AggFunc::ApproxDistinct, false),
-                AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
                 AggregateFunction::ApproxPercentile => (AggFunc::ApproxPercentile, false),
                 AggregateFunction::ApproxDistinctState => (AggFunc::ApproxDistinctState, false),
+                AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
                 AggregateFunction::ColumnStatistics => (AggFunc::ColumnStatistics, false),
             };
             let (argument, delimiter) =
@@ -1414,6 +1955,46 @@ fn aggregate_bindings(
             expression.percentiles = aggregate.percentiles.clone();
             expression.delimiter = delimiter;
             expression.string_agg_order_desc = aggregate.string_agg_order_desc;
+            expression.array_agg_order_by = aggregate
+                .array_agg_order_by
+                .as_ref()
+                .map(|sorts| {
+                    sorts
+                        .iter()
+                        .map(|sort| {
+                            expression_column(&sort.expression)
+                                .and_then(&resolve)
+                                .map(|name| (name, sort.ascending, sort.nulls_first))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+            if let Some(filter) = &aggregate.array_agg_filter {
+                if !matches!(aggregate.function, AggregateFunction::ArrayAgg) {
+                    return Err(KaveonError::Execution(
+                        "ARRAY_AGG FILTER is attached to another fragment aggregate".into(),
+                    ));
+                }
+                // Final aggregate inputs are serialized partial states. The
+                // worker applied FILTER before producing those states, so
+                // only Single/Partial modes (which pass an input schema)
+                // resolve and apply the predicate.
+                if let Some(schema) = input {
+                    let name = expression_column(filter)?;
+                    let column = resolve(name)?;
+                    let index = schema.index_of(&column).map_err(|_| {
+                        KaveonError::Execution(format!(
+                            "ARRAY_AGG FILTER column '{column}' not in input"
+                        ))
+                    })?;
+                    if schema.field(index).data_type() != &arrow::datatypes::DataType::Boolean {
+                        return Err(KaveonError::Execution(format!(
+                            "ARRAY_AGG FILTER column '{column}' must be BOOLEAN"
+                        )));
+                    }
+                    expression.array_agg_filter = Some(column);
+                }
+            }
             Ok(if aggregate.distinct || function_distinct {
                 expression.distinct()
             } else {
@@ -1916,7 +2497,7 @@ fn final_output_types(schema: &SchemaRef, aggregates: &[AggExpr]) -> Result<Vec<
         return Ok(aggregates
             .iter()
             .map(|a| {
-                if matches!(a.func, AggFunc::Count) {
+                if matches!(a.func, AggFunc::Count | AggFunc::ApproxDistinct) {
                     DataType::Int64
                 } else {
                     DataType::Float64
@@ -1929,7 +2510,9 @@ fn final_output_types(schema: &SchemaRef, aggregates: &[AggExpr]) -> Result<Vec<
     }
     // Workers from an earlier release may send unsigned COUNT partials.
     for (data_type, aggregate) in types.iter_mut().zip(aggregates) {
-        if aggregate.func == AggFunc::Count && *data_type == DataType::UInt64 {
+        if matches!(aggregate.func, AggFunc::Count | AggFunc::ApproxDistinct)
+            && *data_type == DataType::UInt64
+        {
             *data_type = DataType::Int64;
         }
     }
@@ -2001,7 +2584,9 @@ fn finalized_aggregate_batch(
             let values = groups
                 .iter()
                 .map(|group| match group.values.get(index) {
-                    Some(FinalAggregateValue::Count(value)) if aggregate.func == AggFunc::Count => {
+                    Some(FinalAggregateValue::Count(value))
+                        if matches!(aggregate.func, AggFunc::Count | AggFunc::ApproxDistinct) =>
+                    {
                         Ok(Some(i128::from(*value)))
                     }
                     Some(FinalAggregateValue::Integer(value)) => Ok(*value),
@@ -2033,7 +2618,13 @@ fn finalized_aggregate_batch(
                             .into_iter()
                             .map(|v| {
                                 v.map(|n| {
-                                    i64::try_from(n).map_err(|_| exec_err("integer SUM overflow"))
+                                    i64::try_from(n).map_err(|_| {
+                                        if aggregate.func == AggFunc::ApproxDistinct {
+                                            exec_err("APPROX_DISTINCT exceeds BIGINT")
+                                        } else {
+                                            exec_err("integer SUM overflow")
+                                        }
+                                    })
                                 })
                                 .transpose()
                             })
@@ -2105,22 +2696,53 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(UInt64Array::from(values)));
-        } else if let DataType::List(_) = output_types[index] {
+        } else if output_types[index] == DataType::Boolean {
             let values = groups
                 .iter()
                 .map(|group| match group.values.get(index) {
-                    Some(FinalAggregateValue::NumericList(value)) => Ok(value.clone()),
-                    _ => Err(exec_err(
-                        "final aggregate state layout does not match its plan",
-                    )),
+                    Some(FinalAggregateValue::Boolean(value)) => Ok(*value),
+                    _ => Err(exec_err("boolean final state type mismatch")),
                 })
                 .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                DataType::Boolean,
+                true,
+            ));
+            columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
+        } else if let DataType::List(_) = output_types[index] {
+            let column = if matches!(aggregate.func, AggFunc::ArrayAgg) {
+                let values = groups
+                    .iter()
+                    .map(|group| match group.values.get(index) {
+                        Some(FinalAggregateValue::ArrayList(value)) => Ok(value.clone()),
+                        _ => Err(exec_err(
+                            "final ARRAY_AGG state layout does not match its plan",
+                        )),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let DataType::List(field) = &output_types[index] else {
+                    unreachable!("matched list output type")
+                };
+                kaveon_exec::aggregate::array_agg_list_column(values, field.data_type())?
+            } else {
+                let values = groups
+                    .iter()
+                    .map(|group| match group.values.get(index) {
+                        Some(FinalAggregateValue::NumericList(value)) => Ok(value.clone()),
+                        _ => Err(exec_err(
+                            "final aggregate state layout does not match its plan",
+                        )),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                kaveon_exec::aggregate::percentile_list_column(values)
+            };
             fields.push(Field::new(
                 aggregate_output_name(aggregate),
                 output_types[index].clone(),
                 true,
             ));
-            columns.push(kaveon_exec::aggregate::percentile_list_column(values));
+            columns.push(column);
         } else if matches!(aggregate.func, AggFunc::Count | AggFunc::ApproxDistinct) {
             let values = groups
                 .iter()
@@ -2137,6 +2759,27 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(UInt64Array::from(values)) as ArrayRef);
+        } else if output_types[index] == DataType::Float32 {
+            let values = groups
+                .iter()
+                .map(|group| match group.values.get(index) {
+                    Some(FinalAggregateValue::Numeric(value)) => Ok(*value),
+                    _ => Err(exec_err(
+                        "final aggregate state layout does not match its plan",
+                    )),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                DataType::Float32,
+                true,
+            ));
+            columns.push(Arc::new(Float32Array::from(
+                values
+                    .into_iter()
+                    .map(|value| value.map(|v| v as f32))
+                    .collect::<Vec<_>>(),
+            )) as ArrayRef);
         } else {
             let values = groups
                 .iter()
@@ -2250,12 +2893,42 @@ fn local_path(uri: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-fn collect(operator: &mut dyn BatchOperator) -> Result<Vec<RecordBatch>> {
+fn collect(
+    operator: &mut dyn BatchOperator,
+    memory: Option<&QueryMemoryPool>,
+) -> Result<(Vec<RecordBatch>, Vec<kaveon_core::MemoryReservation>)> {
+    let account = memory
+        .map(|pool| pool.operator("fragment-result-retention"))
+        .transpose()?;
     let mut batches = Vec::new();
-    while let Some(batch) = operator.next_batch()? {
+    let mut reservations = Vec::new();
+    let mut pending: Option<RecordBatch> = None;
+    loop {
+        let next = operator.next_batch()?;
+        if let Some(batch) = pending.take() {
+            let bytes = batch.get_array_memory_size() as u64;
+            if bytes > 0
+                && let Some(account) = &account
+            {
+                reservations.push(account.reserve(bytes)?);
+            }
+            batches.push(batch);
+        }
+        let Some(batch) = next else {
+            break;
+        };
+        pending = Some(batch);
+    }
+    if let Some(batch) = pending {
+        let bytes = batch.get_array_memory_size() as u64;
+        if bytes > 0
+            && let Some(account) = &account
+        {
+            reservations.push(account.reserve(bytes)?);
+        }
         batches.push(batch);
     }
-    Ok(batches)
+    Ok((batches, reservations))
 }
 
 /// Drive `operator` to its end, routing every batch to its output
@@ -2362,7 +3035,7 @@ mod tests {
     use std::fs::{self, File};
     use std::sync::Arc;
 
-    use arrow::array::{Array, Int64Array, StringArray, UInt64Array};
+    use arrow::array::{Array, AsArray, Int64Array, StringArray, UInt64Array};
     use arrow::datatypes::{DataType, Field, Schema};
     use kaveon_core::{
         AggregateSpec, BinaryOp, EXECUTABLE_FRAGMENT_VERSION, ExchangeInput, ExchangeOutput,
@@ -2372,6 +3045,49 @@ mod tests {
     use parquet::file::properties::WriterProperties;
 
     use super::*;
+
+    #[test]
+    fn dictionary_candidates_include_only_text_equality_conjuncts() {
+        let mut candidates = vec!["country".to_owned()];
+        append_text_equality_candidates(
+            &mut candidates,
+            Some(&StoragePredicate::And(vec![
+                StoragePredicate::Compare {
+                    column: "region".to_owned(),
+                    op: CompareOp::Eq,
+                    value: ScalarValue::Utf8("Europe".to_owned()),
+                },
+                StoragePredicate::Compare {
+                    column: "country".to_owned(),
+                    op: CompareOp::Eq,
+                    value: ScalarValue::Utf8("France".to_owned()),
+                },
+                StoragePredicate::Compare {
+                    column: "actions".to_owned(),
+                    op: CompareOp::Gt,
+                    value: ScalarValue::Int64(0),
+                },
+                StoragePredicate::In {
+                    column: "surface".to_owned(),
+                    values: vec![ScalarValue::Utf8("chat".to_owned())],
+                },
+            ])),
+            &["country"],
+        );
+        assert_eq!(candidates, ["country", "region"]);
+
+        let mut aggregate_input = vec!["country".to_owned()];
+        append_text_equality_candidates(
+            &mut aggregate_input,
+            Some(&StoragePredicate::Compare {
+                column: "region".to_owned(),
+                op: CompareOp::Eq,
+                value: ScalarValue::Utf8("Europe".to_owned()),
+            }),
+            &["region"],
+        );
+        assert_eq!(aggregate_input, ["country"]);
+    }
 
     struct Inputs {
         values: HashMap<ExchangeId, RecordBatch>,
@@ -2430,6 +3146,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn array_agg_filter_binds_for_partial_and_is_absent_from_final_merge() {
+        let schema = Schema::new(vec![
+            Field::new("v", DataType::Int64, true),
+            Field::new("keep", DataType::Boolean, true),
+        ]);
+        let aggregate = AggregateSpec {
+            function: AggregateFunction::ArrayAgg,
+            argument: Some(Expr::Column("v".into())),
+            output: "array_agg_v".into(),
+            percentiles: None,
+            distinct: false,
+            string_agg_order_desc: None,
+            array_agg_order_by: None,
+            array_agg_filter: Some(Expr::Column("keep".into())),
+        };
+
+        let (_, partial) = aggregate_bindings(&[], std::slice::from_ref(&aggregate), Some(&schema))
+            .expect("partial input binds the BOOLEAN filter column");
+        assert_eq!(partial[0].array_agg_filter.as_deref(), Some("keep"));
+
+        let (_, final_merge) = aggregate_bindings(&[], &[aggregate], None)
+            .expect("final merge does not bind a raw-row predicate");
+        assert_eq!(final_merge[0].array_agg_filter, None);
+    }
+
     fn first_partition() -> ScanPartition {
         ScanPartition::new(0, 1).unwrap()
     }
@@ -2440,6 +3182,120 @@ mod tests {
             inputs: inputs.into_iter().map(FragmentNodeId).collect(),
             operator,
         }
+    }
+
+    #[test]
+    fn exact_scalar_integer_sum_allows_ordered_delta_read_ahead() {
+        let schema = Schema::new(vec![Field::new("actions", DataType::Int64, true)]);
+        let scan = node(
+            1,
+            vec![],
+            FragmentOperator::Scan(kaveon_core::ScanSpec {
+                source_uri: "file:///events".into(),
+                format: DataFormat::Delta,
+                delta_version: Some(1),
+                iceberg_snapshot_id: None,
+                table: kaveon_core::ScanTable {
+                    catalog: "lake".into(),
+                    schema: "public".into(),
+                    table: "events".into(),
+                },
+                projection: vec!["actions".into()],
+                predicate: None,
+                listing: None,
+                assigned_splits: vec![],
+                batch_size_rows: None,
+            }),
+        );
+        let sum = AggregateSpec {
+            function: AggregateFunction::Sum,
+            argument: Some(Expr::Column("actions".into())),
+            output: "sum_actions".into(),
+            distinct: false,
+            percentiles: None,
+            string_agg_order_desc: None,
+            array_agg_order_by: None,
+            array_agg_filter: None,
+        };
+        let aggregate = node(
+            2,
+            vec![1],
+            FragmentOperator::Aggregate {
+                mode: AggregateMode::Partial,
+                group_by: vec![],
+                aggregates: vec![sum.clone()],
+            },
+        );
+        let nodes = [scan.clone(), aggregate.clone()]
+            .into_iter()
+            .map(|node| (node.id, node))
+            .collect::<HashMap<_, _>>();
+        let borrowed = nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect::<HashMap<_, _>>();
+
+        assert!(local_delta_read_ahead_is_exact(
+            FragmentNodeId(1),
+            &borrowed,
+            &schema
+        ));
+
+        let filter = node(
+            2,
+            vec![1],
+            FragmentOperator::Filter {
+                predicate: Expr::BinaryOp {
+                    left: Box::new(Expr::Column("region".into())),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Literal(ScalarValue::Utf8("Europe".into()))),
+                },
+            },
+        );
+        let filtered_aggregate = node(
+            3,
+            vec![2],
+            FragmentOperator::Aggregate {
+                mode: AggregateMode::Partial,
+                group_by: vec![],
+                aggregates: vec![sum],
+            },
+        );
+        let filtered_nodes = [scan.clone(), filter.clone(), filtered_aggregate.clone()]
+            .into_iter()
+            .map(|node| (node.id, node))
+            .collect::<HashMap<_, _>>();
+        let filtered_borrowed = filtered_nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect::<HashMap<_, _>>();
+        assert!(local_delta_read_ahead_is_exact(
+            FragmentNodeId(1),
+            &filtered_borrowed,
+            &schema
+        ));
+
+        let competing_consumer = node(4, vec![1], FragmentOperator::Limit { limit: 1 });
+        let branching_nodes = [scan, filter, filtered_aggregate, competing_consumer]
+            .into_iter()
+            .map(|node| (node.id, node))
+            .collect::<HashMap<_, _>>();
+        let branching_borrowed = branching_nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect::<HashMap<_, _>>();
+        assert!(!local_delta_read_ahead_is_exact(
+            FragmentNodeId(1),
+            &branching_borrowed,
+            &schema
+        ));
+
+        let floating_schema = Schema::new(vec![Field::new("actions", DataType::Float64, true)]);
+        assert!(!local_delta_read_ahead_is_exact(
+            FragmentNodeId(1),
+            &borrowed,
+            &floating_schema
+        ));
     }
 
     #[test]
@@ -2637,6 +3493,8 @@ mod tests {
                             percentiles: None,
                             distinct: false,
                             string_agg_order_desc: None,
+                            array_agg_order_by: None,
+                            array_agg_filter: None,
                         }],
                     },
                 ),
@@ -2708,6 +3566,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
             AggregateSpec {
                 function: AggregateFunction::Sum,
@@ -2716,6 +3576,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
             AggregateSpec {
                 function: AggregateFunction::Min,
@@ -2724,6 +3586,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
             AggregateSpec {
                 function: AggregateFunction::Max,
@@ -2732,6 +3596,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
             AggregateSpec {
                 function: AggregateFunction::Avg,
@@ -2740,6 +3606,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
             AggregateSpec {
                 function: AggregateFunction::CountDistinct,
@@ -2748,6 +3616,8 @@ mod tests {
                 percentiles: None,
                 distinct: false,
                 string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
             },
         ];
         let fragment = |mode, exchange: &str| ExecutableFragment {
@@ -2867,6 +3737,118 @@ mod tests {
     }
 
     #[test]
+    fn distributed_boolean_aggregates_merge_null_and_non_null_partials() {
+        use arrow::array::StringArray;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("active", DataType::Boolean, true),
+        ]));
+        let first = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
+                Arc::new(arrow::array::BooleanArray::from(vec![Some(true), None])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let second = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
+                Arc::new(arrow::array::BooleanArray::from(vec![Some(false), None])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let aggregates = vec![
+            AggregateSpec {
+                function: AggregateFunction::BoolAnd,
+                argument: Some(Expr::Column("active".into())),
+                output: "all_active".into(),
+                distinct: false,
+                percentiles: None,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+            AggregateSpec {
+                function: AggregateFunction::BoolOr,
+                argument: Some(Expr::Column("active".into())),
+                output: "any_active".into(),
+                distinct: false,
+                percentiles: None,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+        ];
+        let fragment = |mode, exchange: &str| ExecutableFragment {
+            version: EXECUTABLE_FRAGMENT_VERSION,
+            stage_id: StageId(21),
+            root: FragmentNodeId(2),
+            nodes: vec![
+                node(
+                    1,
+                    vec![],
+                    FragmentOperator::ExchangeInput(ExchangeInput {
+                        exchange_id: ExchangeId(exchange.into()),
+                    }),
+                ),
+                node(
+                    2,
+                    vec![1],
+                    FragmentOperator::Aggregate {
+                        mode,
+                        group_by: vec![kaveon_core::NamedExpr {
+                            name: "key".into(),
+                            expression: Expr::Column("key".into()),
+                        }],
+                        aggregates: aggregates.clone(),
+                    },
+                ),
+            ],
+        };
+        let partial = |batch| {
+            execute_fragment(
+                &fragment(AggregateMode::Partial, "raw-bool"),
+                &CatalogManager::new("test", "default"),
+                &BatchInputs {
+                    values: HashMap::from([(ExchangeId("raw-bool".into()), vec![batch])]),
+                },
+                first_partition(),
+            )
+            .unwrap()
+            .result_batches
+            .remove(0)
+        };
+        let partials = vec![partial(first), partial(second)];
+        let result = execute_fragment(
+            &fragment(AggregateMode::Final, "bool-states"),
+            &CatalogManager::new("test", "default"),
+            &BatchInputs {
+                values: HashMap::from([(ExchangeId("bool-states".into()), partials)]),
+            },
+            first_partition(),
+        )
+        .unwrap()
+        .result_batches
+        .remove(0);
+        let keys = result.column(0).as_string::<i32>();
+        let west = (0..result.num_rows())
+            .find(|row| keys.value(*row) == "west")
+            .unwrap();
+        let east = (0..result.num_rows())
+            .find(|row| keys.value(*row) == "east")
+            .unwrap();
+        let all = result.column(1).as_boolean();
+        let any = result.column(2).as_boolean();
+        assert!(!all.value(west));
+        assert!(any.value(west));
+        assert!(all.is_null(east));
+        assert!(any.is_null(east));
+    }
+
+    #[test]
     fn partial_and_final_string_agg_merge_literal_separator_states() {
         use arrow::array::StringArray;
 
@@ -2894,6 +3876,8 @@ mod tests {
                 ],
             }),
             string_agg_order_desc: None,
+            array_agg_order_by: None,
+            array_agg_filter: None,
             output: "joined".into(),
             percentiles: None,
             distinct: false,
@@ -2985,6 +3969,8 @@ mod tests {
                                 percentiles: None,
                                 distinct: false,
                                 string_agg_order_desc: None,
+                                array_agg_order_by: None,
+                                array_agg_filter: None,
                             },
                             AggregateSpec {
                                 function: AggregateFunction::Sum,
@@ -2993,6 +3979,8 @@ mod tests {
                                 percentiles: None,
                                 distinct: false,
                                 string_agg_order_desc: None,
+                                array_agg_order_by: None,
+                                array_agg_filter: None,
                             },
                         ],
                     },
@@ -3623,6 +4611,306 @@ mod tests {
     }
 
     #[test]
+    fn distributed_real_aggregates_preserve_trino_real_result_type() {
+        use kaveon_exec::aggregate::{
+            aggregate_output_types, grouped_aggregate_states_to_schema_batch,
+        };
+
+        let input = RecordBatch::try_from_iter(vec![(
+            "v",
+            Arc::new(arrow::array::Float32Array::from(vec![
+                Some(1.25_f32),
+                None,
+                Some(2.5_f32),
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let expressions = vec![
+            AggExpr::new(AggFunc::Sum, "v").with_alias("s"),
+            AggExpr::new(AggFunc::Avg, "v").with_alias("a"),
+            AggExpr::new(AggFunc::Min, "v").with_alias("lo"),
+            AggExpr::new(AggFunc::Max, "v").with_alias("hi"),
+        ];
+        let types = aggregate_output_types(&expressions, &input.schema()).unwrap();
+        assert_eq!(types, vec![DataType::Float32; 4]);
+
+        let mut partials = Vec::new();
+        for row in 0..input.num_rows() {
+            let groups = HashAggregate::new(
+                Box::new(BatchInput::new(input.schema(), vec![input.slice(row, 1)])),
+                vec![],
+                expressions.clone(),
+            )
+            .unwrap()
+            .into_grouped_states()
+            .unwrap();
+            partials.push(grouped_aggregate_states_to_schema_batch(&groups, &[], &types).unwrap());
+        }
+        let mut final_operator = compile_final_aggregate_in_memory(
+            Box::new(BatchInput::new(partials[0].schema(), partials)),
+            vec![],
+            expressions,
+            None,
+        )
+        .unwrap();
+        let result = final_operator.next_batch().unwrap().unwrap();
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type().clone())
+                .collect::<Vec<_>>(),
+            types
+        );
+        assert_eq!(
+            result
+                .columns()
+                .iter()
+                .map(|column| column
+                    .as_any()
+                    .downcast_ref::<arrow::array::Float32Array>()
+                    .unwrap()
+                    .value(0))
+                .collect::<Vec<_>>(),
+            vec![3.75_f32, 1.875_f32, 1.25_f32, 2.5_f32]
+        );
+    }
+
+    #[test]
+    fn distributed_statistical_aggregates_merge_stable_moments_as_double() {
+        use kaveon_exec::aggregate::{
+            aggregate_output_types, grouped_aggregate_states_to_schema_batch,
+        };
+
+        let input = RecordBatch::try_from_iter(vec![(
+            "v",
+            Arc::new(arrow::array::Float64Array::from(vec![
+                Some(1_000_000_000_000.0),
+                Some(1_000_000_000_001.0),
+                Some(1_000_000_000_002.0),
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let specs = vec![
+            kaveon_core::AggregateSpec {
+                function: AggregateFunction::StddevPop,
+                argument: Some(Expr::Column("v".into())),
+                output: "stddev_pop".into(),
+                percentiles: None,
+                distinct: false,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+            kaveon_core::AggregateSpec {
+                function: AggregateFunction::StddevSamp,
+                argument: Some(Expr::Column("v".into())),
+                output: "stddev_samp".into(),
+                percentiles: None,
+                distinct: false,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+            kaveon_core::AggregateSpec {
+                function: AggregateFunction::VariancePop,
+                argument: Some(Expr::Column("v".into())),
+                output: "var_pop".into(),
+                percentiles: None,
+                distinct: false,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+            kaveon_core::AggregateSpec {
+                function: AggregateFunction::VarianceSamp,
+                argument: Some(Expr::Column("v".into())),
+                output: "var_samp".into(),
+                percentiles: None,
+                distinct: false,
+                string_agg_order_desc: None,
+                array_agg_order_by: None,
+                array_agg_filter: None,
+            },
+        ];
+        let (_, expressions) = aggregate_bindings(&[], &specs, Some(&input.schema())).unwrap();
+        let types = aggregate_output_types(&expressions, &input.schema()).unwrap();
+        assert_eq!(types, vec![DataType::Float64; 4]);
+
+        let mut partials = Vec::new();
+        for row in 0..input.num_rows() {
+            let groups = HashAggregate::new(
+                Box::new(BatchInput::new(input.schema(), vec![input.slice(row, 1)])),
+                vec![],
+                expressions.clone(),
+            )
+            .unwrap()
+            .into_grouped_states()
+            .unwrap();
+            partials.push(grouped_aggregate_states_to_schema_batch(&groups, &[], &types).unwrap());
+        }
+        let mut final_operator = compile_final_aggregate_in_memory(
+            Box::new(BatchInput::new(partials[0].schema(), partials)),
+            vec![],
+            expressions,
+            None,
+        )
+        .unwrap();
+        let result = final_operator.next_batch().unwrap().unwrap();
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type())
+                .collect::<Vec<_>>(),
+            vec![&DataType::Float64; 4]
+        );
+        let values = result
+            .columns()
+            .iter()
+            .map(|column| {
+                column
+                    .as_primitive::<arrow::datatypes::Float64Type>()
+                    .value(0)
+            })
+            .collect::<Vec<_>>();
+        assert!((values[0] - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert!((values[1] - 1.0).abs() < 1e-12);
+        assert!((values[2] - 2.0 / 3.0).abs() < 1e-12);
+        assert!((values[3] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn distributed_statistical_distinct_deduplicates_across_three_partials() {
+        use kaveon_exec::aggregate::{
+            aggregate_output_types, grouped_aggregate_states_to_schema_batch,
+        };
+
+        let input = RecordBatch::try_from_iter(vec![(
+            "v",
+            Arc::new(arrow::array::Float64Array::from(vec![
+                Some(1.0),
+                Some(1.0),
+                Some(2.0),
+                Some(3.0),
+                None,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let specs = [
+            (AggregateFunction::StddevSamp, "stddev_samp"),
+            (AggregateFunction::VariancePop, "var_pop"),
+        ]
+        .into_iter()
+        .map(|(function, output)| kaveon_core::AggregateSpec {
+            function,
+            argument: Some(Expr::Column("v".into())),
+            output: output.into(),
+            percentiles: None,
+            distinct: true,
+            string_agg_order_desc: None,
+            array_agg_order_by: None,
+            array_agg_filter: None,
+        })
+        .collect::<Vec<_>>();
+        let (_, expressions) = aggregate_bindings(&[], &specs, Some(&input.schema())).unwrap();
+        let types = aggregate_output_types(&expressions, &input.schema()).unwrap();
+
+        let partitions = [vec![0, 1], vec![2, 3], vec![4]];
+        let partials = partitions
+            .into_iter()
+            .map(|rows| {
+                let batches = rows.into_iter().map(|row| input.slice(row, 1)).collect();
+                let groups = HashAggregate::new(
+                    Box::new(BatchInput::new(input.schema(), batches)),
+                    vec![],
+                    expressions.clone(),
+                )
+                .unwrap()
+                .into_grouped_states()
+                .unwrap();
+                grouped_aggregate_states_to_schema_batch(&groups, &[], &types).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let schema = partials[0].schema();
+        let mut final_operator = compile_final_aggregate_in_memory(
+            Box::new(BatchInput::new(schema, partials)),
+            vec![],
+            expressions,
+            None,
+        )
+        .unwrap();
+        let result = final_operator.next_batch().unwrap().unwrap();
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type())
+                .collect::<Vec<_>>(),
+            vec![&DataType::Float64; 2]
+        );
+        let sample_stddev = result
+            .column(0)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0);
+        let population_variance = result
+            .column(1)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0);
+        assert!((sample_stddev - 1.0).abs() < 1e-12);
+        assert!((population_variance - 2.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn distributed_approx_distinct_materializes_as_bigint() {
+        use kaveon_exec::aggregate::{
+            aggregate_output_types, grouped_aggregate_states_to_schema_batch,
+        };
+
+        let input = RecordBatch::try_from_iter(vec![(
+            "v",
+            Arc::new(StringArray::from(vec!["a", "b", "a", "c"])) as ArrayRef,
+        )])
+        .unwrap();
+        let expressions = vec![AggExpr::new(AggFunc::ApproxDistinct, "v").with_alias("n")];
+        let types = aggregate_output_types(&expressions, &input.schema()).unwrap();
+        assert_eq!(types, vec![DataType::Int64]);
+
+        let mut partials = Vec::new();
+        for row in 0..input.num_rows() {
+            let groups = HashAggregate::new(
+                Box::new(BatchInput::new(input.schema(), vec![input.slice(row, 1)])),
+                vec![],
+                expressions.clone(),
+            )
+            .unwrap()
+            .into_grouped_states()
+            .unwrap();
+            partials.push(grouped_aggregate_states_to_schema_batch(&groups, &[], &types).unwrap());
+        }
+
+        let mut final_operator = compile_final_aggregate_in_memory(
+            Box::new(BatchInput::new(partials[0].schema(), partials)),
+            vec![],
+            expressions,
+            None,
+        )
+        .unwrap();
+        let result = final_operator.next_batch().unwrap().unwrap();
+        assert_eq!(result.schema().field(0).data_type(), &DataType::Int64);
+        assert_eq!(
+            result
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .value(0),
+            3
+        );
+    }
+
+    #[test]
     fn decimal_final_aggregate_preserves_typed_empty_and_large_values() {
         for value in [None, Some(100000000000000000001i128)] {
             let groups = value
@@ -3696,6 +4984,8 @@ mod tests {
                         right_keys: vec![Expr::Column("key".into())],
                         residual: Some(Expr::Literal(ScalarValue::Bool(true))),
                         broadcast: false,
+                        null_aware: false,
+                        assert_single_match: false,
                     }),
                 ),
             ],
@@ -3772,6 +5062,8 @@ mod tests {
                             right: Box::new(Expr::Column("value".into())),
                         }),
                         broadcast: true,
+                        null_aware: false,
+                        assert_single_match: false,
                     }),
                 ),
             ],
@@ -3862,6 +5154,7 @@ mod tests {
                     predicate: None,
                     listing: None,
                     assigned_splits: Vec::new(),
+                    batch_size_rows: Some(1),
                 }),
             )],
         };
@@ -3893,7 +5186,9 @@ mod tests {
         assert_eq!((first_rows, second_rows), (2, 2));
         assert_eq!(first.scan_metrics.len(), 1);
         assert_eq!(first.scan_metrics[0].snapshot().rows_emitted, 2);
+        assert_eq!(first.scan_metrics[0].snapshot().batches_emitted, 2);
         assert_eq!(second.scan_metrics[0].snapshot().rows_emitted, 2);
+        assert_eq!(second.scan_metrics[0].snapshot().batches_emitted, 2);
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3973,6 +5268,7 @@ mod tests {
                             ("scan_node_id".into(), "1".into()),
                         ]),
                     }],
+                    batch_size_rows: None,
                 }),
             )],
         };
@@ -3996,6 +5292,331 @@ mod tests {
         assert_eq!(snapshot.row_groups_selected, 1);
 
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn assigned_local_readers_are_bounded_and_emit_splits_in_order() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-parallel-assigned-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let write_file = |name: &str, values: Vec<i64>| {
+            let path = directory.join(name);
+            let mut writer =
+                ArrowWriter::try_new(File::create(&path).unwrap(), Arc::clone(&schema), None)
+                    .unwrap();
+            writer
+                .write(
+                    &RecordBatch::try_new(
+                        Arc::clone(&schema),
+                        vec![Arc::new(Int64Array::from(values))],
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            writer.close().unwrap();
+            path
+        };
+        let paths = [
+            write_file("part-0.parquet", vec![10, 11]),
+            write_file("part-1.parquet", vec![20, 21]),
+            write_file("part-2.parquet", vec![30]),
+        ];
+        let uri = |path: &std::path::Path| {
+            format!(
+                "file:///{}",
+                path.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            )
+        };
+        let scan = ScanSpec {
+            source_uri: directory.to_string_lossy().into_owned(),
+            format: DataFormat::Parquet,
+            delta_version: None,
+            iceberg_snapshot_id: None,
+            table: ScanTable {
+                catalog: "test".into(),
+                schema: "default".into(),
+                table: "items".into(),
+            },
+            projection: vec!["value".into()],
+            predicate: None,
+            listing: None,
+            assigned_splits: paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| SplitDescriptor {
+                    id: kaveon_core::SplitId(format!("split-{index}")),
+                    source_uri: uri(path),
+                    properties: BTreeMap::new(),
+                })
+                .collect(),
+            batch_size_rows: None,
+        };
+        let memory = QueryMemoryPool::new("assigned-read-ahead", 1024 * 1024).unwrap();
+        let metrics = ScanMetrics::default();
+        let mut source =
+            assigned_local_parquet_source(&scan, &scan.assigned_splits, &metrics, 2, Some(&memory))
+                .unwrap()
+                .unwrap();
+
+        let first = source.next_batch().unwrap().unwrap();
+        assert!(memory.snapshot().current_bytes > 0);
+        let mut values = first
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .values()
+            .to_vec();
+        // A pull releases the previous source reservation, so consume/drop
+        // the current batch before asking for another one. Collectors that
+        // keep batches beyond this point must account for that retained memory
+        // independently, as documented by `BatchSource`.
+        drop(first);
+        while let Some(batch) = source.next_batch().unwrap() {
+            values.extend(
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied(),
+            );
+        }
+        assert_eq!(values, [10, 11, 20, 21, 30]);
+        drop(source);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+
+        // Read-ahead participates in the query budget. A batch larger than
+        // the remaining budget must fail through the normal source error path.
+        let constrained = QueryMemoryPool::new("assigned-read-ahead-limit", 1).unwrap();
+        let mut source = assigned_local_parquet_source(
+            &scan,
+            &scan.assigned_splits,
+            &metrics,
+            2,
+            Some(&constrained),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            source.next_batch(),
+            Err(kaveon_core::KaveonError::MemoryLimit(_))
+        ));
+        drop(source);
+        assert_eq!(constrained.snapshot().current_bytes, 0);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn assigned_local_reader_failure_joins_workers_and_drops_sources() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ControlledSource {
+            schema: SchemaRef,
+            batches: VecDeque<RecordBatch>,
+            fail: bool,
+            dropped: Arc<AtomicUsize>,
+        }
+
+        impl BatchSource for ControlledSource {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                if self.fail {
+                    return Err(exec_err("synthetic local reader failure"));
+                }
+                Ok(self.batches.pop_front())
+            }
+        }
+
+        impl Drop for ControlledSource {
+            fn drop(&mut self) {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![1_i64]))],
+        )
+        .unwrap();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let readers: Vec<Box<dyn BatchSource + Send>> = vec![
+            Box::new(ControlledSource {
+                schema: Arc::clone(&schema),
+                batches: VecDeque::new(),
+                fail: true,
+                dropped: Arc::clone(&dropped),
+            }),
+            Box::new(ControlledSource {
+                schema,
+                batches: VecDeque::from([batch]),
+                fail: false,
+                dropped: Arc::clone(&dropped),
+            }),
+        ];
+        let memory = QueryMemoryPool::new("assigned-reader-failure", 1024).unwrap();
+        let mut source =
+            bounded_ordered_local_sources(readers, 2, &memory, "test-local-reader", None).unwrap();
+
+        assert!(source.next_batch().is_err());
+        drop(source);
+
+        // The second worker can be blocked sending its End marker behind its
+        // one buffered batch when the first reader fails. Dropping the source
+        // must close channels before joining, so neither worker nor reader is
+        // leaked on an error path.
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn bounded_local_sources_report_observed_reader_overlap() {
+        use std::sync::Barrier;
+
+        struct BarrierSource {
+            schema: SchemaRef,
+            batch: Option<RecordBatch>,
+            first_readers_together: Arc<Barrier>,
+        }
+
+        impl BatchSource for BarrierSource {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                if let Some(batch) = self.batch.take() {
+                    self.first_readers_together.wait();
+                    Ok(Some(batch))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let barrier = Arc::new(Barrier::new(2));
+        let readers: Vec<Box<dyn BatchSource + Send>> = (0..2)
+            .map(|value| {
+                let batch = RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int64Array::from(vec![value]))],
+                )
+                .unwrap();
+                Box::new(BarrierSource {
+                    schema: Arc::clone(&schema),
+                    batch: Some(batch),
+                    first_readers_together: Arc::clone(&barrier),
+                }) as Box<dyn BatchSource + Send>
+            })
+            .collect();
+        let metrics = ScanMetrics::default();
+        let memory = QueryMemoryPool::new("observed-local-reader-overlap", 1024).unwrap();
+        let mut source = bounded_ordered_local_sources(
+            readers,
+            2,
+            &memory,
+            "test-observed-reader",
+            Some(metrics.clone()),
+        )
+        .unwrap();
+
+        assert!(source.next_batch().unwrap().is_some());
+        assert_eq!(metrics.snapshot().max_concurrent_reader_calls, 2);
+        assert!(source.next_batch().unwrap().is_some());
+        assert!(source.next_batch().unwrap().is_none());
+        drop(source);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn collected_result_batches_keep_memory_reserved_after_operator_advances() {
+        struct ReservedInput {
+            schema: SchemaRef,
+            batches: VecDeque<RecordBatch>,
+            memory: kaveon_core::OperatorMemoryAccount,
+            held: Option<kaveon_core::MemoryReservation>,
+        }
+
+        impl BatchOperator for ReservedInput {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                self.held = None;
+                let Some(batch) = self.batches.pop_front() else {
+                    return Ok(None);
+                };
+                self.held = Some(self.memory.reserve(batch.get_array_memory_size() as u64)?);
+                Ok(Some(batch))
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batches = [vec![1_i64, 2], vec![3_i64, 4]]
+            .into_iter()
+            .map(|values| {
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int64Array::from(values))],
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let expected_bytes = batches
+            .iter()
+            .map(|batch| batch.get_array_memory_size() as u64)
+            .sum::<u64>();
+        let pool = QueryMemoryPool::new("collected-result-retention", expected_bytes).unwrap();
+        let mut operator = ReservedInput {
+            schema: Arc::clone(&schema),
+            batches: batches.into(),
+            memory: pool.operator("source-current-batch").unwrap(),
+            held: None,
+        };
+
+        let (results, reservations) = collect(&mut operator, Some(&pool)).unwrap();
+        drop(operator);
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            pool.snapshot().current_bytes,
+            expected_bytes,
+            "retained result batches must remain charged after the source advances"
+        );
+        assert_eq!(
+            reservations.iter().map(|guard| guard.bytes()).sum::<u64>(),
+            expected_bytes
+        );
+        drop(results);
+        assert_eq!(pool.snapshot().current_bytes, expected_bytes);
+        drop(reservations);
+        assert_eq!(pool.snapshot().current_bytes, 0);
     }
 
     /// A fragment whose source is a directory of Parquet files: every task
@@ -4062,6 +5683,7 @@ mod tests {
                     predicate: None,
                     listing: None,
                     assigned_splits: Vec::new(),
+                    batch_size_rows: None,
                 }),
             )],
         };

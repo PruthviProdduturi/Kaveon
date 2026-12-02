@@ -1127,10 +1127,6 @@ impl AdlsParquetReader {
             identity,
             metadata,
         } = opened;
-        let preload =
-            should_preload_object(object_metadata.size, metadata.metadata().num_row_groups());
-        let object_cache_key = preload.then(|| format!("{cache_key}:{identity}"));
-        let batch_size = effective_batch_size(self.batch_size, preload);
         let schema = Arc::clone(metadata.schema());
         let projection = self
             .columns
@@ -1147,6 +1143,16 @@ impl AdlsParquetReader {
         } else {
             (0..metadata.metadata().num_row_groups()).collect()
         };
+        // Estimate the projected bytes before applying this fragment's
+        // row-group partition. A small Parquet object can still have a wide
+        // schema: preloading all 60 MiB to read two narrow columns wastes far
+        // more network I/O than fetching their selected column chunks.
+        let preload_row_groups = row_groups.len();
+        let preload_projected_bytes = selected_compressed_bytes(
+            metadata.metadata().as_ref(),
+            &row_groups,
+            projection.as_deref(),
+        );
         if let Some(assigned) = &self.row_groups {
             row_groups.retain(|ordinal| assigned.contains(ordinal));
         }
@@ -1161,7 +1167,7 @@ impl AdlsParquetReader {
                 AdlsObjectReader::new(
                     store.clone(),
                     object_metadata.clone(),
-                    object_cache_key.clone(),
+                    None,
                     ScanMetrics::default(),
                 ),
                 metadata.clone(),
@@ -1169,6 +1175,18 @@ impl AdlsParquetReader {
             row_groups =
                 bloom_prune_async(&mut probe, &schema, predicate, row_groups, &metrics).await?;
         }
+        let preload = should_preload_object(
+            object_metadata.size,
+            preload_projected_bytes,
+            preload_row_groups,
+        );
+        // Keep decoded-batch caching independent of the full-object preload
+        // decision. A selective scan can cache only the row groups it read
+        // without fetching every byte of the source object.
+        let cache_decoded =
+            should_cache_decoded_object(object_metadata.size, metadata.metadata().num_row_groups());
+        let object_cache_key = preload.then(|| format!("{cache_key}:{identity}"));
+        let batch_size = effective_batch_size(self.batch_size, preload);
         record_selection_metrics(
             metadata.metadata().as_ref(),
             &row_groups,
@@ -1243,7 +1261,7 @@ impl AdlsParquetReader {
         // The decoded batches depend on the predicate (a row filter or a
         // lane predicate drops rows), so it is part of the key: a later
         // scan with another predicate never sees these batches.
-        let decoded_cache_key = preload.then(|| {
+        let decoded_cache_key = cache_decoded.then(|| {
             format!(
                 "{cache_key}:{identity}:batch={}:projection={projection:?}:predicate={:?}:row_groups={row_groups:?}",
                 batch_size, self.predicate
@@ -1653,8 +1671,38 @@ pub(crate) fn adls_store(
     Ok(store)
 }
 
-fn should_preload_object(size: usize, row_groups: usize) -> bool {
-    size <= FULL_OBJECT_CACHE_LIMIT && row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
+fn selected_compressed_bytes(
+    metadata: &ParquetMetaData,
+    groups: &[usize],
+    projection: Option<&[usize]>,
+) -> usize {
+    groups.iter().fold(0usize, |total, index| {
+        metadata
+            .row_group(*index)
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(column_index, _)| {
+                projection.is_none_or(|indices| indices.contains(column_index))
+            })
+            .fold(total, |total, (_, column)| {
+                total.saturating_add(column.compressed_size().max(0) as usize)
+            })
+    })
+}
+
+fn should_preload_object(
+    size: usize,
+    selected_compressed_bytes: usize,
+    selected_row_groups: usize,
+) -> bool {
+    size <= FULL_OBJECT_CACHE_LIMIT
+        && selected_compressed_bytes >= size.div_ceil(2)
+        && selected_row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
+}
+
+fn should_cache_decoded_object(size: usize, total_row_groups: usize) -> bool {
+    size <= FULL_OBJECT_CACHE_LIMIT && total_row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
 }
 
 fn effective_batch_size(configured: usize, preloaded: bool) -> usize {
@@ -2417,9 +2465,15 @@ mod tests {
 
     #[test]
     fn preload_is_limited_to_small_many_group_objects() {
-        assert!(should_preload_object(60 * 1024 * 1024, 306));
-        assert!(!should_preload_object(65 * 1024 * 1024, 306));
-        assert!(!should_preload_object(60 * 1024 * 1024, 31));
+        let object_bytes = 60 * 1024 * 1024;
+        assert!(should_preload_object(object_bytes, object_bytes, 306));
+        assert!(should_preload_object(object_bytes, object_bytes / 2, 200));
+        assert!(!should_preload_object(object_bytes, 3_900_000, 306));
+        assert!(!should_preload_object(65 * 1024 * 1024, object_bytes, 306));
+        assert!(!should_preload_object(object_bytes, object_bytes, 31));
+        assert!(should_cache_decoded_object(60 * 1024 * 1024, 306));
+        assert!(!should_cache_decoded_object(65 * 1024 * 1024, 306));
+        assert!(!should_cache_decoded_object(60 * 1024 * 1024, 31));
     }
 
     #[test]

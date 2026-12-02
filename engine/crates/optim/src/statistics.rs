@@ -4,14 +4,15 @@
 //! scan into an estimated cardinality. Unsupported shapes and unavailable
 //! statistics retain their existing plans.
 use crate::rules::to_storage_predicate;
+use arrow::datatypes::DataType;
 use kaveon_core::{
     BinaryOp, CatalogManager, CompareOp, DataFormat, Expr, ResolvedTable, ScalarValue, StatValue,
     StoragePredicate, StorageType, TableReference, TableStatistics,
 };
-use kaveon_sql::logical_plan::{JoinDistribution, JoinType, LogicalPlan};
+use kaveon_sql::logical_plan::{AggregateExpr, JoinDistribution, JoinType, LogicalPlan};
 use kaveon_storage::{DeltaTableReader, IcebergReader, ParquetReader, SourceStatistics};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -32,6 +33,18 @@ pub struct RelationStatistics {
     /// Column statistics for costing; `from_source` accepts only the
     /// document matching the pinned source identity.
     pub table: Option<Arc<TableStatistics>>,
+}
+
+fn aggregate_depends_on_input_order(aggregate: &AggregateExpr) -> bool {
+    matches!(
+        aggregate,
+        AggregateExpr::Sum { .. }
+            | AggregateExpr::Avg { .. }
+            | AggregateExpr::StddevPop { .. }
+            | AggregateExpr::StddevSamp { .. }
+            | AggregateExpr::VariancePop { .. }
+            | AggregateExpr::VarianceSamp { .. }
+    )
 }
 
 impl RelationStatistics {
@@ -122,6 +135,7 @@ fn relation_statistics(resolved: &ResolvedTable) -> Option<RelationStatistics> {
 }
 
 pub fn optimize_join_builds(plan: LogicalPlan, catalog: &CatalogManager) -> LogicalPlan {
+    let plan = push_typed_join_range_filters(plan, catalog);
     let mut cache = HashMap::new();
     optimize_with_statistics(plan, &mut |table| {
         cache
@@ -134,6 +148,385 @@ pub fn optimize_join_builds(plan: LogicalPlan, catalog: &CatalogManager) -> Logi
     })
 }
 
+/// Push direct range predicates through safe inner equijoins, then place the
+/// derived predicates directly on their scans. Call this from planning paths
+/// that supply their own statistics source instead of using
+/// [`optimize_join_builds`].
+pub fn push_typed_join_range_filters(plan: LogicalPlan, catalog: &CatalogManager) -> LogicalPlan {
+    let plan = crate::rules::push_filter_down(plan);
+    let plan = propagate_typed_range_filters(plan, catalog);
+    crate::rules::push_filter_down(plan)
+}
+
+/// Propagate a direct range predicate across an inner equi-join only when the
+/// two join keys have identical source types. Equality makes the predicate
+/// redundant on the opposite side only under the same comparison semantics;
+/// without exact type identity, coercions can make that rewrite unsound.
+fn propagate_typed_range_filters(plan: LogicalPlan, catalog: &CatalogManager) -> LogicalPlan {
+    fn visit(plan: LogicalPlan, catalog: &CatalogManager) -> LogicalPlan {
+        match plan {
+            LogicalPlan::Join {
+                left,
+                right,
+                join_type,
+                condition,
+                assert_single_match,
+                using_columns,
+                distribution,
+            } => {
+                let mut left = visit(*left, catalog);
+                let mut right = visit(*right, catalog);
+                if join_type == JoinType::Inner && !assert_single_match && using_columns.is_none() {
+                    let pairs = equality_column_pairs(condition.as_ref());
+                    let left_ranges = direct_scan_ranges(&left);
+                    let right_ranges = direct_scan_ranges(&right);
+                    let mut push_left = Vec::new();
+                    let mut push_right = Vec::new();
+                    for (first_key, second_key) in pairs {
+                        let oriented = if let (Some(left_type), Some(right_type)) = (
+                            direct_scan_column_type(&left, &first_key, catalog),
+                            direct_scan_column_type(&right, &second_key, catalog),
+                        ) {
+                            Some((
+                                first_key.as_str(),
+                                second_key.as_str(),
+                                left_type,
+                                right_type,
+                            ))
+                        } else if let (Some(left_type), Some(right_type)) = (
+                            direct_scan_column_type(&left, &second_key, catalog),
+                            direct_scan_column_type(&right, &first_key, catalog),
+                        ) {
+                            Some((
+                                second_key.as_str(),
+                                first_key.as_str(),
+                                left_type,
+                                right_type,
+                            ))
+                        } else {
+                            None
+                        };
+                        let Some((left_key, right_key, left_type, right_type)) = oriented else {
+                            continue;
+                        };
+                        if left_type != right_type {
+                            continue;
+                        }
+                        for (
+                            source_key,
+                            target_key,
+                            source_plan,
+                            source_ranges,
+                            target_ranges,
+                            target,
+                        ) in [
+                            (
+                                left_key,
+                                right_key,
+                                &left,
+                                &left_ranges,
+                                &right_ranges,
+                                &mut push_right,
+                            ),
+                            (
+                                right_key,
+                                left_key,
+                                &right,
+                                &right_ranges,
+                                &left_ranges,
+                                &mut push_left,
+                            ),
+                        ] {
+                            for predicate in source_ranges {
+                                let Some(rewritten) = rewrite_range_key_for_scan(
+                                    predicate,
+                                    source_key,
+                                    target_key,
+                                    source_plan,
+                                    catalog,
+                                ) else {
+                                    continue;
+                                };
+                                if !target_ranges.iter().any(|existing| existing == &rewritten)
+                                    && !target.iter().any(|existing| existing == &rewritten)
+                                {
+                                    target.push(rewritten);
+                                }
+                            }
+                        }
+                    }
+                    left = append_scan_filters(left, push_left);
+                    right = append_scan_filters(right, push_right);
+                }
+                LogicalPlan::Join {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    join_type,
+                    condition,
+                    assert_single_match,
+                    using_columns,
+                    distribution,
+                }
+            }
+            LogicalPlan::Filter { input, predicate } => LogicalPlan::Filter {
+                input: Box::new(visit(*input, catalog)),
+                predicate,
+            },
+            LogicalPlan::Project { input, columns } => LogicalPlan::Project {
+                input: Box::new(visit(*input, catalog)),
+                columns,
+            },
+            LogicalPlan::Aggregate {
+                input,
+                group_by,
+                aggregates,
+            } => LogicalPlan::Aggregate {
+                input: Box::new(visit(*input, catalog)),
+                group_by,
+                aggregates,
+            },
+            LogicalPlan::Sort { input, order_by } => LogicalPlan::Sort {
+                input: Box::new(visit(*input, catalog)),
+                order_by,
+            },
+            LogicalPlan::Limit { input, count } => LogicalPlan::Limit {
+                input: Box::new(visit(*input, catalog)),
+                count,
+            },
+            LogicalPlan::Offset { input, count } => LogicalPlan::Offset {
+                input: Box::new(visit(*input, catalog)),
+                count,
+            },
+            LogicalPlan::Distinct { input } => LogicalPlan::Distinct {
+                input: Box::new(visit(*input, catalog)),
+            },
+            LogicalPlan::Window {
+                input,
+                window_exprs,
+            } => LogicalPlan::Window {
+                input: Box::new(visit(*input, catalog)),
+                window_exprs,
+            },
+            LogicalPlan::Union { inputs, all } => LogicalPlan::Union {
+                inputs: inputs
+                    .into_iter()
+                    .map(|input| visit(input, catalog))
+                    .collect(),
+                all,
+            },
+            LogicalPlan::Intersect { left, right, all } => LogicalPlan::Intersect {
+                left: Box::new(visit(*left, catalog)),
+                right: Box::new(visit(*right, catalog)),
+                all,
+            },
+            LogicalPlan::Except { left, right, all } => LogicalPlan::Except {
+                left: Box::new(visit(*left, catalog)),
+                right: Box::new(visit(*right, catalog)),
+                all,
+            },
+            LogicalPlan::SemiJoin {
+                left,
+                right,
+                left_key,
+                right_key,
+                residual,
+            } => LogicalPlan::SemiJoin {
+                left: Box::new(visit(*left, catalog)),
+                right: Box::new(visit(*right, catalog)),
+                left_key,
+                right_key,
+                residual,
+            },
+            LogicalPlan::AntiJoin {
+                left,
+                right,
+                left_key,
+                right_key,
+                residual,
+                null_aware,
+            } => LogicalPlan::AntiJoin {
+                left: Box::new(visit(*left, catalog)),
+                right: Box::new(visit(*right, catalog)),
+                left_key,
+                right_key,
+                residual,
+                null_aware,
+            },
+            scan @ LogicalPlan::Scan { .. } | scan @ LogicalPlan::Unnest { .. } => scan,
+        }
+    }
+
+    visit(plan, catalog)
+}
+
+fn equality_column_pairs(condition: Option<&Expr>) -> Vec<(String, String)> {
+    fn collect(expression: &Expr, pairs: &mut Vec<(String, String)>) {
+        match expression {
+            Expr::And(left, right) => {
+                collect(left, pairs);
+                collect(right, pairs);
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOp::Eq,
+                right,
+            } => {
+                if let (Expr::Column(left), Expr::Column(right)) = (left.as_ref(), right.as_ref()) {
+                    pairs.push((left.clone(), right.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut pairs = Vec::new();
+    if let Some(condition) = condition {
+        collect(condition, &mut pairs);
+    }
+    pairs
+}
+
+fn direct_scan_ranges(plan: &LogicalPlan) -> Vec<Expr> {
+    fn scan(plan: &LogicalPlan) -> bool {
+        match plan {
+            LogicalPlan::Scan { .. } => true,
+            LogicalPlan::Filter { input, .. } => scan(input),
+            _ => false,
+        }
+    }
+    fn collect(expression: &Expr, into: &mut Vec<Expr>) {
+        match expression {
+            Expr::And(left, right) => {
+                collect(left, into);
+                collect(right, into);
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+                right,
+            } if matches!(left.as_ref(), Expr::Column(_))
+                && matches!(right.as_ref(), Expr::Literal(_)) =>
+            {
+                into.push(expression.clone())
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+                right,
+            } if matches!(right.as_ref(), Expr::Column(_))
+                && matches!(left.as_ref(), Expr::Literal(_)) =>
+            {
+                into.push(expression.clone())
+            }
+            _ => {}
+        }
+    }
+    fn filters(plan: &LogicalPlan, into: &mut Vec<Expr>) {
+        if let LogicalPlan::Filter { input, predicate } = plan {
+            filters(input, into);
+            collect(predicate, into);
+        }
+    }
+    if !scan(plan) {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    filters(plan, &mut ranges);
+    ranges
+}
+
+fn direct_scan_column_type(
+    plan: &LogicalPlan,
+    column_reference: &str,
+    catalog: &CatalogManager,
+) -> Option<DataType> {
+    let mut scan = plan;
+    while let LogicalPlan::Filter { input, .. } = scan {
+        scan = input;
+    }
+    let LogicalPlan::Scan { table, alias, .. } = scan else {
+        return None;
+    };
+    let scan_qualifier = alias
+        .as_deref()
+        .unwrap_or_else(|| table.rsplit('.').next().unwrap_or(table));
+    let (qualifier, column) = column_reference
+        .rsplit_once('.')
+        .map_or((None, column_reference), |(qualifier, column)| {
+            (Some(qualifier), column)
+        });
+    if qualifier.is_some_and(|qualifier| qualifier != scan_qualifier) {
+        return None;
+    }
+    let schema = &catalog
+        .resolve_table(&TableReference::parse(table))
+        .ok()?
+        .table
+        .arrow_schema;
+    let mut matches = schema
+        .fields()
+        .iter()
+        .filter(|field| field.name() == column);
+    let field = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(field.data_type().clone())
+}
+
+fn rewrite_range_key_for_scan(
+    predicate: &Expr,
+    source_key: &str,
+    target_key: &str,
+    source_plan: &LogicalPlan,
+    catalog: &CatalogManager,
+) -> Option<Expr> {
+    let Expr::BinaryOp { left, op, right } = predicate else {
+        return None;
+    };
+    if !matches!(
+        op,
+        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+    ) {
+        return None;
+    }
+    let source_column = source_key.rsplit('.').next()?;
+    let rewrite = |expression: &Expr| match expression {
+        Expr::Column(column)
+            if column.rsplit('.').next() == Some(source_column)
+                && direct_scan_column_type(source_plan, column, catalog).is_some() =>
+        {
+            Some(Expr::Column(target_key.to_owned()))
+        }
+        _ => None,
+    };
+    let (left, right) = match (left.as_ref(), right.as_ref()) {
+        (column @ Expr::Column(_), Expr::Literal(value)) if rewrite(column).is_some() => {
+            (rewrite(column)?, Expr::Literal(value.clone()))
+        }
+        (Expr::Literal(value), column @ Expr::Column(_)) if rewrite(column).is_some() => {
+            (Expr::Literal(value.clone()), rewrite(column)?)
+        }
+        _ => return None,
+    };
+    Some(Expr::BinaryOp {
+        left: Box::new(left),
+        op: *op,
+        right: Box::new(right),
+    })
+}
+
+fn append_scan_filters(plan: LogicalPlan, predicates: Vec<Expr>) -> LogicalPlan {
+    if predicates.is_empty() {
+        return plan;
+    }
+    predicates
+        .into_iter()
+        .fold(plan, |input, predicate| LogicalPlan::Filter {
+            input: Box::new(input),
+            predicate,
+        })
+}
+
 /// A relation's estimated cardinality and the bytes behind it.
 #[derive(Clone, Debug)]
 struct Estimate {
@@ -141,6 +534,11 @@ struct Estimate {
     bytes: Option<u64>,
     alias: String,
     columns: Vec<String>,
+    /// Current-source per-column NDVs, keyed by qualified column name. These
+    /// are cost hints only; they never participate in broadcast admission.
+    column_ndv: HashMap<String, u64>,
+    /// True only when the latest equality join used available NDVs.
+    join_ndv_used: bool,
 }
 
 pub fn optimize_with_statistics(
@@ -154,6 +552,7 @@ pub fn optimize_with_statistics(
             join_type,
             condition,
             using_columns,
+            assert_single_match,
             ..
         } => {
             // The parser builds a left-deep tree for a join chain. Before
@@ -162,6 +561,16 @@ pub fn optimize_with_statistics(
             // This is deliberately bounded: the rewrite needs exact
             // relation facts and leaves outer, USING, residual, and larger
             // join graphs to the existing conservative rules.
+            if let Some(reordered) = reorder_bushy_tree_inner(
+                (*left).clone(),
+                (*right).clone(),
+                join_type,
+                condition.as_ref(),
+                using_columns.as_ref(),
+                statistics,
+            ) {
+                return reordered;
+            }
             if let Some(reordered) = reorder_left_deep_inner(
                 (*left).clone(),
                 (*right).clone(),
@@ -186,7 +595,7 @@ pub fn optimize_with_statistics(
             let right = Box::new(optimize_with_statistics(*right, statistics));
             let left_relation = relation(&left, statistics);
             let right_relation = relation(&right, statistics);
-            let swap = if join_type == JoinType::Inner {
+            let swap = if join_type == JoinType::Inner && !assert_single_match {
                 left_relation.clone().zip(right_relation.clone()).and_then(
                     |(left_estimate, right_estimate)| {
                         if !left_build_is_cheaper(&left_estimate, &right_estimate)
@@ -229,6 +638,7 @@ pub fn optimize_with_statistics(
                         right: left,
                         join_type,
                         condition: Some(condition),
+                        assert_single_match,
                         using_columns: None,
                         distribution,
                     }),
@@ -242,6 +652,7 @@ pub fn optimize_with_statistics(
                     right,
                     join_type,
                     condition,
+                    assert_single_match,
                     using_columns,
                     distribution,
                 }
@@ -251,19 +662,48 @@ pub fn optimize_with_statistics(
             input: Box::new(optimize_with_statistics(*input, statistics)),
             columns,
         },
-        LogicalPlan::Filter { input, predicate } => LogicalPlan::Filter {
-            input: Box::new(optimize_with_statistics(*input, statistics)),
-            predicate,
-        },
+        LogicalPlan::Filter { input, predicate } => {
+            if let Some((join, residual)) = factor_common_cross_equality(&input, &predicate) {
+                let join = optimize_with_statistics(join, statistics);
+                match residual {
+                    Some(predicate) => LogicalPlan::Filter {
+                        input: Box::new(join),
+                        predicate,
+                    },
+                    None => join,
+                }
+            } else {
+                LogicalPlan::Filter {
+                    input: Box::new(optimize_with_statistics(*input, statistics)),
+                    predicate,
+                }
+            }
+        }
         LogicalPlan::Aggregate {
             input,
             group_by,
             aggregates,
-        } => LogicalPlan::Aggregate {
-            input: Box::new(optimize_with_statistics(*input, statistics)),
-            group_by,
-            aggregates,
-        },
+        } => {
+            // Reordering joins under floating reductions changes the sequence
+            // of values presented to non-associative IEEE-754 arithmetic. The
+            // logical plan does not carry enough input-type information here
+            // to distinguish floating from exact numeric measures, so retain
+            // the written join tree for these reductions. We can still choose
+            // a bounded broadcast for that same logical join order: it does
+            // not reorder or swap inputs. Exact-result qualification remains
+            // required because distributed execution can still change floating
+            // point association.
+            let input = if aggregates.iter().any(aggregate_depends_on_input_order) {
+                optimize_join_distributions_preserving_order(*input, statistics)
+            } else {
+                optimize_with_statistics(*input, statistics)
+            };
+            LogicalPlan::Aggregate {
+                input: Box::new(input),
+                group_by,
+                aggregates,
+            }
+        }
         LogicalPlan::Sort { input, order_by } => LogicalPlan::Sort {
             input: Box::new(optimize_with_statistics(*input, statistics)),
             order_by,
@@ -334,6 +774,552 @@ pub fn optimize_with_statistics(
         scan @ LogicalPlan::Scan { .. } => scan,
         unnest @ LogicalPlan::Unnest { .. } => unnest,
     }
+}
+
+/// Assign safe join distributions below an order-sensitive aggregate without
+/// reordering or swapping any joins. Floating reductions must see the same
+/// logical input order, but leaving their joins permanently partitioned
+/// disables bounded-build broadcast and prevents build-key filters from
+/// reaching probe scans before they start.
+fn optimize_join_distributions_preserving_order(
+    plan: LogicalPlan,
+    statistics: &mut impl FnMut(&str) -> Option<RelationStatistics>,
+) -> LogicalPlan {
+    match plan {
+        LogicalPlan::Join {
+            left,
+            right,
+            join_type,
+            condition,
+            using_columns,
+            assert_single_match,
+            ..
+        } => {
+            let left = Box::new(optimize_join_distributions_preserving_order(
+                *left, statistics,
+            ));
+            let right = Box::new(optimize_join_distributions_preserving_order(
+                *right, statistics,
+            ));
+            let left_relation = relation(&left, statistics);
+            let right_relation = relation(&right, statistics);
+            let distribution =
+                join_distribution(join_type, left_relation.as_ref(), right_relation.as_ref());
+            LogicalPlan::Join {
+                left,
+                right,
+                join_type,
+                condition,
+                using_columns,
+                assert_single_match,
+                distribution,
+            }
+        }
+        LogicalPlan::Filter { input, predicate } => LogicalPlan::Filter {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            predicate,
+        },
+        LogicalPlan::Project { input, columns } => LogicalPlan::Project {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            columns,
+        },
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggregates,
+        } => LogicalPlan::Aggregate {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            group_by,
+            aggregates,
+        },
+        LogicalPlan::Sort { input, order_by } => LogicalPlan::Sort {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            order_by,
+        },
+        LogicalPlan::Limit { input, count } => LogicalPlan::Limit {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            count,
+        },
+        LogicalPlan::Offset { input, count } => LogicalPlan::Offset {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            count,
+        },
+        LogicalPlan::Distinct { input } => LogicalPlan::Distinct {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+        },
+        LogicalPlan::Window {
+            input,
+            window_exprs,
+        } => LogicalPlan::Window {
+            input: Box::new(optimize_join_distributions_preserving_order(
+                *input, statistics,
+            )),
+            window_exprs,
+        },
+        LogicalPlan::Union { inputs, all } => LogicalPlan::Union {
+            inputs: inputs
+                .into_iter()
+                .map(|input| optimize_join_distributions_preserving_order(input, statistics))
+                .collect(),
+            all,
+        },
+        LogicalPlan::Intersect { left, right, all } => LogicalPlan::Intersect {
+            left: Box::new(optimize_join_distributions_preserving_order(
+                *left, statistics,
+            )),
+            right: Box::new(optimize_join_distributions_preserving_order(
+                *right, statistics,
+            )),
+            all,
+        },
+        LogicalPlan::Except { left, right, all } => LogicalPlan::Except {
+            left: Box::new(optimize_join_distributions_preserving_order(
+                *left, statistics,
+            )),
+            right: Box::new(optimize_join_distributions_preserving_order(
+                *right, statistics,
+            )),
+            all,
+        },
+        LogicalPlan::SemiJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+            residual,
+        } => LogicalPlan::SemiJoin {
+            left: Box::new(optimize_join_distributions_preserving_order(
+                *left, statistics,
+            )),
+            right: Box::new(optimize_join_distributions_preserving_order(
+                *right, statistics,
+            )),
+            left_key,
+            right_key,
+            residual,
+        },
+        LogicalPlan::AntiJoin {
+            left,
+            right,
+            left_key,
+            right_key,
+            residual,
+            null_aware,
+        } => LogicalPlan::AntiJoin {
+            left: Box::new(optimize_join_distributions_preserving_order(
+                *left, statistics,
+            )),
+            right: Box::new(optimize_join_distributions_preserving_order(
+                *right, statistics,
+            )),
+            left_key,
+            right_key,
+            residual,
+            null_aware,
+        },
+        scan @ LogicalPlan::Scan { .. } | scan @ LogicalPlan::Unnest { .. } => scan,
+    }
+}
+
+/// Reorder a connected graph of four to eight plain scans with a bounded
+/// subset dynamic program. Comma-join cross nodes are ignored when predicates
+/// elsewhere make the complete graph connected; every equality edge crossing
+/// a candidate split is retained on that join, including cycles and composite
+/// equalities. Every source still needs current exact statistics. Residual,
+/// outer, USING, and non-scan shapes fall through.
+fn reorder_bushy_tree_inner(
+    left: LogicalPlan,
+    right: LogicalPlan,
+    join_type: JoinType,
+    condition: Option<&Expr>,
+    using_columns: Option<&Vec<String>>,
+    statistics: &mut impl FnMut(&str) -> Option<RelationStatistics>,
+) -> Option<LogicalPlan> {
+    if join_type != JoinType::Inner || condition.is_none() || using_columns.is_some() {
+        return None;
+    }
+    let mut leaves = Vec::with_capacity(8);
+    let mut conditions = Vec::with_capacity(7);
+    let mut current = left;
+    loop {
+        let LogicalPlan::Join {
+            left,
+            right,
+            join_type,
+            condition,
+            using_columns,
+            ..
+        } = current
+        else {
+            leaves.push(current);
+            break;
+        };
+        if !matches!(join_type, JoinType::Inner | JoinType::Cross)
+            || using_columns.is_some()
+            || (join_type == JoinType::Cross && condition.is_some())
+            || (join_type == JoinType::Inner && condition.is_none())
+        {
+            return None;
+        }
+        if let Some(condition) = condition {
+            conditions.push(condition);
+        }
+        current = *left;
+        leaves.push(*right);
+    }
+    leaves.reverse();
+    leaves.push(right);
+    conditions.reverse();
+    conditions.push(condition?.clone());
+    if !(4..=8).contains(&leaves.len()) {
+        return None;
+    }
+    if leaves.iter().any(|leaf| {
+        !matches!(leaf, LogicalPlan::Scan { .. })
+            && !matches!(
+                leaf,
+                LogicalPlan::Filter { input, predicate }
+                    if matches!(input.as_ref(), LogicalPlan::Scan { .. })
+                        && to_storage_predicate(predicate).is_some()
+            )
+    }) {
+        return None;
+    }
+
+    let estimates = leaves
+        .iter()
+        .map(|leaf| relation(leaf, statistics))
+        .collect::<Option<Vec<_>>>()?;
+    let aliases = estimates
+        .iter()
+        .map(|estimate| estimate.alias.clone())
+        .collect::<Vec<_>>();
+    if aliases.iter().collect::<HashSet<_>>().len() != leaves.len() {
+        return None;
+    }
+    let mut predicates_by_edge = BTreeMap::<(usize, usize), Vec<Expr>>::new();
+    for condition in &conditions {
+        for (left_column, right_column) in equality_columns(condition)? {
+            let left_alias = left_column.split_once('.')?.0;
+            let right_alias = right_column.split_once('.')?.0;
+            let left = aliases.iter().position(|alias| alias == left_alias)?;
+            let right = aliases.iter().position(|alias| alias == right_alias)?;
+            if left == right {
+                return None;
+            }
+            predicates_by_edge
+                .entry((left.min(right), left.max(right)))
+                .or_default()
+                .push(Expr::BinaryOp {
+                    left: Box::new(Expr::Column(left_column)),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Column(right_column)),
+                });
+        }
+    }
+    if predicates_by_edge.is_empty() {
+        return None;
+    }
+    let edge_pairs = predicates_by_edge.keys().copied().collect::<Vec<_>>();
+    let edge_conditions = predicates_by_edge
+        .into_values()
+        .map(|predicates| {
+            predicates
+                .into_iter()
+                .reduce(|left, right| Expr::And(Box::new(left), Box::new(right)))
+                .expect("each join edge has at least one predicate")
+        })
+        .collect::<Vec<_>>();
+    let edges = edge_conditions
+        .iter()
+        .zip(edge_pairs)
+        .map(|(condition, (left, right))| (condition, left, right))
+        .collect::<Vec<_>>();
+    if !mask_is_connected((1u16 << leaves.len()) - 1, &edges) {
+        return None;
+    }
+
+    #[derive(Clone)]
+    struct Candidate {
+        cost: u64,
+        partitioned_joins: u8,
+        /// Prefer the written left-deep order when cardinality costing cannot
+        /// distinguish alternatives. This keeps floating reductions stable
+        /// and avoids choosing an arbitrary join sequence on tied estimates.
+        source_order_penalty: u8,
+        plan: LogicalPlan,
+    }
+
+    let full = (1u16 << leaves.len()) - 1;
+    let mut estimates_by_mask = vec![None; full as usize + 1];
+    let mut plans_by_mask = vec![None::<Candidate>; full as usize + 1];
+    for index in 0..leaves.len() {
+        let mask = 1u16 << index;
+        estimates_by_mask[mask as usize] = Some(estimates[index].clone());
+        plans_by_mask[mask as usize] = Some(Candidate {
+            cost: 0,
+            partitioned_joins: 0,
+            source_order_penalty: 0,
+            plan: leaves[index].clone(),
+        });
+    }
+
+    // A canonical estimate for each subset makes the DP cost independent of
+    // which candidate plan happened to reach that subset. The estimate is a
+    // deterministic left-deep reduction of the induced tree; it is used only
+    // for ranking, never to authorize a broadcast of a joined relation.
+    for size in 2..=leaves.len() {
+        for mask in 1u16..=full {
+            if mask.count_ones() as usize != size || !mask_is_connected(mask, &edges) {
+                continue;
+            }
+            estimates_by_mask[mask as usize] = canonical_subset_estimate(
+                mask,
+                &edges,
+                &estimates,
+                &aliases,
+                &mut estimates_by_mask,
+            );
+            estimates_by_mask[mask as usize].as_ref()?;
+            let mut best: Option<Candidate> = None;
+            let anchor = 1u16 << mask.trailing_zeros();
+            let mut left_mask = (mask - 1) & mask;
+            while left_mask != 0 {
+                let right_mask = mask ^ left_mask;
+                if left_mask & anchor != 0
+                    && right_mask != 0
+                    && mask_is_connected(left_mask, &edges)
+                    && mask_is_connected(right_mask, &edges)
+                    && plans_by_mask[left_mask as usize].is_some()
+                    && plans_by_mask[right_mask as usize].is_some()
+                {
+                    let crossing = edges
+                        .iter()
+                        .filter(|(_, a, b)| {
+                            mask & (1u16 << *a) != 0
+                                && mask & (1u16 << *b) != 0
+                                && (left_mask & (1u16 << *a) != 0)
+                                    != (left_mask & (1u16 << *b) != 0)
+                        })
+                        .collect::<Vec<_>>();
+                    if !crossing.is_empty() {
+                        let joined = estimates_by_mask[mask as usize]
+                            .as_ref()
+                            .expect("canonical subset estimate initialized");
+                        // Orientation is semantically commutative for this
+                        // inner equality, but build placement is not. Evaluate
+                        // both directions, retaining only the existing exact
+                        // statistics gate for broadcast eligibility.
+                        for (oriented_left_mask, oriented_right_mask) in
+                            [(left_mask, right_mask), (right_mask, left_mask)]
+                        {
+                            let left_aliases = aliases_in_mask(&aliases, oriented_left_mask);
+                            let right_aliases = aliases_in_mask(&aliases, oriented_right_mask);
+                            let Some(oriented_conditions) = crossing
+                                .iter()
+                                .map(|(condition, _, _)| {
+                                    orient_condition(condition, &left_aliases, &right_aliases)
+                                })
+                                .collect::<Option<Vec<_>>>()
+                            else {
+                                continue;
+                            };
+                            let Some(oriented) = combine_conditions(oriented_conditions) else {
+                                continue;
+                            };
+                            let left_candidate =
+                                plans_by_mask[oriented_left_mask as usize].as_ref()?;
+                            let right_candidate =
+                                plans_by_mask[oriented_right_mask as usize].as_ref()?;
+                            let distribution = if oriented_left_mask.count_ones() == 1
+                                && oriented_right_mask.count_ones() == 1
+                            {
+                                join_distribution(
+                                    JoinType::Inner,
+                                    estimates_by_mask[oriented_left_mask as usize].as_ref(),
+                                    estimates_by_mask[oriented_right_mask as usize].as_ref(),
+                                )
+                            } else {
+                                // Joined cardinalities are cost heuristics, not
+                                // exact admission bounds for broadcast execution.
+                                JoinDistribution::Partitioned
+                            };
+                            let candidate = Candidate {
+                                cost: left_candidate
+                                    .cost
+                                    .saturating_add(right_candidate.cost)
+                                    .saturating_add(joined.rows),
+                                partitioned_joins: left_candidate
+                                    .partitioned_joins
+                                    .saturating_add(right_candidate.partitioned_joins)
+                                    .saturating_add(u8::from(
+                                        distribution == JoinDistribution::Partitioned,
+                                    )),
+                                source_order_penalty: left_candidate
+                                    .source_order_penalty
+                                    .saturating_add(right_candidate.source_order_penalty)
+                                    .saturating_add(u8::from({
+                                        let size = mask.count_ones();
+                                        let source_prefix = (1u16 << size) - 1;
+                                        let source_last = 1u16 << (size - 1);
+                                        mask == source_prefix
+                                            && (oriented_left_mask != (mask ^ source_last)
+                                                || oriented_right_mask != source_last)
+                                    })),
+                                plan: LogicalPlan::Join {
+                                    left: Box::new(left_candidate.plan.clone()),
+                                    right: Box::new(right_candidate.plan.clone()),
+                                    join_type: JoinType::Inner,
+                                    condition: Some(oriented),
+                                    assert_single_match: false,
+                                    using_columns: None,
+                                    distribution,
+                                },
+                            };
+                            if best.as_ref().is_none_or(|previous| {
+                                (
+                                    candidate.cost,
+                                    candidate.partitioned_joins,
+                                    candidate.source_order_penalty,
+                                ) < (
+                                    previous.cost,
+                                    previous.partitioned_joins,
+                                    previous.source_order_penalty,
+                                )
+                            }) {
+                                best = Some(candidate);
+                            }
+                        }
+                    }
+                }
+                left_mask = (left_mask - 1) & mask;
+            }
+            plans_by_mask[mask as usize] = best;
+        }
+    }
+    let plan = plans_by_mask[full as usize].take()?.plan;
+    let columns = estimates
+        .iter()
+        .flat_map(|estimate| {
+            estimate.columns.iter().map(|column| {
+                let name = format!("{}.{column}", estimate.alias);
+                Expr::Alias {
+                    expr: Box::new(Expr::Column(name.clone())),
+                    name,
+                }
+            })
+        })
+        .collect();
+    Some(LogicalPlan::Project {
+        input: Box::new(plan),
+        columns,
+    })
+}
+
+fn aliases_in_mask(aliases: &[String], mask: u16) -> Vec<&str> {
+    aliases
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| mask & (1u16 << index) != 0)
+        .map(|(_, alias)| alias.as_str())
+        .collect()
+}
+
+fn combine_conditions(mut conditions: Vec<Expr>) -> Option<Expr> {
+    let first = conditions.pop()?;
+    Some(conditions.into_iter().rev().fold(first, |right, left| {
+        Expr::And(Box::new(left), Box::new(right))
+    }))
+}
+
+fn mask_is_connected(mask: u16, edges: &[(&Expr, usize, usize)]) -> bool {
+    let Some(start) = (0..16).find(|index| mask & (1u16 << index) != 0) else {
+        return false;
+    };
+    let mut reached = 1u16 << start;
+    loop {
+        let previous = reached;
+        for (_, left, right) in edges {
+            let left_bit = 1u16 << *left;
+            let right_bit = 1u16 << *right;
+            if reached & left_bit != 0 {
+                reached |= right_bit & mask;
+            }
+            if reached & right_bit != 0 {
+                reached |= left_bit & mask;
+            }
+        }
+        if reached == previous {
+            return reached == mask;
+        }
+    }
+}
+
+fn canonical_subset_estimate(
+    mask: u16,
+    edges: &[(&Expr, usize, usize)],
+    estimates: &[Estimate],
+    aliases: &[String],
+    memo: &mut [Option<Estimate>],
+) -> Option<Estimate> {
+    if let Some(estimate) = memo[mask as usize].as_ref() {
+        return Some(estimate.clone());
+    }
+    // Remove the highest-index induced leaf while retaining connectivity.
+    for index in (0..estimates.len()).rev() {
+        let bit = 1u16 << index;
+        if mask & bit == 0 || mask.count_ones() <= 1 {
+            continue;
+        }
+        let rest = mask ^ bit;
+        if !mask_is_connected(rest, edges) {
+            continue;
+        }
+        let crossing = edges
+            .iter()
+            .filter(|(_, left, right)| {
+                mask & (1u16 << *left) != 0
+                    && mask & (1u16 << *right) != 0
+                    && ((rest & (1u16 << *left)) != 0) != ((rest & (1u16 << *right)) != 0)
+            })
+            .collect::<Vec<_>>();
+        if crossing.is_empty() {
+            return None;
+        }
+        let base = canonical_subset_estimate(rest, edges, estimates, aliases, memo)?;
+        // Alias ownership in the estimate does not determine equality lookup;
+        // the qualified key names do. Keep the canonical orientation stable.
+        let rest_aliases = aliases_in_mask(aliases, rest);
+        let conditions = crossing
+            .iter()
+            .map(|(condition, _, _)| {
+                orient_condition(condition, &rest_aliases, &[aliases[index].as_str()])
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let oriented = combine_conditions(conditions)?;
+        let joined = estimate_join(&base, &estimates[index], &oriented);
+        let base = Estimate {
+            alias: "__join".into(),
+            ..joined
+        };
+        memo[mask as usize] = Some(base.clone());
+        return Some(base);
+    }
+    None
 }
 
 /// Reorder a bounded left-deep inner equi-join chain when every leaf has exact
@@ -422,6 +1408,7 @@ fn reorder_left_deep_inner(
         selected: Vec<usize>,
         plan: LogicalPlan,
         cost: JoinCost,
+        joined: Estimate,
         best: &mut Option<(JoinCost, LogicalPlan)>,
     ) {
         if selected.len() == leaves.len() {
@@ -451,23 +1438,27 @@ fn reorder_left_deep_inner(
                     Some(oriented) => oriented,
                     None => continue,
                 };
-            let next_cost = cost.then_attach(&estimates[new_index]);
+            let next_estimate = estimate_join(&joined, &estimates[new_index], condition);
+            let next_cost = cost.then_attach(&estimates[new_index], &next_estimate);
             let next_plan = LogicalPlan::Join {
                 left: Box::new(plan.clone()),
                 right: Box::new(leaves[new_index].clone()),
                 join_type: JoinType::Inner,
                 condition: Some(oriented),
+                assert_single_match: false,
                 using_columns: None,
                 distribution: join_distribution(
                     JoinType::Inner,
                     Some(&Estimate {
-                        rows: cost.rows,
+                        rows: cost.distribution_rows,
                         bytes: Some(cost.bytes),
                         alias: "__join".into(),
                         columns: selected
                             .iter()
                             .flat_map(|index| estimates[*index].columns.iter().cloned())
                             .collect(),
+                        column_ndv: HashMap::new(),
+                        join_ndv_used: false,
                     }),
                     Some(&estimates[new_index]),
                 ),
@@ -482,6 +1473,7 @@ fn reorder_left_deep_inner(
                 next_selected,
                 next_plan,
                 next_cost,
+                next_estimate,
                 best,
             );
         }
@@ -500,9 +1492,11 @@ fn reorder_left_deep_inner(
                 &estimates[second],
             )?;
             let selected = vec![first, second];
-            let cost = JoinCost::for_pair(&estimates[first], &estimates[second]);
+            let joined = estimate_join(&estimates[first], &estimates[second], condition);
+            let cost = JoinCost::for_pair(&estimates[first], &estimates[second], &joined);
             search(
-                &leaves, &estimates, &aliases, &edges, selected, first_join, cost, &mut best,
+                &leaves, &estimates, &aliases, &edges, selected, first_join, cost, joined,
+                &mut best,
             );
         }
     }
@@ -677,11 +1671,30 @@ fn relation(
     let bytes = stats
         .bytes()
         .map(|bytes| scaled_upper_bound(bytes, selectivity));
+    let column_ndv = stats
+        .table
+        .as_ref()
+        .map(|table| {
+            columns
+                .as_ref()
+                .unwrap_or(&stats.columns)
+                .iter()
+                .filter_map(|column| {
+                    table
+                        .column(column)
+                        .and_then(|statistics| statistics.distinct_count())
+                        .map(|ndv| (format!("{alias}.{column}"), ndv.min(rows)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(Estimate {
         rows,
         bytes,
         alias,
         columns: columns.clone().unwrap_or(stats.columns),
+        column_ndv,
+        join_ndv_used: false,
     })
 }
 
@@ -741,10 +1754,13 @@ pub fn predicate_selectivity(predicate: &StoragePredicate, table: &TableStatisti
                 .sum::<f64>()
         }),
         StoragePredicate::And(children) => conjunction_selectivity(children, table),
-        StoragePredicate::Or(children) => children
-            .iter()
-            .map(|child| predicate_selectivity(child, table))
-            .fold(0.0, |a, b| a + b - a * b),
+        StoragePredicate::Or(children) => disjunction_range_selectivity(children, table)
+            .unwrap_or_else(|| {
+                children
+                    .iter()
+                    .map(|child| predicate_selectivity(child, table))
+                    .fold(0.0, |a, b| a + b - a * b)
+            }),
         StoragePredicate::Not(inner) => match inner.as_ref() {
             // A pattern's selectivity is unknown either way.
             StoragePredicate::Like { .. } => 1.0,
@@ -753,6 +1769,119 @@ pub fn predicate_selectivity(predicate: &StoragePredicate, table: &TableStatisti
         StoragePredicate::Like { .. } => 1.0,
     };
     selectivity.clamp(0.0, 1.0)
+}
+
+/// Estimate an OR of ranges on one column as the union of their intervals.
+/// The independence formula is badly biased for these clauses (`x < a OR
+/// x >= b` is disjoint, not independent), which can understate a filtered
+/// build side and distort both join ordering and broadcast admission.
+/// Unsupported or mixed-column disjunctions retain the conservative legacy
+/// estimate until their joint distribution can be measured.
+fn disjunction_range_selectivity(
+    children: &[StoragePredicate],
+    table: &TableStatistics,
+) -> Option<f64> {
+    let column = |name: &str| {
+        table
+            .column(name)
+            .or_else(|| table.column(name.rsplit('.').next().unwrap_or(name)))
+    };
+    let mut ranges: Vec<(
+        &str,
+        &kaveon_core::ColumnStatistics,
+        Option<Bound>,
+        Option<Bound>,
+    )> = Vec::new();
+    fn collect<'a>(
+        predicate: &'a StoragePredicate,
+        column: &impl Fn(&str) -> Option<&'a kaveon_core::ColumnStatistics>,
+        ranges: &mut Vec<(
+            &'a str,
+            &'a kaveon_core::ColumnStatistics,
+            Option<Bound>,
+            Option<Bound>,
+        )>,
+    ) -> Option<()> {
+        match predicate {
+            StoragePredicate::Or(children) => {
+                for child in children {
+                    collect(child, column, ranges)?;
+                }
+            }
+            StoragePredicate::Compare {
+                column: name,
+                op: op @ (CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge),
+                value,
+            } => {
+                let stats = column(name)?;
+                let point = scalar_number(&value.coerced_for(&stats.data_type))?;
+                if !point.is_finite() {
+                    return None;
+                }
+                let (low, high) = match op {
+                    CompareOp::Lt => (None, Some((point, false))),
+                    CompareOp::Le => (None, Some((point, true))),
+                    CompareOp::Gt => (Some((point, false)), None),
+                    CompareOp::Ge => (Some((point, true)), None),
+                    _ => unreachable!("range operators were matched above"),
+                };
+                ranges.push((stats.name.as_str(), stats, low, high));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    for child in children {
+        collect(child, &column, &mut ranges)?;
+    }
+    let name = ranges.first()?.0.to_owned();
+    let stats = ranges.first()?.1;
+    if ranges.iter().any(|(other, _, _, _)| *other != name) {
+        return None;
+    }
+    ranges.sort_by(
+        |(_, _, first_low, _), (_, _, second_low, _)| match (first_low, second_low) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some((first, first_inclusive)), Some((second, second_inclusive))) => first
+                .total_cmp(second)
+                .then_with(|| second_inclusive.cmp(first_inclusive)),
+        },
+    );
+
+    let mut merged: Vec<(Option<Bound>, Option<Bound>)> = Vec::new();
+    for (_, _, low, high) in ranges {
+        let Some((_, current_high)) = merged.last_mut() else {
+            merged.push((low, high));
+            continue;
+        };
+        let touches = match (*current_high, low) {
+            (None, _) | (_, None) => true,
+            (Some((end, end_inclusive)), Some((start, start_inclusive))) => {
+                end > start || (end == start && (end_inclusive || start_inclusive))
+            }
+        };
+        if !touches {
+            merged.push((low, high));
+            continue;
+        }
+        *current_high = match (*current_high, high) {
+            (None, _) | (_, None) => None,
+            (Some(current), Some(next)) if next.0 > current.0 => Some(next),
+            (Some(current), Some(next)) if next.0 < current.0 => Some(current),
+            (Some((point, inclusive)), Some((_, next_inclusive))) => {
+                Some((point, inclusive || next_inclusive))
+            }
+        };
+    }
+    Some(
+        merged
+            .into_iter()
+            .map(|(low, high)| range_selectivity(stats, low, high, table.rows))
+            .sum::<f64>()
+            .clamp(0.0, 1.0),
+    )
 }
 
 /// One end of a range: the value and whether it is included.
@@ -985,6 +2114,8 @@ fn reorder_three_way_inner(
 
     // Candidate 0 is the written pair. Candidate 1 starts with the pair on
     // the top edge, then attaches the remaining leaf through the other edge.
+    // Each pair is evaluated in both orientations so a smaller exact build can
+    // be placed on the right and broadcast when that is the cheaper safe plan.
     let top_other = if second_edge.0 == aliases[2] {
         aliases.iter().position(|alias| alias == &second_edge.1)?
     } else if second_edge.1 == aliases[2] {
@@ -1003,64 +2134,88 @@ fn reorder_three_way_inner(
             first_condition.as_ref(),
         ),
     ];
-    let mut best: Option<(JoinCost, usize, LogicalPlan)> = None;
+    let mut best: Option<(JoinCost, u8, usize, LogicalPlan)> = None;
     for (candidate_index, (pair_left, pair_right, remaining, pair_condition, attach_condition)) in
         candidates.into_iter().enumerate()
     {
         if pair_left == pair_right || pair_left >= 3 || pair_right >= 3 || remaining >= 3 {
             continue;
         }
-        let pair_cost = JoinCost::for_pair(&estimates[pair_left], &estimates[pair_right]);
-        let cost = pair_cost.then_attach(&estimates[remaining]);
-        if best
-            .as_ref()
-            .is_some_and(|(previous, _, _)| *previous <= cost)
-        {
-            continue;
+        for (oriented_left, oriented_right) in [(pair_left, pair_right), (pair_right, pair_left)] {
+            let pair_estimate = estimate_join(
+                &estimates[pair_left],
+                &estimates[pair_right],
+                pair_condition,
+            );
+            let pair_cost = JoinCost::for_pair(
+                &estimates[pair_left],
+                &estimates[pair_right],
+                &pair_estimate,
+            );
+            let final_estimate =
+                estimate_join(&pair_estimate, &estimates[remaining], attach_condition?);
+            let cost = pair_cost.then_attach(&estimates[remaining], &final_estimate);
+            let first_distribution = join_distribution(
+                JoinType::Inner,
+                Some(&estimates[oriented_left]),
+                Some(&estimates[oriented_right]),
+            );
+            let first_join = build_inner_join(
+                leaves[oriented_left].clone(),
+                leaves[oriented_right].clone(),
+                pair_condition,
+                &estimates[oriented_left].alias,
+                &estimates[oriented_right].alias,
+                &estimates[oriented_left],
+                &estimates[oriented_right],
+            )?;
+            let intermediate = pair_cost;
+            let remaining_alias = &estimates[remaining].alias;
+            let left_aliases = [
+                estimates[pair_left].alias.as_str(),
+                estimates[pair_right].alias.as_str(),
+            ];
+            let oriented = orient_condition(attach_condition?, &left_aliases, &[remaining_alias])?;
+            let intermediate_estimate = Estimate {
+                rows: intermediate.distribution_rows,
+                bytes: Some(intermediate.bytes),
+                alias: "__join".into(),
+                columns: estimates[pair_left]
+                    .columns
+                    .iter()
+                    .chain(estimates[pair_right].columns.iter())
+                    .cloned()
+                    .collect(),
+                column_ndv: HashMap::new(),
+                join_ndv_used: false,
+            };
+            let final_distribution = join_distribution(
+                JoinType::Inner,
+                Some(&intermediate_estimate),
+                Some(&estimates[remaining]),
+            );
+            let partitioned_joins = u8::from(first_distribution == JoinDistribution::Partitioned)
+                + u8::from(final_distribution == JoinDistribution::Partitioned);
+            let final_plan = LogicalPlan::Join {
+                left: Box::new(first_join),
+                right: Box::new(leaves[remaining].clone()),
+                join_type: JoinType::Inner,
+                condition: Some(oriented),
+                assert_single_match: false,
+                using_columns: None,
+                distribution: final_distribution,
+            };
+            if best.as_ref().is_none_or(
+                |(previous_cost, previous_partitioned, previous_index, _)| {
+                    (cost, partitioned_joins, candidate_index)
+                        < (*previous_cost, *previous_partitioned, *previous_index)
+                },
+            ) {
+                best = Some((cost, partitioned_joins, candidate_index, final_plan));
+            }
         }
-        let first_join = build_inner_join(
-            leaves[pair_left].clone(),
-            leaves[pair_right].clone(),
-            pair_condition,
-            &estimates[pair_left].alias,
-            &estimates[pair_right].alias,
-            &estimates[pair_left],
-            &estimates[pair_right],
-        )?;
-        let intermediate = JoinCost::for_pair(&estimates[pair_left], &estimates[pair_right]);
-        let remaining_alias = &estimates[remaining].alias;
-        let left_aliases = [
-            estimates[pair_left].alias.as_str(),
-            estimates[pair_right].alias.as_str(),
-        ];
-        let oriented = orient_condition(attach_condition?, &left_aliases, &[remaining_alias])?;
-        let intermediate_estimate = Estimate {
-            rows: intermediate.rows,
-            bytes: Some(intermediate.bytes),
-            alias: "__join".into(),
-            columns: estimates[pair_left]
-                .columns
-                .iter()
-                .chain(estimates[pair_right].columns.iter())
-                .cloned()
-                .collect(),
-        };
-        let final_distribution = join_distribution(
-            JoinType::Inner,
-            Some(&intermediate_estimate),
-            Some(&estimates[remaining]),
-        );
-        let final_plan = LogicalPlan::Join {
-            left: Box::new(first_join),
-            right: Box::new(leaves[remaining].clone()),
-            join_type: JoinType::Inner,
-            condition: Some(oriented),
-            using_columns: None,
-            distribution: final_distribution,
-        };
-        best = Some((cost, candidate_index, final_plan));
     }
-    let (_, _, plan) = best?;
+    let (_, _, _, plan) = best?;
     // A reordered inner join changes physical field order. Keep the original
     // SQL contract explicitly, just as the existing binary swap does.
     let columns = estimates
@@ -1083,18 +2238,27 @@ fn reorder_three_way_inner(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct JoinCost {
+    /// Sum of estimated intermediate output rows, used only to compare join
+    /// orders. Equality NDV estimates are explicitly heuristic.
     rows: u64,
+    /// Preserve the previous conservative scoring when no useful NDV exists.
+    fallback_rows: u64,
+    /// Legacy cardinality bound passed to distribution selection. NDV-based
+    /// costs must never make a broadcast build appear safer than before.
+    distribution_rows: u64,
     bytes: u64,
 }
 
 impl JoinCost {
-    fn for_pair(left: &Estimate, right: &Estimate) -> Self {
+    fn for_pair(left: &Estimate, right: &Estimate, joined: &Estimate) -> Self {
         Self {
-            // With no join-key NDV, a product is the same for every connected
-            // ordering. Use the larger input as the first-stage footprint;
-            // this keeps the estimate conservative without pretending to know
-            // join selectivity that the catalog does not provide.
-            rows: left.rows.max(right.rows),
+            rows: if joined.join_ndv_used {
+                joined.rows
+            } else {
+                left.rows.max(right.rows)
+            },
+            fallback_rows: left.rows.max(right.rows),
+            distribution_rows: left.rows.max(right.rows),
             bytes: match (left.bytes, right.bytes) {
                 (Some(left), Some(right)) => left.max(right),
                 _ => u64::MAX,
@@ -1102,14 +2266,299 @@ impl JoinCost {
         }
     }
 
-    fn then_attach(self, relation: &Estimate) -> Self {
+    fn then_attach(self, relation: &Estimate, joined: &Estimate) -> Self {
         Self {
-            rows: self.rows.saturating_add(self.rows.max(relation.rows)),
+            rows: self.rows.saturating_add(if joined.join_ndv_used {
+                joined.rows
+            } else {
+                self.fallback_rows.max(relation.rows)
+            }),
+            fallback_rows: self
+                .fallback_rows
+                .saturating_add(self.fallback_rows.max(relation.rows)),
+            distribution_rows: self
+                .distribution_rows
+                .saturating_add(self.distribution_rows.max(relation.rows)),
             bytes: self
                 .bytes
                 .saturating_add(self.bytes.max(relation.bytes.unwrap_or(u64::MAX))),
         }
     }
+}
+
+/// Estimate an inner equijoin for join-order comparison. Exact/current source
+/// NDVs enable a uniform-key heuristic; missing keys retain the previous
+/// max-input fallback. This estimate is not used for broadcast admission.
+fn estimate_join(left: &Estimate, right: &Estimate, condition: &Expr) -> Estimate {
+    let pairs = equality_columns(condition).unwrap_or_default();
+    let mut denominator = 0u64;
+    for (left_column, right_column) in &pairs {
+        let (left_ndv, right_ndv) = if left.column_ndv.contains_key(left_column) {
+            (
+                left.column_ndv.get(left_column),
+                right.column_ndv.get(right_column),
+            )
+        } else {
+            (
+                left.column_ndv.get(right_column),
+                right.column_ndv.get(left_column),
+            )
+        };
+        if let (Some(left_ndv), Some(right_ndv)) = (left_ndv, right_ndv) {
+            denominator = denominator.max((*left_ndv).max(*right_ndv));
+        }
+    }
+    let rows = if denominator > 0 {
+        scaled_join_rows(left.rows, right.rows, denominator)
+    } else {
+        left.rows.max(right.rows)
+    };
+    let mut column_ndv = left
+        .column_ndv
+        .iter()
+        .chain(right.column_ndv.iter())
+        .map(|(column, ndv)| (column.clone(), (*ndv).min(rows)))
+        .collect::<HashMap<_, _>>();
+    for (left_column, right_column) in pairs {
+        let (left_key, right_key) = if left.column_ndv.contains_key(&left_column) {
+            (&left_column, &right_column)
+        } else {
+            (&right_column, &left_column)
+        };
+        if let (Some(left_ndv), Some(right_ndv)) = (
+            left.column_ndv.get(left_key),
+            right.column_ndv.get(right_key),
+        ) {
+            let joined_ndv = (*left_ndv).min(*right_ndv).min(rows);
+            column_ndv.insert(left_key.clone(), joined_ndv);
+            column_ndv.insert(right_key.clone(), joined_ndv);
+        }
+    }
+    Estimate {
+        rows,
+        bytes: match (left.bytes, right.bytes) {
+            (Some(left_bytes), Some(right_bytes)) => Some(left_bytes.max(right_bytes)),
+            _ => None,
+        },
+        alias: "__join".into(),
+        columns: left.columns.iter().chain(&right.columns).cloned().collect(),
+        column_ndv,
+        join_ndv_used: denominator > 0,
+    }
+}
+
+fn scaled_join_rows(left: u64, right: u64, denominator: u64) -> u64 {
+    if left == 0 || right == 0 || denominator == 0 {
+        return 0;
+    }
+    let estimate = (left as f64 * right as f64 / denominator as f64).ceil();
+    if !estimate.is_finite() || estimate >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        (estimate as u64).max(1)
+    }
+}
+
+/// Factor an identical cross-input equality out of every branch of an OR
+/// filter above a two-scan Cartesian join. The residual OR remains a filter;
+/// this never assumes anything about its selectivity or other predicates.
+fn factor_common_cross_equality(
+    input: &LogicalPlan,
+    predicate: &Expr,
+) -> Option<(LogicalPlan, Option<Expr>)> {
+    let LogicalPlan::Join {
+        left,
+        right,
+        join_type: JoinType::Cross,
+        condition: None,
+        using_columns: None,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let scan_alias = |plan: &LogicalPlan| match plan {
+        LogicalPlan::Scan { table, alias, .. } => Some(
+            alias
+                .clone()
+                .unwrap_or_else(|| table.rsplit('.').next().unwrap_or(table).to_owned()),
+        ),
+        _ => None,
+    };
+    let left_alias = scan_alias(left)?;
+    let right_alias = scan_alias(right)?;
+    if left_alias == right_alias {
+        return None;
+    }
+
+    fn split_or<'a>(expression: &'a Expr, output: &mut Vec<&'a Expr>) {
+        if let Expr::Or(left, right) = expression {
+            split_or(left, output);
+            split_or(right, output);
+        } else {
+            output.push(expression);
+        }
+    }
+    fn split_and<'a>(expression: &'a Expr, output: &mut Vec<&'a Expr>) {
+        if let Expr::And(left, right) = expression {
+            split_and(left, output);
+            split_and(right, output);
+        } else {
+            output.push(expression);
+        }
+    }
+    fn cross_equality(
+        expression: &Expr,
+        left_alias: &str,
+        right_alias: &str,
+    ) -> Option<((String, String), Expr)> {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOp::Eq,
+            right,
+        } = expression
+        else {
+            return None;
+        };
+        let (Expr::Column(left_column), Expr::Column(right_column)) =
+            (left.as_ref(), right.as_ref())
+        else {
+            return None;
+        };
+        let (left_owner, _) = left_column.split_once('.')?;
+        let (right_owner, _) = right_column.split_once('.')?;
+        if left_owner == left_alias && right_owner == right_alias {
+            Some((
+                (left_column.clone(), right_column.clone()),
+                expression.clone(),
+            ))
+        } else if left_owner == right_alias && right_owner == left_alias {
+            Some((
+                (right_column.clone(), left_column.clone()),
+                expression.clone(),
+            ))
+        } else {
+            None
+        }
+    }
+    fn combine_and(mut expressions: Vec<Expr>) -> Option<Expr> {
+        let first = expressions.pop()?;
+        Some(expressions.into_iter().rev().fold(first, |right, left| {
+            Expr::And(Box::new(left), Box::new(right))
+        }))
+    }
+    fn combine_or(mut expressions: Vec<Expr>) -> Option<Expr> {
+        let first = expressions.pop()?;
+        Some(expressions.into_iter().rev().fold(first, |right, left| {
+            Expr::Or(Box::new(left), Box::new(right))
+        }))
+    }
+
+    let mut disjuncts = Vec::new();
+    split_or(predicate, &mut disjuncts);
+    if disjuncts.len() < 2 {
+        return None;
+    }
+    let branch_terms = disjuncts
+        .iter()
+        .map(|branch| {
+            let mut terms = Vec::new();
+            split_and(branch, &mut terms);
+            terms
+        })
+        .collect::<Vec<_>>();
+    let mut common = Vec::<((String, String), Expr)>::new();
+    let mut seen = HashSet::new();
+    for term in &branch_terms[0] {
+        let Some((key, equality)) = cross_equality(term, &left_alias, &right_alias) else {
+            continue;
+        };
+        if seen.insert(key.clone())
+            && branch_terms[1..].iter().all(|terms| {
+                terms.iter().any(|candidate| {
+                    cross_equality(candidate, &left_alias, &right_alias)
+                        .is_some_and(|(candidate_key, _)| candidate_key == key)
+                })
+            })
+        {
+            common.push((key, equality));
+        }
+    }
+    if common.is_empty() {
+        return None;
+    }
+
+    let common_keys = common
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect::<HashSet<_>>();
+    let mut residual_branches = Vec::with_capacity(branch_terms.len());
+    for terms in branch_terms {
+        let mut removed = HashSet::new();
+        let remaining = terms
+            .into_iter()
+            .filter(|term| {
+                let Some((key, _)) = cross_equality(term, &left_alias, &right_alias) else {
+                    return true;
+                };
+                !common_keys.contains(&key) || !removed.insert(key)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if remaining.is_empty() {
+            residual_branches.clear();
+            break;
+        }
+        residual_branches.push(combine_and(remaining)?);
+    }
+
+    let condition = orient_condition(
+        &combine_and(common.into_iter().map(|(_, equality)| equality).collect())?,
+        &[left_alias.as_str()],
+        &[right_alias.as_str()],
+    )?;
+    let join = LogicalPlan::Join {
+        left: left.clone(),
+        right: right.clone(),
+        join_type: JoinType::Inner,
+        condition: Some(condition),
+        using_columns: None,
+        assert_single_match: false,
+        distribution: JoinDistribution::Partitioned,
+    };
+    let residual = if residual_branches.is_empty() {
+        None
+    } else {
+        combine_or(residual_branches)
+    };
+    Some((join, residual))
+}
+
+fn equality_columns(condition: &Expr) -> Option<Vec<(String, String)>> {
+    fn visit(expression: &Expr, pairs: &mut Vec<(String, String)>) -> Option<()> {
+        match expression {
+            Expr::And(left, right) => {
+                visit(left, pairs)?;
+                visit(right, pairs)?;
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOp::Eq,
+                right,
+            } => {
+                let (Expr::Column(left), Expr::Column(right)) = (left.as_ref(), right.as_ref())
+                else {
+                    return None;
+                };
+                pairs.push((left.clone(), right.clone()));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut pairs = Vec::new();
+    visit(condition, &mut pairs)?;
+    (!pairs.is_empty()).then_some(pairs)
 }
 
 fn build_inner_join(
@@ -1127,6 +2576,7 @@ fn build_inner_join(
         right: Box::new(right),
         join_type: JoinType::Inner,
         condition: Some(condition),
+        assert_single_match: false,
         using_columns: None,
         distribution: join_distribution(JoinType::Inner, Some(left_estimate), Some(right_estimate)),
     })
@@ -1239,8 +2689,9 @@ mod tests {
     use arrow::datatypes::DataType;
     use arrow::datatypes::Schema;
     use kaveon_core::{
-        AccessPattern, ColumnStatistics, HllSketch, KllSketch, NumericHistogram, ResolvedTable,
-        SourceVersion, SourceVersionKind, StatisticsDepth, StorageType, TableId, TableMeta,
+        AccessPattern, CatalogProvider, ColumnStatistics, HllSketch, KllSketch, MemoryCatalog,
+        NumericHistogram, ResolvedTable, SourceVersion, SourceVersionKind, StatisticsDepth,
+        StorageType, TableId, TableMeta,
     };
     use kaveon_sql::logical_plan::sql_to_logical_plan;
     use std::{fs, path::PathBuf};
@@ -1250,6 +2701,178 @@ mod tests {
             vec!["id".into(), "value".into()],
             if table == "small" { 1_000 } else { 1_000_000 },
         ))
+    }
+
+    fn typed_join_catalog(left_key_type: DataType, right_key_type: DataType) -> CatalogManager {
+        typed_join_catalog_with_duplicate_customer_key(left_key_type, right_key_type, false)
+    }
+
+    fn typed_join_catalog_with_duplicate_customer_key(
+        left_key_type: DataType,
+        right_key_type: DataType,
+        duplicate_customer_key: bool,
+    ) -> CatalogManager {
+        let storage = StorageType::Local {
+            base_path: PathBuf::new(),
+        };
+        let mut provider = MemoryCatalog::new("lake", storage).with_schema("public");
+        for (name, key_type) in [("events", left_key_type), ("customers", right_key_type)] {
+            let mut fields = vec![arrow::datatypes::Field::new(
+                "customer_id",
+                key_type.clone(),
+                true,
+            )];
+            if name == "customers" && duplicate_customer_key {
+                fields.push(arrow::datatypes::Field::new("customer_id", key_type, true));
+            }
+            provider
+                .register_table(
+                    "public",
+                    TableMeta {
+                        name: name.to_owned(),
+                        arrow_schema: Arc::new(Schema::new(fields)),
+                        location: format!("{name}.parquet"),
+                        access: AccessPattern::Shortcut,
+                        format: DataFormat::Parquet,
+                    },
+                )
+                .unwrap();
+        }
+        let mut catalog = CatalogManager::new("lake", "public");
+        catalog.register_catalog(Box::new(provider));
+        catalog
+    }
+
+    fn selective_equi_join() -> LogicalPlan {
+        selective_equi_join_with_filter_column("c.customer_id")
+    }
+
+    fn selective_equi_join_with_filter_column(filter_column: &str) -> LogicalPlan {
+        let left = LogicalPlan::Scan {
+            table: "lake.public.events".to_owned(),
+            alias: Some("e".to_owned()),
+            columns: None,
+        };
+        let right = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Scan {
+                table: "lake.public.customers".to_owned(),
+                alias: Some("c".to_owned()),
+                columns: None,
+            }),
+            predicate: Expr::BinaryOp {
+                left: Box::new(Expr::Column(filter_column.to_owned())),
+                op: BinaryOp::Lt,
+                right: Box::new(Expr::Literal(ScalarValue::Int64(1_000))),
+            },
+        };
+        LogicalPlan::Join {
+            left: Box::new(left),
+            right: Box::new(right),
+            join_type: JoinType::Inner,
+            condition: Some(Expr::BinaryOp {
+                left: Box::new(Expr::Column("c.customer_id".to_owned())),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Column("e.customer_id".to_owned())),
+            }),
+            assert_single_match: false,
+            using_columns: None,
+            distribution: JoinDistribution::Partitioned,
+        }
+    }
+
+    #[test]
+    fn range_predicate_crosses_inner_equi_join_only_for_identical_key_types() {
+        let catalog = typed_join_catalog(DataType::Int64, DataType::Int64);
+        let optimized = propagate_typed_range_filters(selective_equi_join(), &catalog);
+        let debug_plan = format!("{optimized:?}");
+        let LogicalPlan::Join { left, right, .. } = optimized else {
+            panic!("expected inner join")
+        };
+        assert!(
+            matches!(
+                *left,
+                LogicalPlan::Filter { ref predicate, .. }
+                    if predicate == &Expr::BinaryOp {
+                    left: Box::new(Expr::Column("e.customer_id".to_owned())),
+                        op: BinaryOp::Lt,
+                        right: Box::new(Expr::Literal(ScalarValue::Int64(1_000))),
+                    }
+            ),
+            "optimized plan: {debug_plan}"
+        );
+        assert!(matches!(*right, LogicalPlan::Filter { .. }));
+    }
+
+    #[test]
+    fn range_predicate_crosses_actual_unqualified_bound_scan_filter_after_pushdown() {
+        let catalog = typed_join_catalog(DataType::Int64, DataType::Int64);
+        let bound = selective_equi_join_with_filter_column("customer_id");
+        let optimized = optimize_join_builds(bound, &catalog);
+        let debug_plan = format!("{optimized:?}");
+        let LogicalPlan::Join { left, right, .. } = optimized else {
+            panic!("expected inner join")
+        };
+        assert!(
+            matches!(
+                *left,
+                LogicalPlan::Filter { ref predicate, .. }
+                    if predicate == &Expr::BinaryOp {
+                        left: Box::new(Expr::Column("customer_id".to_owned())),
+                        op: BinaryOp::Lt,
+                        right: Box::new(Expr::Literal(ScalarValue::Int64(1_000))),
+                    }
+            ),
+            "optimized plan: {debug_plan}"
+        );
+        assert!(matches!(*right, LogicalPlan::Filter { .. }));
+    }
+
+    #[test]
+    fn range_predicate_does_not_cross_mismatched_key_types_or_outer_joins() {
+        let mismatched = typed_join_catalog(DataType::Int64, DataType::Utf8);
+        let optimized = propagate_typed_range_filters(selective_equi_join(), &mismatched);
+        let LogicalPlan::Join { left, .. } = optimized else {
+            panic!("expected inner join")
+        };
+        assert!(matches!(*left, LogicalPlan::Scan { .. }));
+
+        let ambiguous =
+            typed_join_catalog_with_duplicate_customer_key(DataType::Int64, DataType::Int64, true);
+        let pushed =
+            crate::rules::push_filter_down(selective_equi_join_with_filter_column("customer_id"));
+        let optimized = propagate_typed_range_filters(pushed, &ambiguous);
+        let LogicalPlan::Join { left, .. } = optimized else {
+            panic!("expected inner join")
+        };
+        assert!(matches!(*left, LogicalPlan::Scan { .. }));
+
+        let catalog = typed_join_catalog(DataType::Int64, DataType::Int64);
+        let LogicalPlan::Join {
+            left,
+            right,
+            condition,
+            assert_single_match,
+            using_columns,
+            distribution,
+            ..
+        } = selective_equi_join()
+        else {
+            unreachable!()
+        };
+        let outer = LogicalPlan::Join {
+            left,
+            right,
+            join_type: JoinType::Left,
+            condition,
+            assert_single_match,
+            using_columns,
+            distribution,
+        };
+        let optimized = propagate_typed_range_filters(outer, &catalog);
+        let LogicalPlan::Join { left, .. } = optimized else {
+            panic!("expected left join")
+        };
+        assert!(matches!(*left, LogicalPlan::Scan { .. }));
     }
 
     #[test]
@@ -1373,6 +2996,211 @@ mod tests {
     }
 
     #[test]
+    fn three_way_ndv_reorder_orients_the_small_build_on_the_right() {
+        let plan = sql_to_logical_plan(
+            "SELECT a.k1, b.k1, b.k2, c.k2 FROM a a JOIN b b ON a.k1=b.k1 JOIN c c ON b.k2=c.k2",
+        )
+        .unwrap();
+        let optimized = optimize_with_statistics(plan, &mut |table| {
+            let (rows, columns) = match table {
+                "a" => (1_000_000, vec![("k1", 1_000)]),
+                "b" => (1_000, vec![("k1", 1_000), ("k2", 1_000)]),
+                "c" => (100_000, vec![("k2", 100_000)]),
+                _ => return None,
+            };
+            let mut table_stats = table_statistics(rows);
+            table_stats.rows = rows;
+            table_stats.bytes = rows.saturating_mul(10);
+            table_stats.columns = columns
+                .into_iter()
+                .map(|(name, ndv)| ColumnStatistics {
+                    name: name.into(),
+                    data_type: DataType::Int64,
+                    null_count: Some(0),
+                    min: None,
+                    max: None,
+                    bounds_exact: false,
+                    distinct: None,
+                    distinct_exact: Some(ndv),
+                    quantiles: None,
+                    histogram: None,
+                    bytes: None,
+                })
+                .collect();
+            Some(RelationStatistics {
+                rows,
+                columns: table_stats.column_names(),
+                bytes_hint: Some(table_stats.bytes),
+                table: Some(Arc::new(table_stats)),
+            })
+        });
+
+        let LogicalPlan::Project { input, .. } = optimized else {
+            panic!("three-way reorder must preserve the requested projection")
+        };
+        // The parsed SELECT projection wraps the optimizer's projection that
+        // restores the original qualified output order after reordering.
+        let reordered = match *input {
+            LogicalPlan::Project { input, .. } => *input,
+            other => other,
+        };
+        let LogicalPlan::Join { left, right, .. } = reordered else {
+            panic!("reordered outer join missing")
+        };
+        assert!(matches!(
+            right.as_ref(),
+            LogicalPlan::Scan { table, .. } if table == "a"
+        ));
+        let LogicalPlan::Join {
+            left,
+            right,
+            condition,
+            distribution,
+            ..
+        } = *left
+        else {
+            panic!("NDV-favored B-C pair missing")
+        };
+        assert!(matches!(
+            left.as_ref(),
+            LogicalPlan::Scan { table, .. } if table == "c"
+        ));
+        assert!(matches!(
+            right.as_ref(),
+            LogicalPlan::Scan { table, .. } if table == "b"
+        ));
+        assert_eq!(distribution, JoinDistribution::BroadcastRight);
+        assert_eq!(
+            condition,
+            Some(Expr::BinaryOp {
+                left: Box::new(Expr::Column("c.k2".into())),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Column("b.k2".into())),
+            })
+        );
+    }
+
+    #[test]
+    fn join_order_uses_current_per_key_ndv_for_equal_sized_relations() {
+        let plan =
+            sql_to_logical_plan("SELECT * FROM a a JOIN b b ON a.k=b.k1 JOIN c c ON b.k2=c.k")
+                .unwrap();
+        let optimized = optimize_with_statistics(plan, &mut |table| {
+            let (columns, ndvs) = match table {
+                // The a-b key is low-cardinality; the b-c key is unique.
+                // Equal source sizes therefore favor joining b-c first.
+                "a" => (vec!["k"], vec![1_000]),
+                "b" => (vec!["k1", "k2"], vec![1_000, 1_000_000]),
+                "c" => (vec!["k"], vec![1_000_000]),
+                _ => return None,
+            };
+            let rows = 1_000_000;
+            let mut table_stats = table_statistics(rows);
+            table_stats.columns = columns
+                .into_iter()
+                .zip(ndvs)
+                .map(|(name, ndv)| ColumnStatistics {
+                    name: name.into(),
+                    data_type: DataType::Int64,
+                    null_count: Some(0),
+                    min: None,
+                    max: None,
+                    bounds_exact: false,
+                    distinct: None,
+                    distinct_exact: Some(ndv),
+                    quantiles: None,
+                    histogram: None,
+                    bytes: None,
+                })
+                .collect();
+            table_stats.rows = rows;
+            Some(RelationStatistics {
+                rows,
+                columns: table_stats.column_names(),
+                bytes_hint: Some(100_000_000),
+                table: Some(Arc::new(table_stats)),
+            })
+        });
+
+        let LogicalPlan::Project { input, .. } = optimized else {
+            panic!("join reorder must preserve the written projection")
+        };
+        let LogicalPlan::Join { left, right, .. } = *input else {
+            panic!("reordered outer join missing")
+        };
+        assert!(matches!(right.as_ref(), LogicalPlan::Scan { table, .. } if table == "a"));
+        let LogicalPlan::Join { left, right, .. } = *left else {
+            panic!("NDV-favored first pair missing")
+        };
+        assert!(matches!(left.as_ref(), LogicalPlan::Scan { table, .. } if table == "b"));
+        assert!(matches!(right.as_ref(), LogicalPlan::Scan { table, .. } if table == "c"));
+    }
+
+    #[test]
+    fn composite_key_cost_uses_conservative_max_ndv_not_independence_product() {
+        let mut left = estimate(1_000, Some(100_000));
+        left.alias = "l".into();
+        left.column_ndv = HashMap::from([("l.k1".into(), 100), ("l.k2".into(), 100)]);
+        let mut right = estimate(1_000, Some(100_000));
+        right.alias = "r".into();
+        right.column_ndv = HashMap::from([("r.k1".into(), 100), ("r.k2".into(), 100)]);
+        let condition = Expr::And(
+            Box::new(Expr::BinaryOp {
+                left: Box::new(Expr::Column("l.k1".into())),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Column("r.k1".into())),
+            }),
+            Box::new(Expr::BinaryOp {
+                left: Box::new(Expr::Column("l.k2".into())),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Column("r.k2".into())),
+            }),
+        );
+
+        let joined = estimate_join(&left, &right, &condition);
+        assert_eq!(joined.rows, 10_000);
+        assert!(joined.join_ndv_used);
+        // Multiplying both NDVs would guess 100 rows, unjustified without
+        // joint statistics or an independence assumption.
+    }
+
+    #[test]
+    fn ndv_join_cost_does_not_change_broadcast_admission_rows() {
+        let mut left = estimate(3_000_000, Some(1_000));
+        left.alias = "l".into();
+        left.column_ndv.insert("l.k".into(), 1);
+        let mut right = estimate(3_000_000, Some(1_000));
+        right.alias = "r".into();
+        right.column_ndv.insert("r.k".into(), 1);
+        let condition = Expr::BinaryOp {
+            left: Box::new(Expr::Column("l.k".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column("r.k".into())),
+        };
+        let joined = estimate_join(&left, &right, &condition);
+        assert!(joined.rows > BROADCAST_BUILD_MAX_ROWS * 4);
+        let cost = JoinCost::for_pair(&left, &right, &joined);
+        let distribution_probe = Estimate {
+            rows: cost.distribution_rows,
+            bytes: Some(cost.bytes),
+            alias: "__join".into(),
+            columns: Vec::new(),
+            column_ndv: HashMap::new(),
+            join_ndv_used: false,
+        };
+        let build = estimate(1_000_000, Some(1_000));
+        assert_eq!(
+            join_distribution(JoinType::Inner, Some(&joined), Some(&build)),
+            JoinDistribution::BroadcastRight,
+            "test must distinguish the heuristic estimate from the guarded estimate"
+        );
+        assert_eq!(
+            join_distribution(JoinType::Inner, Some(&distribution_probe), Some(&build)),
+            JoinDistribution::Partitioned
+        );
+    }
+
+    #[test]
     fn reorders_a_four_way_chain_with_exact_output_order() {
         let plan = sql_to_logical_plan(
             "SELECT * FROM large l JOIN medium m ON l.id=m.id JOIN tiny t ON m.id=t.id JOIN micro u ON t.id=u.id",
@@ -1449,6 +3277,620 @@ mod tests {
         let rendered = format!("{input:?}");
         assert!(rendered.contains("table: \"nano\""));
         assert!(rendered.contains("table: \"micro\""));
+    }
+
+    #[test]
+    fn reorders_a_six_relation_comma_join_with_cyclic_composite_equality_edges() {
+        let scan = |table: &str, alias: &str| LogicalPlan::Scan {
+            table: table.into(),
+            alias: Some(alias.into()),
+            columns: None,
+        };
+        let eq = |left: &str, right: &str| Expr::BinaryOp {
+            left: Box::new(Expr::Column(left.into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column(right.into())),
+        };
+        let and = |left, right| Expr::And(Box::new(left), Box::new(right));
+        let join = |left, right, join_type, condition| LogicalPlan::Join {
+            left: Box::new(left),
+            right: Box::new(right),
+            join_type,
+            condition,
+            using_columns: None,
+            assert_single_match: false,
+            distribution: JoinDistribution::Partitioned,
+        };
+        let filtered_part = LogicalPlan::Filter {
+            input: Box::new(scan("part", "p")),
+            predicate: Expr::Like {
+                expr: Box::new(Expr::Column("p.p_name".into())),
+                pattern: Box::new(Expr::Literal(ScalarValue::Utf8("%green%".into()))),
+                negated: false,
+                case_insensitive: false,
+            },
+        };
+        let part_supplier = join(filtered_part, scan("supplier", "s"), JoinType::Cross, None);
+        let part_supplier_lineitem = join(
+            part_supplier,
+            scan("lineitem", "l"),
+            JoinType::Inner,
+            Some(and(
+                eq("s.s_suppkey", "l.l_suppkey"),
+                eq("p.p_partkey", "l.l_partkey"),
+            )),
+        );
+        let with_partsupp = join(
+            part_supplier_lineitem,
+            scan("partsupp", "ps"),
+            JoinType::Inner,
+            Some(and(
+                and(
+                    eq("l.l_suppkey", "ps.ps_suppkey"),
+                    eq("l.l_partkey", "ps.ps_partkey"),
+                ),
+                eq("p.p_partkey", "ps.ps_partkey"),
+            )),
+        );
+        let with_orders = join(
+            with_partsupp,
+            scan("orders", "o"),
+            JoinType::Inner,
+            Some(eq("l.l_orderkey", "o.o_orderkey")),
+        );
+        let plan = join(
+            with_orders,
+            scan("nation", "n"),
+            JoinType::Inner,
+            Some(eq("s.s_nationkey", "n.n_nationkey")),
+        );
+        let original = format!("{plan:?}");
+        let optimized = optimize_with_statistics(plan, &mut |table| {
+            let (rows, bytes, columns) = match table {
+                "part" => (2_000, 48_000, vec!["p_partkey"]),
+                "supplier" => (100, 7_200, vec!["s_suppkey", "s_nationkey"]),
+                "lineitem" => (
+                    60_175,
+                    1_330_469,
+                    vec!["l_orderkey", "l_partkey", "l_suppkey"],
+                ),
+                "partsupp" => (8_000, 251_210, vec!["ps_partkey", "ps_suppkey"]),
+                "orders" => (15_000, 322_570, vec!["o_orderkey"]),
+                "nation" => (25, 1_838, vec!["n_nationkey"]),
+                _ => return None,
+            };
+            Some(RelationStatistics::exact_with_bytes(
+                rows,
+                columns.into_iter().map(str::to_owned).collect(),
+                bytes,
+            ))
+        });
+        assert_ne!(
+            format!("{optimized:?}"),
+            original,
+            "join order should change"
+        );
+
+        fn inspect(
+            plan: &LogicalPlan,
+            joins: &mut usize,
+            filters: &mut usize,
+            equalities: &mut usize,
+        ) -> HashSet<String> {
+            match plan {
+                LogicalPlan::Project { input, .. } => inspect(input, joins, filters, equalities),
+                LogicalPlan::Filter { input, predicate } => {
+                    assert!(matches!(predicate, Expr::Like { .. }));
+                    *filters += 1;
+                    inspect(input, joins, filters, equalities)
+                }
+                LogicalPlan::Scan { table, alias, .. } => {
+                    HashSet::from([alias.clone().unwrap_or_else(|| table.clone())])
+                }
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    join_type: JoinType::Inner,
+                    condition: Some(condition),
+                    ..
+                } => {
+                    *joins += 1;
+                    fn count_equalities(expression: &Expr) -> usize {
+                        match expression {
+                            Expr::And(left, right) => {
+                                count_equalities(left) + count_equalities(right)
+                            }
+                            Expr::BinaryOp {
+                                op: BinaryOp::Eq, ..
+                            } => 1,
+                            _ => 0,
+                        }
+                    }
+                    *equalities += count_equalities(condition);
+                    let mut aliases = inspect(left, joins, filters, equalities);
+                    let right_aliases = inspect(right, joins, filters, equalities);
+                    assert!(aliases.is_disjoint(&right_aliases));
+                    aliases.extend(right_aliases);
+                    aliases
+                }
+                other => panic!("expected a reordered, fully connected inner-join tree: {other:?}"),
+            }
+        }
+
+        let mut joins = 0;
+        let mut filters = 0;
+        let mut equalities = 0;
+        assert_eq!(
+            inspect(&optimized, &mut joins, &mut filters, &mut equalities),
+            HashSet::from(["p", "s", "l", "ps", "o", "n"].map(str::to_owned))
+        );
+        assert_eq!(joins, 5, "the connected six-relation graph has five joins");
+        assert_eq!(
+            filters, 1,
+            "the scan-local LIKE predicate must be preserved"
+        );
+        assert_eq!(
+            equalities, 7,
+            "each original join equality appears exactly once"
+        );
+    }
+
+    #[test]
+    fn tied_cyclic_join_costs_keep_the_written_left_deep_order() {
+        let plan = sql_to_logical_plan(
+            "SELECT * FROM a x JOIN b y ON x.k=y.k JOIN c z ON y.k=z.k JOIN d w ON z.k=w.k AND x.k=w.k JOIN e v ON w.k=v.k JOIN f u ON v.k=u.k",
+        )
+        .unwrap();
+        let optimized = optimize_with_statistics(plan, &mut |_| {
+            Some(RelationStatistics::exact_with_bytes(
+                100,
+                vec!["k".into()],
+                8_000,
+            ))
+        });
+
+        fn leaf_order(plan: &LogicalPlan, output: &mut Vec<String>) {
+            match plan {
+                LogicalPlan::Project { input, .. } => leaf_order(input, output),
+                LogicalPlan::Join { left, right, .. } => {
+                    leaf_order(left, output);
+                    leaf_order(right, output);
+                }
+                LogicalPlan::Scan { alias, table, .. } => {
+                    output.push(alias.clone().unwrap_or_else(|| table.clone()));
+                }
+                other => panic!("expected a scan-only join graph, got {other:?}"),
+            }
+        }
+
+        let mut actual = Vec::new();
+        leaf_order(&optimized, &mut actual);
+        assert_eq!(actual, ["x", "y", "z", "w", "v", "u"]);
+    }
+
+    #[test]
+    fn sum_keeps_written_join_order_for_floating_result_reproducibility() {
+        let plan = sql_to_logical_plan(
+            "SELECT SUM(x.amount) FROM a x JOIN b y ON x.k=y.k JOIN c z ON y.k=z.k JOIN d w ON z.k=w.k AND x.k=w.k",
+        )
+        .unwrap();
+        let optimized = optimize_with_statistics(plan, &mut |_| {
+            Some(RelationStatistics::exact_with_bytes(
+                100,
+                vec!["k".into(), "amount".into()],
+                16_000,
+            ))
+        });
+
+        fn leaf_order(plan: &LogicalPlan, output: &mut Vec<String>) {
+            match plan {
+                LogicalPlan::Project { input, .. } => leaf_order(input, output),
+                LogicalPlan::Aggregate { input, .. } => leaf_order(input, output),
+                LogicalPlan::Join { left, right, .. } => {
+                    leaf_order(left, output);
+                    leaf_order(right, output);
+                }
+                LogicalPlan::Scan { alias, table, .. } => {
+                    output.push(alias.clone().unwrap_or_else(|| table.clone()));
+                }
+                other => panic!("expected a scan-only aggregate join graph, got {other:?}"),
+            }
+        }
+
+        let mut actual = Vec::new();
+        leaf_order(&optimized, &mut actual);
+        assert_eq!(actual, ["x", "y", "z", "w"]);
+    }
+
+    #[test]
+    fn factors_common_equality_across_q19_shaped_or_branches() {
+        let scan = |table: &str, alias: &str| LogicalPlan::Scan {
+            table: table.into(),
+            alias: Some(alias.into()),
+            columns: None,
+        };
+        let equality = || Expr::BinaryOp {
+            left: Box::new(Expr::Column("p.p_partkey".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column("l.l_partkey".into())),
+        };
+        let brand = |value: &str| Expr::BinaryOp {
+            left: Box::new(Expr::Column("p.p_brand".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Literal(ScalarValue::Utf8(value.into()))),
+        };
+        let quantity = |op, value| Expr::BinaryOp {
+            left: Box::new(Expr::Column("l.l_quantity".into())),
+            op,
+            right: Box::new(Expr::Literal(ScalarValue::Int64(value))),
+        };
+        let branch = |brand_value, low, high| {
+            Expr::And(
+                Box::new(equality()),
+                Box::new(Expr::And(
+                    Box::new(brand(brand_value)),
+                    Box::new(Expr::And(
+                        Box::new(quantity(BinaryOp::Ge, low)),
+                        Box::new(quantity(BinaryOp::Le, high)),
+                    )),
+                )),
+            )
+        };
+        let predicate = Expr::Or(
+            Box::new(Expr::Or(
+                Box::new(branch("Brand#12", 1, 11)),
+                Box::new(branch("Brand#23", 10, 20)),
+            )),
+            Box::new(branch("Brand#34", 20, 30)),
+        );
+        let plan = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Join {
+                left: Box::new(scan("lineitem", "l")),
+                right: Box::new(scan("part", "p")),
+                join_type: JoinType::Cross,
+                condition: None,
+                using_columns: None,
+                assert_single_match: false,
+                distribution: JoinDistribution::Partitioned,
+            }),
+            predicate,
+        };
+        let optimized = optimize_with_statistics(plan, &mut |table| {
+            let columns = match table {
+                "lineitem" => vec!["l_partkey", "l_quantity"],
+                "part" => vec!["p_partkey", "p_brand"],
+                _ => return None,
+            };
+            Some(RelationStatistics::exact_with_bytes(
+                100,
+                columns.into_iter().map(str::to_owned).collect(),
+                4_000,
+            ))
+        });
+        let LogicalPlan::Filter { input, predicate } = optimized else {
+            panic!("branch-specific predicates must remain as a residual filter");
+        };
+        let LogicalPlan::Join {
+            join_type: JoinType::Inner,
+            condition: Some(condition),
+            ..
+        } = *input
+        else {
+            panic!("the common equality must become an inner join key");
+        };
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOp::Eq,
+            right,
+        } = condition
+        else {
+            panic!("the extracted join key must remain an equality");
+        };
+        let columns = [left.as_ref(), right.as_ref()]
+            .into_iter()
+            .map(|expression| match expression {
+                Expr::Column(name) => name.as_str(),
+                _ => panic!("the extracted join key must retain qualified columns"),
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(columns, HashSet::from(["p.p_partkey", "l.l_partkey"]));
+        let residual = format!("{predicate:?}");
+        for brand in ["Brand#12", "Brand#23", "Brand#34"] {
+            assert!(residual.contains(brand));
+        }
+        assert!(!residual.contains("p_partkey"));
+        assert!(!residual.contains("l_partkey"));
+    }
+
+    #[test]
+    fn does_not_factor_when_an_or_branch_lacks_the_cross_equality() {
+        let equality = Expr::BinaryOp {
+            left: Box::new(Expr::Column("p.p_partkey".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column("l.l_partkey".into())),
+        };
+        let plan = LogicalPlan::Filter {
+            input: Box::new(LogicalPlan::Join {
+                left: Box::new(LogicalPlan::Scan {
+                    table: "lineitem".into(),
+                    alias: Some("l".into()),
+                    columns: None,
+                }),
+                right: Box::new(LogicalPlan::Scan {
+                    table: "part".into(),
+                    alias: Some("p".into()),
+                    columns: None,
+                }),
+                join_type: JoinType::Cross,
+                condition: None,
+                using_columns: None,
+                assert_single_match: false,
+                distribution: JoinDistribution::Partitioned,
+            }),
+            predicate: Expr::Or(
+                Box::new(Expr::And(
+                    Box::new(equality),
+                    Box::new(Expr::Literal(ScalarValue::Bool(true))),
+                )),
+                Box::new(Expr::Literal(ScalarValue::Bool(false))),
+            ),
+        };
+        let optimized = optimize_with_statistics(plan, &mut |_| None);
+        let LogicalPlan::Filter { input, .. } = optimized else {
+            panic!("unsupported OR shapes must retain their filter");
+        };
+        assert!(matches!(
+            input.as_ref(),
+            LogicalPlan::Join {
+                join_type: JoinType::Cross,
+                condition: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn subset_dp_finds_lower_cost_bushy_tree_and_preserves_orientation_and_outputs() {
+        let sql = "SELECT * FROM a a JOIN b b ON a.id=b.a_id JOIN c c ON b.c_id=c.b_id JOIN d d ON c.id=d.c_id";
+        let plan = sql_to_logical_plan(sql).unwrap();
+        let make_stats = |table: &str| -> Option<RelationStatistics> {
+            let (rows, columns) = match table {
+                "a" => (1_000, vec![("id", 1_000)]),
+                "b" => (1_000_000, vec![("a_id", 1_000_000), ("c_id", 100_000)]),
+                "c" => (1_000_000, vec![("b_id", 100_000), ("id", 1_000_000)]),
+                "d" => (1_000, vec![("c_id", 1_000)]),
+                _ => return None,
+            };
+            let mut table_stats = table_statistics(1);
+            table_stats.rows = rows;
+            table_stats.bytes = rows.saturating_mul(10);
+            table_stats.columns = columns
+                .into_iter()
+                .map(|(name, ndv)| ColumnStatistics {
+                    name: name.into(),
+                    data_type: DataType::Int64,
+                    null_count: Some(0),
+                    min: None,
+                    max: None,
+                    bounds_exact: false,
+                    distinct: None,
+                    distinct_exact: Some(ndv),
+                    quantiles: None,
+                    histogram: None,
+                    bytes: None,
+                })
+                .collect();
+            Some(RelationStatistics {
+                rows,
+                columns: table_stats.column_names(),
+                bytes_hint: Some(table_stats.bytes),
+                table: Some(Arc::new(table_stats)),
+            })
+        };
+        let optimized = optimize_with_statistics(plan.clone(), &mut |table| make_stats(table));
+        let LogicalPlan::Project { input, columns } = &optimized else {
+            panic!("bushy reordering must restore the original projection")
+        };
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| match column {
+                    Expr::Alias { name, .. } => name.as_str(),
+                    _ => panic!("qualified output alias missing"),
+                })
+                .collect::<Vec<_>>(),
+            vec!["a.id", "b.a_id", "b.c_id", "c.b_id", "c.id", "d.c_id"]
+        );
+        let join_tree = match input.as_ref() {
+            LogicalPlan::Project { input, .. } => input.as_ref(),
+            other => other,
+        };
+        let LogicalPlan::Join { left, right, .. } = join_tree else {
+            panic!("root join missing")
+        };
+        assert!(
+            matches!(left.as_ref(), LogicalPlan::Join { .. })
+                && matches!(right.as_ref(), LogicalPlan::Join { .. }),
+            "the winning tree should join both ends before combining them: {input:?}"
+        );
+        fn assert_oriented(plan: &LogicalPlan) -> HashSet<String> {
+            match plan {
+                LogicalPlan::Scan { table, alias, .. } => {
+                    HashSet::from([alias.clone().unwrap_or_else(|| table.clone())])
+                }
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    condition: Some(condition),
+                    ..
+                } => {
+                    let left_aliases = assert_oriented(left);
+                    let right_aliases = assert_oriented(right);
+                    fn check(
+                        expr: &Expr,
+                        left_aliases: &HashSet<String>,
+                        right_aliases: &HashSet<String>,
+                    ) {
+                        match expr {
+                            Expr::And(a, b) => {
+                                check(a, left_aliases, right_aliases);
+                                check(b, left_aliases, right_aliases);
+                            }
+                            Expr::BinaryOp {
+                                left: a,
+                                op: BinaryOp::Eq,
+                                right: b,
+                            } => {
+                                let (Expr::Column(a), Expr::Column(b)) = (a.as_ref(), b.as_ref())
+                                else {
+                                    panic!("qualified equality expected")
+                                };
+                                let a = a.split_once('.').unwrap().0;
+                                let b = b.split_once('.').unwrap().0;
+                                assert!(left_aliases.contains(a));
+                                assert!(right_aliases.contains(b));
+                            }
+                            other => panic!("unexpected join predicate: {other:?}"),
+                        }
+                    }
+                    check(condition, &left_aliases, &right_aliases);
+                    left_aliases.union(&right_aliases).cloned().collect()
+                }
+                other => panic!("expected scan or join below the output project: {other:?}"),
+            }
+        }
+        assert_eq!(
+            assert_oriented(join_tree),
+            HashSet::from(["a", "b", "c", "d"].map(str::to_owned))
+        );
+        fn contains_broadcast(plan: &LogicalPlan) -> bool {
+            match plan {
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    distribution,
+                    ..
+                } => {
+                    *distribution == JoinDistribution::BroadcastRight
+                        || contains_broadcast(left)
+                        || contains_broadcast(right)
+                }
+                _ => false,
+            }
+        }
+        assert!(
+            contains_broadcast(join_tree),
+            "the cheaper exact source must be oriented as the build side when safe"
+        );
+
+        fn cost(
+            plan: &LogicalPlan,
+            stats: &mut impl FnMut(&str) -> Option<RelationStatistics>,
+        ) -> (u64, Estimate) {
+            match plan {
+                LogicalPlan::Project { input, .. } => cost(input, stats),
+                LogicalPlan::Scan { .. } => (0, relation(plan, stats).unwrap()),
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    condition: Some(condition),
+                    ..
+                } => {
+                    let (left_cost, left_estimate) = cost(left, stats);
+                    let (right_cost, right_estimate) = cost(right, stats);
+                    let joined = estimate_join(&left_estimate, &right_estimate, condition);
+                    (
+                        left_cost
+                            .saturating_add(right_cost)
+                            .saturating_add(joined.rows),
+                        joined,
+                    )
+                }
+                other => panic!("unsupported node in cost fixture: {other:?}"),
+            }
+        }
+        let bushy_cost = cost(&optimized, &mut |table| make_stats(table)).0;
+        let input = match plan {
+            LogicalPlan::Project { input, .. } => *input,
+            other => other,
+        };
+        let LogicalPlan::Join {
+            left,
+            right,
+            join_type,
+            condition,
+            using_columns,
+            ..
+        } = input
+        else {
+            panic!("expected join")
+        };
+        let best_left_deep = reorder_left_deep_inner(
+            *left,
+            *right,
+            join_type,
+            condition.as_ref(),
+            using_columns.as_ref(),
+            &mut |table| make_stats(table),
+        )
+        .expect("left-deep baseline must be available");
+        let left_deep_cost = cost(&best_left_deep, &mut |table| make_stats(table)).0;
+        assert!(
+            bushy_cost < left_deep_cost,
+            "subset DP cost {bushy_cost} must beat the exhaustive left-deep baseline {left_deep_cost}"
+        );
+    }
+
+    #[test]
+    fn bushy_subset_rewrite_fails_closed_without_exact_stats_or_for_non_tree_shape() {
+        for sql in [
+            "SELECT * FROM a a JOIN b b ON a.id=b.id JOIN c c ON b.id=c.id JOIN d d ON c.id=d.id",
+            // Three edges over four aliases is disconnected when the first
+            // three form a cycle; it is not a safe connected join tree.
+            "SELECT * FROM a a JOIN b b ON a.id=b.id JOIN c c ON b.id=c.id JOIN d d ON a.id=c.id",
+            "SELECT * FROM a a JOIN b b ON a.id=b.id JOIN c c ON b.id=c.id JOIN (SELECT id FROM d) d ON c.id=d.id",
+        ] {
+            let plan = sql_to_logical_plan(sql).unwrap();
+            let input = match plan {
+                LogicalPlan::Project { input, .. } => *input,
+                other => other,
+            };
+            let LogicalPlan::Join {
+                left,
+                right,
+                join_type,
+                condition,
+                using_columns,
+                ..
+            } = input
+            else {
+                panic!("expected join")
+            };
+            let mut lookup = |table: &str| {
+                if (table == "d" && sql.contains("SELECT id FROM d"))
+                    || (table == "c" && sql.ends_with("c.id=d.id"))
+                {
+                    return None;
+                }
+                Some(RelationStatistics::exact_with_bytes(
+                    1_000,
+                    vec!["id".into()],
+                    10_000,
+                ))
+            };
+            assert!(
+                reorder_bushy_tree_inner(
+                    *left,
+                    *right,
+                    join_type,
+                    condition.as_ref(),
+                    using_columns.as_ref(),
+                    &mut lookup,
+                )
+                .is_none(),
+                "unsupported shape must preserve fallback: {sql}"
+            );
+        }
     }
 
     #[test]
@@ -1665,6 +4107,8 @@ mod tests {
             bytes,
             alias: "t".into(),
             columns: vec![],
+            column_ndv: HashMap::new(),
+            join_ndv_used: false,
         }
     }
 
@@ -1673,6 +4117,8 @@ mod tests {
         let mut source = SourceStatistics {
             identity_sha256: "current".into(),
             row_count: 10,
+            file_count: 1,
+            row_groups: None,
             bytes: Some(BROADCAST_BUILD_MAX_BYTES + 1),
             columns: vec!["id".into()],
             schema: Arc::new(Schema::new(vec![arrow::datatypes::Field::new(
@@ -1691,6 +4137,10 @@ mod tests {
         let bound = relation(&scan, &mut |_| Some(stale.clone())).unwrap();
         assert_eq!(bound.rows, 10);
         assert_eq!(bound.bytes, source.bytes);
+        assert!(
+            bound.column_ndv.is_empty(),
+            "stale source statistics must not influence join ordering"
+        );
         assert_eq!(
             join_distribution(JoinType::Left, Some(&estimate(10_000, None)), Some(&bound)),
             JoinDistribution::Partitioned,
@@ -1937,7 +4387,10 @@ mod tests {
         close(selectivity("region IS NULL"), 0.1);
         close(selectivity("region IS NOT NULL"), 0.9);
         close(selectivity("region IN ('east', 'west')"), 0.45);
-        close(selectivity("id < 250 OR id >= 750"), 0.4375);
+        close(selectivity("id < 250 OR id >= 750"), 0.5);
+        close(selectivity("id < 250 OR id < 750"), 0.75);
+        close(selectivity("id < 500 OR id > 500"), 0.999);
+        close(selectivity("id <= 500 OR id > 500"), 1.0);
         close(selectivity("NOT (id < 250)"), 0.75);
         close(selectivity("region LIKE 'e%'"), 1.0);
         close(selectivity("region = 'zulu'"), 0.0);
@@ -1954,6 +4407,25 @@ mod tests {
             99.0 / 999.0,
         );
         close(filter_selectivity(&predicate_of("id > 2000"), &table), 0.0);
+    }
+
+    #[test]
+    fn date_range_selectivity_uses_the_typed_date_sketch() {
+        // The 504M-row qualification includes date-window shapes such as
+        // Y02/Y03. Keep a small deterministic equivalent here so a DATE
+        // literal's day-number representation is proven to reach the same
+        // range estimator used for numeric statistics.
+        let mut table = table_statistics(366);
+        table.columns[0].data_type = DataType::Date32;
+        table.columns[0].min = Some(StatValue::Date(0));
+        table.columns[0].max = Some(StatValue::Date(365));
+
+        let predicate = predicate_of("id >= DATE '1970-04-01' AND id < DATE '1970-07-01'");
+        let estimated = filter_selectivity(&predicate, &table);
+        assert!(
+            (estimated - 0.25).abs() < 0.04,
+            "three-month date window should estimate near one quarter of the year, got {estimated}"
+        );
     }
 
     #[test]
@@ -2036,6 +4508,7 @@ mod tests {
                 op: BinaryOp::Eq,
                 right: Box::new(Expr::Column("r.id".into())),
             }),
+            assert_single_match: false,
             using_columns: None,
             distribution: JoinDistribution::Partitioned,
         };

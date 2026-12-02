@@ -3,12 +3,38 @@ import unittest.mock
 import sys
 import tempfile
 import json
+import hashlib
+import subprocess
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from aks_distributed_compare import (active_worker_nodes, merge_stage_execution,
-                                     summarize_successful_latencies, validate_topology,
-                                     write_progress_checkpoint)
+                                     summarize_successful_latencies, write_progress_checkpoint,
+                                     summarize_numeric_metrics, summarize_stage_execution,
+                                     write_report_checkpoint, Engines,
+                                     query_admission_wait_ms, validate_isolated_targets,
+                                     run_aks_trino_client_contract,
+                                     production_state, active_query_ids,
+                                     validate_trino_client_contract_report,
+                                     verify_blobs, evaluate_performance_target,
+                                     summarize_case_resources,
+                                     apply_runtime_qualification_gates)
+from aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
+
+
+def exact_observations(fixture_cases):
+    observations = {}
+    for case in fixture_cases:
+        expected_error = case.get("expected_error")
+        observation = ({"error": expected_error} if expected_error is not None
+                       else {"columns": [], "rows": []})
+        observations[case["name"]] = {
+            "sql": case["sql"],
+            "reference": observation,
+            "kaveon": json.loads(json.dumps(observation)),
+            "exact": True,
+        }
+    return observations
 
 
 class ProgressCheckpointTests(unittest.TestCase):
@@ -31,12 +57,355 @@ class ProgressCheckpointTests(unittest.TestCase):
             self.assertEqual(payload["throughput_rounds"]["trino"], 1)
             self.assertFalse(progress.with_name(progress.name + ".tmp").exists())
 
+    def test_report_checkpoint_atomically_preserves_completed_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            report = {"cases": {"high_groups": {"kaveon_ms": [120.0]}},
+                      "throughput": {"kaveon": [{"successful_qps": 3.0}]}}
+            written = write_report_checkpoint(
+                output, report, phase="kaveon throughput round 1", completed_rounds=2
+            )
+            self.assertEqual(written, output)
+            payload = json.loads(output.read_text())
+            self.assertEqual(payload["checkpoint"]["completed_rounds"], 2)
+            self.assertEqual(payload["cases"]["high_groups"]["kaveon_ms"], [120.0])
+            self.assertEqual(payload["throughput"]["kaveon"][0]["successful_qps"], 3.0)
+            self.assertFalse(output.with_name(output.name + ".checkpoint.tmp").exists())
+
+
+class TrinoClientContractJobTests(unittest.TestCase):
+    def test_remote_contract_runs_with_secret_file_paths_and_restores_parked_trino(self):
+        class Kube:
+            def __init__(self):
+                self.scales = []
+
+            def statefulset(self, name):
+                return {"spec": {"replicas": 0}}
+
+            def scale(self, name, replicas):
+                self.scales.append((name, replicas))
+
+            def wait_ready(self, name, replicas):
+                return {"spec": {"replicas": replicas}}
+
+            def wait_pods_gone(self, name):
+                return None
+
+        kube = Kube()
+        with tempfile.TemporaryDirectory() as directory, unittest.mock.patch.dict(
+            "os.environ", {
+                "KAVEON_URL": "https://kaveon-benchmark.kaveon.svc.cluster.local:8080",
+                "TRINO_URL": "https://kaveon-trino-benchmark-trino.kaveon.svc.cluster.local:8443",
+                "KAVEON_EXPECTED_IMAGE_DIGEST": "sha256:" + "a" * 64,
+            }, clear=False,
+        ), unittest.mock.patch("aks_distributed_compare.subprocess.run") as run:
+            output = Path(directory) / "comparison.json"
+            fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+            fixture_bytes = fixture_path.read_bytes()
+            fixture_cases = json.loads(fixture_bytes)
+
+            def run_contract(command, **kwargs):
+                report_path = Path(command[command.index("--output") + 1])
+                report_path.write_text(json.dumps({
+                    "endpoint_scope": "remote-https",
+                    "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+                    "reference_version": "483",
+                    "client_version": "0.339.0",
+                    "kaveon_image_id": "sha256:" + "a" * 64,
+                    "cases": exact_observations(fixture_cases),
+                    "summary": {"passed": len(fixture_cases), "total": len(fixture_cases), "failed": 0},
+                }))
+                return type("Process", (), {"returncode": 0})()
+
+            run.side_effect = run_contract
+            report = run_aks_trino_client_contract(kube, "benchmark-trino-coordinator", output)
+
+        self.assertEqual(report["summary"]["passed"], len(fixture_cases))
+        self.assertEqual(report["deployment_environment"], "AKS")
+        self.assertEqual(report["execution_attestation"], {
+            "runner": "aks_distributed_compare",
+            "endpoint_scope": "in-cluster-service-dns",
+        })
+        self.assertEqual(kube.scales, [("benchmark-trino-coordinator", 1), ("benchmark-trino-coordinator", 0)])
+        command = run.call_args.args[0]
+        self.assertIn("--allow-remote-endpoints", command)
+        self.assertIn("/auth/security.json", command)
+        self.assertIn("/trino-auth/client-password", command)
+        self.assertNotIn("bearer", " ".join(command).lower())
+
+    def test_client_contract_failure_still_restores_parked_trino(self):
+        class Kube:
+            def __init__(self):
+                self.scales = []
+
+            def statefulset(self, name):
+                return {"spec": {"replicas": 0}}
+
+            def scale(self, name, replicas):
+                self.scales.append((name, replicas))
+
+            def wait_ready(self, name, replicas):
+                return None
+
+            def wait_pods_gone(self, name):
+                return None
+
+        kube = Kube()
+        with tempfile.TemporaryDirectory() as directory, unittest.mock.patch.dict(
+            "os.environ", {
+                "KAVEON_URL": "https://kaveon-benchmark.kaveon.svc.cluster.local:8080",
+                "TRINO_URL": "https://kaveon-trino-benchmark-trino.kaveon.svc.cluster.local:8443",
+                "KAVEON_EXPECTED_IMAGE_DIGEST": "sha256:" + "a" * 64,
+            }, clear=False,
+        ), unittest.mock.patch("aks_distributed_compare.subprocess.run") as run:
+            def run_contract(command, **kwargs):
+                report_path = Path(command[command.index("--output") + 1])
+                report_path.write_text(json.dumps({"summary": {"passed": 0, "total": 0, "failed": 0}}))
+                return type("Process", (), {"returncode": 1})()
+
+            run.side_effect = run_contract
+            with self.assertRaisesRegex(RuntimeError, "process failed"):
+                run_aks_trino_client_contract(kube, "benchmark-trino-coordinator", Path(directory) / "r.json")
+        self.assertEqual(kube.scales[-1], ("benchmark-trino-coordinator", 0))
+
+    def test_contract_gate_rejects_empty_or_partial_corpus(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+        fixture_bytes = fixture_path.read_bytes()
+        fixture_cases = json.loads(fixture_bytes)
+        digest = hashlib.sha256(fixture_bytes).hexdigest()
+        expected_image = "sha256:" + "b" * 64
+
+        def report_for(cases):
+            return {
+                "deployment_environment": "AKS",
+                "execution_attestation": {
+                    "runner": "aks_distributed_compare",
+                    "endpoint_scope": "in-cluster-service-dns",
+                },
+                "fixture_sha256": digest,
+                "reference_version": "483",
+            "client_version": "0.339.0",
+                "kaveon_image_id": expected_image,
+                "cases": cases,
+                "summary": {"passed": len(cases), "total": len(cases), "failed": 0},
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "corpus mismatch"):
+            validate_trino_client_contract_report(
+                report_for({}), expected_image_digest=expected_image)
+        partial = exact_observations(fixture_cases[:-1])
+        with self.assertRaisesRegex(RuntimeError, "corpus mismatch"):
+            validate_trino_client_contract_report(
+                report_for(partial), expected_image_digest=expected_image)
+
+    def test_contract_gate_rejects_changed_fixture_reference_image_and_failed_case(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+        fixture_bytes = fixture_path.read_bytes()
+        fixture_cases = json.loads(fixture_bytes)
+        names = [case["name"] for case in fixture_cases]
+        expected_image = "sha256:" + "c" * 64
+        good_cases = exact_observations(fixture_cases)
+        good_report = {
+            "deployment_environment": "AKS",
+            "execution_attestation": {
+                "runner": "aks_distributed_compare",
+                "endpoint_scope": "in-cluster-service-dns",
+            },
+            "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+            "reference_version": "483",
+            "client_version": "0.339.0",
+            "kaveon_image_id": expected_image,
+            "cases": good_cases,
+            "summary": {"passed": len(names), "total": len(names), "failed": 0},
+        }
+
+        for field, bad_value in (("fixture_sha256", "wrong"),
+                                 ("reference_version", "484"),
+                                 ("client_version", "0.338.0"),
+                                 ("kaveon_image_id", "sha256:" + "d" * 64)):
+            bad_report = dict(good_report, **{field: bad_value})
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                validate_trino_client_contract_report(
+                    bad_report, expected_image_digest=expected_image)
+
+        failed = dict(good_report)
+        failed["cases"] = dict(good_cases, **{names[0]: {**good_cases[names[0]], "exact": False}})
+        failed["summary"] = {"passed": len(names) - 1, "total": len(names), "failed": 1}
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            validate_trino_client_contract_report(
+                failed, expected_image_digest=expected_image)
+
+    def test_contract_gate_rejects_claimed_exact_without_matching_observations(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+        fixture_bytes = fixture_path.read_bytes()
+        fixture_cases = json.loads(fixture_bytes)
+        expected_image = "sha256:" + "e" * 64
+        cases = exact_observations(fixture_cases)
+        good_report = {
+            "deployment_environment": "AKS",
+            "execution_attestation": {
+                "runner": "aks_distributed_compare",
+                "endpoint_scope": "in-cluster-service-dns",
+            },
+            "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+            "reference_version": "483",
+            "client_version": "0.339.0",
+            "kaveon_image_id": expected_image,
+            "cases": cases,
+            "summary": {"passed": len(cases), "total": len(cases), "failed": 0},
+        }
+
+        for mutate in (
+            lambda row: row.pop("reference"),
+            lambda row: row.update(sql="SELECT 0"),
+            lambda row: row["kaveon"].update(client_decode_error="decode failed"),
+            lambda row: row["kaveon"].update(rows=[[1]]),
+            lambda row: row["kaveon"].update(columns=[{"name": "wrong", "type": "integer"}]),
+        ):
+            bad_report = json.loads(json.dumps(good_report))
+            mutate(bad_report["cases"][fixture_cases[0]["name"]])
+            with self.subTest(mutate=mutate), self.assertRaisesRegex(RuntimeError, "failed"):
+                validate_trino_client_contract_report(
+                    bad_report, expected_image_digest=expected_image)
+
+    def test_contract_gate_rejects_claimed_exact_with_incompatible_or_wrong_expected_error(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+        fixture_bytes = fixture_path.read_bytes()
+        fixture_cases = json.loads(fixture_bytes)
+        cases = exact_observations(fixture_cases)
+        expected_image = "sha256:" + "f" * 64
+        report = {
+            "deployment_environment": "AKS",
+            "execution_attestation": {
+                "runner": "aks_distributed_compare",
+                "endpoint_scope": "in-cluster-service-dns",
+            },
+            "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+            "reference_version": "483",
+            "client_version": "0.339.0",
+            "kaveon_image_id": expected_image,
+            "cases": cases,
+            "summary": {"passed": len(cases), "total": len(cases), "failed": 0},
+        }
+        error_case = next(case for case in fixture_cases if case.get("expected_error"))
+        different_engine_error = json.loads(json.dumps(report))
+        different_engine_error["cases"][error_case["name"]]["kaveon"]["error"]["code"] += 1
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            validate_trino_client_contract_report(
+                different_engine_error, expected_image_digest=expected_image)
+
+        wrong_reference_error = json.loads(json.dumps(report))
+        wrong_reference_error["cases"][error_case["name"]]["reference"]["error"]["name"] = "OTHER_ERROR"
+        wrong_reference_error["cases"][error_case["name"]]["kaveon"]["error"]["name"] = "OTHER_ERROR"
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            validate_trino_client_contract_report(
+                wrong_reference_error, expected_image_digest=expected_image)
+
+    def test_contract_gate_rejects_remote_endpoint_report_mislabeled_as_aks(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
+        fixture_bytes = fixture_path.read_bytes()
+        cases = json.loads(fixture_bytes)
+        image_digest = "sha256:" + "9" * 64
+        report = {
+            "deployment_environment": "remote-https",
+            "endpoint_scope": "remote-https",
+            "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+            "reference_version": "483",
+            "client_version": "0.339.0",
+            "kaveon_image_id": image_digest,
+            "cases": exact_observations(cases),
+            "summary": {"passed": len(cases), "total": len(cases), "failed": 0},
+        }
+        with self.assertRaisesRegex(RuntimeError, "AKS in-cluster execution attestation"):
+            validate_trino_client_contract_report(report, expected_image_digest=image_digest)
+
 
 class ExecutionSummaryTests(unittest.TestCase):
+    def test_query_admission_wait_uses_one_query_record_and_fails_closed_on_bad_values(self):
+        self.assertEqual(query_admission_wait_ms({"admission_wait_ms": 0}), 0)
+        self.assertEqual(query_admission_wait_ms({"admission_wait_ms": 125}), 125)
+        self.assertIsNone(query_admission_wait_ms({"admission_wait_ms": True}))
+        self.assertIsNone(query_admission_wait_ms({"admission_wait_ms": -1}))
+        self.assertIsNone(query_admission_wait_ms({"admission_wait_ms": "125"}))
+        self.assertIsNone(query_admission_wait_ms(None))
+
+    def test_query_stage_summary_preserves_per_query_work_counters(self):
+        summary = summarize_stage_execution([{
+            "stage_id": 1,
+            "tasks": [{"execution": {"compute_cpu_us": 17,
+                                      "exchange_input_bytes": 1024,
+                                      "aggregate_input_rows": 1000,
+                                      "memory_peak_bytes": 2048}}],
+        }])
+
+        self.assertEqual(summary["1"]["tasks_observed"], 1)
+        self.assertEqual(summary["1"]["compute_cpu_us"], 17)
+        self.assertEqual(summary["1"]["exchange_input_bytes"], 1024)
+        self.assertEqual(summary["1"]["aggregate_input_rows"], 1000)
+        self.assertEqual(summary["1"]["memory_peak_bytes"], 2048)
+
+    def test_numeric_resource_summary_reports_distributions_and_missing_counters(self):
+        summary = summarize_numeric_metrics(
+            [
+                {"cpuTimeMillis": 12, "peakMemoryBytes": 2_000},
+                {"cpuTimeMillis": 20, "peakMemoryBytes": None},
+                {"cpuTimeMillis": True, "peakMemoryBytes": 8_000},
+            ],
+            ("cpuTimeMillis", "peakMemoryBytes", "spilledBytes"),
+        )
+
+        self.assertEqual(summary["cpuTimeMillis"], {
+            "observations": 2, "missing": 1, "min": 12, "p50": 16,
+            "p95": 20, "max": 20, "sum": 32,
+        })
+        self.assertEqual(summary["peakMemoryBytes"], {
+            "observations": 2, "missing": 1, "min": 2_000, "p50": 5_000,
+            "p95": 8_000, "max": 8_000, "sum": 10_000,
+        })
+        self.assertEqual(summary["spilledBytes"], {"observations": 0, "missing": 3})
+
+    def test_case_resource_summary_normalizes_cpu_and_preserves_counter_boundaries(self):
+        summary = summarize_case_resources({
+            "kaveon_ms": [100.0, 110.0],
+            "kaveon_execution_by_stage": {
+                "0": {"tasks_observed": 2, "tasks_with_cpu": 2, "compute_cpu_us": 150,
+                      "memory_peak_bytes": 90, "spill_bytes_written": 10},
+                "1": {"tasks_observed": 1, "tasks_with_cpu": 1, "compute_cpu_us": 50,
+                      "memory_peak_bytes": 40, "spill_bytes_written": 5},
+            },
+            "trino_statement_metrics": [
+                {"cpuTimeMillis": 2, "peakMemoryBytes": 100, "spilledBytes": 0},
+                {"cpuTimeMillis": 4, "peakMemoryBytes": 200, "spilledBytes": 10},
+            ],
+        })
+
+        self.assertEqual(summary["kaveon"]["task_cpu_ms_total_observed"], 0.2)
+        self.assertEqual(summary["kaveon"]["task_cpu_ms_per_statement_mean"], 0.1)
+        self.assertEqual(summary["kaveon"]["max_single_task_peak_memory_bytes"], 90)
+        self.assertEqual(summary["kaveon"]["spill_bytes_written_total"], 15)
+        self.assertEqual(summary["trino"]["statement_statistics"]["cpuTimeMillis"]["p50"], 3)
+        self.assertIn("not directly billed currency cost", summary["interpretation"])
+
+    def test_case_resource_summary_does_not_infer_missing_cpu_coverage(self):
+        summary = summarize_case_resources({
+            "kaveon_ms": [100.0],
+            "kaveon_execution_by_stage": {
+                "0": {"tasks_observed": 2, "tasks_with_cpu": 1, "compute_cpu_us": 50},
+            },
+            "trino_statement_metrics": [],
+        })
+
+        self.assertFalse(summary["kaveon"]["task_cpu_coverage_complete"])
+        self.assertIsNone(summary["kaveon"]["task_cpu_ms_per_statement_mean"])
+        self.assertEqual(summary["kaveon"]["task_cpu_ms_total_observed"], 0.05)
+
     def test_aggregates_additive_counters_and_stage_peaks(self):
         target = {}
         stages = [{"stage_id": 2, "tasks": [
-            {"scan": {"object_metadata_cache_hits": 3},
+            {"scan": {"object_metadata_cache_hits": 3,
+                       "compressed_bytes_read": 80,
+                       "remote_bytes_read": 64,
+                       "read_ns": 23},
                            "execution": {"compute_cpu_us": 7, "exchange_input_bytes": 100,
                            "exchange_hash_us": 2, "exchange_copy_allocations": 3,
                            "exchange_copied_bytes": 400, "compute_wall_us": 12,
@@ -74,11 +443,282 @@ class ExecutionSummaryTests(unittest.TestCase):
         self.assertEqual(summary["memory_peak_bytes"], 80)
         self.assertEqual(summary["spill_peak_bytes"], 50)
         self.assertEqual(summary["object_metadata_cache_hits"], 6)
+        self.assertEqual(summary["compressed_bytes_read"], 160)
+        self.assertEqual(summary["remote_bytes_read"], 128)
+        self.assertEqual(summary["read_ns"], 46)
         self.assertEqual(summary["memory_reservation_calls"], 24)
         self.assertEqual(summary["memory_reservation_bytes"], 2400)
         self.assertEqual(summary["aggregate_input_rows"], 400)
         self.assertEqual(summary["aggregate_groups_created"], 40)
         self.assertEqual(summary["aggregate_distinct_values_admitted"], 20)
+
+
+class CloudRunnerPackagingTests(unittest.TestCase):
+    def test_aks_runner_image_pins_and_installs_stock_trino_client_dependencies(self):
+        root = Path(__file__).parent
+        dockerfile = (root / "cloud_runner.Dockerfile").read_text(encoding="utf-8")
+        gate_source = (root / "aks_distributed_compare.py").read_text(encoding="utf-8")
+        runner_requirements = (root / "runner-requirements.txt").read_text(encoding="utf-8")
+        qualification_requirements = (root / "requirements.txt").read_text(encoding="utf-8")
+        def pins(text):
+            return dict(line.split("==", 1) for line in text.splitlines()
+                        if line and not line.startswith("#") and "==" in line)
+
+        runner = pins(runner_requirements)
+        qualification = pins(qualification_requirements)
+        required = {"requests", "trino", "lz4", "orjson", "python-dateutil",
+                    "pytz", "tzlocal", "zstandard"}
+        self.assertTrue(required.issubset(runner))
+        for package in required:
+            self.assertEqual(runner[package], qualification[package], package)
+        self.assertEqual(runner["trino"], "0.339.0")
+        self.assertIn('expected_client_version="0.339.0"', gate_source)
+        self.assertIn("COPY runner-requirements.txt", dockerfile)
+        self.assertIn("--requirement /qualification/runner-requirements.txt", dockerfile)
+        self.assertIn("COPY aks_504m_policy.py /qualification/aks_504m_policy.py", dockerfile)
+        self.assertIn("COPY trino_client_contract.py", dockerfile)
+        self.assertIn("COPY trino_result_contract.py", dockerfile)
+
+    def test_aks_runner_entrypoint_imports_without_site_packages(self):
+        qualification = Path(__file__).parent.resolve()
+        code = f"import sys; sys.path.insert(0, {str(qualification)!r}); import aks_distributed_compare"
+        completed = subprocess.run(
+            [sys.executable, "-S", "-c", code], capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+
+class BlobIdentityVerificationTests(unittest.TestCase):
+    def manifest(self):
+        return {"dataset": {
+            "account": "fixturelake",
+            "container": "opensource",
+            "objects": [{"path": "fixture/table/part-000.parquet",
+                         "sha256": "a" * 64, "content_md5": "bWQ1", "bytes": 4}],
+        }}
+
+    def test_accepts_curated_sha256_metadata_when_optional_content_md5_is_absent(self):
+        headers = {"Content-Length": "4", "x-ms-meta-sha256": "a" * 64,
+                   "ETag": '"etag-1"', "Last-Modified": "Mon, 30 Nov 2026 00:00:00 GMT"}
+        with unittest.mock.patch("aks_distributed_compare.workload_identity_token", return_value="token"), \
+                unittest.mock.patch("aks_distributed_compare.http", return_value=(200, headers, None)) as request:
+            verified = verify_blobs(self.manifest())
+
+        self.assertEqual(len(verified), 1)
+        self.assertIsNone(verified[0]["remote_content_md5"])
+        self.assertEqual(verified[0]["content_md5"], "bWQ1")
+        self.assertEqual(verified[0]["content_md5_check"],
+                         "not-present; SHA-256 metadata and length matched")
+        self.assertIn("fixturelake.blob.core.windows.net/opensource/fixture/table/part-000.parquet",
+                      request.call_args.args[1])
+
+    def test_rejects_present_content_md5_that_disagrees_with_manifest(self):
+        headers = {"Content-Length": "4", "x-ms-meta-sha256": "a" * 64,
+                   "Content-MD5": "wrong"}
+        with unittest.mock.patch("aks_distributed_compare.workload_identity_token", return_value="token"), \
+                unittest.mock.patch("aks_distributed_compare.http", return_value=(200, headers, None)):
+            with self.assertRaisesRegex(RuntimeError, "blob identity mismatch"):
+                verify_blobs(self.manifest())
+
+
+class PerformanceTargetTests(unittest.TestCase):
+    @staticmethod
+    def cases():
+        return [{
+            "name": name,
+            "passed": True,
+            "kaveon_ms": [8.0] * 20,
+            "trino_ms": [10.0] * 20,
+        } for name in sorted(SCALE_504M_QUERY_IDS)]
+
+    def evaluate(self, cases=None, *, ratio=1.1, throughput_passed=True):
+        return evaluate_performance_target(
+            "existing-504m-delta", self.cases() if cases is None else cases,
+            {"passed": throughput_passed, "kaveon_over_trino": ratio},
+            SCALE_504M_POLICY,
+        )
+
+    def test_504m_target_requires_all_query_latency_wins_and_higher_qps(self):
+        result = self.evaluate()
+        self.assertTrue(result["target_met"])
+        self.assertTrue(result["all_query_median_latency_wins"])
+        self.assertTrue(result["all_query_p95_latency_wins"])
+        self.assertEqual(result["required_latency_samples_per_query_per_engine"], 20)
+
+    def test_504m_parity_is_not_reported_as_an_outperformance_win(self):
+        result = self.evaluate(ratio=1.0)
+        self.assertFalse(result["throughput_strictly_higher"])
+        self.assertFalse(result["target_met"])
+
+    def test_504m_one_query_p95_regression_prevents_outperformance_win(self):
+        cases = self.cases()
+        cases[0]["kaveon_ms"] = [8.0] * 18 + [12.0, 12.0]
+        result = self.evaluate(cases)
+        self.assertTrue(result["all_query_median_latency_wins"])
+        self.assertFalse(result["all_query_p95_latency_wins"])
+        self.assertFalse(result["target_met"])
+
+    def test_504m_missing_samples_or_query_prevents_outperformance_win(self):
+        cases = self.cases()
+        cases[0]["kaveon_ms"] = [8.0] * 19
+        result = self.evaluate(cases)
+        self.assertFalse(result["target_met"])
+        cases = self.cases()[:-1]
+        result = self.evaluate(cases)
+        self.assertFalse(result["complete_query_corpus"])
+        self.assertFalse(result["target_met"])
+
+    def test_504m_result_failure_or_unpassed_throughput_prevents_win(self):
+        cases = self.cases()
+        cases[0]["passed"] = False
+        self.assertFalse(self.evaluate(cases)["target_met"])
+        self.assertFalse(self.evaluate(throughput_passed=False)["target_met"])
+
+    def test_synthetic_workload_keeps_its_existing_throughput_threshold(self):
+        result = evaluate_performance_target(
+            "synthetic-extended", [],
+            {"passed": True, "kaveon_over_trino": 1.9},
+            {"target_ratio": 1.9},
+        )
+        self.assertTrue(result["target_met"])
+
+    @staticmethod
+    def complete_runtime_report():
+        source = {"path": "events/part-0.parquet", "sha256": "a" * 64, "bytes": 123}
+        return {
+            "passed": True,
+            "preflight": {"ready": True},
+            "manifest": {"dataset": {"objects": [source]}},
+            "verified_blobs": [dict(source, etag="etag")],
+            "trino_client_contract": {
+                "reference_version": "483", "client_version": "0.339.0",
+                "summary": {"total": 42, "passed": 42, "failed": 0},
+            },
+            "security_boundaries": {"kaveon": True, "trino": True},
+            "production_kaveon_unchanged": True,
+        }
+
+    def test_speed_win_requires_complete_runtime_integrity_evidence(self):
+        report = self.complete_runtime_report()
+        target = {"target_met": True}
+        result = apply_runtime_qualification_gates(target, report, [])
+        self.assertTrue(result["target_met"])
+        self.assertTrue(all(result["runtime_integrity_gates"].values()))
+
+    def test_restoration_and_missing_runtime_evidence_block_a_speed_win(self):
+        report = self.complete_runtime_report()
+        report["preflight"]["ready"] = False
+        report["production_kaveon_unchanged"] = False
+        report["verified_blobs"] = []
+        result = apply_runtime_qualification_gates({"target_met": True}, report, ["restore failed"])
+        self.assertFalse(result["target_met"])
+        self.assertFalse(result["runtime_integrity_gates"]["preflight_ready"])
+        self.assertFalse(result["runtime_integrity_gates"]["all_manifest_objects_verified"])
+        self.assertFalse(result["runtime_integrity_gates"]["production_kaveon_unchanged"])
+        self.assertFalse(result["runtime_integrity_gates"]["benchmark_state_restored"])
+
+    def test_runtime_gate_does_not_promote_a_losing_measurement(self):
+        result = apply_runtime_qualification_gates(
+            {"target_met": False}, self.complete_runtime_report(), [],
+        )
+        self.assertFalse(result["target_met"])
+        self.assertTrue(all(result["runtime_integrity_gates"].values()))
+
+
+class UserVisibleTimingBoundaryTests(unittest.TestCase):
+    def test_504m_table_reference_is_rewritten_only_for_isolated_trino_schema(self):
+        engine = Engines.__new__(Engines)
+        engine.catalog = "bench_run_1"
+        engine.schema = "usage"
+        engine.manifest = {"dataset": {"table": {
+            "name": "kaveon_events_enriched", "schema": "usage",
+        }}}
+        sql = "SELECT SUM(actions) FROM usage.kaveon_events_enriched"
+
+        self.assertEqual(engine.query_sql("kaveon", sql), sql)
+        self.assertEqual(
+            engine.query_sql("trino", sql),
+            "SELECT SUM(actions) FROM bench_run_1.kaveon_events_enriched",
+        )
+
+    def test_kaveon_timing_stops_before_evidence_fetch(self):
+        engine = Engines.__new__(Engines)
+        engine.catalog = "bench"
+        engine.schema = "data"
+        calls = []
+
+        def request(method, path, body=None):
+            calls.append((method, path))
+            if method == "POST":
+                return {"id": "query-1", "state": "FINISHED", "data": [[1]],
+                        "next_uri": "/result-page"}
+            if path == "/result-page":
+                return {"data": [[2]], "next_uri": None}
+            if path == "/v1/query/query-1":
+                return {"stages": [{"stage_id": 0}]}
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        engine.krequest = request
+        with unittest.mock.patch("aks_distributed_compare.time.perf_counter",
+                                 side_effect=[10.0, 10.25]):
+            rows, stages, elapsed_ms, query_id = engine.kaveon_query(
+                "SELECT 1", evidence=True, return_details=True
+            )
+
+        self.assertEqual(rows, [[1], [2]])
+        self.assertEqual(stages, [{"stage_id": 0}])
+        self.assertEqual(elapsed_ms, 250.0)
+        self.assertEqual(query_id, "query-1")
+        self.assertEqual(calls, [
+            ("POST", "/v1/statement"),
+            ("GET", "/result-page"),
+            ("GET", "/v1/query/query-1"),
+        ])
+
+    def test_throughput_query_skips_history_evidence(self):
+        engine = Engines.__new__(Engines)
+        engine.catalog = "bench"
+        engine.schema = "data"
+        calls = []
+
+        def request(method, path, body=None):
+            calls.append((method, path))
+            if method == "POST":
+                return {"id": "query-2", "state": "FINISHED", "data": [[1]],
+                        "next_uri": None}
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        engine.krequest = request
+        with unittest.mock.patch("aks_distributed_compare.time.perf_counter",
+                                 side_effect=[2.0, 2.1]):
+            rows, stages, elapsed_ms, query_id = engine.query_with_evidence(
+                "kaveon", "SELECT 1", collect_evidence=False
+            )
+
+        self.assertEqual(rows, [[1]])
+        self.assertIsNone(stages)
+        self.assertAlmostEqual(elapsed_ms, 100.0)
+        self.assertEqual(query_id, "query-2")
+        self.assertEqual(calls, [("POST", "/v1/statement")])
+
+    def test_query_cleanup_is_idempotent_for_an_absent_record(self):
+        engine = Engines.__new__(Engines)
+
+        def missing_query(*args, **kwargs):
+            raise RuntimeError("DELETE returned HTTP 404: QUERY_NOT_FOUND")
+
+        engine.krequest = missing_query
+        engine.cleanup_query("kaveon", "already-removed")
+
+    def test_query_cleanup_still_fails_on_non_not_found_errors(self):
+        engine = Engines.__new__(Engines)
+
+        def failed_query(*args, **kwargs):
+            raise RuntimeError("DELETE returned HTTP 500: storage unavailable")
+
+        engine.krequest = failed_query
+        with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            engine.cleanup_query("kaveon", "query-3")
 
     def test_missing_metrics_remain_visible_as_coverage_gap(self):
         summary = merge_stage_execution({}, [{"stage_id": 4, "tasks": [{}, {"execution": None}]}])["4"]
@@ -86,6 +726,60 @@ class ExecutionSummaryTests(unittest.TestCase):
         self.assertEqual(summary["tasks_with_metrics"], 0)
         self.assertEqual(summary["tasks_with_cpu"], 0)
         self.assertEqual(summary["object_metadata_cache_hits"], 0)
+
+
+class TrinoResourceEvidenceTests(unittest.TestCase):
+    def test_collects_terminal_statement_stats_without_an_extra_request(self):
+        import aks_distributed_compare
+
+        engine = Engines.__new__(Engines)
+        engine.trino_url = "https://trino.example"
+        engine.trino_authorization = "Basic test"
+        engine.trino_ssl = object()
+        engine.catalog = "bench"
+        responses = [
+            (200, {}, {"id": "query-1", "nextUri": "https://trino.example/page/1",
+                       "data": [[1]], "stats": {"cpuTimeMillis": 4}}),
+            (200, {}, {"id": "query-1", "data": [[2]], "stats": {
+                "cpuTimeMillis": 17, "wallTimeMillis": 21, "processedRows": 2,
+                "physicalInputBytes": 4096, "peakMemoryBytes": 2048,
+                "spilledBytes": 0, "future_field": "ignored",
+            }}),
+        ]
+        with unittest.mock.patch.object(aks_distributed_compare, "http", side_effect=responses) as request:
+            rows, metrics, query_id = engine.trino_query("SELECT 1", return_evidence=True)
+
+        self.assertEqual(rows, [[1], [2]])
+        self.assertEqual(query_id, "query-1")
+        self.assertEqual(metrics, {
+            "cpuTimeMillis": 17, "wallTimeMillis": 21, "processedRows": 2,
+            "physicalInputBytes": 4096, "peakMemoryBytes": 2048, "spilledBytes": 0,
+        })
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[1].args[1], "https://trino.example/page/1")
+
+    def test_trino_resource_metrics_do_not_extend_the_measured_boundary(self):
+        engine = Engines.__new__(Engines)
+        engine.query_sql = lambda _engine, sql: sql
+        calls = []
+
+        def query(sql, return_evidence=False):
+            calls.append((sql, return_evidence))
+            return [[1]], {"cpuTimeMillis": 7}, "query-2"
+
+        engine.trino_query = query
+        import aks_distributed_compare
+        with unittest.mock.patch.object(aks_distributed_compare.time, "perf_counter",
+                                       side_effect=[3.0, 3.2]):
+            rows, metrics, elapsed_ms, query_id = engine.query_with_evidence(
+                "trino", "SELECT 1", collect_evidence=False
+            )
+
+        self.assertEqual(rows, [[1]])
+        self.assertEqual(metrics, {"cpuTimeMillis": 7})
+        self.assertAlmostEqual(elapsed_ms, 200.0)
+        self.assertEqual(query_id, "query-2")
+        self.assertEqual(calls, [("SELECT 1", True)])
 
 
 class LatencySummaryTests(unittest.TestCase):
@@ -188,6 +882,51 @@ class CoTenantFilteringTests(unittest.TestCase):
         self.assertEqual(runtime["co_tenants"], ["bench/Deployment/metrics"])
         self.assertEqual(runtime["co_tenant_placements"], ["node-a/bench/Deployment/metrics"])
 
+
+class ProductionIsolationTests(unittest.TestCase):
+    def test_load_guard_recognizes_queued_and_running_production_work(self):
+        self.assertEqual(
+            active_query_ids([
+                {"id": "q1", "state": "RUNNING"},
+                {"id": "q2", "state": "QUEUED"},
+                {"id": "q3", "state": "FINISHED"},
+            ]),
+            ["q1", "q2"],
+        )
+
+    def test_refuses_live_production_statefulsets(self):
+        names = {"kaveon_coordinator": "kaveon-coordinator",
+                 "kaveon_worker": "kaveon-worker"}
+        with self.assertRaisesRegex(RuntimeError, "production StatefulSet"):
+            validate_isolated_targets(
+                names, {"coordinator": "kaveon-coordinator", "worker": "kaveon-worker"}
+            )
+
+    def test_requires_explicitly_named_benchmark_release(self):
+        names = {"kaveon_coordinator": "kaveon-coordinator-qualification",
+                 "kaveon_worker": "kaveon-worker-qualification"}
+        with self.assertRaisesRegex(RuntimeError, "named with 'benchmark'"):
+            validate_isolated_targets(
+                names, {"coordinator": "kaveon-coordinator", "worker": "kaveon-worker"}
+            )
+
+    def test_captures_production_identity_and_fails_if_not_ready(self):
+        class Kube:
+            def __init__(self, ready):
+                self.ready = ready
+
+            def statefulset(self, name):
+                return {"metadata": {"uid": name + "-uid", "generation": 3},
+                        "spec": {"replicas": 2, "template": {"labels": {"app": name}}},
+                        "status": {"readyReplicas": self.ready}}
+
+        names = {"coordinator": "kaveon-coordinator", "worker": "kaveon-worker"}
+        snapshot = production_state(Kube(2), names)
+        self.assertEqual(snapshot["worker"]["replicas"], 2)
+        self.assertEqual(len(snapshot["worker"]["template_sha256"]), 64)
+        with self.assertRaisesRegex(RuntimeError, "refusing benchmark"):
+            production_state(Kube(1), names)
+
     def test_controller_identity_ignores_pod_restart_suffix(self):
         image = "docker-pullable://engine@sha256:" + "a" * 64
         pods = [
@@ -227,112 +966,6 @@ class CoTenantFilteringTests(unittest.TestCase):
         runtime = active_worker_nodes(FakeKube(pods), "kaveon-worker", 2,
                                       ("kaveon-worker", "trino-worker"))
         self.assertEqual(runtime["co_tenants"], [])
-
-
-class TopologyValidationTests(unittest.TestCase):
-    def test_two_system_nodes_and_three_workers_are_accepted_and_recorded(self):
-        class TopologyKube:
-            def __init__(self):
-                coord = {"requests": {"cpu": "500m", "memory": "1Gi"}}
-                worker = {"requests": {"cpu": "1", "memory": "2Gi"}}
-                kaveon = "acr/engine@sha256:" + "a" * 64
-                trino = "trinodb/trino@sha256:" + "b" * 64
-                self.objects = {
-                    "kc": self._sts(1, kaveon, coord),
-                    "kw": self._sts(3, kaveon, worker),
-                    "tc": self._sts(0, trino, coord),
-                    "tw": self._sts(0, trino, worker),
-                }
-                self._objects_by_name = dict(zip(
-                    ("kaveon-coordinator", "kaveon-worker", "trino-coordinator", "trino-worker"),
-                    self.objects.values(),
-                ))
-                self._nodes = [
-                    self._node("system-0", "system"), self._node("system-1", "system"),
-                    self._node("worker-0", "workers", workload="kaveon-worker"),
-                    self._node("worker-1", "workers", workload="kaveon-worker"),
-                    self._node("worker-2", "workers", workload="kaveon-worker"),
-                ]
-
-            @staticmethod
-            def _sts(replicas, image, resources):
-                return {"spec": {"replicas": replicas, "template": {"spec": {"containers": [
-                    {"image": image, "resources": resources}]}}}}
-
-            @staticmethod
-            def _node(name, pool, workload=None):
-                labels = {"kubernetes.azure.com/agentpool": pool,
-                          "node.kubernetes.io/instance-type": "Standard_D4s_v3"}
-                if workload:
-                    labels["workload"] = workload
-                return {"metadata": {"name": name, "labels": labels},
-                        "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                                   "nodeInfo": {"osImage": "linux", "kernelVersion": "k",
-                                                  "containerRuntimeVersion": "containerd", "kubeletVersion": "v1"}}}
-
-            def statefulset(self, name):
-                return self._objects_by_name[name]
-
-            def nodes(self):
-                return self._nodes
-
-        result = validate_topology(
-            TopologyKube(),
-            {"kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
-             "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker"},
-            3, "sha256:" + "a" * 64,
-        )
-        self.assertTrue(result["checks"]["system_pool_ready_worker_nodes_matched"])
-        self.assertEqual(result["system_node_count"], 2)
-        self.assertEqual(result["worker_node_count"], 3)
-
-    def test_unready_system_or_worker_nodes_fail_preflight(self):
-        class Kube:
-            def __init__(self):
-                self.statefulsets = {
-                    "kaveon-coordinator": TopologyValidationTests._sts(1, "acr/engine@sha256:" + "a" * 64, "coord"),
-                    "kaveon-worker": TopologyValidationTests._sts(3, "acr/engine@sha256:" + "a" * 64, "worker"),
-                    "trino-coordinator": TopologyValidationTests._sts(0, "trino@sha256:" + "b" * 64, "coord"),
-                    "trino-worker": TopologyValidationTests._sts(0, "trino@sha256:" + "b" * 64, "worker"),
-                }
-                self._nodes = [
-                    TopologyValidationTests._node("system-0", "system", ready=False),
-                    TopologyValidationTests._node("worker-0", "workers", workload="kaveon-worker"),
-                    TopologyValidationTests._node("worker-1", "workers", workload="kaveon-worker"),
-                    TopologyValidationTests._node("worker-2", "workers", workload="kaveon-worker"),
-                ]
-
-            def statefulset(self, name):
-                return self.statefulsets[name]
-
-            def nodes(self):
-                return self._nodes
-
-        with self.assertRaisesRegex(RuntimeError, "system_pool_ready_worker_nodes_matched"):
-            validate_topology(
-                Kube(),
-                {"kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
-                 "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker"},
-                3, "sha256:" + "a" * 64,
-            )
-
-    @staticmethod
-    def _sts(replicas, image, resources):
-        return {"spec": {"replicas": replicas, "template": {"spec": {"containers": [
-            {"image": image, "resources": resources}]}}}}
-
-    @staticmethod
-    def _node(name, pool, workload=None, ready=True):
-        labels = {"kubernetes.azure.com/agentpool": pool,
-                  "node.kubernetes.io/instance-type": "Standard_D4s_v3"}
-        if workload:
-            labels["workload"] = workload
-        conditions = ([{"type": "Ready", "status": "True"}] if ready
-                      else [{"type": "Ready", "status": "False"}])
-        return {"metadata": {"name": name, "labels": labels},
-                "status": {"conditions": conditions,
-                           "nodeInfo": {"osImage": "linux", "kernelVersion": "k",
-                                        "containerRuntimeVersion": "containerd", "kubeletVersion": "v1"}}}
 
 
 if __name__ == "__main__":

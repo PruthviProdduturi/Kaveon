@@ -14,26 +14,33 @@ use arrow::array::{
 use arrow::array::{Time64NanosecondBuilder, TimestampMillisecondBuilder};
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::compute;
+#[cfg(test)]
+use arrow::datatypes::Decimal128Type;
 use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Date64Type, DurationMicrosecondType, Field,
-    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType,
-    Schema, Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
-    TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Field, Float32Type, Float64Type,
+    Int8Type, Int16Type, Int32Type, Int64Type, Schema, Time32MillisecondType, Time32SecondType,
+    Time64MicrosecondType, Time64NanosecondType, TimeUnit, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
+    UInt32Type, UInt64Type,
 };
 use arrow::record_batch::RecordBatch;
+use base64::Engine as _;
+use base64::alphabet::STANDARD as BASE64_ALPHABET;
+use base64::engine::GeneralPurposeConfig;
+use base64::engine::general_purpose::{GeneralPurpose, STANDARD as BASE64_STANDARD};
+use chrono::{Duration as ChronoDuration, LocalResult, NaiveDateTime, Offset, TimeZone};
+use chrono_tz::{IANA_TZDB_VERSION, Tz};
 use kaveon_core::predicate::{ScalarValue, date_literal_days};
 use kaveon_core::{BinaryOp, CastTarget, DateField, Expr, KaveonError, Result};
 use std::sync::Arc;
 
-fn hex_digit(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
+// Trino's Java Base64 decoder accepts non-zero unused trailing bits (for
+// example, `AB` decodes like `AA`). Keep that compatibility while retaining
+// the standard alphabet and strict padding shape checks below.
+const TRINO_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &BASE64_ALPHABET,
+    GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
 
 struct ExpressionBudget {
     account: kaveon_core::OperatorMemoryAccount,
@@ -243,12 +250,18 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
         Expr::And(left, right) => {
             let l = evaluate(left, batch)?;
             let r = evaluate(right, batch)?;
-            Ok(Arc::new(compute::and(as_boolean(&l)?, as_boolean(&r)?)?))
+            Ok(Arc::new(compute::and_kleene(
+                as_boolean(&l)?,
+                as_boolean(&r)?,
+            )?))
         }
         Expr::Or(left, right) => {
             let l = evaluate(left, batch)?;
             let r = evaluate(right, batch)?;
-            Ok(Arc::new(compute::or(as_boolean(&l)?, as_boolean(&r)?)?))
+            Ok(Arc::new(compute::or_kleene(
+                as_boolean(&l)?,
+                as_boolean(&r)?,
+            )?))
         }
         Expr::Case {
             operand,
@@ -614,6 +627,9 @@ fn compare_column_with_literal(
     let literal = literal.coerced_for(value_type);
     let scalar: ArrayRef = match (&literal, value_type) {
         (ScalarValue::Utf8(v), DataType::Utf8) => Arc::new(StringArray::from(vec![v.as_str()])),
+        (ScalarValue::Utf8(v), DataType::Utf8View) => {
+            Arc::new(StringViewArray::from(vec![v.as_str()]))
+        }
         (ScalarValue::Int64(v), DataType::Int64) => Arc::new(Int64Array::from(vec![*v])),
         // A day number (from a DATE or a coerced text literal) against a
         // date column, in the column's own type.
@@ -1369,6 +1385,31 @@ fn comparison(left: &ArrayRef, right: &ArrayRef, kind: CompareKind) -> Result<Bo
             Ok(result)
         };
     }
+    let text_type = |data_type: &DataType| {
+        matches!(
+            data_type,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        )
+    };
+    if left.data_type() != right.data_type()
+        && text_type(left.data_type())
+        && text_type(right.data_type())
+    {
+        // Arrow's comparison kernels require identical physical string types.
+        // Normalize mixed Utf8/Utf8View/LargeUtf8 operands while preserving
+        // LargeUtf8 width; same-type Utf8View comparisons stay zero-copy.
+        let common_type = if matches!(
+            (left.data_type(), right.data_type()),
+            (DataType::LargeUtf8, _) | (_, DataType::LargeUtf8)
+        ) {
+            DataType::LargeUtf8
+        } else {
+            DataType::Utf8
+        };
+        let left = compute::cast(left, &common_type)?;
+        let right = compute::cast(right, &common_type)?;
+        return comparison(&left, &right, kind);
+    }
     let (left, right) = coerce_numeric_pair(left, right)?;
     let result = match kind {
         CompareKind::Eq => eq(&left, &right)?,
@@ -1625,6 +1666,75 @@ fn trino_decimal_product(
     Ok(Arc::new(values.with_precision_and_scale(precision, scale)?))
 }
 
+fn trino_decimal_division_type(lp: u8, ls: i8, _rp: u8, rs: i8) -> (u8, i8) {
+    // Trino keeps at least six fractional digits for decimal division. The
+    // integral range follows the operand precisions/scales, with precision
+    // capped at DECIMAL's maximum of 38 digits.
+    let scale = i16::from(ls).max(i16::from(rs)).max(6);
+    let precision = (i16::from(lp) + i16::from(rs) - i16::from(ls)
+        + (i16::from(ls) - i16::from(rs)).max(0))
+    .max(scale)
+    .min(38);
+    (precision as u8, scale.min(38) as i8)
+}
+
+fn trino_decimal_rescale(
+    values: &Decimal128Array,
+    precision: u8,
+    scale: i8,
+) -> Result<Decimal128Array> {
+    let DataType::Decimal128(_, source_scale) = values.data_type() else {
+        return Err(KaveonError::Execution(
+            "decimal division produced a non-decimal result".into(),
+        ));
+    };
+    let reduction = i16::from(*source_scale) - i16::from(scale);
+    let mut output = Decimal128Builder::with_capacity(values.len());
+    for value in values.iter() {
+        let Some(value) = value else {
+            output.append_null();
+            continue;
+        };
+        let value = if reduction > 0 {
+            let divisor = 10_i128.checked_pow(reduction as u32).ok_or_else(|| {
+                arrow::error::ArrowError::ArithmeticOverflow(
+                    "decimal division scale reduction overflow".into(),
+                )
+            })?;
+            let quotient = value / divisor;
+            let remainder = value % divisor;
+            if remainder.unsigned_abs() >= (divisor / 2) as u128 {
+                quotient.checked_add(value.signum()).ok_or_else(|| {
+                    arrow::error::ArrowError::ArithmeticOverflow(
+                        "decimal division rounding overflow".into(),
+                    )
+                })?
+            } else {
+                quotient
+            }
+        } else if reduction < 0 {
+            let factor = 10_i128
+                .checked_pow(reduction.unsigned_abs() as u32)
+                .ok_or_else(|| {
+                    arrow::error::ArrowError::ArithmeticOverflow(
+                        "decimal division scale increase overflow".into(),
+                    )
+                })?;
+            value.checked_mul(factor).ok_or_else(|| {
+                arrow::error::ArrowError::ArithmeticOverflow(
+                    "decimal division result overflow".into(),
+                )
+            })?
+        } else {
+            value
+        };
+        output.append_value(value);
+    }
+    let output = output.finish().with_precision_and_scale(precision, scale)?;
+    output.validate_decimal_precision(precision)?;
+    Ok(output)
+}
+
 fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
     // Arrow decimal arithmetic uses both declared precisions and scales to
     // derive the result type. Aligning or widening them here changes it.
@@ -1644,6 +1754,17 @@ fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRe
         {
             let (precision, scale) = kaveon_core::expr::trino_product_type(*lp, *ls, *rp, *rs);
             trino_decimal_product(&left, &right, precision, scale, ls + rs - scale)?
+        }
+        (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs)) if op == BinaryOp::Divide => {
+            let (precision, scale) = trino_decimal_division_type(*lp, *ls, *rp, *rs);
+            let quotient = compute::kernels::numeric::div(&left, &right)?;
+            let quotient = quotient
+                .as_any()
+                .downcast_ref::<Decimal128Array>()
+                .ok_or_else(|| {
+                    KaveonError::Execution("decimal division produced an unexpected array".into())
+                })?;
+            Arc::new(trino_decimal_rescale(quotient, precision, scale)?)
         }
         (DataType::Int32, DataType::Int32)
         | (DataType::Int64, DataType::Int64)
@@ -1898,6 +2019,190 @@ fn map_text_array(
         }
         Ok(Arc::new(result.finish()))
     }
+}
+
+/// Trino's URL encoder follows `application/x-www-form-urlencoded`: spaces
+/// become `+`, the small query-safe ASCII set remains literal, and every
+/// other UTF-8 byte is escaped with uppercase hexadecimal digits.
+fn url_encode_value(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
+                encoded.push(char::from(byte));
+            }
+            b' ' => encoded.push('+'),
+            byte => {
+                encoded.push('%');
+                encoded.push(char::from(HEX[(byte >> 4) as usize]));
+                encoded.push(char::from(HEX[(byte & 0x0f) as usize]));
+            }
+        }
+    }
+    encoded
+}
+
+/// Decode the form-style URL encoding used by Trino. Invalid percent escapes
+/// are user input errors; decoded bytes that are not valid UTF-8 follow the
+/// JDK decoder behavior and become U+FFFD replacement characters.
+fn url_decode_value(value: &str) -> Result<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut chars = value.char_indices().peekable();
+    while let Some((_, character)) = chars.next() {
+        match character {
+            '+' => decoded.push(b' '),
+            '%' => {
+                let first = chars.next().map(|(_, character)| character);
+                let second = chars.next().map(|(_, character)| character);
+                let (Some(first), Some(second)) = (first, second) else {
+                    return Err(KaveonError::InvalidFunctionArgument(
+                        "URLDecoder: Incomplete trailing escape (%) pattern".into(),
+                    ));
+                };
+                let high = first.to_digit(16).filter(|_| first.is_ascii()).ok_or_else(|| {
+                    KaveonError::InvalidFunctionArgument(format!(
+                        "URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: \"{first}\" = {}",
+                        u32::from(first)
+                    ))
+                })?;
+                let low = second.to_digit(16).filter(|_| second.is_ascii()).ok_or_else(|| {
+                    KaveonError::InvalidFunctionArgument(format!(
+                        "URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: \"{second}\" = {}",
+                        u32::from(second)
+                    ))
+                })?;
+                decoded.push(((high << 4) | low) as u8);
+            }
+            character => {
+                let mut buffer = [0; 4];
+                decoded.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn binary_value(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>> {
+    if array.is_null(row) {
+        return Ok(None);
+    }
+    match array.data_type() {
+        DataType::Binary => Ok(Some(array.as_binary::<i32>().value(row))),
+        DataType::LargeBinary => Ok(Some(array.as_binary::<i64>().value(row))),
+        DataType::FixedSizeBinary(_) => Ok(Some(
+            array
+                .as_any()
+                .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+                .ok_or_else(|| {
+                    KaveonError::Execution(
+                        "binary codec received an invalid fixed-size binary array".into(),
+                    )
+                })?
+                .value(row),
+        )),
+        other => Err(KaveonError::Execution(format!(
+            "binary codec requires VARBINARY input, got {other}"
+        ))),
+    }
+}
+
+fn from_hex_value(value: &str) -> Result<Vec<u8>> {
+    let characters = value.chars().collect::<Vec<_>>();
+    if characters.len() % 2 != 0 {
+        return Err(KaveonError::InvalidFunctionArgument(format!(
+            "invalid input length {}",
+            characters.len()
+        )));
+    }
+    let mut decoded = Vec::with_capacity(characters.len() / 2);
+    for pair in characters.as_chunks::<2>().0 {
+        let mut value = 0_u8;
+        for character in pair {
+            let digit = character
+                .to_digit(16)
+                .filter(|_| character.is_ascii())
+                .ok_or_else(|| {
+                    KaveonError::InvalidFunctionArgument(format!(
+                        "not a hexadecimal digit: \"{character}\" = {}",
+                        u32::from(*character)
+                    ))
+                })? as u8;
+            value = (value << 4) | digit;
+        }
+        decoded.push(value);
+    }
+    Ok(decoded)
+}
+
+/// Java's basic Base64 decoder (used by Trino) accepts unpadded final groups,
+/// but rejects whitespace, URL-safe alphabet characters, and malformed `=`
+/// placement. Validate the shape first so Kaveon preserves Trino's stable
+/// INVALID_FUNCTION_ARGUMENT messages before delegating byte decoding.
+fn from_base64_value(value: &str) -> Result<Vec<u8>> {
+    let bytes = value.as_bytes();
+    let invalid = |message: String| KaveonError::InvalidFunctionArgument(message);
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() < 2 {
+        return Err(invalid(
+            "Input byte[] should at least have 2 bytes for base64 bytes".into(),
+        ));
+    }
+    for &byte in bytes {
+        if byte != b'=' && !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'/') {
+            let signed = i16::from(byte as i8);
+            let hexadecimal = if signed < 0 {
+                format!("-{:x}", -signed)
+            } else {
+                format!("{signed:x}")
+            };
+            return Err(invalid(format!("Illegal base64 character {hexadecimal}")));
+        }
+    }
+
+    let mut normalized = value.to_owned();
+    if let Some(padding_start) = bytes.iter().position(|byte| *byte == b'=') {
+        if bytes[padding_start..].iter().any(|byte| *byte != b'=') {
+            return Err(invalid(
+                "Input byte array has wrong 4-byte ending unit".into(),
+            ));
+        }
+        let padding_count = bytes.len() - padding_start;
+        if padding_count > 2 {
+            if padding_start % 4 == 1 {
+                return Err(invalid("Last unit does not have enough valid bits".into()));
+            }
+            if padding_start % 4 == 0 {
+                return Err(invalid(
+                    "Input byte array has wrong 4-byte ending unit".into(),
+                ));
+            }
+            return Err(invalid(format!(
+                "Input byte array has incorrect ending byte at {}",
+                padding_start + 2
+            )));
+        }
+        if !bytes.len().is_multiple_of(4)
+            || (padding_count == 2 && padding_start % 4 != 2)
+            || (padding_count == 1 && padding_start % 4 != 3)
+        {
+            return Err(invalid(
+                "Input byte array has wrong 4-byte ending unit".into(),
+            ));
+        }
+    } else {
+        match bytes.len() % 4 {
+            0 => {}
+            1 => return Err(invalid("Last unit does not have enough valid bits".into())),
+            padding => normalized.extend(std::iter::repeat_n('=', 4 - padding)),
+        }
+    }
+
+    TRINO_BASE64
+        .decode(normalized)
+        .map_err(|_| invalid("Last unit does not have enough valid bits".into()))
 }
 
 /// Parse the bounded SQL Server DATE style forms used by CONVERT/TRY_CONVERT
@@ -2225,7 +2530,11 @@ fn normalize_tsql_runtime_time_style(value: &str, style: u32) -> Option<String> 
     let hour = parts.next()?.parse::<u32>().ok()?;
     let minute = parts.next()?.parse::<u32>().ok()?;
     let second = parts.next()?.parse::<u32>().ok()?;
-    if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+    if parts.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
         return None;
     }
     let fraction = match fraction {
@@ -2344,6 +2653,15 @@ fn split_text_parts(value: &str, delimiter: &str, limit: Option<usize>) -> Vec<S
     }
 }
 
+fn validate_tsql_string_split_separator(separator: &str) -> Result<()> {
+    if separator.chars().count() != 1 || separator.contains('\0') {
+        return Err(KaveonError::Execution(
+            "STRING_SPLIT separator must be one non-NUL character".into(),
+        ));
+    }
+    Ok(())
+}
+
 // ── CASE WHEN ───────────────────────────────────────────────────────────────
 
 fn eval_case(
@@ -2446,6 +2764,33 @@ fn zip_arrays(
                 })
                 .collect();
             Ok(Arc::new(result))
+        }
+        DataType::Decimal128(precision, scale) => {
+            let t = true_vals
+                .as_any()
+                .downcast_ref::<Decimal128Array>()
+                .ok_or_else(|| KaveonError::Execution("expected Decimal128 CASE arm".into()))?;
+            let f = false_vals
+                .as_any()
+                .downcast_ref::<Decimal128Array>()
+                .ok_or_else(|| KaveonError::Execution("expected Decimal128 CASE arm".into()))?;
+            let result: Decimal128Array = (0..len)
+                .map(|i| {
+                    let values = if !mask.is_null(i) && mask.value(i) {
+                        t
+                    } else {
+                        f
+                    };
+                    if values.is_null(i) {
+                        None
+                    } else {
+                        Some(values.value(i))
+                    }
+                })
+                .collect();
+            Ok(Arc::new(
+                result.with_precision_and_scale(*precision, *scale)?,
+            ))
         }
         DataType::Int32 => {
             let t = true_vals.as_primitive::<Int32Type>();
@@ -2638,7 +2983,7 @@ fn eval_between(
     let (val_hi, hi_c) = coerce_numeric_pair(&val, &hi)?;
     let ge_low = comparison(&val_lo, &lo_c, CompareKind::Ge)?;
     let le_high = comparison(&val_hi, &hi_c, CompareKind::Le)?;
-    let result = compute::and(&ge_low, &le_high)?;
+    let result = compute::and_kleene(&ge_low, &le_high)?;
     if negated {
         Ok(Arc::new(compute::not(&result)?))
     } else {
@@ -2672,17 +3017,23 @@ fn eval_in_list(
 // ── CAST ────────────────────────────────────────────────────────────────────
 
 fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<ArrayRef> {
-    if let CastTarget::Array(element) = &target
+    if let Expr::Function { name, args } = expr
+        && name.eq_ignore_ascii_case("JSON_VALUE_ACTIONS")
+    {
+        return eval_json_value_actions_returning(args, &target, batch);
+    }
+    if matches!(&target, CastTarget::Array(_))
         && matches!(expr, Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") && args.is_empty())
     {
-        let field = Arc::new(Field::new("item", element.to_arrow_type(), true));
-        let offsets = OffsetBuffer::new(ScalarBuffer::from(vec![0_i32; batch.num_rows() + 1]));
-        return Ok(Arc::new(ListArray::new(
-            field.clone(),
-            offsets,
-            arrow::array::new_empty_array(field.data_type()),
-            None,
-        )));
+        let DataType::List(field) = target.to_arrow_type() else {
+            unreachable!("array cast target must map to Arrow List")
+        };
+        let rows = i32::try_from(batch.num_rows()).map_err(|_| {
+            KaveonError::Execution("typed empty ARRAY exceeds the supported row count".into())
+        })?;
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(vec![0_i32; rows as usize + 1]));
+        let values = arrow::array::new_empty_array(field.data_type());
+        return Ok(Arc::new(ListArray::new(field, offsets, values, None)));
     }
     let arr = evaluate(expr, batch)?;
     if matches!(target, CastTarget::TimeMicros) {
@@ -2714,7 +3065,7 @@ fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<Arr
         } else {
             arr.clone()
         };
-        let naive = compute::cast(
+        let naive = strict_cast(
             &cast_input,
             &DataType::Timestamp(TimeUnit::Microsecond, None),
         )?;
@@ -2738,7 +3089,221 @@ fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<Arr
     if matches!(target, CastTarget::Array(_) | CastTarget::Map { .. }) {
         return cast_nested_container(&arr, &arrow_type);
     }
-    Ok(compute::cast(&arr, &arrow_type)?)
+    strict_cast(&arr, &arrow_type)
+}
+
+/// Evaluate a typed SQL/JSON `JSON_VALUE` together with its ON EMPTY/ON ERROR
+/// actions. The parser represents RETURNING as an outer CAST around
+/// `JSON_VALUE_ACTIONS`; intercepting that shape is necessary because a cast
+/// failure belongs to ON ERROR, not to a later generic CAST failure.
+fn eval_json_value_actions_returning(
+    args: &[Expr],
+    target: &CastTarget,
+    batch: &RecordBatch,
+) -> Result<ArrayRef> {
+    if args.len() != 6 {
+        return Err(KaveonError::Execution(format!(
+            "JSON_VALUE_ACTIONS expects 6 arguments, got {}",
+            args.len()
+        )));
+    }
+    let documents = evaluate(&args[0], batch)?;
+    let paths = evaluate(&args[1], batch)?;
+    let empty_actions = cast_to_string(&evaluate(&args[2], batch)?)?;
+    let empty_defaults = cast_to_string(&evaluate(&args[3], batch)?)?;
+    let error_actions = cast_to_string(&evaluate(&args[4], batch)?)?;
+    let error_defaults = cast_to_string(&evaluate(&args[5], batch)?)?;
+
+    let mut candidates = Vec::with_capacity(batch.num_rows());
+    let mut scalar_values = Vec::with_capacity(batch.num_rows());
+    let mut fallback_values = Vec::with_capacity(batch.num_rows());
+
+    let apply_action = |row: usize,
+                        kind: &str,
+                        actions: &StringArray,
+                        defaults: &StringArray,
+                        input_conversion_error: bool,
+                        result_error: bool|
+     -> Result<(Option<String>, bool)> {
+        let action = optional_string_value(actions, row).unwrap_or_else(|| "NULL".to_owned());
+        match action.as_str() {
+            "NULL" => Ok((None, false)),
+            "DEFAULT" => {
+                let value = optional_string_value(defaults, row);
+                Ok((value.clone(), value.is_some()))
+            }
+            "ERROR" if input_conversion_error => Err(KaveonError::JsonInputConversionError(
+                format!("JSON_VALUE input is not valid JSON at row {row}"),
+            )),
+            "ERROR" if result_error => Err(KaveonError::JsonValueResultError(format!(
+                "JSON_VALUE result is not a scalar value of the requested type at row {row}"
+            ))),
+            "ERROR" => Err(KaveonError::Execution(format!(
+                "JSON_VALUE {kind} action requested ERROR at row {row}"
+            ))),
+            _ => Err(KaveonError::Execution(format!(
+                "invalid JSON_VALUE {kind} action '{action}'"
+            ))),
+        }
+    };
+
+    for row in 0..batch.num_rows() {
+        let (Some(document), Some(path)) = (text_value(&documents, row)?, text_value(&paths, row)?)
+        else {
+            candidates.push(None);
+            scalar_values.push(false);
+            fallback_values.push(false);
+            continue;
+        };
+
+        if !json_path_is_valid(path) {
+            return Err(KaveonError::JsonPathSyntaxError(format!(
+                "invalid JSON path at row {row}"
+            )));
+        }
+
+        if serde_json::from_str::<serde_json::Value>(document).is_err() {
+            let (value, fallback) = apply_action(
+                row,
+                "ON ERROR",
+                &error_actions,
+                &error_defaults,
+                true,
+                false,
+            )?;
+            candidates.push(value);
+            scalar_values.push(false);
+            fallback_values.push(fallback);
+            continue;
+        }
+
+        let Some(value) = json_extract_value(document, path) else {
+            let (value, fallback) = apply_action(
+                row,
+                "ON EMPTY",
+                &empty_actions,
+                &empty_defaults,
+                false,
+                false,
+            )?;
+            candidates.push(value);
+            scalar_values.push(false);
+            fallback_values.push(fallback);
+            continue;
+        };
+
+        match value {
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                let (value, fallback) = apply_action(
+                    row,
+                    "ON ERROR",
+                    &error_actions,
+                    &error_defaults,
+                    false,
+                    true,
+                )?;
+                candidates.push(value);
+                scalar_values.push(false);
+                fallback_values.push(fallback);
+            }
+            serde_json::Value::Null => {
+                // JSON null is a SQL NULL result. It is not an empty path and
+                // must not activate ON EMPTY DEFAULT.
+                candidates.push(None);
+                scalar_values.push(false);
+                fallback_values.push(false);
+            }
+            _ => {
+                let scalar = json_extract_scalar(document, path);
+                scalar_values.push(scalar.is_some());
+                candidates.push(scalar);
+                fallback_values.push(false);
+            }
+        }
+    }
+
+    let target_type = target.to_arrow_type();
+    let initial = cast_json_value_candidates(&candidates, target)?;
+    for row in 0..candidates.len() {
+        if scalar_values[row] && candidates[row].is_some() && initial.is_null(row) {
+            let (value, fallback) = apply_action(
+                row,
+                "ON ERROR",
+                &error_actions,
+                &error_defaults,
+                false,
+                true,
+            )?;
+            candidates[row] = value;
+            fallback_values[row] = fallback;
+        }
+    }
+
+    let result = cast_json_value_candidates(&candidates, target)?;
+    for row in 0..candidates.len() {
+        if fallback_values[row] && candidates[row].is_some() && result.is_null(row) {
+            return Err(KaveonError::InvalidCastArgument(format!(
+                "JSON_VALUE DEFAULT cannot be cast to {target_type}"
+            )));
+        }
+    }
+    Ok(result)
+}
+
+fn cast_json_value_candidates(values: &[Option<String>], target: &CastTarget) -> Result<ArrayRef> {
+    let input = Arc::new(StringArray::from(values.to_vec())) as ArrayRef;
+    if matches!(target, CastTarget::TimeMicros) {
+        return cast_to_time_microseconds(&input, true);
+    }
+    if matches!(
+        target,
+        CastTarget::TimestampMicros {
+            with_timezone: true
+        }
+    ) {
+        // Match eval_cast's canonical timestamp-with-time-zone representation:
+        // parse to microsecond precision, then attach UTC metadata.
+        let naive = compute::cast_with_options(
+            &input,
+            &DataType::Timestamp(TimeUnit::Microsecond, None),
+            &compute::CastOptions {
+                safe: true,
+                ..Default::default()
+            },
+        )?;
+        let values = naive
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .ok_or_else(|| {
+                KaveonError::Execution("JSON_VALUE timestamp cast produced an invalid array".into())
+            })?
+            .clone()
+            .with_timezone("UTC");
+        return Ok(Arc::new(values));
+    }
+    Ok(compute::cast_with_options(
+        &input,
+        &target.to_arrow_type(),
+        &compute::CastOptions {
+            safe: true,
+            ..Default::default()
+        },
+    )?)
+}
+
+/// SQL CAST is strict: an invalid or overflowing conversion is a query error.
+/// Arrow's default `cast` uses safe conversion semantics that can turn bad
+/// values into NULL, which is appropriate for TRY_CAST but not CAST.
+fn strict_cast(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
+    compute::cast_with_options(
+        array,
+        target,
+        &compute::CastOptions {
+            safe: false,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| KaveonError::InvalidCastArgument(error.to_string()))
 }
 
 /// Evaluate the bounded SQL Server/Fabric sized-text contract lowered by the
@@ -2888,7 +3453,7 @@ fn cast_nested_or_scalar(array: &ArrayRef, target: &DataType) -> Result<ArrayRef
     if matches!(target, DataType::List(_) | DataType::Map(_, _)) {
         cast_nested_container(array, target)
     } else {
-        Ok(compute::cast(array, target)?)
+        strict_cast(array, target)
     }
 }
 
@@ -7143,18 +7708,18 @@ fn null_safe_equal_value(left: &ArrayRef, right: &ArrayRef) -> Result<bool> {
     Ok(equality.is_valid(0) && equality.value(0))
 }
 
-/// Parse the POINT subset currently represented by Kaveon's UTF-8-backed
-/// Geometry values. The Trino wire protocol exposes the logical Geometry
-/// type while the execution representation remains canonical WKT text.
+/// Parse the bounded WKT POINT representation used by Trino's Geometry value
+/// contract. The Engine carries WKT text in Arrow UTF-8, while the Trino
+/// protocol layer reports the logical `Geometry` type for this expression.
 fn geometry_from_wkt_point(value: &str) -> Result<String> {
     let value = value.trim();
     let Some((kind, body)) = value.split_once(char::is_whitespace) else {
-        return Err(KaveonError::Execution(
+        return Err(KaveonError::InvalidFunctionArgument(
             "ST_GeometryFromText requires a POINT WKT value".into(),
         ));
     };
     if !kind.eq_ignore_ascii_case("POINT") {
-        return Err(KaveonError::Execution(
+        return Err(KaveonError::InvalidFunctionArgument(
             "ST_GeometryFromText currently supports POINT WKT values".into(),
         ));
     }
@@ -7166,7 +7731,9 @@ fn geometry_from_wkt_point(value: &str) -> Result<String> {
         .strip_prefix('(')
         .and_then(|body| body.strip_suffix(')'))
         .ok_or_else(|| {
-            KaveonError::Execution("ST_GeometryFromText received malformed POINT WKT".into())
+            KaveonError::InvalidFunctionArgument(
+                "ST_GeometryFromText received malformed POINT WKT".into(),
+            )
         })?;
     let coordinates = body.split_whitespace().collect::<Vec<_>>();
     if coordinates.len() != 2
@@ -7176,7 +7743,7 @@ fn geometry_from_wkt_point(value: &str) -> Result<String> {
                 .map_or(true, |value| !value.is_finite())
         })
     {
-        return Err(KaveonError::Execution(
+        return Err(KaveonError::InvalidFunctionArgument(
             "ST_GeometryFromText received malformed POINT coordinates".into(),
         ));
     }
@@ -7185,37 +7752,6 @@ fn geometry_from_wkt_point(value: &str) -> Result<String> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
-    if matches!(
-        upper.as_str(),
-        "INTERVAL_YEAR_MONTH_LITERAL" | "INTERVAL_DAY_TIME_LITERAL"
-    ) {
-        check_arity(name, args, 1)?;
-        let months_or_micros = args[0].as_primitive::<Int64Type>();
-        if upper == "INTERVAL_YEAR_MONTH_LITERAL" {
-            let values = (0..num_rows)
-                .map(|row| {
-                    if months_or_micros.is_null(row) {
-                        Ok(None)
-                    } else {
-                        i32::try_from(months_or_micros.value(row))
-                            .map(Some)
-                            .map_err(|_| KaveonError::Execution(
-                                "year-to-month INTERVAL exceeds Arrow's signed 32-bit month range".into(),
-                            ))
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?;
-            return Ok(Arc::new(PrimitiveArray::<IntervalYearMonthType>::from(
-                values,
-            )));
-        }
-        let values = (0..num_rows)
-            .map(|row| (!months_or_micros.is_null(row)).then(|| months_or_micros.value(row)))
-            .collect::<Vec<_>>();
-        return Ok(Arc::new(PrimitiveArray::<DurationMicrosecondType>::from(
-            values,
-        )));
-    }
     if let Some(spec) = upper.strip_prefix("KAVEON_CAST_TEXT_") {
         let (length, kind) = spec.rsplit_once('_').ok_or_else(|| {
             KaveonError::Execution(format!("invalid sized text cast target: {name}"))
@@ -7234,51 +7770,6 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         };
         check_arity(name, args, 1)?;
         return eval_sized_text_cast(&args[0], length, fixed_width);
-    }
-    if matches!(upper.as_str(), "UUID_LITERAL" | "IPADDRESS_LITERAL") {
-        check_arity(name, args, 1)?;
-        if upper == "IPADDRESS_LITERAL" {
-            let values = as_string_array(&args[0])?;
-            for row in 0..values.len() {
-                if !values.is_null(row) && values.value(row).parse::<std::net::IpAddr>().is_err() {
-                    return Err(KaveonError::Execution(format!(
-                        "invalid IPADDRESS literal: '{}'",
-                        values.value(row)
-                    )));
-                }
-            }
-        }
-        return Ok(Arc::clone(&args[0]));
-    }
-    if upper == "FROM_HEX" {
-        check_arity(name, args, 1)?;
-        let source = as_string_array(&args[0])?;
-        let mut output = BinaryBuilder::with_capacity(num_rows, source.values().len() / 2);
-        for row in 0..num_rows {
-            if source.is_null(row) {
-                output.append_null();
-                continue;
-            }
-            let text = source.value(row).as_bytes();
-            if text.len() % 2 != 0 {
-                return Err(KaveonError::Execution(format!(
-                    "FROM_HEX requires an even number of hexadecimal digits, got {}",
-                    text.len()
-                )));
-            }
-            let mut bytes = Vec::with_capacity(text.len() / 2);
-            for pair in text.as_chunks::<2>().0 {
-                let high = hex_digit(pair[0]).ok_or_else(|| {
-                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
-                })?;
-                let low = hex_digit(pair[1]).ok_or_else(|| {
-                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
-                })?;
-                bytes.push((high << 4) | low);
-            }
-            output.append_value(bytes);
-        }
-        return Ok(Arc::new(output.finish()));
     }
     if matches!(
         upper.as_str(),
@@ -7328,6 +7819,33 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         let has_decimal = args
             .iter()
             .any(|arg| matches!(arg.data_type(), DataType::Decimal128(_, _)));
+        // ARRAY constructors need a common decimal supertype just like
+        // arithmetic and comparisons do. Preserve the largest integer range
+        // and scale shared by all decimal elements; when their combined
+        // precision exceeds DECIMAL(38), reduce scale only as much as Trino's
+        // common-type rule requires.
+        let decimal_only = args
+            .iter()
+            .all(|arg| matches!(arg.data_type(), DataType::Decimal128(_, _) | DataType::Null));
+        if has_decimal && decimal_only {
+            let (integer_digits, requested_scale) = args
+                .iter()
+                .filter_map(|arg| match arg.data_type() {
+                    DataType::Decimal128(precision, scale) => {
+                        Some((i16::from(*precision) - i16::from(*scale), i16::from(*scale)))
+                    }
+                    _ => None,
+                })
+                .fold(
+                    (0_i16, 0_i16),
+                    |(max_integer, max_scale), (integer, scale)| {
+                        (max_integer.max(integer), max_scale.max(scale))
+                    },
+                );
+            let scale = requested_scale.min(38 - integer_digits).max(0);
+            let precision = (integer_digits + scale).clamp(1, 38);
+            data_type = DataType::Decimal128(precision as u8, scale as i8);
+        }
         if has_int64 && has_integer {
             data_type = DataType::Int64;
         }
@@ -7361,6 +7879,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             | DataType::Decimal128(_, _)
                     ))
                 && !(data_type == DataType::LargeUtf8 && arg.data_type() == &DataType::Utf8)
+                && !(decimal_only && matches!(arg.data_type(), DataType::Decimal128(_, _)))
                 && !(data_type == DataType::Int64
                     && matches!(
                         arg.data_type(),
@@ -7682,12 +8201,12 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         .with_precision_and_scale(precision, scale)
                         .map_err(|error| KaveonError::Execution(error.to_string()))?,
                 );
+                let casted = args
+                    .iter()
+                    .map(|arg| compute::cast(arg, &data_type))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 for row in 0..num_rows {
-                    for arg in args {
-                        if arg.data_type() == &DataType::Null {
-                            builder.values().append_null();
-                            continue;
-                        }
+                    for arg in &casted {
                         let values =
                             arg.as_any()
                                 .downcast_ref::<Decimal128Array>()
@@ -9225,14 +9744,35 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         check_arity(name, args, 1)?;
         return eval_tsql_runtime_timestamp_style(name, &args[0], style, num_rows);
     }
+    if let Some(context) = upper.strip_prefix("AT_TIME_ZONE_SESSION__") {
+        check_arity(name, args, 1)?;
+        let (session_zone, target_zone) = name
+            .get("AT_TIME_ZONE_SESSION__".len()..)
+            .unwrap_or(context)
+            .split_once("__TARGET__")
+            .ok_or_else(|| KaveonError::Execution("invalid AT TIME ZONE session context".into()))?;
+        return eval_at_time_zone_session(&args[0], session_zone, target_zone, num_rows);
+    }
     if let Some(zone) = upper.strip_prefix("AT_TIME_ZONE_") {
         check_arity(name, args, 1)?;
-        let (zone_name, offset_micros) = parse_fixed_timezone(zone).ok_or_else(|| {
-            KaveonError::Execution(format!(
-                "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{zone}'"
-            ))
-        })?;
-        return eval_at_time_zone(&args[0], &zone_name, offset_micros, num_rows);
+        let original_zone = name
+            .get("AT_TIME_ZONE_".len()..)
+            .filter(|_| name.len() >= "AT_TIME_ZONE_".len())
+            .unwrap_or(zone);
+        if let Some((zone_name, offset_micros)) = parse_fixed_timezone(original_zone) {
+            return eval_at_time_zone(&args[0], &zone_name, offset_micros, num_rows);
+        }
+        let timezone = parse_iana_timezone(original_zone)?;
+        return eval_at_time_zone_named(&args[0], &timezone, num_rows);
+    }
+    if let Some(zone) = upper.strip_prefix("WITH_TIMEZONE_") {
+        check_arity(name, args, 1)?;
+        let original_zone = name
+            .get("WITH_TIMEZONE_".len()..)
+            .filter(|_| name.len() >= "WITH_TIMEZONE_".len())
+            .unwrap_or(zone);
+        let timezone = parse_iana_timezone(original_zone)?;
+        return eval_with_timezone(&args[0], &timezone, num_rows);
     }
     match upper.as_str() {
         "ST_GEOMETRYFROMTEXT" => {
@@ -9240,7 +9780,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let mut result = StringBuilder::with_capacity(num_rows, 0);
             for row in 0..num_rows {
                 match text_value(&args[0], row)? {
-                    Some(value) => result.append_value(geometry_from_wkt_point(value)?),
+                    Some(value) => {
+                        let value = geometry_from_wkt_point(value)?;
+                        result.append_value(value);
+                    }
                     None => result.append_null(),
                 }
             }
@@ -9349,6 +9892,84 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "LOWER" => {
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, str::to_lowercase)
+        }
+        "TO_BASE64" => {
+            check_arity(name, args, 1)?;
+            let mut result = StringBuilder::with_capacity(num_rows, 0);
+            for row in 0..num_rows {
+                match binary_value(&args[0], row)? {
+                    Some(value) => result.append_value(BASE64_STANDARD.encode(value)),
+                    None => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "FROM_BASE64" => {
+            check_arity(name, args, 1)?;
+            let mut result = BinaryBuilder::with_capacity(num_rows, 0);
+            for row in 0..num_rows {
+                match text_value(&args[0], row)? {
+                    Some(value) => result.append_value(from_base64_value(value)?),
+                    None => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "TO_HEX" => {
+            check_arity(name, args, 1)?;
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            let mut result = StringBuilder::with_capacity(num_rows, 0);
+            for row in 0..num_rows {
+                match binary_value(&args[0], row)? {
+                    Some(bytes) => {
+                        let mut encoded = String::with_capacity(bytes.len() * 2);
+                        for &byte in bytes {
+                            encoded.push(char::from(HEX[(byte >> 4) as usize]));
+                            encoded.push(char::from(HEX[(byte & 0x0f) as usize]));
+                        }
+                        result.append_value(encoded);
+                    }
+                    None => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "FROM_HEX" => {
+            check_arity(name, args, 1)?;
+            let mut result = BinaryBuilder::with_capacity(num_rows, 0);
+            for row in 0..num_rows {
+                match text_value(&args[0], row)? {
+                    Some(value) => result.append_value(from_hex_value(value)?),
+                    None => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "URL_ENCODE" => {
+            check_arity(name, args, 1)?;
+            map_text_array(&args[0], num_rows, url_encode_value)
+        }
+        "URL_DECODE" => {
+            check_arity(name, args, 1)?;
+            if args[0].data_type() == &DataType::LargeUtf8 {
+                let mut result = LargeStringBuilder::with_capacity(num_rows, 0);
+                for row in 0..num_rows {
+                    match text_value(&args[0], row)? {
+                        Some(value) => result.append_value(url_decode_value(value)?),
+                        None => result.append_null(),
+                    }
+                }
+                Ok(Arc::new(result.finish()))
+            } else {
+                let mut result = StringBuilder::with_capacity(num_rows, 0);
+                for row in 0..num_rows {
+                    match text_value(&args[0], row)? {
+                        Some(value) => result.append_value(url_decode_value(value)?),
+                        None => result.append_null(),
+                    }
+                }
+                Ok(Arc::new(result.finish()))
+            }
         }
         "STRING_ESCAPE" => {
             check_arity(name, args, 2)?;
@@ -9784,9 +10405,14 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         | "JSON_QUERY_STRICT"
         | "JSON_VALUE_STRICT"
         | "JSON_QUERY_DEFAULT"
-        | "JSON_VALUE_DEFAULT" => {
+        | "JSON_VALUE_DEFAULT"
+        | "JSON_QUERY_ACTIONS"
+        | "JSON_VALUE_ACTIONS" => {
             let has_defaults = upper.ends_with("_DEFAULT");
-            if has_defaults {
+            let has_actions = upper.ends_with("_ACTIONS");
+            if has_actions {
+                check_arity(name, args, 6)?;
+            } else if has_defaults {
                 check_arity(name, args, 4)?;
             } else {
                 check_arity(name, args, 2)?;
@@ -9796,6 +10422,12 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let strict = upper.ends_with("_STRICT");
             let empty_defaults = has_defaults.then(|| cast_to_string(&args[2])).transpose()?;
             let error_defaults = has_defaults.then(|| cast_to_string(&args[3])).transpose()?;
+            let empty_actions = has_actions.then(|| cast_to_string(&args[2])).transpose()?;
+            let empty_action_defaults =
+                has_actions.then(|| cast_to_string(&args[3])).transpose()?;
+            let error_actions = has_actions.then(|| cast_to_string(&args[4])).transpose()?;
+            let error_action_defaults =
+                has_actions.then(|| cast_to_string(&args[5])).transpose()?;
             let result: StringArray = (0..num_rows)
                 .map(|row| {
                     let (Some(document), Some(path)) =
@@ -9803,6 +10435,64 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     else {
                         return Ok(None);
                     };
+                    if upper.starts_with("JSON_VALUE") && !json_path_is_valid(path) {
+                        return Err(KaveonError::JsonPathSyntaxError(format!(
+                            "invalid JSON path at row {row}"
+                        )));
+                    }
+                    let apply_action = |kind: &str,
+                                        actions: Option<&StringArray>,
+                                        defaults: Option<&StringArray>|
+                     -> Result<Option<String>> {
+                        let action = actions
+                            .and_then(|array| optional_string_value(array, row))
+                            .unwrap_or_else(|| "NULL".to_owned());
+                        match action.as_str() {
+                            "NULL" => Ok(None),
+                            "DEFAULT" => {
+                                Ok(defaults.and_then(|array| optional_string_value(array, row)))
+                            }
+                            "ERROR" => Err(KaveonError::Execution(format!(
+                                "JSON {upper} clause requested ERROR ON {kind} at row {row}"
+                            ))),
+                            _ => Err(KaveonError::Execution(format!(
+                                "invalid JSON {upper} {kind} action '{action}'"
+                            ))),
+                        }
+                    };
+                    if has_actions {
+                        let on_empty = empty_actions.as_ref();
+                        let empty_fallback = empty_action_defaults.as_ref();
+                        let on_error = error_actions.as_ref();
+                        let error_fallback = error_action_defaults.as_ref();
+                        if serde_json::from_str::<serde_json::Value>(document).is_err() {
+                            return apply_action("ERROR", on_error, error_fallback);
+                        }
+                        if !json_path_is_valid(path) {
+                            return apply_action("ERROR", on_error, error_fallback);
+                        }
+                        let Some(value) = json_extract_value(document, path) else {
+                            return apply_action("EMPTY", on_empty, empty_fallback);
+                        };
+                        let extracted = if upper == "JSON_QUERY_ACTIONS" {
+                            // JSON_QUERY returns the selected JSON value, including
+                            // scalar JSON (and JSON null), as serialized JSON text.
+                            // Unlike JSON_VALUE, a scalar is not an ON ERROR case.
+                            let _ = value;
+                            json_extract(document, path)
+                        } else {
+                            match value {
+                                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                                    return apply_action("ERROR", on_error, error_fallback);
+                                }
+                                _ => json_extract_scalar(document, path),
+                            }
+                        };
+                        return match extracted {
+                            Some(value) => Ok(Some(value)),
+                            None => apply_action("EMPTY", on_empty, empty_fallback),
+                        };
+                    }
                     if has_defaults {
                         if serde_json::from_str::<serde_json::Value>(document).is_err() {
                             return Ok(match &error_defaults {
@@ -9828,23 +10518,32 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             });
                         };
                         let extracted = if upper == "JSON_QUERY_DEFAULT" {
-                            match value {
-                                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-                                    json_extract(document, path)
-                                }
-                                _ => None,
-                            }
+                            let _ = value;
+                            json_extract(document, path)
                         } else {
                             match value {
-                                serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+                                // JSON_VALUE only accepts scalar results. A
+                                // matched array/object invokes ON ERROR rather
+                                // than ON EMPTY.
+                                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                                    return Ok(match &error_defaults {
+                                        Some(array) => optional_string_value(array, row),
+                                        None => None,
+                                    });
+                                }
                                 _ => json_extract_scalar(document, path),
                             }
                         };
-                        let empty_default = match &empty_defaults {
-                            Some(array) => optional_string_value(array, row),
-                            None => None,
-                        };
-                        return Ok(extracted.or(empty_default));
+                        if extracted.is_none() {
+                            // A JSON null scalar is not an empty path or a
+                            // JSON_VALUE type error; it produces SQL NULL and
+                            // therefore follows the empty/null result path.
+                            return Ok(match &empty_defaults {
+                                Some(array) => optional_string_value(array, row),
+                                None => None,
+                            });
+                        }
+                        return Ok(extracted);
                     }
                     if strict {
                         let value = json_extract_value(document, path).ok_or_else(|| {
@@ -9853,20 +10552,12 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             ))
                         })?;
                         let extracted = if upper == "JSON_QUERY_STRICT" {
-                            match value {
-                                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-                                    json_extract(document, path).ok_or_else(|| {
-                                        KaveonError::Execution(format!(
-                                            "JSON {upper} clause requested ERROR at row {row}"
-                                        ))
-                                    })?
-                                }
-                                _ => {
-                                    return Err(KaveonError::Execution(format!(
-                                        "JSON {upper} clause requested ERROR at row {row}"
-                                    )));
-                                }
-                            }
+                            let _ = value;
+                            json_extract(document, path).ok_or_else(|| {
+                                KaveonError::Execution(format!(
+                                    "JSON {upper} clause requested ERROR at row {row}"
+                                ))
+                            })?
                         } else {
                             json_extract_scalar(document, path).ok_or_else(|| {
                                 KaveonError::Execution(format!(
@@ -9875,15 +10566,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             })?
                         };
                         Ok(Some(extracted))
-                    } else if upper == "JSON_EXTRACT" {
+                    } else if upper == "JSON_EXTRACT" || upper == "JSON_QUERY" {
                         Ok(json_extract(document, path))
-                    } else if upper == "JSON_QUERY" {
-                        Ok(match json_extract_value(document, path) {
-                            Some(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => {
-                                json_extract(document, path)
-                            }
-                            _ => None,
-                        })
                     } else {
                         Ok(json_extract_scalar(document, path))
                     }
@@ -9911,6 +10595,61 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         "invalid JSON value at row {row}"
                     )));
                 }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "IS_JSON_SCALAR" => {
+            // Trino's IS_JSON_SCALAR reports whether a JSON document has a
+            // scalar root (string, number, boolean, or null). Kaveon keeps
+            // JSON values as validated UTF-8 documents, so use the same
+            // representation as JSON_PARSE and JSON_FORMAT. NULL remains
+            // NULL; malformed input uses Trino's INVALID_FUNCTION_ARGUMENT
+            // identity.
+            check_arity(name, args, 1)?;
+            let documents = &args[0];
+            if documents.data_type() == &DataType::Null {
+                let mut result = BooleanBuilder::with_capacity(num_rows);
+                result.append_nulls(num_rows);
+                return Ok(Arc::new(result.finish()));
+            }
+            if !matches!(
+                documents.data_type(),
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            ) {
+                let actual_type = match documents.data_type() {
+                    DataType::Int8 => "TINYINT".to_owned(),
+                    DataType::Int16 => "SMALLINT".to_owned(),
+                    DataType::Int32 => "INTEGER".to_owned(),
+                    DataType::Int64 => "BIGINT".to_owned(),
+                    DataType::UInt8 => "TINYINT".to_owned(),
+                    DataType::UInt16 => "SMALLINT".to_owned(),
+                    DataType::UInt32 => "INTEGER".to_owned(),
+                    DataType::UInt64 => "BIGINT".to_owned(),
+                    DataType::Float32 => "REAL".to_owned(),
+                    DataType::Float64 => "DOUBLE".to_owned(),
+                    DataType::Boolean => "BOOLEAN".to_owned(),
+                    DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => "DECIMAL".to_owned(),
+                    other => other.to_string(),
+                };
+                return Err(KaveonError::FunctionNotFound(format!(
+                    "IS_JSON_SCALAR({actual_type})"
+                )));
+            }
+            let mut result = BooleanBuilder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                let Some(document) = text_value(documents, row)? else {
+                    result.append_null();
+                    continue;
+                };
+                let value =
+                    serde_json::from_str::<serde_json::Value>(document).map_err(|error| {
+                        KaveonError::InvalidFunctionArgument(format!(
+                            "invalid JSON value at row {row}: {error}"
+                        ))
+                    })?;
+                result.append_value(
+                    value.is_string() || value.is_number() || value.is_boolean() || value.is_null(),
+                );
             }
             Ok(Arc::new(result.finish()))
         }
@@ -10008,15 +10747,30 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         // T-SQL boundary is exact without changing existing LENGTH behavior.
         "LEN" => {
             check_arity(name, args, 1)?;
-            let result: Int64Array = (0..num_rows)
-                .map(|row| {
-                    text_value(&args[0], row).map(|value| {
-                        value.map(|value| value.trim_end_matches(' ').chars().count() as i64)
+            if args[0].data_type() == &DataType::LargeUtf8 {
+                // SQL Server returns BIGINT for varchar(max)/nvarchar(max).
+                let result: Int64Array = (0..num_rows)
+                    .map(|row| {
+                        text_value(&args[0], row).map(|value| {
+                            value.map(|value| value.trim_end_matches(' ').chars().count() as i64)
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>>>()?
-                .into();
-            Ok(Arc::new(result))
+                    .collect::<Result<Vec<_>>>()?
+                    .into();
+                Ok(Arc::new(result))
+            } else {
+                // SQL Server returns INT for bounded character types. Utf8View
+                // is an execution representation and does not widen that type.
+                let result: Int32Array = (0..num_rows)
+                    .map(|row| {
+                        text_value(&args[0], row).map(|value| {
+                            value.map(|value| value.trim_end_matches(' ').chars().count() as i32)
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .into();
+                Ok(Arc::new(result))
+            }
         }
         // SQL Server DATALENGTH reports bytes, including trailing spaces.
         // Kaveon's text contract is UTF-8, so this is the UTF-8 byte length
@@ -10176,12 +10930,20 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     "{name} requires 2 or 3 arguments"
                 )));
             }
-            let starts = args[1].as_primitive::<Int64Type>();
-            let lengths = if args.len() == 3 {
-                Some(args[2].as_primitive::<Int64Type>())
+            // SQL integer literals and bound integer columns need not arrive
+            // as Int64 arrays. Cast explicitly before using Arrow's typed
+            // accessor; calling `as_primitive::<Int64Type>()` on Int32
+            // panics and fails ordinary queries such as TPC-H Q22.
+            let starts = compute::cast(&args[1], &DataType::Int64)?;
+            let starts = starts.as_primitive::<Int64Type>();
+            let length_values = if args.len() == 3 {
+                Some(compute::cast(&args[2], &DataType::Int64)?)
             } else {
                 None
             };
+            let lengths = length_values
+                .as_ref()
+                .map(|values| values.as_primitive::<Int64Type>());
             let value_at = |row: usize| -> Result<Option<String>> {
                 let Some(value) = text_value(&args[0], row)? else {
                     return Ok(None);
@@ -13144,7 +13906,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 Ok(Arc::new(result.finish()))
             }
         }
-        "SPLIT" => {
+        "SPLIT" | "TSQL_STRING_SPLIT" => {
+            let tsql_string_split = upper == "TSQL_STRING_SPLIT";
             if args.len() != 2 && args.len() != 3 {
                 return Err(KaveonError::Execution(
                     "SPLIT requires 2 or 3 arguments".into(),
@@ -13182,6 +13945,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         builder.append(false);
                         continue;
                     };
+                    if tsql_string_split {
+                        validate_tsql_string_split_separator(delimiter)?;
+                    }
                     for part in split_text_parts(value, delimiter, limit) {
                         builder.values().append_value(part);
                     }
@@ -13202,6 +13968,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         builder.append(false);
                         continue;
                     };
+                    if tsql_string_split {
+                        validate_tsql_string_split_separator(delimiter)?;
+                    }
                     for part in split_text_parts(value, delimiter, limit) {
                         builder.values().append_value(part);
                     }
@@ -13556,17 +14325,6 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 1)?;
             unary_float_fn(&args[0], f64::tan)
         }
-        // SQL Server, Fabric and Trino all spell the reciprocal of the tangent
-        // `COT`, and `f64` carries no cotangent of its own. Dividing by the
-        // tangent is the same computation each of them performs, so a finite
-        // argument whose tangent is finite and non-zero agrees across all
-        // three. Arguments at a zero of the tangent divide by zero and leave
-        // the bounded claim, exactly as the other transcendental slices treat
-        // their own domain edges: the value is produced, not qualified.
-        "COT" => {
-            check_arity(name, args, 1)?;
-            unary_float_fn(&args[0], |value| 1.0 / value.tan())
-        }
         "COSH" => {
             check_arity(name, args, 1)?;
             unary_float_fn(&args[0], f64::cosh)
@@ -13650,6 +14408,46 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let values = values.as_primitive::<Int64Type>();
             let result: Int64Array = values.iter().map(|value| value.map(|v| !v)).collect();
             Ok(Arc::new(result))
+        }
+        // Trino bit_count counts the two's-complement representation using
+        // the requested signed width. Values outside that width are rejected
+        // rather than silently truncated.
+        "BIT_COUNT" => {
+            check_arity(name, args, 2)?;
+            let values = compute::cast(&args[0], &DataType::Int64)?;
+            let widths = compute::cast(&args[1], &DataType::Int64)?;
+            let values = values.as_primitive::<Int64Type>();
+            let widths = widths.as_primitive::<Int64Type>();
+            let mut result = Int64Builder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                if values.is_null(row) || widths.is_null(row) {
+                    result.append_null();
+                    continue;
+                }
+                let value = values.value(row);
+                let width = widths.value(row);
+                if !(2..=64).contains(&width) {
+                    return Err(KaveonError::InvalidFunctionArgument(format!(
+                        "Bits specified in bit_count must be between 2 and 64, got {width}"
+                    )));
+                }
+                if width < 64 {
+                    let min = -(1_i64 << (width - 1));
+                    let max = (1_i64 << (width - 1)) - 1;
+                    if value < min || value > max {
+                        return Err(KaveonError::InvalidFunctionArgument(format!(
+                            "Number must be representable with the bits specified. {value} cannot be represented with {width} bits"
+                        )));
+                    }
+                }
+                let mask = if width == 64 {
+                    u64::MAX
+                } else {
+                    (1_u64 << width) - 1
+                };
+                result.append_value(((value as u64) & mask).count_ones() as i64);
+            }
+            Ok(Arc::new(result.finish()))
         }
         "SIGN" | "SIGNUM" => {
             check_arity(name, args, 1)?;
@@ -13844,6 +14642,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let ts = &args[1];
             eval_date_trunc(unit_arr, ts, num_rows)
         }
+        "LAST_DAY_OF_MONTH" => {
+            check_arity(name, args, 1)?;
+            eval_last_day_of_month(&args[0], num_rows)
+        }
         "TIME_LITERAL" => {
             check_arity(name, args, 1)?;
             let values = as_string_array(&args[0])?;
@@ -13872,11 +14674,115 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     if values.is_null(row) {
                         return Ok(None);
                     }
-                    parse_time_with_zone_literal(values.value(row))
+                    parse_time_with_time_zone_literal(values.value(row))
                         .map(Some)
                         .ok_or_else(|| {
-                            KaveonError::Execution(format!(
+                            KaveonError::InvalidFunctionArgument(format!(
                                 "invalid TIME WITH TIME ZONE literal: '{}'",
+                                values.value(row)
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(StringArray::from(result)))
+        }
+        "INTERVAL_YEAR_TO_MONTH_LITERAL" => {
+            check_arity(name, args, 2)?;
+            let values = as_string_array(&args[0])?;
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        return Ok(None);
+                    }
+                    parse_interval_year_to_month(values.value(row))
+                        .map(Some)
+                        .ok_or_else(|| {
+                            KaveonError::InvalidFunctionArgument(format!(
+                                "invalid INTERVAL YEAR TO MONTH literal: '{}'",
+                                values.value(row)
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(arrow::array::IntervalYearMonthArray::from(result)))
+        }
+        "INTERVAL_DAY_TO_SECOND_LITERAL" => {
+            check_arity(name, args, 2)?;
+            // Distributed partitions may invoke a scalar expression on an
+            // empty input batch. Preserve the output type without trying to
+            // read a precision from a zero-length argument array.
+            if num_rows == 0 {
+                return Ok(Arc::new(arrow::array::DurationMicrosecondArray::from(
+                    Vec::<Option<i64>>::new(),
+                )));
+            }
+            let values = as_string_array(&args[0])?;
+            let precision = args[1]
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .and_then(|values| {
+                    (!values.is_empty() && !values.is_null(0)).then(|| values.value(0))
+                })
+                .and_then(|precision| u8::try_from(precision).ok())
+                .ok_or_else(|| {
+                    KaveonError::InvalidFunctionArgument(
+                        "INTERVAL DAY TO SECOND precision must be between 0 and 6".into(),
+                    )
+                })?;
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        return Ok(None);
+                    }
+                    parse_interval_day_to_second(values.value(row), precision)
+                        .map(Some)
+                        .ok_or_else(|| {
+                            KaveonError::InvalidFunctionArgument(format!(
+                                "invalid INTERVAL DAY TO SECOND literal: '{}'",
+                                values.value(row)
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(arrow::array::DurationMicrosecondArray::from(
+                result,
+            )))
+        }
+        "UUID_LITERAL" => {
+            check_arity(name, args, 1)?;
+            let values = as_string_array(&args[0])?;
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        return Ok(None);
+                    }
+                    uuid::Uuid::parse_str(values.value(row))
+                        .map(|value| Some(value.to_string()))
+                        .map_err(|_| {
+                            KaveonError::Execution(format!(
+                                "invalid UUID literal: '{}'",
+                                values.value(row)
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(StringArray::from(result)))
+        }
+        "IPADDRESS_LITERAL" => {
+            check_arity(name, args, 1)?;
+            let values = as_string_array(&args[0])?;
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        return Ok(None);
+                    }
+                    values
+                        .value(row)
+                        .parse::<std::net::IpAddr>()
+                        .map(|address| Some(canonical_ip_address(address)))
+                        .map_err(|_| {
+                            KaveonError::Execution(format!(
+                                "invalid IPADDRESS literal: '{}'",
                                 values.value(row)
                             ))
                         })
@@ -15984,6 +16890,10 @@ fn json_extract_value(document: &str, path: &str) -> Option<serde_json::Value> {
         .unwrap_or(path);
     enum Segment {
         Key(String),
+        /// Trino accepts escaped lone UTF-16 surrogates in a path string,
+        /// but no valid JSON object key can contain them. Treat that member
+        /// selector as a valid path that matches nothing.
+        UnmatchableKey,
         Index(usize),
         Range(usize, usize),
         Wildcard,
@@ -16003,7 +16913,10 @@ fn json_extract_value(document: &str, path: &str) -> Option<serde_json::Value> {
                 if !after_dot[close..].is_empty() && !after_dot[close..].starts_with(['.', '[']) {
                     return None;
                 }
-                segments.push(Segment::Key(key));
+                segments.push(match key {
+                    Some(key) => Segment::Key(key),
+                    None => Segment::UnmatchableKey,
+                });
                 remainder = &after_dot[close..];
                 continue;
             }
@@ -16022,7 +16935,10 @@ fn json_extract_value(document: &str, path: &str) -> Option<serde_json::Value> {
                 if !after_open[close..].starts_with(']') {
                     return None;
                 }
-                segments.push(Segment::Key(key));
+                segments.push(match key {
+                    Some(key) => Segment::Key(key),
+                    None => Segment::UnmatchableKey,
+                });
                 remainder = &after_open[close + 1..];
                 continue;
             }
@@ -16060,6 +16976,7 @@ fn json_extract_value(document: &str, path: &str) -> Option<serde_json::Value> {
                         next.push(value.clone());
                     }
                 }
+                Segment::UnmatchableKey => {}
                 Segment::Index(index) => {
                     if let Some(value) = value.get(index) {
                         next.push(value.clone());
@@ -16174,62 +17091,84 @@ fn json_path_is_valid(path: &str) -> bool {
     true
 }
 
-/// Parse a quoted SQL/JSON path member and return its key plus the byte offset
-/// immediately after the closing quote. SQL/JSON uses backslash escapes in
-/// quoted member names; accepting JSON's short escapes and `\\uXXXX` keeps
-/// paths lossless for keys containing whitespace or non-ASCII characters while
-/// retaining the existing fail-closed behavior for malformed paths.
-fn parse_quoted_json_path_key(input: &str, quote: char) -> Option<(String, usize)> {
+/// Parse a quoted SQL/JSON path member and return its optional key plus the
+/// byte offset immediately after the closing quote. A valid escape sequence
+/// containing an unpaired UTF-16 surrogate is accepted as a path member that
+/// cannot match a valid UTF-8 JSON key, matching Trino's lax path behavior.
+fn parse_quoted_json_path_key(input: &str, quote: char) -> Option<(Option<String>, usize)> {
     let mut key = String::new();
+    let mut unmatchable = false;
     let start = quote.len_utf8();
-    let mut iter = input[start..].char_indices();
+    let mut iter = input[start..].char_indices().peekable();
     while let Some((offset, character)) = iter.next() {
         if character == quote {
-            return Some((key, start + offset + character.len_utf8()));
+            return Some((
+                (!unmatchable).then_some(key),
+                start + offset + character.len_utf8(),
+            ));
         }
         if character != '\\' {
-            key.push(character);
+            if !unmatchable {
+                key.push(character);
+            }
             continue;
         }
         let (_, escaped) = iter.next()?;
         match escaped {
-            '"' => key.push('"'),
-            '\'' => key.push('\''),
-            '\\' => key.push('\\'),
-            '/' => key.push('/'),
-            'b' => key.push('\u{0008}'),
-            'f' => key.push('\u{000c}'),
-            'n' => key.push('\n'),
-            'r' => key.push('\r'),
-            't' => key.push('\t'),
+            '"' if !unmatchable => key.push('"'),
+            '\'' if !unmatchable => key.push('\''),
+            '\\' if !unmatchable => key.push('\\'),
+            '/' if !unmatchable => key.push('/'),
+            'b' if !unmatchable => key.push('\u{0008}'),
+            'f' if !unmatchable => key.push('\u{000c}'),
+            'n' if !unmatchable => key.push('\n'),
+            'r' if !unmatchable => key.push('\r'),
+            't' if !unmatchable => key.push('\t'),
             'u' => {
-                let mut digits = String::with_capacity(4);
-                for _ in 0..4 {
-                    digits.push(iter.next()?.1);
+                let digits = iter.clone().take(4).map(|(_, ch)| ch).collect::<String>();
+                if digits.chars().count() != 4 || digits.contains(quote) {
+                    // Keep a closing quote available to terminate the path;
+                    // Trino treats a malformed escaped key as a valid
+                    // non-match rather than a path syntax error.
+                    unmatchable = true;
+                    continue;
                 }
-                let codepoint = u32::from_str_radix(&digits, 16).ok()?;
-                let codepoint = if (0xd800..=0xdbff).contains(&codepoint) {
-                    // A supplementary character is encoded as two adjacent
-                    // UTF-16 escapes. Reject missing or invalid low surrogates
-                    // instead of replacing them or consuming a path delimiter.
-                    if iter.next()?.1 != '\\' || iter.next()?.1 != 'u' {
-                        return None;
-                    }
-                    digits.clear();
-                    for _ in 0..4 {
-                        digits.push(iter.next()?.1);
-                    }
-                    let low = u32::from_str_radix(&digits, 16).ok()?;
-                    if !(0xdc00..=0xdfff).contains(&low) {
-                        return None;
-                    }
-                    0x10000 + ((codepoint - 0xd800) << 10) + (low - 0xdc00)
-                } else {
-                    codepoint
+                for _ in 0..4 {
+                    iter.next();
+                }
+                let Ok(code_unit) = u16::from_str_radix(&digits, 16) else {
+                    unmatchable = true;
+                    continue;
                 };
-                key.push(char::from_u32(codepoint)?);
+                if (0xd800..=0xdbff).contains(&code_unit) {
+                    let following = iter.clone().take(6).map(|(_, ch)| ch).collect::<String>();
+                    let low = following
+                        .strip_prefix("\\u")
+                        .filter(|digits| digits.len() == 4)
+                        .and_then(|digits| u16::from_str_radix(digits, 16).ok());
+                    if let Some(low) = low.filter(|low| (0xdc00..=0xdfff).contains(low)) {
+                        for _ in 0..6 {
+                            iter.next();
+                        }
+                        if !unmatchable {
+                            let scalar = 0x10000
+                                + ((u32::from(code_unit) - 0xd800) << 10)
+                                + (u32::from(low) - 0xdc00);
+                            key.push(char::from_u32(scalar)?);
+                        }
+                    } else {
+                        unmatchable = true;
+                    }
+                } else if (0xdc00..=0xdfff).contains(&code_unit) {
+                    unmatchable = true;
+                } else {
+                    if !unmatchable {
+                        key.push(char::from_u32(u32::from(code_unit))?);
+                    }
+                }
             }
-            other => key.push(other),
+            other if !unmatchable => key.push(other),
+            _ => {}
         }
     }
     None
@@ -16578,6 +17517,62 @@ fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
     era * 146097 + doe as i64 - 719468
 }
 
+/// Render addresses with Python/Trino client-compatible canonical text.
+/// Rust's `Ipv6Addr::to_string()` uses dotted-decimal notation for mapped
+/// addresses, while Trino's client returns the `ipaddress` object's RFC 5952
+/// hexadecimal form.
+fn canonical_ip_address(address: std::net::IpAddr) -> String {
+    match address {
+        std::net::IpAddr::V4(address) => address.to_string(),
+        std::net::IpAddr::V6(address) => {
+            let octets = address.octets();
+            let segments: [u16; 8] = std::array::from_fn(|index| {
+                u16::from_be_bytes([octets[index * 2], octets[index * 2 + 1]])
+            });
+
+            let mut best_start = 8usize;
+            let mut best_len = 0usize;
+            let mut index = 0usize;
+            while index < segments.len() {
+                if segments[index] != 0 {
+                    index += 1;
+                    continue;
+                }
+                let start = index;
+                while index < segments.len() && segments[index] == 0 {
+                    index += 1;
+                }
+                let len = index - start;
+                if len >= 2 && len > best_len {
+                    best_start = start;
+                    best_len = len;
+                }
+            }
+
+            let mut rendered = String::new();
+            index = 0;
+            while index < segments.len() {
+                if index == best_start {
+                    rendered.push_str("::");
+                    index += best_len;
+                    if index == segments.len() {
+                        break;
+                    }
+                    continue;
+                }
+                if !rendered.is_empty() && !rendered.ends_with(':') {
+                    rendered.push(':');
+                }
+                use std::fmt::Write as _;
+                write!(&mut rendered, "{:x}", segments[index])
+                    .expect("writing to a String cannot fail");
+                index += 1;
+            }
+            rendered
+        }
+    }
+}
+
 fn parse_time_literal(text: &str) -> Option<i64> {
     let (clock, fraction) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
     let mut parts = clock.split(':');
@@ -16600,42 +17595,126 @@ fn parse_time_literal(text: &str) -> Option<i64> {
     Some(((hour * 3600 + minute * 60 + second) * 1_000_000) + micros)
 }
 
-fn parse_time_with_zone_literal(text: &str) -> Option<String> {
-    let (clock, zone) = text.trim().rsplit_once(' ')?;
-    let zone = match zone {
-        "Z" | "z" | "UTC" | "utc" => "+00:00",
-        zone => zone,
+fn parse_interval_year_to_month(text: &str) -> Option<i32> {
+    let text = text.trim();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(body) => (true, body),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    let (sign, offset) = if let Some(offset) = zone.strip_prefix('+') {
-        (1_i8, offset)
+    let (years, months) = body.split_once('-')?;
+    if years.is_empty()
+        || months.is_empty()
+        || !years.bytes().all(|byte| byte.is_ascii_digit())
+        || !months.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let years = years.parse::<i64>().ok()?;
+    let months = months.parse::<i64>().ok()?;
+    if months > 11 {
+        return None;
+    }
+    let total = years.checked_mul(12)?.checked_add(months)?;
+    i32::try_from(if negative {
+        total.checked_neg()?
     } else {
-        (-1_i8, zone.strip_prefix('-')?)
+        total
+    })
+    .ok()
+}
+
+fn parse_interval_day_to_second(text: &str, precision: u8) -> Option<i64> {
+    if precision > 6 {
+        return None;
+    }
+    let text = text.trim();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(body) => (true, body),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    let (offset_hours, offset_minutes) = offset.split_once(':')?;
-    if offset_hours.len() != 2 || offset_minutes.len() != 2 {
+    let (days, clock) = body.split_once(' ')?;
+    if days.is_empty() || !days.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let offset_hours = offset_hours.parse::<u8>().ok()?;
-    let offset_minutes = offset_minutes.parse::<u8>().ok()?;
-    if offset_hours > 14 || offset_minutes > 59 || (offset_hours == 14 && offset_minutes != 0) {
+    let days = days.parse::<i64>().ok()?;
+    let (hours, minute_second) = clock.split_once(':')?;
+    let (minutes, second_fraction) = minute_second.split_once(':')?;
+    let (seconds, fraction) = match second_fraction.split_once('.') {
+        Some((seconds, fraction)) => (seconds, Some(fraction)),
+        None => (second_fraction, None),
+    };
+    if [hours, minutes, seconds]
+        .iter()
+        .any(|field| field.is_empty() || !field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
         return None;
     }
-    let fraction = clock
-        .split_once('.')
-        .map(|(_, fraction)| fraction)
-        .unwrap_or_default();
-    if fraction.len() > 6 {
+    let hours = hours.parse::<i64>().ok()?;
+    let minutes = minutes.parse::<i64>().ok()?;
+    let seconds = seconds.parse::<i64>().ok()?;
+    if hours > 23 || minutes > 59 || seconds > 59 {
         return None;
     }
-    let micros = parse_time_literal(clock)?;
-    let hours = micros / 3_600_000_000;
-    let minutes = micros / 60_000_000 % 60;
-    let seconds = micros / 1_000_000 % 60;
-    let fraction = micros % 1_000_000;
-    let sign = if sign < 0 { '-' } else { '+' };
-    Some(format!(
-        "{hours:02}:{minutes:02}:{seconds:02}.{fraction:06}{sign}{offset_hours:02}:{offset_minutes:02}"
-    ))
+    let fraction_micros = match fraction {
+        Some(fraction)
+            if !fraction.is_empty()
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+                && fraction.len() <= usize::from(precision)
+                && fraction.len() <= 6 =>
+        {
+            let value = fraction.parse::<i64>().ok()?;
+            value.checked_mul(10_i64.checked_pow((6 - fraction.len()) as u32)?)?
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+    let whole_seconds = days
+        .checked_mul(86_400)?
+        .checked_add(hours.checked_mul(3_600)?)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
+    let micros = whole_seconds
+        .checked_mul(1_000_000)?
+        .checked_add(fraction_micros)?;
+    if negative {
+        micros.checked_neg()
+    } else {
+        Some(micros)
+    }
+}
+
+/// Validate a Trino fixed-offset TIME WITH TIME ZONE literal while retaining
+/// its source offset. Arrow has no zoned time-of-day array type, so the
+/// canonical SQL value is carried as UTF-8 and labelled with its logical
+/// temporal type by the Trino result metadata layer.
+fn parse_time_with_time_zone_literal(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.ends_with('Z') || text.ends_with('z') {
+        let clock = text[..text.len() - 1].trim_end();
+        parse_time_literal(clock)?;
+        // The Trino Python client decodes zoned TIME by taking the final six
+        // characters as ±HH:MM; spell UTC as +00:00 on the wire.
+        return Some(format!("{clock}+00:00"));
+    }
+    let offset_start = text.rfind(['+', '-'])?;
+    let (clock, offset) = text.split_at(offset_start);
+    let clock = clock.trim();
+    let offset = offset.trim();
+    let bytes = offset.as_bytes();
+    if bytes.len() != 6
+        || bytes[3] != b':'
+        || !bytes[1..3].iter().all(u8::is_ascii_digit)
+        || !bytes[4..6].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let hours = i16::from(offset[1..3].parse::<u8>().ok()?);
+    let minutes = i16::from(offset[4..6].parse::<u8>().ok()?);
+    if hours > 14 || minutes > 59 || (hours == 14 && minutes != 0) {
+        return None;
+    }
+    parse_time_literal(clock)?;
+    Some(format!("{clock}{offset}"))
 }
 
 fn cast_to_time_microseconds(array: &ArrayRef, safe: bool) -> Result<ArrayRef> {
@@ -16763,85 +17842,222 @@ fn parse_fixed_timezone(zone: &str) -> Option<(String, i64)> {
     Some((zone.to_owned(), offset_micros))
 }
 
+fn parse_iana_timezone(zone: &str) -> Result<Tz> {
+    zone.parse::<Tz>().map_err(|_| {
+        KaveonError::Execution(format!(
+            "invalid IANA time zone '{zone}' (IANA TZDB {IANA_TZDB_VERSION})"
+        ))
+    })
+}
+
+fn timezone_identity(zone: &str) -> Result<(String, Option<Tz>, i64)> {
+    if let Some((name, offset)) = parse_fixed_timezone(zone) {
+        return Ok((name, None, offset));
+    }
+    let timezone = parse_iana_timezone(zone)?;
+    Ok((timezone.name().to_owned(), Some(timezone), 0))
+}
+
+fn timestamp_value_micros(source: &ArrayRef, row: usize) -> Result<Option<i64>> {
+    let value = match source.data_type() {
+        DataType::Date32 => {
+            let values = source.as_primitive::<Date32Type>();
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            i64::from(values.value(row)).checked_mul(86_400_000_000)
+        }
+        DataType::Timestamp(TimeUnit::Second, _) => {
+            let values = source.as_primitive::<TimestampSecondType>();
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            values.value(row).checked_mul(1_000_000)
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            let values = source.as_primitive::<TimestampMillisecondType>();
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            values.value(row).checked_mul(1_000)
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            let values = source.as_primitive::<TimestampMicrosecondType>();
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            Some(values.value(row))
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            let values = source.as_primitive::<TimestampNanosecondType>();
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            Some(values.value(row).div_euclid(1_000))
+        }
+        other => {
+            return Err(KaveonError::Execution(format!(
+                "AT TIME ZONE requires DATE or timestamp input, got {other}"
+            )));
+        }
+    };
+    value
+        .map(Some)
+        .ok_or_else(|| KaveonError::Execution("AT TIME ZONE timestamp overflows".into()))
+}
+
+/// Trino AT TIME ZONE converts an instant to a view in a zone. With the
+/// Engine's fixed UTC session semantics, an unzoned timestamp's stored epoch
+/// is already that instant; only the Arrow timezone metadata changes here.
+fn eval_at_time_zone_named(source: &ArrayRef, timezone: &Tz, num_rows: usize) -> Result<ArrayRef> {
+    if matches!(source.data_type(), DataType::Timestamp(_, None)) {
+        return eval_with_timezone(source, timezone, num_rows);
+    }
+    let values = (0..num_rows)
+        .map(|row| timestamp_value_micros(source, row))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(
+        TimestampMicrosecondArray::from(values).with_timezone(timezone.name()),
+    ))
+}
+
+fn eval_at_time_zone_session(
+    source: &ArrayRef,
+    session_zone: &str,
+    target_zone: &str,
+    num_rows: usize,
+) -> Result<ArrayRef> {
+    let (session_name, session_iana, session_offset) = timezone_identity(session_zone)?;
+    let (target_name, _, _) = timezone_identity(target_zone)?;
+    let source_is_zoned = matches!(source.data_type(), DataType::Timestamp(_, Some(_)));
+    if !source_is_zoned
+        && !matches!(
+            source.data_type(),
+            DataType::Date32 | DataType::Timestamp(_, None)
+        )
+    {
+        return Err(KaveonError::Execution(format!(
+            "AT TIME ZONE requires DATE or timestamp input, got {}",
+            source.data_type()
+        )));
+    }
+    let values = (0..num_rows)
+        .map(|row| {
+            let Some(value) = timestamp_value_micros(source, row)? else {
+                return Ok(None);
+            };
+            if source_is_zoned {
+                return Ok(Some(value));
+            }
+            let instant = if let Some(timezone) = &session_iana {
+                let local = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(value)
+                    .ok_or_else(|| KaveonError::Execution("timestamp out of range".into()))?
+                    .naive_utc();
+                resolve_local_time(timezone, local)?
+            } else {
+                value.checked_sub(session_offset).ok_or_else(|| {
+                    KaveonError::Execution("AT TIME ZONE timestamp overflows".into())
+                })?
+            };
+            Ok(Some(instant))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let _ = session_name;
+    Ok(Arc::new(
+        TimestampMicrosecondArray::from(values).with_timezone(target_name),
+    ))
+}
+
+fn resolve_local_time(timezone: &Tz, local: NaiveDateTime) -> Result<i64> {
+    let resolved = match timezone.from_local_datetime(&local) {
+        LocalResult::Single(value) => value,
+        // Trino/JDK resolves an overlap to the earlier offset, which is the
+        // earlier resulting instant. Do not rely on host-local timezone state.
+        LocalResult::Ambiguous(first, second) => {
+            if first.timestamp_micros() <= second.timestamp_micros() {
+                first
+            } else {
+                second
+            }
+        }
+        LocalResult::None => {
+            // Java's ZonedDateTime shifts a wall time inside a forward gap by
+            // the gap width (02:30 becomes 03:30 for a one-hour transition).
+            let gap = chrono_tz::GapInfo::new(&local, timezone).ok_or_else(|| {
+                KaveonError::Execution(format!(
+                    "could not resolve local timestamp in IANA time zone '{}' (TZDB {})",
+                    timezone.name(),
+                    IANA_TZDB_VERSION
+                ))
+            })?;
+            let before = gap
+                .begin
+                .as_ref()
+                .map(|(_, offset)| offset.fix().local_minus_utc());
+            let after = gap
+                .end
+                .as_ref()
+                .map(|value| value.offset().fix().local_minus_utc());
+            let width = after
+                .zip(before)
+                .and_then(|(after, before)| after.checked_sub(before))
+                .filter(|width| *width > 0)
+                .ok_or_else(|| {
+                    KaveonError::Execution(format!(
+                        "could not determine DST gap width for IANA time zone '{}'",
+                        timezone.name()
+                    ))
+                })?;
+            let shifted = local
+                .checked_add_signed(ChronoDuration::seconds(i64::from(width)))
+                .ok_or_else(|| KaveonError::Execution("timestamp overflows".into()))?;
+            timezone
+                .from_local_datetime(&shifted)
+                .single()
+                .ok_or_else(|| {
+                    KaveonError::Execution(format!(
+                        "could not resolve shifted local timestamp in IANA time zone '{}'",
+                        timezone.name()
+                    ))
+                })?
+        }
+    };
+    Ok(resolved.timestamp_micros())
+}
+
+/// `with_timezone` attaches a named zone to local wall-clock fields. Unlike
+/// AT TIME ZONE, this resolves overlaps and gaps into an instant.
+fn eval_with_timezone(source: &ArrayRef, timezone: &Tz, num_rows: usize) -> Result<ArrayRef> {
+    let DataType::Timestamp(_, None) = source.data_type() else {
+        return Err(KaveonError::Execution(format!(
+            "with_timezone requires a timestamp without time zone, got {}",
+            source.data_type()
+        )));
+    };
+    let result = (0..num_rows)
+        .map(|row| {
+            let Some(value) = timestamp_value_micros(source, row)? else {
+                return Ok(None);
+            };
+            let local = chrono::DateTime::from_timestamp_micros(value)
+                .ok_or_else(|| KaveonError::Execution("timestamp out of range".into()))?
+                .naive_utc();
+            resolve_local_time(timezone, local).map(Some)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(
+        TimestampMicrosecondArray::from(result).with_timezone(timezone.name()),
+    ))
+}
+
 fn eval_at_time_zone(
     source: &ArrayRef,
     zone_name: &str,
-    offset_micros: i64,
+    _offset_micros: i64,
     num_rows: usize,
 ) -> Result<ArrayRef> {
     let values = (0..num_rows)
-        .map(|row| {
-            let value = match source.data_type() {
-                DataType::Date32 => {
-                    let array = source.as_primitive::<Date32Type>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    i64::from(array.value(row))
-                        .checked_mul(86_400_000_000)
-                        .and_then(|value| value.checked_sub(offset_micros))
-                }
-                DataType::Timestamp(TimeUnit::Second, timezone) => {
-                    let array = source.as_primitive::<TimestampSecondType>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    array.value(row).checked_mul(1_000_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
-                }
-                DataType::Timestamp(TimeUnit::Millisecond, timezone) => {
-                    let array = source.as_primitive::<TimestampMillisecondType>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    array.value(row).checked_mul(1_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
-                }
-                DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
-                    let array = source.as_primitive::<TimestampMicrosecondType>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    let value = array.value(row);
-                    let adjusted = if timezone.is_some() {
-                        value
-                    } else {
-                        value.checked_sub(offset_micros).ok_or_else(|| {
-                            KaveonError::Execution("AT TIME ZONE timestamp overflows".into())
-                        })?
-                    };
-                    Some(adjusted)
-                }
-                DataType::Timestamp(TimeUnit::Nanosecond, timezone) => {
-                    let array = source.as_primitive::<TimestampNanosecondType>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    array.value(row).checked_div(1_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
-                }
-                other => {
-                    return Err(KaveonError::Execution(format!(
-                        "AT TIME ZONE requires DATE or timestamp input, got {other}"
-                    )));
-                }
-            };
-            value
-                .map(Some)
-                .ok_or_else(|| KaveonError::Execution("AT TIME ZONE timestamp overflows".into()))
-        })
+        .map(|row| timestamp_value_micros(source, row))
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(
         TimestampMicrosecondArray::from(values).with_timezone(zone_name),
@@ -16927,6 +18143,131 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
             "DATE_TRUNC requires a DATE or timestamp value".into(),
         )),
     }
+}
+
+fn eval_last_day_of_month(source: &ArrayRef, num_rows: usize) -> Result<ArrayRef> {
+    let date_days = |days: i64| -> Result<i32> {
+        let (year, month, _) = days_to_ymd(days);
+        let last_day = ymd_to_days(year, month, days_in_month(year, month));
+        i32::try_from(last_day).map_err(|_| {
+            KaveonError::Execution("LAST_DAY_OF_MONTH result is outside the DATE range".into())
+        })
+    };
+    let timestamp_days = |value: i64, unit_micros: i64, timezone: Option<&str>| -> Result<i32> {
+        let offset_micros = match timezone {
+            None => 0,
+            Some(zone) => parse_fixed_timezone(zone)
+                .map(|(_, offset)| offset)
+                .ok_or_else(|| {
+                    KaveonError::Execution(format!(
+                        "LAST_DAY_OF_MONTH does not support timestamp time zone '{zone}'"
+                    ))
+                })?,
+        };
+        let micros = value
+            .checked_mul(unit_micros)
+            .and_then(|micros| micros.checked_add(offset_micros))
+            .ok_or_else(|| {
+                KaveonError::Execution("LAST_DAY_OF_MONTH timestamp overflows".into())
+            })?;
+        date_days(micros.div_euclid(86_400_000_000))
+    };
+
+    let output = match source.data_type() {
+        DataType::Date32 => {
+            let values = source.as_primitive::<Date32Type>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        date_days(i64::from(values.value(row))).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        // DATE literals use an Int64 epoch-day representation in the SQL
+        // planner; preserve Trino's DATE result type at this function boundary.
+        DataType::Int64 => {
+            let values = source.as_primitive::<Int64Type>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        date_days(values.value(row)).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        DataType::Date64 => {
+            let values = source.as_primitive::<Date64Type>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        date_days(values.value(row).div_euclid(86_400_000)).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        DataType::Timestamp(TimeUnit::Second, timezone) => {
+            let values = source.as_primitive::<TimestampSecondType>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        timestamp_days(values.value(row), 1_000_000, timezone.as_deref()).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, timezone) => {
+            let values = source.as_primitive::<TimestampMillisecondType>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        timestamp_days(values.value(row), 1_000, timezone.as_deref()).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
+            let values = source.as_primitive::<TimestampMicrosecondType>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        timestamp_days(values.value(row), 1, timezone.as_deref()).map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, timezone) => {
+            let values = source.as_primitive::<TimestampNanosecondType>();
+            (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        timestamp_days(values.value(row).div_euclid(1_000), 1, timezone.as_deref())
+                            .map(Some)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        other => {
+            return Err(KaveonError::Execution(format!(
+                "LAST_DAY_OF_MONTH requires DATE or timestamp input, got {other}"
+            )));
+        }
+    };
+    Ok(Arc::new(Date32Array::from(output)))
 }
 
 fn eval_date_from_parts(
@@ -17054,19 +18395,70 @@ fn eval_date_add_days(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) -> R
 }
 
 fn eval_date_add_months(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) -> Result<ArrayRef> {
-    let delta = delta.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
-        KaveonError::Execution("DATE_ADD_MONTHS requires an integer month count".into())
-    })?;
+    // SQL integer literals are commonly bound as Int32. Normalize supported
+    // integral arrays here because the calendar arithmetic itself is i64 and
+    // should not make DATE_ADD fail solely due to literal width.
+    let deltas = match delta.data_type() {
+        DataType::Int8 => {
+            let values = delta.as_primitive::<Int8Type>();
+            (0..num_rows)
+                .map(|i| (!values.is_null(i)).then(|| i64::from(values.value(i))))
+                .collect::<Vec<_>>()
+        }
+        DataType::Int16 => {
+            let values = delta.as_primitive::<Int16Type>();
+            (0..num_rows)
+                .map(|i| (!values.is_null(i)).then(|| i64::from(values.value(i))))
+                .collect::<Vec<_>>()
+        }
+        DataType::Int32 => {
+            let values = delta.as_primitive::<Int32Type>();
+            (0..num_rows)
+                .map(|i| (!values.is_null(i)).then(|| i64::from(values.value(i))))
+                .collect::<Vec<_>>()
+        }
+        DataType::Int64 => {
+            let values = delta.as_primitive::<Int64Type>();
+            (0..num_rows)
+                .map(|i| (!values.is_null(i)).then(|| values.value(i)))
+                .collect::<Vec<_>>()
+        }
+        other => {
+            return Err(KaveonError::Execution(format!(
+                "DATE_ADD_MONTHS requires an integer month count, got {other}"
+            )));
+        }
+    };
     match source.data_type() {
         DataType::Date32 => {
             let values = source.as_primitive::<Date32Type>();
             let result = (0..num_rows)
                 .map(|i| {
-                    if values.is_null(i) || delta.is_null(i) {
+                    if values.is_null(i) {
                         None
                     } else {
-                        i32::try_from(add_months_to_days(values.value(i).into(), delta.value(i)))
-                            .ok()
+                        deltas[i].and_then(|months| {
+                            i32::try_from(add_months_to_days(values.value(i).into(), months)).ok()
+                        })
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(Arc::new(Date32Array::from(result)))
+        }
+        // DATE typed literals are represented by the SQL planner as an
+        // Int64 count of epoch days so date predicates can compare against
+        // the same storage representation. DATE_ADD must restore the Arrow
+        // DATE type on its result rather than rejecting that internal form.
+        DataType::Int64 => {
+            let values = source.as_primitive::<Int64Type>();
+            let result = (0..num_rows)
+                .map(|i| {
+                    if values.is_null(i) {
+                        None
+                    } else {
+                        deltas[i].and_then(|months| {
+                            i32::try_from(add_months_to_days(values.value(i), months)).ok()
+                        })
                     }
                 })
                 .collect::<Vec<_>>();
@@ -17076,25 +18468,30 @@ fn eval_date_add_months(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) ->
             let values = source.as_primitive::<Date64Type>();
             let result = (0..num_rows)
                 .map(|i| {
-                    if values.is_null(i) || delta.is_null(i) {
+                    if values.is_null(i) {
                         None
                     } else {
-                        add_months_timestamp_value(values.value(i), delta.value(i), 86_400_000)
+                        deltas[i].and_then(|months| {
+                            add_months_timestamp_value(values.value(i), months, 86_400_000)
+                        })
                     }
                 })
                 .collect::<Vec<_>>();
             Ok(Arc::new(Date64Array::from(result)))
         }
-        DataType::Timestamp(TimeUnit::Second, tz) => add_timestamp_months::<
-            TimestampSecondType,
-            TimestampSecondArray,
-        >(
-            source, delta, num_rows, 86_400, tz.clone()
-        ),
+        DataType::Timestamp(TimeUnit::Second, tz) => {
+            add_timestamp_months::<TimestampSecondType, TimestampSecondArray>(
+                source,
+                &deltas,
+                num_rows,
+                86_400,
+                tz.clone(),
+            )
+        }
         DataType::Timestamp(TimeUnit::Millisecond, tz) => {
             add_timestamp_months::<TimestampMillisecondType, TimestampMillisecondArray>(
                 source,
-                delta,
+                &deltas,
                 num_rows,
                 86_400_000,
                 tz.clone(),
@@ -17103,7 +18500,7 @@ fn eval_date_add_months(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) ->
         DataType::Timestamp(TimeUnit::Microsecond, tz) => {
             add_timestamp_months::<TimestampMicrosecondType, TimestampMicrosecondArray>(
                 source,
-                delta,
+                &deltas,
                 num_rows,
                 86_400_000_000,
                 tz.clone(),
@@ -17112,7 +18509,7 @@ fn eval_date_add_months(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) ->
         DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
             add_timestamp_months::<TimestampNanosecondType, TimestampNanosecondArray>(
                 source,
-                delta,
+                &deltas,
                 num_rows,
                 86_400_000_000_000,
                 tz.clone(),
@@ -17391,7 +18788,7 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 
 fn add_timestamp_months<T, A>(
     source: &ArrayRef,
-    delta: &Int64Array,
+    delta: &[Option<i64>],
     num_rows: usize,
     day_scale: i64,
     timezone: Option<Arc<str>>,
@@ -17403,10 +18800,12 @@ where
     let values = source.as_primitive::<T>();
     let result = (0..num_rows)
         .map(|i| {
-            if values.is_null(i) || delta.is_null(i) {
+            if values.is_null(i) {
                 None
             } else {
-                add_months_timestamp_value(values.value(i), delta.value(i), day_scale)
+                delta[i].and_then(|months| {
+                    add_months_timestamp_value(values.value(i), months, day_scale)
+                })
             }
         })
         .collect::<Vec<_>>();
@@ -18510,60 +19909,195 @@ mod tests {
     use super::*;
 
     #[test]
-    fn geometry_from_text_preserves_point_and_nulls() {
-        let input: ArrayRef = Arc::new(StringArray::from(vec![
-            Some("POINT (1 2)"),
-            Some(" point (3.5 -4) "),
-            Some("POINT EMPTY"),
-            None,
-        ]));
-        let result = eval_scalar_function("ST_GeometryFromText", &[input], 4).unwrap();
-        let result = result.as_any().downcast_ref::<StringArray>().unwrap();
-        assert_eq!(
-            result.iter().collect::<Vec<_>>(),
-            vec![
-                Some("POINT (1 2)"),
-                Some("POINT (3.5 -4)"),
-                Some("POINT EMPTY"),
-                None,
-            ]
-        );
-    }
-
-    #[test]
-    fn geometry_from_text_rejects_non_point_and_malformed_coordinates() {
-        for value in ["LINESTRING (0 0, 1 1)", "POINT (NaN 2)", "POINT (1)"] {
-            let input: ArrayRef = Arc::new(StringArray::from(vec![value]));
-            assert!(eval_scalar_function("ST_GeometryFromText", &[input], 1).is_err());
-        }
-    }
-
-    #[test]
-    fn time_with_time_zone_literal_keeps_wall_time_and_offset() {
-        assert_eq!(
-            parse_time_with_zone_literal("12:34:56.789 +05:30").as_deref(),
-            Some("12:34:56.789000+05:30")
-        );
-        assert_eq!(
-            parse_time_with_zone_literal("00:00:00Z"),
-            None,
-            "the typed literal requires a separated zone token"
-        );
-        assert_eq!(
-            parse_time_with_zone_literal("23:59:59.123456 -07:00").as_deref(),
-            Some("23:59:59.123456-07:00")
-        );
-        assert!(parse_time_with_zone_literal("12:34:56.1234567 +05:30").is_none());
-        assert!(parse_time_with_zone_literal("12:34:56 +14:01").is_none());
-    }
-
-    #[test]
     fn text_value_reads_utf8_view_values() {
         let values: ArrayRef =
             Arc::new(StringViewArray::from(vec![Some("日本"), None, Some("EU")]));
         assert_eq!(text_value(&values, 0).unwrap(), Some("日本"));
         assert_eq!(text_value(&values, 1).unwrap(), None);
         assert_eq!(text_value(&values, 2).unwrap(), Some("EU"));
+    }
+
+    #[test]
+    fn utf8_view_compares_with_text_literals_and_utf8_columns() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("region", DataType::Utf8View, true),
+            Field::new("legacy_region", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringViewArray::from(vec![
+                    Some("Europe"),
+                    Some("Asia"),
+                    None,
+                    Some("日本"),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some("Europe"),
+                    Some("Europe"),
+                    Some("unknown"),
+                    Some("日本"),
+                ])),
+            ],
+        )
+        .unwrap();
+
+        let literal_comparison = Expr::BinaryOp {
+            left: Box::new(Expr::Column("region".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Literal(ScalarValue::Utf8("Europe".into()))),
+        };
+        let result = evaluate_predicate(&literal_comparison, &batch).unwrap();
+        assert_eq!(
+            (0..result.len())
+                .map(|row| (!result.is_null(row)).then(|| result.value(row)))
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false), None, Some(false)]
+        );
+
+        let mixed_columns = Expr::BinaryOp {
+            left: Box::new(Expr::Column("region".into())),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Column("legacy_region".into())),
+        };
+        let result = evaluate_predicate(&mixed_columns, &batch).unwrap();
+        assert_eq!(
+            (0..result.len())
+                .map(|row| (!result.is_null(row)).then(|| result.value(row)))
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false), None, Some(true)]
+        );
+    }
+
+    #[test]
+    fn trino_geometry_from_text_returns_wkt_and_preserves_nulls() {
+        let values: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("POINT (1 2)"),
+            Some("POINT EMPTY"),
+            None,
+        ]));
+        let result = eval_scalar_function("ST_GeometryFromText", &[values], 3).unwrap();
+        let result = result.as_string::<i32>();
+        assert_eq!(result.value(0), "POINT (1 2)");
+        assert_eq!(result.value(1), "POINT EMPTY");
+        assert!(result.is_null(2));
+    }
+
+    #[test]
+    fn trino_geometry_from_text_rejects_unsupported_wkt_shapes() {
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["LINESTRING (0 0, 1 1)"]));
+        let error = eval_scalar_function("ST_GeometryFromText", &[values], 1).unwrap_err();
+        assert!(matches!(error, KaveonError::InvalidFunctionArgument(_)));
+    }
+
+    #[test]
+    fn time_with_time_zone_literal_preserves_positive_and_negative_offsets() {
+        let values: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("12:34:56.789 +05:30"),
+            Some("09:08:07.123 -04:00"),
+            Some("01:02:03Z"),
+            None,
+        ]));
+        let result = eval_scalar_function("TIME_WITH_TIME_ZONE_LITERAL", &[values], 4).unwrap();
+        let result = result.as_string::<i32>();
+        assert_eq!(result.value(0), "12:34:56.789+05:30");
+        assert_eq!(result.value(1), "09:08:07.123-04:00");
+        assert_eq!(result.value(2), "01:02:03+00:00");
+        assert!(result.is_null(3));
+    }
+
+    #[test]
+    fn time_with_time_zone_literal_rejects_malformed_offset() {
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["12:34:56.789 +15:30"]));
+        let error = eval_scalar_function("TIME_WITH_TIME_ZONE_LITERAL", &[values], 1).unwrap_err();
+        assert!(matches!(error, KaveonError::InvalidFunctionArgument(_)));
+    }
+
+    #[test]
+    fn interval_literals_return_typed_signed_values_without_precision_loss() {
+        let year_month: ArrayRef = Arc::new(StringArray::from(vec!["-2-3", "2-3"]));
+        let year_month = eval_scalar_function(
+            "INTERVAL_YEAR_TO_MONTH_LITERAL",
+            &[year_month, Arc::new(Int64Array::from(vec![0, 0]))],
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            year_month.data_type(),
+            &DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)
+        );
+        let year_month = year_month
+            .as_any()
+            .downcast_ref::<arrow::array::IntervalYearMonthArray>()
+            .unwrap();
+        assert_eq!(year_month.values(), &[-27, 27]);
+
+        let day_second: ArrayRef =
+            Arc::new(StringArray::from(vec!["3 04:05:06.789", "-3 04:05:06.789"]));
+        let day_second = eval_scalar_function(
+            "INTERVAL_DAY_TO_SECOND_LITERAL",
+            &[day_second, Arc::new(Int64Array::from(vec![3, 3]))],
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            day_second.data_type(),
+            &DataType::Duration(TimeUnit::Microsecond)
+        );
+        let day_second = day_second
+            .as_any()
+            .downcast_ref::<arrow::array::DurationMicrosecondArray>()
+            .unwrap();
+        assert_eq!(day_second.values(), &[273_906_789_000, -273_906_789_000]);
+
+        let empty: ArrayRef = Arc::new(StringArray::from(Vec::<Option<&str>>::new()));
+        let empty_precision: ArrayRef = Arc::new(Int64Array::from(Vec::<i64>::new()));
+        let empty_result = eval_scalar_function(
+            "INTERVAL_DAY_TO_SECOND_LITERAL",
+            &[empty, empty_precision],
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            empty_result.data_type(),
+            &DataType::Duration(TimeUnit::Microsecond)
+        );
+        assert_eq!(empty_result.len(), 0);
+    }
+
+    #[test]
+    fn interval_literals_reject_invalid_fields_and_overflow() {
+        for value in ["1-12", "178956971-0", "--1-2"] {
+            let values: ArrayRef = Arc::new(StringArray::from(vec![value]));
+            let error = eval_scalar_function(
+                "INTERVAL_YEAR_TO_MONTH_LITERAL",
+                &[values, Arc::new(Int64Array::from(vec![0]))],
+                1,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, KaveonError::InvalidFunctionArgument(_)),
+                "{value}: {error}"
+            );
+        }
+        for value in [
+            "1 24:00:00",
+            "1 02:60:00",
+            "1 02:03:04.1234",
+            "9223372036854775807 00:00:00",
+        ] {
+            let values: ArrayRef = Arc::new(StringArray::from(vec![value]));
+            let error = eval_scalar_function(
+                "INTERVAL_DAY_TO_SECOND_LITERAL",
+                &[values, Arc::new(Int64Array::from(vec![3]))],
+                1,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, KaveonError::InvalidFunctionArgument(_)),
+                "{value}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -18689,6 +20223,58 @@ mod tests {
     }
 
     #[test]
+    fn boolean_connectives_follow_sql_three_valued_logic() {
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("industry", DataType::Utf8, true),
+        ]));
+        let input = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(vec![
+                Some("Government"),
+                None,
+                Some("Retail"),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let government_or_null = Expr::Or(
+            Box::new(Expr::Like {
+                expr: Box::new(Expr::Column("industry".into())),
+                pattern: Box::new(Expr::Literal(ScalarValue::Utf8("Gov%".into()))),
+                negated: false,
+                case_insensitive: false,
+            }),
+            Box::new(Expr::IsNull(Box::new(Expr::Column("industry".into())))),
+        );
+        assert_eq!(
+            evaluate(&government_or_null, &input)
+                .unwrap()
+                .as_boolean()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(true), Some(false), Some(true)]
+        );
+
+        let government_and_nonnull = Expr::And(
+            Box::new(Expr::Like {
+                expr: Box::new(Expr::Column("industry".into())),
+                pattern: Box::new(Expr::Literal(ScalarValue::Utf8("Gov%".into()))),
+                negated: false,
+                case_insensitive: false,
+            }),
+            Box::new(Expr::IsNotNull(Box::new(Expr::Column("industry".into())))),
+        );
+        assert_eq!(
+            evaluate(&government_and_nonnull, &input)
+                .unwrap()
+                .as_boolean()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false), Some(false), Some(false)]
+        );
+    }
+
+    #[test]
     fn null_safe_comparison_case_semantics_are_total() {
         let schema = Arc::new(arrow::datatypes::Schema::new(vec![
             arrow::datatypes::Field::new("left", DataType::Int64, true),
@@ -18770,6 +20356,46 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(12), None, None, Some(-4)]
         );
+    }
+
+    #[test]
+    fn strict_cast_rejects_invalid_values_instead_of_returning_null() {
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("value", DataType::Utf8, true),
+        ]));
+        let input = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(vec![
+                Some("12"),
+                Some("bad"),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let error = evaluate(
+            &Expr::Cast {
+                expr: Box::new(Expr::Column("value".into())),
+                data_type: CastTarget::Int64,
+            },
+            &input,
+        )
+        .expect_err("strict CAST must fail when any non-NULL value is invalid");
+        assert!(matches!(error, KaveonError::InvalidCastArgument(_)));
+
+        let overflow = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(Int64Array::from(vec![Some(300)])) as ArrayRef,
+        )])
+        .unwrap();
+        let error = evaluate(
+            &Expr::Cast {
+                expr: Box::new(Expr::Column("value".into())),
+                data_type: CastTarget::Int8,
+            },
+            &overflow,
+        )
+        .expect_err("strict CAST must reject values outside the target integer range");
+        assert!(matches!(error, KaveonError::InvalidCastArgument(_)));
     }
 
     #[test]
@@ -18901,6 +20527,56 @@ mod tests {
     }
 
     #[test]
+    fn bit_count_matches_trino_signed_width_and_null_semantics() {
+        let values = Arc::new(Int64Array::from(vec![
+            Some(7),
+            Some(-7),
+            Some(-128),
+            None,
+            Some(1),
+        ])) as ArrayRef;
+        let widths = Arc::new(Int64Array::from(vec![
+            Some(64),
+            Some(8),
+            Some(8),
+            Some(8),
+            None,
+        ])) as ArrayRef;
+        let result = eval_scalar_function("BIT_COUNT", &[values, widths], 5).unwrap();
+        assert_eq!(
+            result
+                .as_primitive::<Int64Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(3), Some(6), Some(1), None, None]
+        );
+    }
+
+    #[test]
+    fn bit_count_rejects_invalid_width_and_unrepresentable_values() {
+        for (value, width, expected) in [
+            (
+                1,
+                1,
+                "Bits specified in bit_count must be between 2 and 64, got 1",
+            ),
+            (
+                128,
+                8,
+                "Number must be representable with the bits specified. 128 cannot be represented with 8 bits",
+            ),
+        ] {
+            let values = Arc::new(Int64Array::from(vec![value])) as ArrayRef;
+            let widths = Arc::new(Int64Array::from(vec![width])) as ArrayRef;
+            let error = eval_scalar_function("BIT_COUNT", &[values, widths], 1).unwrap_err();
+            assert!(matches!(
+                error,
+                KaveonError::InvalidFunctionArgument(message) if message == expected
+            ));
+        }
+    }
+
+    #[test]
     fn date_trunc_preserves_timestamp_units_and_nulls() {
         let schema = Arc::new(arrow::datatypes::Schema::new(vec![
             arrow::datatypes::Field::new(
@@ -19008,6 +20684,99 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("not valid for DATE"), "{error}");
+    }
+
+    #[test]
+    fn last_day_of_month_matches_trino_date_semantics_and_nulls() {
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("day", DataType::Date32, true),
+        ]));
+        let input = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Date32Array::from(vec![
+                Some(ymd_to_days(2024, 2, 10) as i32),
+                Some(ymd_to_days(1900, 2, 1) as i32),
+                Some(ymd_to_days(2000, 2, 1) as i32),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let values = evaluate(
+            &Expr::Function {
+                name: "LAST_DAY_OF_MONTH".into(),
+                args: vec![Expr::Column("day".into())],
+            },
+            &input,
+        )
+        .unwrap();
+        assert_eq!(values.data_type(), &DataType::Date32);
+        let values = values.as_primitive::<Date32Type>();
+        assert_eq!(values.value(0), ymd_to_days(2024, 2, 29) as i32);
+        assert_eq!(values.value(1), ymd_to_days(1900, 2, 28) as i32);
+        assert_eq!(values.value(2), ymd_to_days(2000, 2, 29) as i32);
+        assert!(values.is_null(3));
+
+        let timestamp_schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Millisecond, None),
+                true,
+            ),
+        ]));
+        let timestamp = RecordBatch::try_new(
+            timestamp_schema,
+            vec![Arc::new(TimestampMillisecondArray::from(vec![
+                Some(1_708_631_100_000), // 2024-02-23 23:45:00 UTC
+                None,
+            ]))],
+        )
+        .unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "last_day_of_month".into(),
+                args: vec![Expr::Column("ts".into())],
+            },
+            &timestamp,
+        )
+        .unwrap();
+        assert_eq!(result.data_type(), &DataType::Date32);
+        assert_eq!(
+            result.as_primitive::<Date32Type>().value(0),
+            ymd_to_days(2024, 2, 29) as i32
+        );
+        assert!(result.is_null(1));
+
+        // Zoned timestamps represent UTC instants; month-end follows the
+        // fixed-offset local date, as it does in Trino.
+        let zoned_schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new(
+                "ts",
+                DataType::Timestamp(TimeUnit::Microsecond, Some("+14:00".into())),
+                false,
+            ),
+        ]));
+        let zoned = RecordBatch::try_new(
+            zoned_schema,
+            vec![Arc::new(
+                TimestampMicrosecondArray::from(vec![
+                    1_706_745_600_000_000, // 2024-01-31 10:00:00 UTC
+                ])
+                .with_timezone("+14:00"),
+            )],
+        )
+        .unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "LAST_DAY_OF_MONTH".into(),
+                args: vec![Expr::Column("ts".into())],
+            },
+            &zoned,
+        )
+        .unwrap();
+        assert_eq!(
+            result.as_primitive::<Date32Type>().value(0),
+            ymd_to_days(2024, 2, 29) as i32
+        );
     }
 
     #[test]
@@ -19589,6 +21358,63 @@ mod tests {
         assert_eq!(result.value(0), 19_782); // 2024-01-31 -> 2024-02-29
         assert!(result.is_null(1));
         assert_eq!(result.value(2), 19_811); // 2024-02-29 -> 2024-03-29
+
+        // SQL integer expressions are commonly Int32. They must use
+        // the same calendar-clamping semantics as a widened Int64 delta.
+        let non_leap_schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("day", DataType::Date32, true),
+            arrow::datatypes::Field::new("months", DataType::Int32, true),
+        ]));
+        let non_leap = RecordBatch::try_new(
+            non_leap_schema,
+            vec![
+                Arc::new(Date32Array::from(vec![Some(
+                    ymd_to_days(2023, 1, 31) as i32
+                )])),
+                Arc::new(Int32Array::from(vec![Some(1)])),
+            ],
+        )
+        .unwrap();
+        let values = evaluate(
+            &Expr::Function {
+                name: "DATE_ADD_MONTHS".into(),
+                args: vec![Expr::Column("day".into()), Expr::Column("months".into())],
+            },
+            &non_leap,
+        )
+        .unwrap();
+        assert_eq!(
+            values.as_primitive::<Date32Type>().value(0),
+            ymd_to_days(2023, 2, 28) as i32
+        );
+
+        // A SQL DATE literal is internally an Int64 epoch-day value. Keep
+        // that planner representation accepted, but restore DATE32 result
+        // metadata after calendar arithmetic.
+        let offset_schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("months", DataType::Int32, true),
+        ]));
+        let offset_batch = RecordBatch::try_new(
+            offset_schema,
+            vec![Arc::new(Int32Array::from(vec![Some(1)]))],
+        )
+        .unwrap();
+        let values = evaluate(
+            &Expr::Function {
+                name: "DATE_ADD_MONTHS".into(),
+                args: vec![
+                    Expr::Literal(ScalarValue::Int64(ymd_to_days(2024, 1, 31))),
+                    Expr::Column("months".into()),
+                ],
+            },
+            &offset_batch,
+        )
+        .unwrap();
+        assert_eq!(values.data_type(), &DataType::Date32);
+        assert_eq!(
+            values.as_primitive::<Date32Type>().value(0),
+            ymd_to_days(2024, 2, 29) as i32
+        );
 
         let timestamp_schema = Arc::new(arrow::datatypes::Schema::new(vec![
             arrow::datatypes::Field::new(
@@ -20305,6 +22131,44 @@ mod tests {
     }
 
     #[test]
+    fn typed_empty_array_cast_uses_the_target_element_type() {
+        let batch = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+        )])
+        .unwrap();
+        let empty_array = Expr::Cast {
+            expr: Box::new(Expr::Function {
+                name: "ARRAY".into(),
+                args: Vec::new(),
+            }),
+            data_type: CastTarget::Array(Box::new(CastTarget::Int32)),
+        };
+        let cardinality = evaluate(
+            &Expr::Function {
+                name: "CARDINALITY".into(),
+                args: vec![empty_array.clone()],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            cardinality
+                .as_primitive::<Int64Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(0), Some(0)]
+        );
+
+        let value = evaluate(&empty_array, &batch).unwrap();
+        let arrays = value.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(arrays.value_type(), DataType::Int32);
+        assert_eq!(arrays.len(), 2);
+        assert_eq!(arrays.value(0).len(), 0);
+        assert_eq!(arrays.value(1).len(), 0);
+    }
+
+    #[test]
     fn array_repeat_preserves_decimal_precision_scale_and_nulls() {
         let values = Arc::new(
             Decimal128Array::from(vec![Some(1234), None, Some(-500)])
@@ -20576,6 +22440,37 @@ mod tests {
         assert_eq!(
             arrays.value(0).as_primitive::<Float64Type>().values(),
             &[1.25, 2.5]
+        );
+    }
+
+    #[test]
+    fn array_constructor_promotes_decimal_precision_and_scale_without_losing_digits() {
+        let scale_four = |value| -> ArrayRef {
+            Arc::new(
+                Decimal128Array::from(vec![Some(value)])
+                    .with_precision_and_scale(7, 4)
+                    .unwrap(),
+            )
+        };
+        let narrow = Arc::new(
+            Decimal128Array::from(vec![Some(-1_i128)])
+                .with_precision_and_scale(4, 4)
+                .unwrap(),
+        ) as ArrayRef;
+        let null = arrow::array::new_null_array(&DataType::Null, 1);
+        let result =
+            eval_scalar_function("ARRAY", &[scale_four(1_234_500), narrow, null], 1).unwrap();
+        let arrays = result.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            arrays.value_type(),
+            DataType::Decimal128(7, 4),
+            "the common type must retain the maximum integer width and scale"
+        );
+        let values = arrays.value(0);
+        let values = values.as_primitive::<arrow::datatypes::Decimal128Type>();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            vec![Some(1_234_500), Some(-1), None]
         );
     }
 
@@ -26701,6 +28596,144 @@ mod tests {
     }
 
     #[test]
+    fn url_functions_match_trino_form_encoding_utf8_and_null_semantics() {
+        let input =
+            Arc::new(StringArray::from(vec![Some("a b+c&日本"), None, Some("")])) as ArrayRef;
+        let encoded = eval_scalar_function("URL_ENCODE", std::slice::from_ref(&input), 3).unwrap();
+        assert_eq!(
+            encoded.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("a+b%2Bc%26%E6%97%A5%E6%9C%AC"), None, Some("")]
+        );
+
+        let input = Arc::new(StringArray::from(vec![
+            Some("a+b%2Bc%26%E6%97%A5%E6%9C%AC"),
+            Some("%FF"),
+            None,
+        ])) as ArrayRef;
+        let decoded = eval_scalar_function("URL_DECODE", std::slice::from_ref(&input), 3).unwrap();
+        assert_eq!(
+            decoded.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("a b+c&日本"), Some("�"), None]
+        );
+    }
+
+    #[test]
+    fn url_decode_rejects_malformed_percent_escapes_as_function_argument_errors() {
+        for (input, expected) in [
+            ("%", "URLDecoder: Incomplete trailing escape (%) pattern"),
+            ("%2", "URLDecoder: Incomplete trailing escape (%) pattern"),
+            (
+                "%GG",
+                "URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: \"G\" = 71",
+            ),
+            (
+                "%2G",
+                "URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: \"G\" = 71",
+            ),
+        ] {
+            let input = Arc::new(StringArray::from(vec![Some(input)])) as ArrayRef;
+            let error = eval_scalar_function("URL_DECODE", std::slice::from_ref(&input), 1)
+                .expect_err("malformed URL escapes must fail");
+            assert!(
+                matches!(&error, KaveonError::InvalidFunctionArgument(message) if message == expected),
+                "unexpected URL_DECODE error: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_codec_functions_match_trino_values_padding_casing_and_nulls() {
+        let mut input = BinaryBuilder::new();
+        input.append_value("Kaveon ✓".as_bytes());
+        input.append_null();
+        input.append_value(b"");
+        let input = Arc::new(input.finish()) as ArrayRef;
+
+        let encoded = eval_scalar_function("TO_BASE64", std::slice::from_ref(&input), 3).unwrap();
+        assert_eq!(
+            encoded.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("S2F2ZW9uIOKckw=="), None, Some("")]
+        );
+
+        let hex = eval_scalar_function("TO_HEX", std::slice::from_ref(&input), 3).unwrap();
+        assert_eq!(
+            hex.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("4B6176656F6E20E29C93"), None, Some("")]
+        );
+
+        let encoded = Arc::new(StringArray::from(vec![
+            Some("S2F2ZW9uIOKckw=="),
+            None,
+            Some(""),
+        ])) as ArrayRef;
+        let decoded =
+            eval_scalar_function("FROM_BASE64", std::slice::from_ref(&encoded), 3).unwrap();
+        assert_eq!(
+            decoded.as_binary::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("Kaveon ✓".as_bytes()), None, Some(b"")]
+        );
+
+        let hex = Arc::new(StringArray::from(vec![
+            Some("4b6176656f6e20e29c93"),
+            None,
+            Some(""),
+        ])) as ArrayRef;
+        let decoded = eval_scalar_function("FROM_HEX", std::slice::from_ref(&hex), 3).unwrap();
+        assert_eq!(
+            decoded.as_binary::<i32>().iter().collect::<Vec<_>>(),
+            vec![Some("Kaveon ✓".as_bytes()), None, Some(b"")]
+        );
+    }
+
+    #[test]
+    fn from_base64_matches_java_decoder_unpadded_and_malformed_behavior() {
+        for (input, expected) in [("AB", &[0_u8][..]), ("ABC", &[0_u8, 0x10][..])] {
+            let input = Arc::new(StringArray::from(vec![Some(input)])) as ArrayRef;
+            let decoded =
+                eval_scalar_function("FROM_BASE64", std::slice::from_ref(&input), 1).unwrap();
+            assert_eq!(decoded.as_binary::<i32>().value(0), expected);
+        }
+
+        for (input, expected) in [
+            ("YQ=", "Input byte array has wrong 4-byte ending unit"),
+            ("YQ===", "Input byte array has incorrect ending byte at 4"),
+            (
+                "!",
+                "Input byte[] should at least have 2 bytes for base64 bytes",
+            ),
+            ("Y Q=", "Illegal base64 character 20"),
+            ("Y_==", "Illegal base64 character 5f"),
+            ("A===", "Last unit does not have enough valid bits"),
+            ("é=", "Illegal base64 character -3d"),
+        ] {
+            let input = Arc::new(StringArray::from(vec![Some(input)])) as ArrayRef;
+            let error = eval_scalar_function("FROM_BASE64", std::slice::from_ref(&input), 1)
+                .expect_err("malformed base64 must fail");
+            assert!(
+                matches!(&error, KaveonError::InvalidFunctionArgument(message) if message == expected),
+                "unexpected FROM_BASE64 error for {input:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_hex_matches_trino_length_and_character_errors() {
+        for (input, expected) in [
+            ("0", "invalid input length 1"),
+            ("0G", "not a hexadecimal digit: \"G\" = 71"),
+            ("0x", "not a hexadecimal digit: \"x\" = 120"),
+        ] {
+            let input = Arc::new(StringArray::from(vec![Some(input)])) as ArrayRef;
+            let error = eval_scalar_function("FROM_HEX", std::slice::from_ref(&input), 1)
+                .expect_err("malformed hexadecimal input must fail");
+            assert!(
+                matches!(&error, KaveonError::InvalidFunctionArgument(message) if message == expected),
+                "unexpected FROM_HEX error: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn regexp_replace_accepts_utf8_view_columns() {
         let schema = Arc::new(Schema::new(vec![Field::new(
             "referer",
@@ -27572,6 +29605,42 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_case_expression_with_decimal128_result() {
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)])),
+            vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+        )
+        .unwrap();
+        let decimal = |value| {
+            Expr::Literal(ScalarValue::Decimal128 {
+                value,
+                precision: 12,
+                scale: 2,
+            })
+        };
+        let expr = Expr::Case {
+            operand: None,
+            when_then: vec![(
+                Expr::BinaryOp {
+                    left: Box::new(Expr::Column("x".into())),
+                    op: BinaryOp::Eq,
+                    right: Box::new(Expr::Literal(ScalarValue::Int64(1))),
+                },
+                decimal(1_234),
+            )],
+            else_expr: Some(Box::new(decimal(5_678))),
+        };
+
+        let result = evaluate(&expr, &batch).unwrap();
+        assert_eq!(result.data_type(), &DataType::Decimal128(12, 2));
+        let values = result.as_primitive::<Decimal128Type>();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            vec![Some(1_234), Some(5_678), Some(5_678)]
+        );
+    }
+
+    #[test]
     fn evaluates_in_list() {
         let batch = RecordBatch::try_new(
             Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)])),
@@ -27716,6 +29785,31 @@ mod tests {
                 .iter()
                 .collect::<Vec<_>>(),
             vec![Some(true), Some(false)]
+        );
+    }
+
+    #[test]
+    fn trino_decimal_division_uses_six_digit_minimum_and_half_up_rounding() {
+        let decimal = |values| -> ArrayRef {
+            Arc::new(
+                Decimal128Array::from(values)
+                    .with_precision_and_scale(38, 4)
+                    .unwrap(),
+            )
+        };
+        let numerator = decimal(vec![Some(10_000_i128), Some(-10_000_i128)]);
+        let denominator = decimal(vec![Some(30_000_i128), Some(30_000_i128)]);
+
+        let result = arithmetic(&numerator, BinaryOp::Divide, &denominator).unwrap();
+        assert_eq!(result.data_type(), &DataType::Decimal128(38, 6));
+        assert_eq!(
+            result
+                .as_any()
+                .downcast_ref::<Decimal128Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(333_333), Some(-333_333)]
         );
     }
 
@@ -28358,6 +30452,77 @@ mod tests {
     }
 
     #[test]
+    fn tsql_string_split_validates_each_row_separator_without_changing_split() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "value",
+                Arc::new(StringArray::from(vec![Some("a,b;c"), Some("a,b;c")])) as ArrayRef,
+            ),
+            (
+                "separator",
+                Arc::new(StringArray::from(vec![Some(","), Some(";")])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let tsql = Expr::Function {
+            name: "TSQL_STRING_SPLIT".into(),
+            args: vec![
+                Expr::Column("value".into()),
+                Expr::Column("separator".into()),
+            ],
+        };
+        let result = evaluate(&tsql, &batch).unwrap();
+        let result = result.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            result
+                .value(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("a"), Some("b;c")]
+        );
+        assert_eq!(
+            result
+                .value(1)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("a,b"), Some("c")]
+        );
+
+        let invalid = RecordBatch::try_from_iter([
+            (
+                "value",
+                Arc::new(StringArray::from(vec![Some("a||b"), Some("a\0b")])) as ArrayRef,
+            ),
+            (
+                "separator",
+                Arc::new(StringArray::from(vec![Some("||"), Some("\0")])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        assert!(
+            evaluate(&tsql, &invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("one non-NUL character")
+        );
+
+        let generic = Expr::Function {
+            name: "SPLIT".into(),
+            args: vec![
+                Expr::Column("value".into()),
+                Expr::Column("separator".into()),
+            ],
+        };
+        assert!(evaluate(&generic, &invalid).is_ok());
+    }
+
+    #[test]
     fn concat_ws_skips_null_values_and_propagates_null_separator() {
         let batch = RecordBatch::try_new(
             Arc::new(Schema::new(vec![
@@ -28807,7 +30972,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_fixed_offset_at_time_zone_without_host_timezone() {
+    fn evaluates_fixed_offset_at_time_zone_as_trino_instant_conversion() {
         let source = Arc::new(TimestampMicrosecondArray::from(vec![
             Some(1_735_603_200_000_000),
             None,
@@ -28829,12 +30994,198 @@ mod tests {
             &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+05:30")))
         );
         let values = result.as_primitive::<TimestampMicrosecondType>();
-        assert_eq!(values.value(0), 1_735_583_400_000_000);
+        assert_eq!(values.value(0), 1_735_603_200_000_000);
         assert!(values.is_null(1));
     }
 
     #[test]
-    fn evaluates_date_at_time_zone_as_midnight_in_the_requested_offset() {
+    fn evaluates_iana_at_time_zone_as_wall_clock_attachment_with_region_metadata() {
+        let wall_clock_epoch =
+            NaiveDateTime::parse_from_str("2024-01-15 12:00:00", "%Y-%m-%d %H:%M:%S")
+                .unwrap()
+                .and_utc()
+                .timestamp_micros();
+        let batch = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(TimestampMicrosecondArray::from(vec![Some(
+                wall_clock_epoch,
+            )])) as ArrayRef,
+        )])
+        .unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE_America/Los_Angeles".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            result.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+        assert_eq!(
+            result.as_primitive::<TimestampMicrosecondType>().value(0),
+            1_705_348_800_000_000 // Jan 15 12:00 PST -> 20:00Z
+        );
+    }
+
+    #[test]
+    fn iana_at_time_zone_preserves_zoned_input_instant() {
+        let source = Arc::new(
+            TimestampMicrosecondArray::from(vec![Some(1_705_348_800_000_000)]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let batch = RecordBatch::try_from_iter([("value", source)]).unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE_America/Los_Angeles".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            result.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+        assert_eq!(
+            result.as_primitive::<TimestampMicrosecondType>().value(0),
+            1_705_348_800_000_000
+        );
+    }
+
+    #[test]
+    fn at_time_zone_uses_session_zone_for_unzoned_timestamp_literals() {
+        let local_epochs = ["2024-03-10 01:30:00", "2024-03-10 03:30:00"].map(|value| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+                .unwrap()
+                .and_utc()
+                .timestamp_micros()
+        });
+        let batch = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(TimestampMicrosecondArray::from(local_epochs.to_vec())) as ArrayRef,
+        )])
+        .unwrap();
+        let los_angeles = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE_SESSION__America/Los_Angeles__TARGET__America/Los_Angeles"
+                    .into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            los_angeles.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+        assert_eq!(
+            los_angeles
+                .as_primitive::<TimestampMicrosecondType>()
+                .values(),
+            &[1_710_063_000_000_000, 1_710_066_600_000_000]
+        );
+
+        let utc = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE_SESSION__UTC__TARGET__America/Los_Angeles".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            utc.as_primitive::<TimestampMicrosecondType>().values(),
+            &[1_710_034_200_000_000, 1_710_041_400_000_000]
+        );
+        assert_eq!(
+            utc.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+    }
+
+    #[test]
+    fn with_timezone_matches_trino_normal_overlap_and_gap_resolution() {
+        let local_epochs = [
+            "2024-01-15 12:00:00",
+            "2024-11-03 01:30:00",
+            "2024-03-10 02:30:00",
+        ]
+        .map(|value| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
+                .unwrap()
+                .and_utc()
+                .timestamp_micros()
+        });
+        let batch = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(TimestampMicrosecondArray::from(local_epochs.to_vec())) as ArrayRef,
+        )])
+        .unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "WITH_TIMEZONE_America/Los_Angeles".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .unwrap();
+        assert_eq!(
+            result.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+        assert_eq!(
+            result.as_primitive::<TimestampMicrosecondType>().values(),
+            &[
+                1_705_348_800_000_000, // Jan 15 12:00 PST -> 20:00Z
+                1_730_622_600_000_000, // overlap chooses the earlier PDT instant
+                1_710_066_600_000_000, // gap advances 02:30 to 03:30 PDT
+            ]
+        );
+        assert_eq!(chrono_tz::IANA_TZDB_VERSION, "2025b");
+    }
+
+    #[test]
+    fn named_time_zone_rejects_unknown_iana_zone_explicitly() {
+        let batch = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(TimestampMicrosecondArray::from(vec![Some(0)])) as ArrayRef,
+        )])
+        .unwrap();
+        let error = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE_No/Such_Zone".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &batch,
+        )
+        .expect_err("an unknown region must fail rather than use host timezone data")
+        .to_string();
+        assert!(
+            error.contains("invalid IANA time zone 'No/Such_Zone'"),
+            "{error}"
+        );
+        assert!(error.contains("2025b"), "{error}");
+    }
+
+    #[test]
+    fn evaluates_date_at_time_zone_as_utc_midnight_in_the_requested_zone() {
         let source = Arc::new(Date32Array::from(vec![Some(0), None])) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", source)]).unwrap();
         let result = evaluate(
@@ -28853,7 +31204,7 @@ mod tests {
             &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+05:30")))
         );
         let values = result.as_primitive::<TimestampMicrosecondType>();
-        assert_eq!(values.value(0), -19_800_000_000);
+        assert_eq!(values.value(0), 0);
         assert!(values.is_null(1));
     }
 
@@ -29001,6 +31352,27 @@ mod tests {
             result.as_primitive::<TimestampMicrosecondType>().value(0),
             utc_value - 19_800_000_000
         );
+
+        let result = evaluate(
+            &Expr::Cast {
+                expr: Box::new(Expr::Literal(ScalarValue::Utf8(
+                    "2026-10-13 12:34:56.123456 +05:30".into(),
+                ))),
+                data_type: CastTarget::TimestampMicros {
+                    with_timezone: true,
+                },
+            },
+            &literal_batch,
+        )
+        .unwrap();
+        assert_eq!(
+            result.data_type(),
+            &DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+        );
+        assert_eq!(
+            result.as_primitive::<TimestampMicrosecondType>().value(0),
+            utc_value - 19_800_000_000 + 123_456
+        );
     }
 
     #[test]
@@ -29057,6 +31429,65 @@ mod tests {
             lists.value(1).as_primitive::<Float64Type>().values(),
             &[1.0, 2.5]
         );
+    }
+
+    #[test]
+    fn evaluates_uuid_literal_as_canonical_text() {
+        let batch = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+        )])
+        .unwrap();
+        let expr = Expr::Function {
+            name: "UUID_LITERAL".into(),
+            args: vec![Expr::Literal(ScalarValue::Utf8(
+                "123E4567-E89B-12D3-A456-426614174000".into(),
+            ))],
+        };
+        let result = evaluate(&expr, &batch).unwrap();
+        let strings = result.as_string::<i32>();
+        assert_eq!(strings.value(0), "123e4567-e89b-12d3-a456-426614174000");
+        assert_eq!(strings.value(1), "123e4567-e89b-12d3-a456-426614174000");
+        assert_eq!(result.data_type(), &DataType::Utf8);
+    }
+
+    #[test]
+    fn evaluates_ipaddress_literal_as_canonical_text() {
+        let batch = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+        )])
+        .unwrap();
+        let expr = Expr::Function {
+            name: "IPADDRESS_LITERAL".into(),
+            args: vec![Expr::Literal(ScalarValue::Utf8("2001:0DB8::1".into()))],
+        };
+        let values = evaluate(&expr, &batch).unwrap();
+        let values = values
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("canonical address text");
+        assert_eq!(values.value(0), "2001:db8::1");
+        assert_eq!(values.value(1), "2001:db8::1");
+
+        let mapped = Expr::Function {
+            name: "IPADDRESS_LITERAL".into(),
+            args: vec![Expr::Literal(ScalarValue::Utf8(
+                "0:0:0:0:0:ffff:c000:201".into(),
+            ))],
+        };
+        let mapped = evaluate(&mapped, &batch).unwrap();
+        let mapped = mapped
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("mapped address text");
+        assert_eq!(mapped.value(0), "::ffff:c000:201");
+
+        let invalid = Expr::Function {
+            name: "IPADDRESS_LITERAL".into(),
+            args: vec![Expr::Literal(ScalarValue::Utf8("invalid".into()))],
+        };
+        assert!(evaluate(&invalid, &batch).is_err());
     }
 
     #[test]
@@ -30947,7 +33378,7 @@ mod tests {
         let query_result = evaluate(&query, &batch).unwrap();
         let query_values = query_result.as_string::<i32>();
         assert_eq!(query_values.value(0), r#"{"id":42,"tags":["a","b"]}"#);
-        assert!(query_values.is_null(1));
+        assert_eq!(query_values.value(1), "null");
 
         let value = Expr::Function {
             name: "JSON_VALUE".into(),
@@ -30977,6 +33408,84 @@ mod tests {
         };
         let quoted_result = evaluate(&quoted, &quoted_batch).unwrap();
         assert_eq!(quoted_result.as_string::<i32>().value(0), "42");
+    }
+
+    #[test]
+    fn json_query_returns_serialized_scalars_containers_and_empty_by_default() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "document",
+                Arc::new(StringArray::from(vec![
+                    Some(r#"{"v":1}"#),
+                    Some(r#"{"v":"x"}"#),
+                    Some(r#"{"v":null}"#),
+                    Some(r#"{"v":{"a":1}}"#),
+                    Some(r#"{"v":[1,2]}"#),
+                    Some(r#"{}"#),
+                    Some("{bad"),
+                ])) as ArrayRef,
+            ),
+            (
+                "path",
+                Arc::new(StringArray::from(vec![Some("lax $.v"); 7])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let query = Expr::Function {
+            name: "JSON_QUERY".into(),
+            args: vec![Expr::Column("document".into()), Expr::Column("path".into())],
+        };
+        let result = evaluate(&query, &batch).unwrap();
+        let values = result.as_string::<i32>();
+        assert_eq!(values.value(0), "1");
+        assert_eq!(values.value(1), r#""x""#);
+        assert_eq!(values.value(2), "null");
+        assert_eq!(values.value(3), r#"{"a":1}"#);
+        assert_eq!(values.value(4), "[1,2]");
+        assert!(values.is_null(5));
+        assert!(values.is_null(6));
+
+        // Default wrapper behavior does not turn a scalar match into ON ERROR;
+        // only an absent path or malformed document selects its corresponding
+        // default. Multi-match paths remain serialized JSON arrays.
+        let defaults = Expr::Function {
+            name: "JSON_QUERY_DEFAULT".into(),
+            args: vec![
+                Expr::Column("document".into()),
+                Expr::Column("path".into()),
+                Expr::Literal(ScalarValue::Utf8("empty-default".into())),
+                Expr::Literal(ScalarValue::Utf8("error-default".into())),
+            ],
+        };
+        let default_result = evaluate(&defaults, &batch).unwrap();
+        let default_values = default_result.as_string::<i32>();
+        assert_eq!(default_values.value(0), "1");
+        assert_eq!(default_values.value(1), r#""x""#);
+        assert_eq!(default_values.value(3), r#"{"a":1}"#);
+        assert_eq!(default_values.value(4), "[1,2]");
+        assert_eq!(default_values.value(5), "empty-default");
+        assert_eq!(default_values.value(6), "error-default");
+
+        // ERROR ON ERROR applies to malformed JSON/path evaluation, not to a
+        // scalar that JSON_QUERY is allowed to return without a wrapper.
+        let actions_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some(r#"{"v":1}"#)])) as ArrayRef,
+        )])
+        .unwrap();
+        let actions = Expr::Function {
+            name: "JSON_QUERY_ACTIONS".into(),
+            args: vec![
+                Expr::Column("document".into()),
+                Expr::Literal(ScalarValue::Utf8("lax $.v".into())),
+                Expr::Literal(ScalarValue::Utf8("ERROR".into())),
+                Expr::Literal(ScalarValue::Utf8("empty-default".into())),
+                Expr::Literal(ScalarValue::Utf8("ERROR".into())),
+                Expr::Literal(ScalarValue::Utf8("error-default".into())),
+            ],
+        };
+        let action_result = evaluate(&actions, &actions_batch).unwrap();
+        assert_eq!(action_result.as_string::<i32>().value(0), "1");
     }
 
     #[test]
@@ -31052,7 +33561,215 @@ mod tests {
     }
 
     #[test]
-    fn json_default_literals_route_malformed_paths_to_error_default() {
+    fn typed_json_value_cast_failure_uses_on_error_default_and_keeps_json_null_null() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "document",
+                Arc::new(StringArray::from(vec![
+                    Some(r#"{"n":"7"}"#),
+                    Some(r#"{}"#),
+                    Some(r#"{"n":"bad"}"#),
+                    Some(r#"{"n":null}"#),
+                ])) as ArrayRef,
+            ),
+            (
+                "path",
+                Arc::new(StringArray::from(vec![Some("lax $.n"); 4])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let returning = Expr::Cast {
+            expr: Box::new(Expr::Function {
+                name: "JSON_VALUE_ACTIONS".into(),
+                args: vec![
+                    Expr::Column("document".into()),
+                    Expr::Column("path".into()),
+                    Expr::Literal(ScalarValue::Utf8("DEFAULT".into())),
+                    Expr::Literal(ScalarValue::Int64(9)),
+                    Expr::Literal(ScalarValue::Utf8("DEFAULT".into())),
+                    Expr::Literal(ScalarValue::Int64(0)),
+                ],
+            }),
+            data_type: CastTarget::Int64,
+        };
+        let result = evaluate(&returning, &batch).unwrap();
+        let values = result.as_primitive::<Int64Type>();
+        assert_eq!(values.value(0), 7);
+        assert_eq!(values.value(1), 9, "ON EMPTY DEFAULT must apply to a miss");
+        assert_eq!(
+            values.value(2),
+            0,
+            "RETURNING cast failure must use ON ERROR DEFAULT"
+        );
+        assert!(
+            values.is_null(3),
+            "JSON null remains SQL NULL, not ON EMPTY DEFAULT"
+        );
+
+        let decimal_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some(r#"{"n":"12.50"}"#)])) as ArrayRef,
+        )])
+        .unwrap();
+        let decimal = Expr::Cast {
+            expr: Box::new(Expr::Function {
+                name: "JSON_VALUE_ACTIONS".into(),
+                args: vec![
+                    Expr::Column("document".into()),
+                    Expr::Literal(ScalarValue::Utf8("lax $.n".into())),
+                    Expr::Literal(ScalarValue::Utf8("NULL".into())),
+                    Expr::Literal(ScalarValue::Null),
+                    Expr::Literal(ScalarValue::Utf8("NULL".into())),
+                    Expr::Literal(ScalarValue::Null),
+                ],
+            }),
+            data_type: CastTarget::Decimal128 {
+                precision: 6,
+                scale: 2,
+            },
+        };
+        let result = evaluate(&decimal, &decimal_batch).unwrap();
+        assert_eq!(result.as_primitive::<Decimal128Type>().value(0), 1_250);
+    }
+
+    #[test]
+    fn typed_json_value_error_keeps_input_and_result_origins_distinct() {
+        let make_returning = |error_action: &str| Expr::Cast {
+            expr: Box::new(Expr::Function {
+                name: "JSON_VALUE_ACTIONS".into(),
+                args: vec![
+                    Expr::Column("document".into()),
+                    Expr::Literal(ScalarValue::Utf8("lax $.n".into())),
+                    Expr::Literal(ScalarValue::Utf8("NULL".into())),
+                    Expr::Literal(ScalarValue::Null),
+                    Expr::Literal(ScalarValue::Utf8(error_action.into())),
+                    Expr::Literal(ScalarValue::Null),
+                ],
+            }),
+            data_type: CastTarget::Int64,
+        };
+
+        let malformed = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some("{bad")])) as ArrayRef,
+        )])
+        .unwrap();
+        assert!(matches!(
+            evaluate(&make_returning("ERROR"), &malformed),
+            Err(KaveonError::JsonInputConversionError(_))
+        ));
+
+        let non_scalar = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some(r#"{"n":[1]}"#)])) as ArrayRef,
+        )])
+        .unwrap();
+        assert!(matches!(
+            evaluate(&make_returning("ERROR"), &non_scalar),
+            Err(KaveonError::JsonValueResultError(_))
+        ));
+
+        let bad_scalar = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some(r#"{"n":"bad"}"#)])) as ArrayRef,
+        )])
+        .unwrap();
+        assert!(matches!(
+            evaluate(&make_returning("ERROR"), &bad_scalar),
+            Err(KaveonError::JsonValueResultError(_))
+        ));
+    }
+
+    #[test]
+    fn json_value_rejects_wrong_shape_but_json_query_serializes_scalar() {
+        let value_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![
+                Some(r#"{"x":[1,2]}"#),
+                Some(r#"{"x":null}"#),
+                Some(r#"{}"#),
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let value = Expr::Function {
+            name: "JSON_VALUE_DEFAULT".into(),
+            args: vec![
+                Expr::Column("document".into()),
+                Expr::Literal(ScalarValue::Utf8("$.x".into())),
+                Expr::Literal(ScalarValue::Utf8("empty-default".into())),
+                Expr::Literal(ScalarValue::Utf8("error-default".into())),
+            ],
+        };
+        let value_result = evaluate(&value, &value_batch).unwrap();
+        let values = value_result.as_string::<i32>();
+        assert_eq!(values.value(0), "error-default");
+        // JSON null is a scalar SQL NULL result, not a type error.
+        assert_eq!(values.value(1), "empty-default");
+        assert_eq!(values.value(2), "empty-default");
+
+        let query_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![
+                Some(r#"{"x":7}"#),
+                Some(r#"{"x":{"nested":true}}"#),
+                Some(r#"{}"#),
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let query = Expr::Function {
+            name: "JSON_QUERY_DEFAULT".into(),
+            args: vec![
+                Expr::Column("document".into()),
+                Expr::Literal(ScalarValue::Utf8("$.x".into())),
+                Expr::Literal(ScalarValue::Utf8("empty-default".into())),
+                Expr::Literal(ScalarValue::Utf8("error-default".into())),
+            ],
+        };
+        let query_result = evaluate(&query, &query_batch).unwrap();
+        let values = query_result.as_string::<i32>();
+        // JSON_QUERY's default wrapper permits a scalar result; it returns JSON
+        // text rather than taking the ON ERROR default as JSON_VALUE does.
+        assert_eq!(values.value(0), "7");
+        assert_eq!(values.value(1), r#"{"nested":true}"#);
+        assert_eq!(values.value(2), "empty-default");
+    }
+
+    #[test]
+    fn json_actions_keep_empty_and_error_independent() {
+        let empty_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some(r#"{"x":1}"#)])) as ArrayRef,
+        )])
+        .unwrap();
+        let value = Expr::Function {
+            name: "JSON_VALUE_ACTIONS".into(),
+            args: vec![
+                Expr::Column("document".into()),
+                Expr::Literal(ScalarValue::Utf8("$.missing".into())),
+                Expr::Literal(ScalarValue::Utf8("NULL".into())),
+                Expr::Literal(ScalarValue::Null),
+                Expr::Literal(ScalarValue::Utf8("ERROR".into())),
+                Expr::Literal(ScalarValue::Null),
+            ],
+        };
+        let empty_result = evaluate(&value, &empty_batch).unwrap();
+        assert!(empty_result.as_string::<i32>().is_null(0));
+
+        let error_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some("not-json")])) as ArrayRef,
+        )])
+        .unwrap();
+        let error = evaluate(&value, &error_batch)
+            .expect_err("ERROR ON ERROR must not be converted to empty NULL");
+        assert!(
+            error.to_string().contains("requested ERROR ON ERROR"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn json_value_malformed_path_fails_as_syntax_error_before_on_error_action() {
         let batch = RecordBatch::try_from_iter([(
             "document",
             Arc::new(StringArray::from(vec![
@@ -31070,10 +33787,32 @@ mod tests {
                 Expr::Literal(ScalarValue::Utf8("error-default".into())),
             ],
         };
-        let result = evaluate(&value, &batch).unwrap();
-        let values = result.as_string::<i32>();
-        assert_eq!(values.value(0), "error-default");
-        assert_eq!(values.value(1), "error-default");
+        let error = evaluate(&value, &batch).expect_err("malformed paths are syntax errors");
+        assert!(
+            matches!(error, KaveonError::JsonPathSyntaxError(_)),
+            "{error}"
+        );
+
+        let error_on_error = Expr::Cast {
+            expr: Box::new(Expr::Function {
+                name: "JSON_VALUE_ACTIONS".into(),
+                args: vec![
+                    Expr::Column("document".into()),
+                    Expr::Literal(ScalarValue::Utf8("lax $.customer.id[".into())),
+                    Expr::Literal(ScalarValue::Utf8("NULL".into())),
+                    Expr::Literal(ScalarValue::Null),
+                    Expr::Literal(ScalarValue::Utf8("ERROR".into())),
+                    Expr::Literal(ScalarValue::Null),
+                ],
+            }),
+            data_type: CastTarget::Int64,
+        };
+        let error = evaluate(&error_on_error, &batch)
+            .expect_err("ON ERROR ERROR must not mask a malformed JSON path");
+        assert!(
+            matches!(error, KaveonError::JsonPathSyntaxError(_)),
+            "{error}"
+        );
 
         let valid_missing = Expr::Function {
             name: "JSON_VALUE_DEFAULT".into(),
@@ -31269,6 +34008,76 @@ mod tests {
         assert_eq!(values.value(0), r#"{"large":true}"#);
         assert!(values.is_null(1));
         assert!(values.is_null(2));
+    }
+
+    #[test]
+    fn evaluates_is_json_scalar_for_all_json_root_kinds_and_nulls() {
+        let batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![
+                Some(r#""text""#),
+                Some("42"),
+                Some("true"),
+                Some("null"),
+                Some("[1, 2]"),
+                Some(r#"{"x":1}"#),
+                None,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let expr = Expr::Function {
+            name: "IS_JSON_SCALAR".into(),
+            args: vec![Expr::Column("document".into())],
+        };
+        let result = evaluate(&expr, &batch).unwrap();
+        let values = result.as_boolean();
+        assert!(values.value(0));
+        assert!(values.value(1));
+        assert!(values.value(2));
+        assert!(values.value(3));
+        assert!(!values.value(4));
+        assert!(!values.value(5));
+        assert!(values.is_null(6));
+    }
+
+    #[test]
+    fn is_json_scalar_rejects_malformed_json_and_wrong_types() {
+        let malformed = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(StringArray::from(vec![Some("not-json")])) as ArrayRef,
+        )])
+        .unwrap();
+        let expr = Expr::Function {
+            name: "IS_JSON_SCALAR".into(),
+            args: vec![Expr::Column("document".into())],
+        };
+        let error = evaluate(&expr, &malformed).unwrap_err();
+        assert!(matches!(&error, KaveonError::InvalidFunctionArgument(_)));
+        assert!(error.to_string().contains("invalid JSON value at row 0"));
+
+        let wrong_type = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(Int64Array::from(vec![Some(1)])) as ArrayRef,
+        )])
+        .unwrap();
+        let error = evaluate(&expr, &wrong_type).unwrap_err();
+        assert!(matches!(
+            &error,
+            KaveonError::FunctionNotFound(message) if message == "IS_JSON_SCALAR(BIGINT)"
+        ));
+
+        let null_batch = RecordBatch::try_from_iter([(
+            "document",
+            Arc::new(arrow::array::NullArray::new(2)) as ArrayRef,
+        )])
+        .unwrap();
+        let null_result = evaluate(&expr, &null_batch).unwrap();
+        assert_eq!(
+            null_result.data_type(),
+            &arrow::datatypes::DataType::Boolean
+        );
+        assert!(null_result.is_null(0));
+        assert!(null_result.is_null(1));
     }
 
     #[test]
@@ -31542,7 +34351,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_json_path_surrogate_pairs_and_rejects_malformed_pairs() {
+    fn evaluates_json_path_surrogate_pairs_and_treats_unpaired_escapes_as_no_match() {
         let document = "{\"\u{1f600}\":{\"value\":17},\"\u{10000}\":18,\"\u{10ffff}\":19}";
         for documents in [
             Arc::new(StringArray::from(vec![Some(document)])) as ArrayRef,
@@ -31575,20 +34384,18 @@ mod tests {
                 r#"$."\uD83D\uDE0""#,
                 r#"$."\uD83D\uDE0G""#,
             ] {
-                let args = vec![
-                    Expr::Column("document".into()),
-                    Expr::Literal(ScalarValue::Utf8(path.into())),
-                ];
                 let expr = Expr::Function {
                     name: "JSON_VALUE".into(),
-                    args: args.clone(),
+                    args: vec![
+                        Expr::Column("document".into()),
+                        Expr::Literal(ScalarValue::Utf8(path.into())),
+                    ],
                 };
-                assert!(evaluate(&expr, &batch).unwrap().is_null(0), "{path}");
-                let strict = Expr::Function {
-                    name: "JSON_VALUE_STRICT".into(),
-                    args,
-                };
-                assert!(evaluate(&strict, &batch).is_err(), "{path}");
+                let result = evaluate(&expr, &batch).unwrap_or_else(|error| {
+                    panic!("Trino accepts this escaped path as a miss: {path}: {error}")
+                });
+                assert!(result.as_string::<i32>().is_null(0), "{path}");
+                assert!(json_path_is_valid(path), "{path}");
             }
         }
     }
@@ -32540,6 +35347,38 @@ mod tests {
         let values = tsql_length.as_any().downcast_ref::<Int64Array>().unwrap();
         assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some(8), None]);
 
+        let bounded = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(StringArray::from(vec![Some("hello   "), None])) as ArrayRef,
+        )])
+        .unwrap();
+        let bounded_len = evaluate(
+            &Expr::Function {
+                name: "LEN".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &bounded,
+        )
+        .unwrap();
+        let values = bounded_len.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some(5), None]);
+
+        let view = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(StringViewArray::from(vec![Some("hello   "), None])) as ArrayRef,
+        )])
+        .unwrap();
+        let view_len = evaluate(
+            &Expr::Function {
+                name: "LEN".into(),
+                args: vec![Expr::Column("value".into())],
+            },
+            &view,
+        )
+        .unwrap();
+        let values = view_len.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some(5), None]);
+
         let byte_length = evaluate(
             &Expr::Function {
                 name: "DATALENGTH".into(),
@@ -32754,6 +35593,33 @@ mod tests {
         let values = result.as_any().downcast_ref::<LargeStringArray>().unwrap();
         assert_eq!(values.value(0), "Kaveo");
         assert!(values.is_null(1));
+    }
+
+    #[test]
+    fn evaluates_substr_with_int32_positions_and_nulls() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "value",
+                Arc::new(StringArray::from(vec![Some("Kaveon"), None])) as ArrayRef,
+            ),
+            ("start", Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef),
+            ("length", Arc::new(Int32Array::from(vec![2, 1])) as ArrayRef),
+        ])
+        .unwrap();
+        let result = evaluate(
+            &Expr::Function {
+                name: "SUBSTR".into(),
+                args: vec![
+                    Expr::Column("value".into()),
+                    Expr::Column("start".into()),
+                    Expr::Column("length".into()),
+                ],
+            },
+            &batch,
+        )
+        .unwrap();
+        let values = result.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some("Ka"), None]);
     }
 
     #[test]

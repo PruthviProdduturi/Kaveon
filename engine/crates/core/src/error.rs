@@ -8,6 +8,37 @@ pub enum KaveonError {
     #[error("execution: {0}")]
     Execution(String),
 
+    #[error("Scalar sub-query has returned multiple rows")]
+    ScalarSubqueryMultipleRows,
+
+    #[error("invalid cast argument: {0}")]
+    InvalidCastArgument(String),
+
+    #[error("invalid function argument: {0}")]
+    InvalidFunctionArgument(String),
+
+    /// The call has no registered overload for the supplied argument types.
+    /// Kept distinct from runtime argument failures so the protocol can
+    /// report Trino's stable FUNCTION_NOT_FOUND identity.
+    #[error("function not found: {0}")]
+    FunctionNotFound(String),
+
+    /// Trino SQL/JSON `JSON_VALUE` found a result it cannot convert to the
+    /// requested scalar type. Kept distinct from malformed input so the
+    /// Trino protocol can report its stable JSON_VALUE_RESULT_ERROR identity.
+    #[error("JSON_VALUE_RESULT_ERROR: {0}")]
+    JsonValueResultError(String),
+
+    /// Trino SQL/JSON could not convert the input document to JSON. Kept
+    /// distinct from a valid document whose selected result is incompatible.
+    #[error("JSON_INPUT_CONVERSION_ERROR: {0}")]
+    JsonInputConversionError(String),
+
+    /// A malformed SQL/JSON path is rejected as a query syntax error by
+    /// Trino before JSON_VALUE's ON ERROR action is evaluated.
+    #[error("JSON_PATH_SYNTAX_ERROR: {0}")]
+    JsonPathSyntaxError(String),
+
     #[error("execution: {0}")]
     MemoryLimit(String),
 

@@ -20,9 +20,9 @@ pub use atomic::{try_update_u64, try_update_usize};
 pub use catalog::{
     AccessPattern, AdapterCapabilities, CatalogAdapter, CatalogCapability, CatalogDefinition,
     CatalogId, CatalogLifecycle, CatalogManager, CatalogProvider, CatalogRevision,
-    ColumnDefinition, CredentialKind, CredentialReference, DataFormat, MemoryCatalog,
-    PartitionColumn, ResolvedTable, SchemaDefinition, SchemaId, StorageType, TableDefinition,
-    TableId, TableLayout, TableMeta, TableReference,
+    ColumnDefinition, CredentialKind, CredentialReference, DataFormat, DeclaredStringType,
+    MemoryCatalog, PartitionColumn, ResolvedTable, SchemaDefinition, SchemaId, StorageType,
+    TableDefinition, TableId, TableLayout, TableMeta, TableReference,
 };
 pub use cube::{
     CellMeasure, CubeCell, CubeGrouping, ExcludedAxis, FileCubePartial, TABLE_CUBE_VERSION,
@@ -64,4 +64,3 @@ pub use statistics::{
 pub use telemetry::{
     NodeMetrics, OperatorMetrics, PlanMetricsSnapshot, PlanNode, PlanNodeId, PlanPhase, ScanMetrics,
 };
-pub use trino_hll::TrinoHyperLogLog;

@@ -1,6 +1,96 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+const SCAN_CPU_TIMING_ENV: &str = "KAVEON_SCAN_CPU_TIMING";
+static SCAN_CPU_TIMING_ENABLED: OnceLock<bool> = OnceLock::new();
+
+fn scan_cpu_timing_enabled() -> bool {
+    *SCAN_CPU_TIMING_ENABLED.get_or_init(|| {
+        std::env::var(SCAN_CPU_TIMING_ENV).is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "on" | "yes"
+            )
+        })
+    })
+}
+
+fn scan_cpu_timing_available() -> bool {
+    scan_cpu_timing_enabled() && cfg!(target_os = "linux")
+}
+
+/// Read the current thread's CPU clock only when the opt-in scan diagnostic is
+/// enabled. Linux is the production target for the 504M qualification; other
+/// platforms compile cleanly and report these counters as unavailable.
+pub(crate) fn thread_cpu_time_if_enabled() -> Option<u64> {
+    if !scan_cpu_timing_enabled() {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` is a valid writable timespec and Linux's
+        // CLOCK_THREAD_CPUTIME_ID call does not retain the pointer.
+        let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        if status != 0 {
+            return None;
+        }
+        let seconds = u64::try_from(time.tv_sec).ok()?;
+        let nanoseconds = u64::try_from(time.tv_nsec).ok()?;
+        Some(
+            seconds
+                .saturating_mul(1_000_000_000)
+                .saturating_add(nanoseconds),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub(crate) fn thread_cpu_elapsed_ns(started: Option<u64>) -> Option<u64> {
+    let started = started?;
+    thread_cpu_time_if_enabled().map(|finished| finished.saturating_sub(started))
+}
+
+/// Fixed logarithmic upper bounds for local Parquet read-call sizes. The
+/// final bucket contains reads at or above 64 MiB. Keeping only counters per
+/// bucket makes this safe for long-running scans with millions of reads.
+pub const LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS: [u64; 17] = [
+    1 << 10,
+    1 << 12,
+    1 << 14,
+    1 << 16,
+    1 << 18,
+    1 << 20,
+    1 << 22,
+    1 << 24,
+    1 << 26,
+    1 << 28,
+    1 << 30,
+    1 << 32,
+    1 << 34,
+    1 << 36,
+    1 << 38,
+    1 << 40,
+    u64::MAX,
+];
+
+/// Keep per-scan selected-range samples bounded. At the cap, aggregate range
+/// counts/bytes remain complete, while union and gap summaries are marked
+/// truncated and must not be treated as exact.
+// 262,144 entries cover the workload's observed ~121k underlying reads with
+// >2x headroom if range boundaries approach read-call count. Each retained
+// range is three u64s (24 bytes), so diagnostic storage is capped at 6 MiB
+// per scan and grows only as ranges are observed.
+const MAX_LOCAL_PARQUET_RANGES: usize = 262_144;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScanMetricsSnapshot {
@@ -32,14 +122,15 @@ pub struct ScanMetricsSnapshot {
     pub rows_selected: u64,
     pub rows_emitted: u64,
     pub compressed_bytes_selected: u64,
-    /// Compressed bytes the decoder asked the object reader for (the ADLS
-    /// reader records it; gaps bridged when neighbouring page ranges are
-    /// fetched as one request are not counted), against
-    /// `compressed_bytes_selected` for what the selected row groups hold.
-    /// The difference is what a row filter over the offset index left
-    /// unread.
+    /// Bytes returned by Parquet range reads, including footer/index metadata
+    /// as well as compressed column pages. For remote object reads this is
+    /// the same byte count as `remote_bytes_read`; it is not a page-only
+    /// measure and must not be compared to selected page bytes as an exact
+    /// read-amplification ratio.
     pub compressed_bytes_read: u64,
-    /// Bytes fetched from an object store over range/object requests.
+    /// Bytes returned by object-store range requests. Full-object `get` calls
+    /// are not included. ADLS and generic Parquet object readers both report
+    /// the response bytes, not the requested range length.
     pub remote_bytes_read: u64,
     pub local_bytes_read: u64,
     /// Rows a decoder-side row filter examined (rows of the row groups it
@@ -54,6 +145,55 @@ pub struct ScanMetricsSnapshot {
     pub snapshot_elapsed: Duration,
     pub footer_elapsed: Duration,
     pub read_elapsed: Duration,
+    /// Number and cumulative elapsed time of Parquet batch-reader `next`
+    /// calls on this scan. Calls may overlap across readers, so this is a sum
+    /// of call durations rather than statement wall time.
+    pub parquet_next_calls: u64,
+    pub parquet_next_elapsed: Duration,
+    /// Thread CPU time spent inside synchronous Parquet batch-reader calls.
+    /// `None` means opt-in timing was disabled or this platform has no
+    /// supported implementation.
+    pub parquet_next_cpu_ns: Option<u64>,
+    /// Local Parquet `Read::read` / `ChunkReader::get_bytes` calls observed
+    /// while any Parquet `next` call for this scan is active. The scan-wide
+    /// gate may include concurrent metadata reads; cumulative call time may
+    /// overlap across reader threads and is not wall time.
+    /// Successful reads issued by the underlying local file reader beneath
+    /// Parquet's buffering layer.
+    pub local_file_read_calls: u64,
+    pub local_file_read_elapsed: Duration,
+    /// Thread CPU time spent inside underlying local file `Read::read` calls.
+    /// `None` means opt-in timing was disabled or this platform has no
+    /// supported implementation.
+    pub local_file_read_cpu_ns: Option<u64>,
+    /// Direct ChunkReader::get_bytes reads, timed separately from buffered
+    /// underlying-file reads.
+    pub local_file_range_reads: u64,
+    pub local_file_range_read_elapsed: Duration,
+    /// Counts of local read calls by fixed logarithmic byte-size bucket.
+    pub local_file_read_size_buckets: [u64; LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS.len()],
+    /// Logical byte ranges delivered to Parquet by local `get_read` streams.
+    /// These are read spans, not Parquet's compressed-column-chunk estimates.
+    pub local_parquet_range_count: u64,
+    pub local_parquet_range_delivered_bytes: u64,
+    /// Union size of retained logical-range samples, grouped by file identity.
+    /// Use `local_parquet_ranges_truncated` to determine whether this is exact.
+    pub local_parquet_range_union_bytes: u64,
+    /// Unrequested bytes between sorted, non-overlapping retained ranges in
+    /// the same file. These gaps are candidates for bounded coalescing.
+    /// Use `local_parquet_ranges_truncated` to determine whether exact.
+    pub local_parquet_range_gap_count: u64,
+    pub local_parquet_range_gap_bytes: u64,
+    pub local_parquet_range_max_gap_bytes: u64,
+    pub local_parquet_range_gaps_le_4k: u64,
+    pub local_parquet_range_gaps_le_16k: u64,
+    pub local_parquet_range_gaps_le_64k: u64,
+    pub local_parquet_range_gaps_le_256k: u64,
+    pub local_parquet_range_gaps_le_1m: u64,
+    /// False means no ranges were collected (diagnostics disabled), not that
+    /// a measured scan had no Parquet ranges.
+    pub local_parquet_range_diagnostics_enabled: bool,
+    pub local_parquet_ranges_truncated: bool,
     /// Decoder lanes that ran, and the spread between the lightest and the
     /// heaviest: a wide spread is skew, not a slow store.
     pub lanes: u64,
@@ -61,10 +201,10 @@ pub struct ScanMetricsSnapshot {
     pub lane_rows_max: u64,
     pub lane_elapsed_min: Duration,
     pub lane_elapsed_max: Duration,
-    /// Local Delta reader threads created for this scan.
-    pub parallel_reader_threads: u64,
-    /// Highest number of reader `next_batch` calls active at the same time.
-    pub max_parallel_reader_calls: u64,
+    /// Maximum number of concurrent calls to a reader's `next_batch` method
+    /// observed for this scan. This measures overlapping read/decode calls,
+    /// not merely configured worker threads.
+    pub max_concurrent_reader_calls: u64,
 }
 
 impl ScanMetricsSnapshot {
@@ -79,6 +219,15 @@ impl ScanMetricsSnapshot {
 
     pub fn compressed_bytes_per_second(&self) -> f64 {
         rate(self.compressed_bytes_selected, self.read_elapsed)
+    }
+
+    /// Residual time inside Parquet `next()` after subtracting cumulative
+    /// local file-read call time. This is an approximation of decoder and
+    /// other in-call work, not a direct CPU-time measurement.
+    pub fn parquet_next_residual_elapsed(&self) -> Duration {
+        self.parquet_next_elapsed
+            .saturating_sub(self.local_file_read_elapsed)
+            .saturating_sub(self.local_file_range_read_elapsed)
     }
 }
 
@@ -125,18 +274,53 @@ struct ScanMetricsInner {
     snapshot_nanos: AtomicU64,
     footer_nanos: AtomicU64,
     read_nanos: AtomicU64,
+    parquet_next_active: AtomicU64,
+    parquet_next_calls: AtomicU64,
+    parquet_next_nanos: AtomicU64,
+    parquet_next_cpu_nanos: AtomicU64,
+    local_file_read_calls: AtomicU64,
+    local_file_read_nanos: AtomicU64,
+    local_file_read_cpu_nanos: AtomicU64,
+    local_file_range_reads: AtomicU64,
+    local_file_range_read_nanos: AtomicU64,
+    local_file_read_size_buckets: [AtomicU64; LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS.len()],
+    local_parquet_range_count: AtomicU64,
+    local_parquet_range_delivered_bytes: AtomicU64,
+    local_parquet_ranges: Mutex<Vec<LocalParquetRange>>,
+    local_parquet_ranges_truncated: AtomicU64,
+    local_parquet_range_diagnostics_enabled: AtomicU64,
     lanes: AtomicU64,
     lane_rows_min: AtomicU64,
     lane_rows_max: AtomicU64,
     lane_nanos_min: AtomicU64,
     lane_nanos_max: AtomicU64,
-    parallel_reader_threads: AtomicU64,
-    active_parallel_reader_calls: AtomicU64,
-    max_parallel_reader_calls: AtomicU64,
+    active_reader_calls: AtomicU64,
+    max_concurrent_reader_calls: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalParquetRange {
+    file_id: u64,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LocalParquetRangeSummary {
+    union_bytes: u64,
+    gap_count: u64,
+    gap_bytes: u64,
+    max_gap_bytes: u64,
+    gaps_le_4k: u64,
+    gaps_le_16k: u64,
+    gaps_le_64k: u64,
+    gaps_le_256k: u64,
+    gaps_le_1m: u64,
 }
 
 impl ScanMetrics {
     pub fn snapshot(&self) -> ScanMetricsSnapshot {
+        let range_summary = self.local_parquet_range_summary();
         ScanMetricsSnapshot {
             files_considered: self.load(&self.0.files_considered),
             files_opened: self.load(&self.0.files_opened),
@@ -168,6 +352,37 @@ impl ScanMetrics {
             snapshot_elapsed: Duration::from_nanos(self.load(&self.0.snapshot_nanos)),
             footer_elapsed: Duration::from_nanos(self.load(&self.0.footer_nanos)),
             read_elapsed: Duration::from_nanos(self.load(&self.0.read_nanos)),
+            parquet_next_calls: self.load(&self.0.parquet_next_calls),
+            parquet_next_elapsed: Duration::from_nanos(self.load(&self.0.parquet_next_nanos)),
+            parquet_next_cpu_ns: scan_cpu_timing_available()
+                .then(|| self.load(&self.0.parquet_next_cpu_nanos)),
+            local_file_read_calls: self.load(&self.0.local_file_read_calls),
+            local_file_read_elapsed: Duration::from_nanos(self.load(&self.0.local_file_read_nanos)),
+            local_file_read_cpu_ns: scan_cpu_timing_available()
+                .then(|| self.load(&self.0.local_file_read_cpu_nanos)),
+            local_file_range_reads: self.load(&self.0.local_file_range_reads),
+            local_file_range_read_elapsed: Duration::from_nanos(
+                self.load(&self.0.local_file_range_read_nanos),
+            ),
+            local_file_read_size_buckets: std::array::from_fn(|index| {
+                self.load(&self.0.local_file_read_size_buckets[index])
+            }),
+            local_parquet_range_count: self.load(&self.0.local_parquet_range_count),
+            local_parquet_range_delivered_bytes: self
+                .load(&self.0.local_parquet_range_delivered_bytes),
+            local_parquet_range_union_bytes: range_summary.union_bytes,
+            local_parquet_range_gap_count: range_summary.gap_count,
+            local_parquet_range_gap_bytes: range_summary.gap_bytes,
+            local_parquet_range_max_gap_bytes: range_summary.max_gap_bytes,
+            local_parquet_range_gaps_le_4k: range_summary.gaps_le_4k,
+            local_parquet_range_gaps_le_16k: range_summary.gaps_le_16k,
+            local_parquet_range_gaps_le_64k: range_summary.gaps_le_64k,
+            local_parquet_range_gaps_le_256k: range_summary.gaps_le_256k,
+            local_parquet_range_gaps_le_1m: range_summary.gaps_le_1m,
+            local_parquet_range_diagnostics_enabled: self
+                .load(&self.0.local_parquet_range_diagnostics_enabled)
+                > 0,
+            local_parquet_ranges_truncated: self.load(&self.0.local_parquet_ranges_truncated) > 0,
             lanes: self.load(&self.0.lanes),
             lane_rows_min: if self.load(&self.0.lanes) == 0 {
                 0
@@ -181,29 +396,176 @@ impl ScanMetrics {
                 self.load(&self.0.lane_nanos_min)
             }),
             lane_elapsed_max: Duration::from_nanos(self.load(&self.0.lane_nanos_max)),
-            parallel_reader_threads: self.load(&self.0.parallel_reader_threads),
-            max_parallel_reader_calls: self.load(&self.0.max_parallel_reader_calls),
+            max_concurrent_reader_calls: self.load(&self.0.max_concurrent_reader_calls),
         }
     }
 
-    pub(crate) fn parallel_reader_threads(&self, count: usize) {
+    /// Mark the start of an actual reader `next_batch` call. Keep the guard
+    /// alive only for the call so the maximum measures real overlap, not
+    /// workers that are idle or blocked on their bounded output channel.
+    pub fn reader_call_started(&self) -> ScanReaderCallGuard {
+        let active = self.0.active_reader_calls.fetch_add(1, Ordering::Relaxed) + 1;
         self.0
-            .parallel_reader_threads
-            .fetch_max(count as u64, Ordering::Relaxed);
+            .max_concurrent_reader_calls
+            .fetch_max(active, Ordering::Relaxed);
+        ScanReaderCallGuard(Arc::clone(&self.0))
     }
 
-    /// Track the active read call itself, not the configured thread count.
-    /// This distinguishes effective overlap from a requested reader cap.
-    pub(crate) fn parallel_reader_call(&self) -> ParallelReaderCall {
-        let active = self
-            .0
-            .active_parallel_reader_calls
-            .fetch_add(1, Ordering::Relaxed)
-            + 1;
+    pub(crate) fn parquet_next_call_started(&self) -> ParquetNextCallGuard {
+        self.0.parquet_next_active.fetch_add(1, Ordering::Relaxed);
+        ParquetNextCallGuard(Arc::clone(&self.0))
+    }
+
+    pub(crate) fn parquet_next_is_active(&self) -> bool {
+        self.0.parquet_next_active.load(Ordering::Relaxed) > 0
+    }
+
+    pub(crate) fn enable_local_parquet_range_diagnostics(&self) {
         self.0
-            .max_parallel_reader_calls
-            .fetch_max(active, Ordering::Relaxed);
-        ParallelReaderCall(self.clone())
+            .local_parquet_range_diagnostics_enabled
+            .store(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn local_parquet_range_diagnostics_enabled(&self) -> bool {
+        self.0
+            .local_parquet_range_diagnostics_enabled
+            .load(Ordering::Relaxed)
+            > 0
+    }
+
+    pub(crate) fn parquet_next_call_finished(&self, elapsed: Duration, cpu_ns: Option<u64>) {
+        self.0.parquet_next_calls.fetch_add(1, Ordering::Relaxed);
+        add_duration(&self.0.parquet_next_nanos, elapsed);
+        if let Some(cpu_ns) = cpu_ns {
+            self.0
+                .parquet_next_cpu_nanos
+                .fetch_add(cpu_ns, Ordering::Relaxed);
+        }
+    }
+
+    /// Attribute local read-call time while a Parquet batch read is active
+    /// somewhere in this scan. This scan-wide gate can include concurrent
+    /// metadata reads; it is diagnostic, not an exclusive phase timer.
+    pub(crate) fn local_file_read_finished(
+        &self,
+        elapsed: Duration,
+        bytes: usize,
+        cpu_ns: Option<u64>,
+    ) {
+        if self.0.parquet_next_active.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        self.0.local_file_read_calls.fetch_add(1, Ordering::Relaxed);
+        add_duration(&self.0.local_file_read_nanos, elapsed);
+        if let Some(cpu_ns) = cpu_ns {
+            self.0
+                .local_file_read_cpu_nanos
+                .fetch_add(cpu_ns, Ordering::Relaxed);
+        }
+        let bucket = LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS
+            .iter()
+            .position(|upper| (bytes as u64) < *upper)
+            .unwrap_or(LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS.len() - 1);
+        self.0.local_file_read_size_buckets[bucket].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn local_file_range_finished(&self, elapsed: Duration) {
+        if self.0.parquet_next_active.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        self.0
+            .local_file_range_reads
+            .fetch_add(1, Ordering::Relaxed);
+        add_duration(&self.0.local_file_range_read_nanos, elapsed);
+    }
+
+    /// Record the logical byte span a Parquet `get_read` stream delivered to
+    /// its caller. The path itself is deliberately not retained or exposed;
+    /// the caller supplies a process-local hash solely to group ranges from
+    /// the same file when calculating gaps.
+    pub(crate) fn local_parquet_range_read(&self, file_id: u64, start: u64, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let Some(end) = start.checked_add(bytes) else {
+            self.0
+                .local_parquet_ranges_truncated
+                .store(1, Ordering::Relaxed);
+            return;
+        };
+        self.0
+            .local_parquet_range_count
+            .fetch_add(1, Ordering::Relaxed);
+        self.0
+            .local_parquet_range_delivered_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+        let mut ranges = self
+            .0
+            .local_parquet_ranges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if ranges.len() >= MAX_LOCAL_PARQUET_RANGES {
+            self.0
+                .local_parquet_ranges_truncated
+                .store(1, Ordering::Relaxed);
+            return;
+        }
+        ranges.push(LocalParquetRange {
+            file_id,
+            start,
+            end,
+        });
+    }
+
+    fn local_parquet_range_summary(&self) -> LocalParquetRangeSummary {
+        if !self.local_parquet_range_diagnostics_enabled() {
+            return LocalParquetRangeSummary::default();
+        }
+        let mut ranges = self
+            .0
+            .local_parquet_ranges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        ranges.sort_unstable_by_key(|range| (range.file_id, range.start, range.end));
+        let mut summary = LocalParquetRangeSummary::default();
+        let mut current_file = None;
+        let mut current_start: u64 = 0;
+        let mut current_end: u64 = 0;
+        for range in ranges.iter().copied() {
+            if current_file != Some(range.file_id) {
+                if current_file.is_some() {
+                    summary.union_bytes = summary
+                        .union_bytes
+                        .saturating_add(current_end.saturating_sub(current_start));
+                }
+                current_file = Some(range.file_id);
+                current_start = range.start;
+                current_end = range.end;
+            } else if range.start <= current_end {
+                current_end = current_end.max(range.end);
+            } else {
+                summary.union_bytes = summary
+                    .union_bytes
+                    .saturating_add(current_end.saturating_sub(current_start));
+                let gap = range.start.saturating_sub(current_end);
+                summary.gap_count += 1;
+                summary.gap_bytes = summary.gap_bytes.saturating_add(gap);
+                summary.max_gap_bytes = summary.max_gap_bytes.max(gap);
+                summary.gaps_le_4k += u64::from(gap <= 4 * 1024);
+                summary.gaps_le_16k += u64::from(gap <= 16 * 1024);
+                summary.gaps_le_64k += u64::from(gap <= 64 * 1024);
+                summary.gaps_le_256k += u64::from(gap <= 256 * 1024);
+                summary.gaps_le_1m += u64::from(gap <= 1024 * 1024);
+                current_start = range.start;
+                current_end = range.end;
+            }
+        }
+        if current_file.is_some() {
+            summary.union_bytes = summary
+                .union_bytes
+                .saturating_add(current_end.saturating_sub(current_start));
+        }
+        summary
     }
 
     /// One decoder lane finished: it decoded `rows` in `elapsed`.
@@ -340,7 +702,8 @@ impl ScanMetrics {
             .fetch_add(rows as u64, Ordering::Relaxed);
         self.0.batches_emitted.fetch_add(1, Ordering::Relaxed);
     }
-    pub(crate) fn snapshot_time(&self, value: Duration) {
+    /// Add time spent resolving the metadata snapshot before opening data files.
+    pub fn snapshot_time(&self, value: Duration) {
         add_duration(&self.0.snapshot_nanos, value);
     }
     pub(crate) fn footer_time(&self, value: Duration) {
@@ -351,14 +714,20 @@ impl ScanMetrics {
     }
 }
 
-pub(crate) struct ParallelReaderCall(ScanMetrics);
+/// RAII scope for one active storage-reader call.
+pub struct ScanReaderCallGuard(Arc<ScanMetricsInner>);
 
-impl Drop for ParallelReaderCall {
+impl Drop for ScanReaderCallGuard {
     fn drop(&mut self) {
-        self.0
-            .0
-            .active_parallel_reader_calls
-            .fetch_sub(1, Ordering::Relaxed);
+        self.0.active_reader_calls.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) struct ParquetNextCallGuard(Arc<ScanMetricsInner>);
+
+impl Drop for ParquetNextCallGuard {
+    fn drop(&mut self) {
+        self.0.parquet_next_active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -372,6 +741,7 @@ fn add_duration(target: &AtomicU64, value: Duration) {
 #[cfg(test)]
 mod tests {
     use super::ScanMetrics;
+    use std::sync::{Arc, Barrier};
 
     #[test]
     fn runtime_filter_metrics_are_shared_and_count_values() {
@@ -395,15 +765,76 @@ mod tests {
     }
 
     #[test]
-    fn parallel_reader_metrics_record_configured_threads_and_observed_overlap() {
+    fn reader_call_metric_counts_observed_overlap_not_worker_configuration() {
         let metrics = ScanMetrics::default();
-        metrics.parallel_reader_threads(4);
-        {
-            let _first = metrics.parallel_reader_call();
-            let _second = metrics.parallel_reader_call();
-            assert_eq!(metrics.snapshot().max_parallel_reader_calls, 2);
+        let barrier = Arc::new(Barrier::new(3));
+        let handles = (0..2)
+            .map(|_| {
+                let metrics = metrics.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let _active_call = metrics.reader_call_started();
+                    barrier.wait();
+                    barrier.wait();
+                })
+            })
+            .collect::<Vec<_>>();
+        barrier.wait();
+        assert_eq!(metrics.snapshot().max_concurrent_reader_calls, 2);
+        barrier.wait();
+        for handle in handles {
+            handle.join().unwrap();
         }
-        assert_eq!(metrics.snapshot().parallel_reader_threads, 4);
-        assert_eq!(metrics.snapshot().max_parallel_reader_calls, 2);
+        assert_eq!(metrics.snapshot().max_concurrent_reader_calls, 2);
+    }
+
+    #[test]
+    fn local_file_read_time_is_a_subset_of_parquet_next_time() {
+        use std::time::Duration;
+
+        let metrics = ScanMetrics::default();
+        metrics.local_file_read_finished(Duration::from_nanos(99), 0, None);
+        {
+            let _next = metrics.parquet_next_call_started();
+            metrics.local_file_read_finished(Duration::from_nanos(3), 512, Some(2));
+            metrics.local_file_read_finished(Duration::from_nanos(2), 65_536, Some(3));
+            metrics.local_file_range_finished(Duration::from_nanos(7));
+            metrics.parquet_next_call_finished(Duration::from_nanos(20), Some(11));
+        }
+
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.local_file_read_calls, 2);
+        assert_eq!(snapshot.local_file_read_elapsed, Duration::from_nanos(5));
+        assert_eq!(snapshot.local_file_range_reads, 1);
+        assert_eq!(
+            snapshot.local_file_range_read_elapsed,
+            Duration::from_nanos(7)
+        );
+        assert_eq!(snapshot.local_file_read_size_buckets[0], 1);
+        assert_eq!(snapshot.local_file_read_size_buckets[1], 0);
+        assert_eq!(snapshot.local_file_read_size_buckets[4], 1);
+        assert_eq!(snapshot.parquet_next_calls, 1);
+        assert_eq!(snapshot.parquet_next_elapsed, Duration::from_nanos(20));
+        assert_eq!(
+            metrics
+                .0
+                .parquet_next_cpu_nanos
+                .load(std::sync::atomic::Ordering::Relaxed),
+            11
+        );
+        assert_eq!(
+            metrics
+                .0
+                .local_file_read_cpu_nanos
+                .load(std::sync::atomic::Ordering::Relaxed),
+            5
+        );
+        assert_eq!(
+            snapshot
+                .parquet_next_elapsed
+                .saturating_sub(snapshot.local_file_read_elapsed)
+                .saturating_sub(snapshot.local_file_range_read_elapsed),
+            Duration::from_nanos(8)
+        );
     }
 }

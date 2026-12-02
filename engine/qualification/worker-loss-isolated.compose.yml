@@ -1,0 +1,90 @@
+services:
+  coordinator:
+    image: ${KAVEON_QUALIFICATION_IMAGE:-kaveon-engine:qualification-20261127-final8k}
+    ports:
+      - "127.0.0.1:${KAVEON_WORKER_LOSS_PORT:-18087}:8080"
+    environment:
+      KAVEON_NODE_ID: coordinator-1
+      KAVEON_ENVIRONMENT: docker
+      KAVEON_COORDINATOR: "true"
+      KAVEON_HTTP_PORT: "8080"
+      KAVEON_BIND_HOST: "0.0.0.0"
+      KAVEON_INSECURE_DEVELOPMENT: "true"
+      KAVEON_ADVERTISED_URI: http://coordinator:8080
+      KAVEON_EXCHANGE_TOKEN: worker-loss-isolated-exchange
+      KAVEON_DATA_DIR: /data
+      KAVEON_CATALOG_DIR: /etc/kaveon/catalogs
+      KAVEON_CATALOG_ADMIN_TOKEN: worker-loss-isolated-catalog-admin
+      KAVEON_EXCHANGE_SPOOL_ROOT: /var/lib/kaveon/exchange
+      KAVEON_HASH_SPILL_ROOT: /var/lib/kaveon/spill
+    volumes:
+      - ../etc/coordinator.toml:/etc/kaveon/config.toml:ro
+      - ../etc/catalogs:/etc/kaveon/catalogs:ro
+      - ../../tmp/worker-loss-isolated/lake:/data
+      - ../../tmp/worker-loss-isolated/runtime/coordinator/exchange:/var/lib/kaveon/exchange
+      - ../../tmp/worker-loss-isolated/runtime/coordinator/spill:/var/lib/kaveon/spill
+    cpus: 1.0
+    mem_limit: 1073741824
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker-1:
+    image: ${KAVEON_QUALIFICATION_IMAGE:-kaveon-engine:qualification-20261127-final8k}
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    environment:
+      KAVEON_NODE_ID: worker-1
+      KAVEON_BIND_HOST: "0.0.0.0"
+      KAVEON_INSECURE_DEVELOPMENT: "true"
+      KAVEON_EXCHANGE_TOKEN: worker-loss-isolated-exchange
+      KAVEON_ENVIRONMENT: docker
+      KAVEON_COORDINATOR: "false"
+      KAVEON_HTTP_PORT: "8080"
+      KAVEON_DISCOVERY_URI: http://coordinator:8080
+      KAVEON_ADVERTISED_URI: http://worker-1:8080
+      KAVEON_DATA_DIR: /data
+      KAVEON_CATALOG_DIR: /etc/kaveon/catalogs
+      KAVEON_EXCHANGE_SPOOL_ROOT: /var/lib/kaveon/exchange
+      KAVEON_WORKER_EXCHANGE_SPOOL: "true"
+      KAVEON_HASH_SPILL_ROOT: /var/lib/kaveon/spill
+    volumes:
+      - ../etc/worker.toml:/etc/kaveon/config.toml:ro
+      - ../etc/catalogs:/etc/kaveon/catalogs:ro
+      - ../../tmp/worker-loss-isolated/lake:/data:ro
+      - ../../tmp/worker-loss-isolated/runtime/worker-1/exchange:/var/lib/kaveon/exchange
+      - ../../tmp/worker-loss-isolated/runtime/worker-1/spill:/var/lib/kaveon/spill
+    cpus: 1.0
+    mem_limit: 1610612736
+
+  worker-2:
+    image: ${KAVEON_QUALIFICATION_IMAGE:-kaveon-engine:qualification-20261127-final8k}
+    depends_on:
+      coordinator:
+        condition: service_healthy
+    environment:
+      KAVEON_NODE_ID: worker-2
+      KAVEON_BIND_HOST: "0.0.0.0"
+      KAVEON_INSECURE_DEVELOPMENT: "true"
+      KAVEON_EXCHANGE_TOKEN: worker-loss-isolated-exchange
+      KAVEON_ENVIRONMENT: docker
+      KAVEON_COORDINATOR: "false"
+      KAVEON_HTTP_PORT: "8080"
+      KAVEON_DISCOVERY_URI: http://coordinator:8080
+      KAVEON_ADVERTISED_URI: http://worker-2:8080
+      KAVEON_DATA_DIR: /data
+      KAVEON_CATALOG_DIR: /etc/kaveon/catalogs
+      KAVEON_EXCHANGE_SPOOL_ROOT: /var/lib/kaveon/exchange
+      KAVEON_WORKER_EXCHANGE_SPOOL: "true"
+      KAVEON_HASH_SPILL_ROOT: /var/lib/kaveon/spill
+    volumes:
+      - ../etc/worker.toml:/etc/kaveon/config.toml:ro
+      - ../etc/catalogs:/etc/kaveon/catalogs:ro
+      - ../../tmp/worker-loss-isolated/lake:/data:ro
+      - ../../tmp/worker-loss-isolated/runtime/worker-2/exchange:/var/lib/kaveon/exchange
+      - ../../tmp/worker-loss-isolated/runtime/worker-2/spill:/var/lib/kaveon/spill
+    cpus: 1.0
+    mem_limit: 1610612736

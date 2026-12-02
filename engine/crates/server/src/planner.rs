@@ -4,8 +4,8 @@ use kaveon_core::{
     ExchangeOutput, ExecutableFragment, Expr, FragmentNode, FragmentNodeId, FragmentOperator,
     JoinSpec, JoinType as FragmentJoinType, KaveonError, ListingDigest, NamedExpr, Partitioning,
     QueryMemoryPool, Result, ScalarValue, ScanAssignment, ScanFile, ScanListing, ScanSpec,
-    ScanTable, SortSpec, StageFragment, StageGraph, StageId, TableReference,
-    expression_contains_column,
+    ScanTable, SortSpec, StageFragment, StageGraph, StageId, StoragePredicate, StorageType,
+    TableReference, expression_contains_column,
 };
 use kaveon_exec::aggregate::{AggExpr, AggFunc};
 use kaveon_exec::filter::FilterOperator;
@@ -18,15 +18,16 @@ use kaveon_exec::setop::{SetOpMode, SetOpOperator};
 use kaveon_exec::sort::SortExpr;
 use kaveon_exec::union::UnionOperator;
 use kaveon_exec::window::WindowOperator;
-use kaveon_optim::rules::to_storage_predicate;
+use kaveon_optim::rules::{to_exact_storage_predicate, to_storage_predicate};
 use kaveon_sql::logical_plan::{AggregateExpr, JoinDistribution, JoinType, LogicalPlan, OrderKey};
 const AGGREGATE_FUNCTIONS: &[&str] = kaveon_core::AGGREGATE_FUNCTION_NAMES;
 use kaveon_storage::{
     AdlsParquetReader, DeltaTableReader, DirectoryListing, ObjectDeltaReader,
-    ObjectDirectoryReader, ObjectParquetReader, ParquetReader, ScanPartition,
+    ObjectDirectoryReader, ObjectParquetReader, ParquetReader, ScanMetrics, ScanPartition,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// What planning pinned for one query, keyed by resolved source URI: the
 /// Delta version each scan reads, and the listing each directory Parquet
@@ -44,6 +45,20 @@ pub struct SourcePins {
     /// result-cache entries cannot survive a replacement outside Delta.
     pub source_versions: BTreeMap<String, String>,
     pub delta_versions: BTreeMap<String, u64>,
+    /// Exact row-group totals from table statistics matching the source
+    /// identity pinned for this query, keyed by its qualified scan name.
+    /// These guide task fan-out only; absence means use the worker count.
+    /// Exact scan work units in the source-version snapshot: row groups when
+    /// footers were inspected, otherwise active files from the table format.
+    pub scan_work_units: BTreeMap<String, u64>,
+    /// Exact stored bytes for each pinned source, when the format exposes
+    /// them. Planning uses this only for bounded local-vs-distributed choice;
+    /// an absent byte count must never be treated as an empty source.
+    pub scan_bytes: BTreeMap<String, u64>,
+    /// Files proven empty by current table statistics for this pinned scan.
+    /// A filtered scan that prunes files stays at the worker floor; a
+    /// predicate that prunes nothing must not be mistaken for a small scan.
+    pub scan_files_skipped: BTreeMap<String, u64>,
     pub parquet_directories: BTreeMap<String, Arc<DirectoryListing>>,
     /// The whole directory each pinned listing was taken from — its
     /// digest and file count before pruning and skipping — for a task
@@ -88,29 +103,6 @@ impl Default for FragmentBuildOptions {
 }
 
 const GROUPED_AGGREGATE_STATE_KEY_COLUMN: &str = "group_keys";
-
-/// Whether an aggregate's entire input is a single scan with optional
-/// projection and filtering. Coordinator-local scans already stream batches;
-/// fanning each batch out to parallel partial aggregates adds a hash-and-copy
-/// pass before the aggregate can consume it. Keep this path on the columnar
-/// accumulator and reserve local aggregate fan-out for multi-operator inputs.
-fn is_single_scan_pipeline(plan: &LogicalPlan) -> bool {
-    match plan {
-        LogicalPlan::Scan { .. } => true,
-        LogicalPlan::Filter { input, .. } | LogicalPlan::Project { input, .. } => {
-            is_single_scan_pipeline(input)
-        }
-        _ => false,
-    }
-}
-
-fn local_aggregate_parallelism(input: &LogicalPlan, configured: usize) -> usize {
-    if is_single_scan_pipeline(input) {
-        1
-    } else {
-        configured
-    }
-}
 
 pub struct PlannedQuery {
     pub operator: Box<dyn BatchOperator>,
@@ -266,6 +258,18 @@ pub fn build_stage_graph(
     plan: &LogicalPlan,
     worker_count: usize,
 ) -> Result<StageGraph> {
+    build_stage_graph_with_scan_task_counts(query_id, plan, worker_count, &BTreeMap::new())
+}
+
+/// Build a stage graph with relation-specific scan parallelism. The default
+/// planner remains unchanged when no per-table counts are supplied; callers
+/// with pinned source work can avoid scheduling empty tasks for small inputs.
+pub fn build_stage_graph_with_scan_task_counts(
+    query_id: impl Into<String>,
+    plan: &LogicalPlan,
+    worker_count: usize,
+    scan_task_counts: &BTreeMap<String, usize>,
+) -> Result<StageGraph> {
     if worker_count == 0 {
         return Err(KaveonError::Execution(
             "stage planning requires at least one worker".into(),
@@ -275,6 +279,7 @@ pub fn build_stage_graph(
     let mut builder = StageGraphBuilder {
         worker_count,
         exchange_partition_count: exchange_partition_count(worker_count),
+        scan_task_counts: scan_task_counts.clone(),
         stages: Vec::new(),
         exchanges: Vec::new(),
     };
@@ -361,7 +366,31 @@ pub fn build_executable_fragments_with_options(
     pins: &SourcePins,
     options: &FragmentBuildOptions,
 ) -> Result<BTreeMap<StageId, ExecutableFragment>> {
-    let graph = build_stage_graph(query_id, plan, worker_count)?;
+    build_executable_fragments_with_scan_task_counts_and_options(
+        query_id,
+        plan,
+        catalog,
+        worker_count,
+        pins,
+        &BTreeMap::new(),
+        options,
+    )
+}
+
+/// Build executable fragments against the same relation-specific scan
+/// parallelism used by the coordinator's stage graph. Keeping both graphs in
+/// sync is required because scan assignments encode each stage's task count.
+pub fn build_executable_fragments_with_scan_task_counts_and_options(
+    query_id: impl Into<String>,
+    plan: &LogicalPlan,
+    catalog: &CatalogManager,
+    worker_count: usize,
+    pins: &SourcePins,
+    scan_task_counts: &BTreeMap<String, usize>,
+    options: &FragmentBuildOptions,
+) -> Result<BTreeMap<StageId, ExecutableFragment>> {
+    let graph =
+        build_stage_graph_with_scan_task_counts(query_id, plan, worker_count, scan_task_counts)?;
     let mut builder = ExecutableFragmentBuilder {
         graph: &graph,
         catalog,
@@ -386,6 +415,62 @@ pub fn build_executable_fragments_with_options(
         fragment.validate()?;
     }
     Ok(builder.fragments)
+}
+
+/// Remove a filter only when complete statistics from the query's pinned
+/// local Delta snapshot prove every row satisfies it. Re-run projection
+/// pushdown after removing the predicate so distributed workers do not read a
+/// column that no longer contributes to the result.
+pub fn elide_proven_local_delta_filters(
+    plan: &LogicalPlan,
+    catalog: &CatalogManager,
+    pins: &SourcePins,
+) -> Result<LogicalPlan> {
+    fn visit(plan: &mut LogicalPlan, catalog: &CatalogManager, pins: &SourcePins) -> Result<bool> {
+        let changed = match plan {
+            LogicalPlan::Scan { .. } | LogicalPlan::Unnest { .. } => false,
+            LogicalPlan::Filter { input, predicate } => {
+                let mut changed = visit(input, catalog, pins)?;
+                let proven = matches!(input.as_ref(), LogicalPlan::Scan { .. })
+                    && delta_filter_is_proven_true(input, predicate, catalog, pins)?;
+                if proven {
+                    let replacement = input.as_ref().clone();
+                    *plan = replacement;
+                    changed = true;
+                }
+                changed
+            }
+            LogicalPlan::Project { input, .. }
+            | LogicalPlan::Aggregate { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input }
+            | LogicalPlan::Window { input, .. } => visit(input, catalog, pins)?,
+            LogicalPlan::Join { left, right, .. }
+            | LogicalPlan::Intersect { left, right, .. }
+            | LogicalPlan::Except { left, right, .. }
+            | LogicalPlan::SemiJoin { left, right, .. }
+            | LogicalPlan::AntiJoin { left, right, .. } => {
+                visit(left, catalog, pins)? | visit(right, catalog, pins)?
+            }
+            LogicalPlan::Union { inputs, .. } => {
+                let mut any_changed = false;
+                for input in inputs {
+                    any_changed |= visit(input, catalog, pins)?;
+                }
+                any_changed
+            }
+        };
+        Ok(changed)
+    }
+
+    let mut optimized = plan.clone();
+    let changed = visit(&mut optimized, catalog, pins)?;
+    if changed {
+        optimized = kaveon_optim::rules::push_projection_down(optimized);
+    }
+    Ok(optimized)
 }
 
 struct FragmentDraft {
@@ -606,6 +691,7 @@ impl ExecutableFragmentBuilder<'_> {
                     predicate: None,
                     listing,
                     assigned_splits: Vec::new(),
+                    batch_size_rows: None,
                 };
                 Ok(self.add_fragment(FragmentDraft::leaf(FragmentOperator::Scan(scan))))
             }
@@ -619,17 +705,50 @@ impl ExecutableFragmentBuilder<'_> {
                 } else {
                     predicate.clone()
                 };
+                // A direct Filter over a Scan need not become a second
+                // vector operator when the scan reader can evaluate the
+                // entire expression exactly. Keep partial pushdown plus the
+                // Filter for every unsupported or only-implied predicate.
+                let exact_scan_predicate = if !over_aggregate {
+                    if let LogicalPlan::Scan { table, .. } = input.as_ref() {
+                        match to_exact_storage_predicate(&predicate) {
+                            Some(storage_predicate) => {
+                                let resolved =
+                                    self.catalog.resolve_table(&TableReference::parse(table))?;
+                                kaveon_storage::scan_predicate::can_evaluate_exactly(
+                                    &storage_predicate,
+                                    &resolved.table.arrow_schema,
+                                )
+                                .then_some(storage_predicate)
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let mut draft = self.draft_mut(stage)?;
+                let mut filter_applied_by_scan = false;
                 if !over_aggregate
-                    && let Some(storage_predicate) = to_storage_predicate(&predicate)
                     && let Some(FragmentNode {
                         operator: FragmentOperator::Scan(scan),
                         ..
                     }) = draft.nodes.first_mut()
                 {
-                    scan.predicate = Some(storage_predicate);
+                    if let Some(storage_predicate) = exact_scan_predicate {
+                        scan.predicate = Some(storage_predicate);
+                        filter_applied_by_scan = true;
+                    } else if matches!(input.as_ref(), LogicalPlan::Scan { .. })
+                        && let Some(storage_predicate) = to_storage_predicate(&predicate)
+                    {
+                        scan.predicate = Some(storage_predicate);
+                    }
                 }
-                draft.push(FragmentOperator::Filter { predicate }, vec![draft.root]);
+                if !filter_applied_by_scan {
+                    draft.push(FragmentOperator::Filter { predicate }, vec![draft.root]);
+                }
                 Ok(stage)
             }
             LogicalPlan::Project { input, columns } => {
@@ -916,8 +1035,16 @@ impl ExecutableFragmentBuilder<'_> {
                 join_type,
                 condition,
                 distribution,
+                assert_single_match,
                 ..
-            } => self.build_join(left, right, *join_type, condition.as_ref(), *distribution),
+            } => self.build_join(
+                left,
+                right,
+                *join_type,
+                condition.as_ref(),
+                *distribution,
+                *assert_single_match,
+            ),
             LogicalPlan::SemiJoin {
                 left,
                 right,
@@ -959,6 +1086,8 @@ impl ExecutableFragmentBuilder<'_> {
                             right_keys: vec![right_key.clone()],
                             residual: residual.clone(),
                             broadcast: true,
+                            null_aware,
+                            assert_single_match: false,
                         },
                     );
                 }
@@ -977,6 +1106,8 @@ impl ExecutableFragmentBuilder<'_> {
                             right_keys: vec![right_key.clone()],
                             residual: residual.clone(),
                             broadcast: true,
+                            null_aware,
+                            assert_single_match: false,
                         },
                     );
                 };
@@ -1017,6 +1148,8 @@ impl ExecutableFragmentBuilder<'_> {
                         right_keys: vec![Expr::Column(right_column)],
                         residual: residual.clone(),
                         broadcast: false,
+                        null_aware,
+                        assert_single_match: false,
                     }),
                     vec![FragmentNodeId(0), right_input],
                 );
@@ -1065,9 +1198,27 @@ impl ExecutableFragmentBuilder<'_> {
         partial_operator: Option<FragmentOperator>,
     ) -> Result<StageId> {
         let source = self.build(input)?;
+        let scan_batch_size_hint = match &partial_operator {
+            Some(FragmentOperator::Limit { limit })
+                if *limit > 0 && *limit <= 8_192 && is_scan_projection(input) =>
+            {
+                Some(*limit)
+            }
+            _ => None,
+        };
         let target = StageId(self.next_stage);
         let exchange = self.exchange(source, target)?.clone();
         let mut source_draft = self.draft_mut(source)?;
+        if let Some(batch_size_rows) = scan_batch_size_hint {
+            for node in &mut source_draft.nodes {
+                if let FragmentOperator::Scan(scan) = &mut node.operator {
+                    scan.batch_size_rows = Some(
+                        scan.batch_size_rows
+                            .map_or(batch_size_rows, |existing| existing.min(batch_size_rows)),
+                    );
+                }
+            }
+        }
         if let Some(partial_operator) = partial_operator {
             source_draft.push(partial_operator, vec![source_draft.root]);
         }
@@ -1093,6 +1244,7 @@ impl ExecutableFragmentBuilder<'_> {
         join_type: JoinType,
         condition: Option<&Expr>,
         distribution: JoinDistribution,
+        assert_single_match: bool,
     ) -> Result<StageId> {
         // A correlated UNNEST on the right of a CROSS JOIN, or a LEFT JOIN
         // whose ON predicate is the required TRUE literal, must execute
@@ -1149,6 +1301,8 @@ impl ExecutableFragmentBuilder<'_> {
                     right_keys: right_keys.into_iter().map(Expr::Column).collect(),
                     residual,
                     broadcast: true,
+                    null_aware: false,
+                    assert_single_match,
                 },
             );
         }
@@ -1190,6 +1344,8 @@ impl ExecutableFragmentBuilder<'_> {
                 right_keys: right_keys.into_iter().map(Expr::Column).collect(),
                 residual,
                 broadcast: join_type == JoinType::Cross,
+                null_aware: false,
+                assert_single_match,
             }),
             vec![FragmentNodeId(0), right_input],
         );
@@ -1437,12 +1593,19 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 AggregateExpr::Sum { .. } => AggregateFunction::Sum,
                 AggregateExpr::Min(_) => AggregateFunction::Min,
                 AggregateExpr::Max(_) => AggregateFunction::Max,
+                AggregateExpr::BoolAnd(_) | AggregateExpr::Every(_) => AggregateFunction::BoolAnd,
+                AggregateExpr::BoolOr(_) => AggregateFunction::BoolOr,
                 AggregateExpr::Avg { .. } => AggregateFunction::Avg,
+                AggregateExpr::StddevPop { .. } => AggregateFunction::StddevPop,
+                AggregateExpr::StddevSamp { .. } => AggregateFunction::StddevSamp,
+                AggregateExpr::VariancePop { .. } => AggregateFunction::VariancePop,
+                AggregateExpr::VarianceSamp { .. } => AggregateFunction::VarianceSamp,
                 AggregateExpr::StringAgg { .. } => AggregateFunction::StringAgg,
+                AggregateExpr::ArrayAgg { .. } => AggregateFunction::ArrayAgg,
                 AggregateExpr::ApproxDistinct { .. } => AggregateFunction::ApproxDistinct,
-                AggregateExpr::ApproxSet(_) => AggregateFunction::ApproxSet,
                 AggregateExpr::ApproxPercentile { .. } => AggregateFunction::ApproxPercentile,
                 AggregateExpr::ApproxDistinctState(_) => AggregateFunction::ApproxDistinctState,
+                AggregateExpr::ApproxSet(_) => AggregateFunction::ApproxSet,
                 AggregateExpr::ColumnStatistics(_) => AggregateFunction::ColumnStatistics,
             };
             let argument = match aggregate.argument() {
@@ -1451,6 +1614,20 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
             };
             let percentiles = match aggregate {
                 AggregateExpr::ApproxPercentile { percentiles, .. } => Some(percentiles.clone()),
+                _ => None,
+            };
+            let array_agg_order_by = match aggregate {
+                AggregateExpr::ArrayAgg { order_by, .. } => {
+                    let keys = order_by
+                        .iter()
+                        .map(|(expression, ascending, nulls_first)| SortSpec {
+                            expression: expression.clone(),
+                            ascending: *ascending,
+                            nulls_first: *nulls_first,
+                        })
+                        .collect::<Vec<_>>();
+                    (!keys.is_empty()).then_some(keys)
+                }
                 _ => None,
             };
             let argument = match aggregate {
@@ -1466,20 +1643,36 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 AggregateExpr::Count { distinct, .. }
                 | AggregateExpr::Sum { distinct, .. }
                 | AggregateExpr::Avg { distinct, .. }
-                | AggregateExpr::StringAgg { distinct, .. } => *distinct,
+                | AggregateExpr::StddevPop { distinct, .. }
+                | AggregateExpr::StddevSamp { distinct, .. }
+                | AggregateExpr::VariancePop { distinct, .. }
+                | AggregateExpr::VarianceSamp { distinct, .. }
+                | AggregateExpr::StringAgg { distinct, .. }
+                | AggregateExpr::ArrayAgg { distinct, .. } => *distinct,
                 _ => false,
             };
             AggregateSpec {
                 function,
                 argument,
                 distinct,
-                output: fragment_aggregate_output_name(
-                    aggregate.written_name(),
-                    &aggregate.arguments(),
-                ),
+                output: match aggregate {
+                    AggregateExpr::ArrayAgg {
+                        output_alias: Some(name),
+                        ..
+                    } => name.clone(),
+                    _ => fragment_aggregate_output_name(
+                        aggregate.written_name(),
+                        &aggregate.arguments(),
+                    ),
+                },
                 percentiles,
                 string_agg_order_desc: match aggregate {
                     AggregateExpr::StringAgg { order_desc, .. } => *order_desc,
+                    _ => None,
+                },
+                array_agg_order_by,
+                array_agg_filter: match aggregate {
+                    AggregateExpr::ArrayAgg { filter, .. } => filter.clone(),
                     _ => None,
                 },
             }
@@ -1505,6 +1698,18 @@ fn orders_rows(plan: &LogicalPlan) -> bool {
         LogicalPlan::Intersect { .. } | LogicalPlan::Except { .. } => true,
         LogicalPlan::Scan { .. } | LogicalPlan::Unnest { .. } => false,
         other => other.inputs().iter().any(|input| orders_rows(input)),
+    }
+}
+
+/// Small unordered LIMITs over a scan (with optional projection) can use a
+/// matching scan batch size. The hint is deliberately not sent through a
+/// filter, join, aggregate, window, or other shape: those may need substantial
+/// input before a bounded result exists, and tiny batches can hurt them.
+fn is_scan_projection(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Scan { .. } => true,
+        LogicalPlan::Project { input, .. } => is_scan_projection(input),
+        _ => false,
     }
 }
 
@@ -1593,6 +1798,7 @@ fn partition_columns_for_window(partition_by: &[Expr]) -> Option<Vec<String>> {
 struct StageGraphBuilder {
     worker_count: usize,
     exchange_partition_count: usize,
+    scan_task_counts: BTreeMap<String, usize>,
     stages: Vec<StageFragment>,
     exchanges: Vec<ExchangeDescriptor>,
 }
@@ -1642,6 +1848,16 @@ impl StageGraphBuilder {
             }
             LogicalPlan::Sort { input, .. } | LogicalPlan::Limit { input, .. } => {
                 let source = self.build(input)?;
+                if matches!(plan, LogicalPlan::Limit { count, .. } if *count > 0 && *count <= 8_192)
+                    && is_scan_projection(input)
+                    && let Some(stage) = self.stages.iter_mut().find(|stage| stage.id == source)
+                {
+                    // For a small unordered preview, any source partition
+                    // can supply the required rows. One scan task avoids
+                    // reading a first batch from every worker; the limit is
+                    // still enforced after exchange.
+                    stage.task_count = 1;
+                }
                 let physical = physical_plan_tree(plan);
                 let operator = if matches!(plan, LogicalPlan::Sort { .. }) {
                     "FinalSort"
@@ -1787,10 +2003,17 @@ impl StageGraphBuilder {
                     union_partitioning(inputs, self.exchange_partition_count)
                         .unwrap_or(Partitioning::Single)
                 };
-                let task_count = if matches!(partitioning, Partitioning::Single) {
-                    1
-                } else {
-                    self.worker_count
+                // Hash partitioning can use the independently configured
+                // exchange partition count. The target must have one task
+                // for every output partition, or uploads for the remaining
+                // partitions have no destination.
+                let task_count = match &partitioning {
+                    Partitioning::Single => 1,
+                    Partitioning::RoundRobin { partition_count }
+                    | Partitioning::Hash {
+                        partition_count, ..
+                    } => *partition_count,
+                    Partitioning::Broadcast => self.worker_count,
                 };
                 let target =
                     self.add_exchange_stage("Union", physical.attributes, task_count, stages.len());
@@ -1868,7 +2091,15 @@ impl StageGraphBuilder {
                 self.wrap_stage(stage, &operator, physical.attributes);
                 Ok(stage)
             }
-            LogicalPlan::Scan { .. } => Ok(self.add_stage(plan, self.worker_count)),
+            LogicalPlan::Scan { table, .. } => {
+                let task_count = self
+                    .scan_task_counts
+                    .get(table)
+                    .copied()
+                    .filter(|count| *count > 0)
+                    .unwrap_or(self.worker_count);
+                Ok(self.add_stage(plan, task_count))
+            }
             LogicalPlan::SemiJoin {
                 left,
                 right,
@@ -2089,12 +2320,18 @@ fn build_plan_tree(
         LogicalPlan::Join {
             join_type,
             condition,
+            distribution,
             ..
         } => (
             "Join",
             BTreeMap::from([
                 ("type".to_owned(), format!("{join_type:?}")),
                 ("condition".to_owned(), format!("{condition:?}")),
+                // Keep the optimizer's chosen data movement visible in the
+                // physical plan. Without this, a distributed regression can
+                // look like an unexplained scan even when the join was
+                // repartitioned instead of broadcasting its bounded build.
+                ("distribution".to_owned(), format!("{distribution:?}")),
             ]),
             None,
         ),
@@ -2261,6 +2498,27 @@ fn plan_query_with_predicate(
                     // The catalog's schema types the partition columns of a
                     // directory table; every Parquet reader takes it.
                     let catalog_schema = Arc::clone(&resolved.table.arrow_schema);
+                    if partition.is_none()
+                        && matches!(resolved.storage, StorageType::Local { .. })
+                        && std::path::Path::new(&path).is_file()
+                    {
+                        let readers = local_parquet_scan_readers(memory)?;
+                        if readers > 1
+                            && let Some((source, metrics)) = plan_local_parquet_parallel_scan(
+                                &path,
+                                Arc::clone(&catalog_schema),
+                                columns.as_deref(),
+                                storage_predicate,
+                                readers,
+                                memory,
+                            )?
+                        {
+                            return Ok(PlannedQuery {
+                                operator: Box::new(ScanOperator::new(source, columns.as_deref())?),
+                                scan_metrics: vec![metrics],
+                            });
+                        }
+                    }
                     // A directory table planning already listed is read at
                     // that listing; every other location is probed by the
                     // reader itself (one object, or a directory listed now).
@@ -2380,9 +2638,27 @@ fn plan_query_with_predicate(
                             scan_metrics: vec![metrics],
                         });
                     }
-                    let mut reader = DeltaTableReader::new(&path)
-                        .with_parallelism(crate::fragment_exec::local_delta_parallel_readers())
-                        .with_batch_size(crate::fragment_exec::local_delta_batch_size());
+                    if partition.is_none() && matches!(resolved.storage, StorageType::Local { .. })
+                    {
+                        let readers = local_delta_parallel_readers(memory)?;
+                        if readers > 1
+                            && let Some((source, metrics)) = plan_local_delta_parallel_scan(
+                                &path,
+                                Arc::clone(&resolved.table.arrow_schema),
+                                columns.as_deref(),
+                                storage_predicate,
+                                readers,
+                                memory,
+                                pins.delta_versions.get(&path).copied(),
+                            )?
+                        {
+                            return Ok(PlannedQuery {
+                                operator: Box::new(ScanOperator::new(source, columns.as_deref())?),
+                                scan_metrics: vec![metrics],
+                            });
+                        }
+                    }
+                    let mut reader = DeltaTableReader::new(&path);
                     if let Some(predicate) = storage_predicate {
                         reader = reader.with_predicate(predicate.clone());
                     }
@@ -2426,6 +2702,7 @@ fn plan_query_with_predicate(
             right,
             join_type,
             condition,
+            assert_single_match,
             ..
         } => {
             let lateral_left = *join_type == JoinType::Left
@@ -2465,18 +2742,20 @@ fn plan_query_with_predicate(
             let mut scan_metrics = left.scan_metrics;
             scan_metrics.extend(right.scan_metrics);
             Ok(PlannedQuery {
-                operator: kaveon_exec::partitioned::hash_join_with_residual(
-                    left.operator,
-                    right.operator,
-                    physical_join_type(*join_type),
-                    keys,
-                    left_qualifier.as_deref(),
-                    right_qualifier.as_deref(),
-                    residual,
-                    memory
-                        .map(|memory| memory.operator("hash-join"))
-                        .transpose()?,
-                )?,
+                operator:
+                    kaveon_exec::partitioned::hash_join_with_residual_and_assert_single_match(
+                        left.operator,
+                        right.operator,
+                        physical_join_type(*join_type),
+                        keys,
+                        left_qualifier.as_deref(),
+                        right_qualifier.as_deref(),
+                        residual,
+                        memory
+                            .map(|memory| memory.operator("hash-join"))
+                            .transpose()?,
+                        *assert_single_match,
+                    )?,
                 scan_metrics,
             })
         }
@@ -2572,7 +2851,60 @@ fn plan_query_with_predicate(
                     scan_metrics: Vec::new(),
                 });
             }
-            let planned = plan_query_inner(input, catalog, partition, memory, pins)?;
+            let local_delta_readers = local_delta_parallel_readers(memory)?;
+            // A WHERE filter directly above a Delta scan normally keeps the
+            // aggregate on the generic path. If complete per-file stats prove
+            // the filter true for every row in this pinned snapshot, the
+            // filter is redundant and the specialized grouped scan remains
+            // semantically equivalent.
+            let proven_filter_input = if storage_predicate.is_none()
+                && partition.is_none()
+                && let LogicalPlan::Filter {
+                    input: filter_input,
+                    predicate,
+                } = input.as_ref()
+                && matches!(filter_input.as_ref(), LogicalPlan::Scan { .. })
+                && delta_filter_is_proven_true(filter_input, predicate, catalog, pins)?
+            {
+                Some(filter_input.as_ref())
+            } else {
+                None
+            };
+            let narrowed_direct_input = proven_filter_input
+                .map(|proven_filter_input| {
+                    direct_delta_aggregate_scan_projection(
+                        proven_filter_input,
+                        group_by,
+                        aggregates,
+                        catalog,
+                    )
+                })
+                .transpose()?
+                .flatten();
+            let direct_delta_input = narrowed_direct_input
+                .as_ref()
+                .or(proven_filter_input)
+                .unwrap_or(input.as_ref());
+            let mut used_parallel_delta_read = false;
+            let planned = if storage_predicate.is_none() && partition.is_none() {
+                match plan_direct_local_delta_aggregate_scan(
+                    direct_delta_input,
+                    group_by,
+                    aggregates,
+                    catalog,
+                    pins,
+                    memory,
+                    local_delta_readers,
+                )? {
+                    Some((planned, parallel_read)) => {
+                        used_parallel_delta_read = parallel_read;
+                        planned
+                    }
+                    None => plan_query_inner(input, catalog, partition, memory, pins)?,
+                }
+            } else {
+                plan_query_inner(input, catalog, partition, memory, pins)?
+            };
 
             let group_cols: Vec<String> = group_by
                 .iter()
@@ -2589,39 +2921,24 @@ fn plan_query_with_predicate(
                 .map(|aggregate| logical_agg_to_exec(aggregate, planned.operator.schema()))
                 .collect::<Result<_>>()?;
 
-            let configured_parallelism = kaveon_exec::local_parallel::query_parallelism(memory)?;
-            let parallelism = local_aggregate_parallelism(input, configured_parallelism);
+            let parallelism = kaveon_exec::local_parallel::query_parallelism(memory)?;
             // Parallel partials account through the query pool; without one
-            // (embedded and test plans) the aggregate runs serially.
-            let operator = if let Some(pool) = memory.filter(|_| parallelism > 1) {
-                let pool = pool.clone();
-                let probe = kaveon_exec::aggregate::HashAggregate::new(
-                    Box::new(kaveon_exec::local_parallel::EmptyInput(
-                        planned.operator.schema().clone(),
-                    )),
-                    group_cols.clone(),
-                    agg_exprs.clone(),
-                )?;
-                let schema = probe.schema().clone();
-                let partials = kaveon_exec::local_parallel::ParallelPartials::new(
+            // (embedded and test plans) the aggregate runs serially. The
+            // direct Delta reader path keeps serial aggregation by default;
+            // its separate opt-in enables partial aggregation over the
+            // bounded reader output.
+            let parallel_delta_aggregate =
+                !used_parallel_delta_read || local_delta_parallel_aggregation_enabled()?;
+            let operator = if let Some(pool) =
+                memory.filter(|_| parallelism > 1 && parallel_delta_aggregate)
+            {
+                parallel_partial_aggregate(
                     planned.operator,
-                    group_cols.clone(),
-                    agg_exprs.clone(),
+                    group_cols,
+                    agg_exprs,
                     pool.clone(),
                     parallelism,
-                )?;
-                Box::new(kaveon_exec::local_parallel::LazyFinalAggregate::new(
-                    schema,
-                    Box::new(partials),
-                    Box::new(move |input| {
-                        crate::fragment_exec::compile_final_aggregate(
-                            input,
-                            group_cols,
-                            agg_exprs,
-                            Some(&pool),
-                        )
-                    }),
-                )) as Box<dyn BatchOperator>
+                )?
             } else {
                 kaveon_exec::partitioned::hash_aggregate(
                     planned.operator,
@@ -2804,12 +3121,19 @@ fn plan_query_with_predicate(
             let mut scan_metrics = left_planned.scan_metrics;
             scan_metrics.extend(right_planned.scan_metrics);
             Ok(PlannedQuery {
-                operator: kaveon_exec::partitioned::semi_join(
+                operator: kaveon_exec::partitioned::semi_join_with_null_aware(
                     left_planned.operator,
                     right_planned.operator,
                     left_key.clone(),
                     right_key.clone(),
                     matches!(plan, LogicalPlan::AntiJoin { .. }),
+                    matches!(
+                        plan,
+                        LogicalPlan::AntiJoin {
+                            null_aware: true,
+                            ..
+                        }
+                    ),
                     residual.clone(),
                     memory
                         .map(|memory| memory.operator("semi-join"))
@@ -2821,6 +3145,615 @@ fn plan_query_with_predicate(
     }
 }
 
+fn parallel_partial_aggregate(
+    input: Box<dyn BatchOperator>,
+    group_cols: Vec<String>,
+    aggregates: Vec<AggExpr>,
+    pool: QueryMemoryPool,
+    parallelism: usize,
+) -> Result<Box<dyn BatchOperator>> {
+    let probe = kaveon_exec::aggregate::HashAggregate::new(
+        Box::new(kaveon_exec::local_parallel::EmptyInput(
+            input.schema().clone(),
+        )),
+        group_cols.clone(),
+        aggregates.clone(),
+    )?;
+    let schema = probe.schema().clone();
+    let partials = kaveon_exec::local_parallel::ParallelPartials::new(
+        input,
+        group_cols.clone(),
+        aggregates.clone(),
+        pool.clone(),
+        parallelism,
+    )?;
+    Ok(Box::new(
+        kaveon_exec::local_parallel::LazyFinalAggregate::new(
+            schema,
+            Box::new(partials),
+            Box::new(move |input| {
+                crate::fragment_exec::compile_final_aggregate(
+                    input,
+                    group_cols,
+                    aggregates,
+                    Some(&pool),
+                )
+            }),
+        ),
+    ))
+}
+
+/// Opt-in local Parquet decoder lanes. One stays on the established serial
+/// path; multiple lanes require a query memory pool and honor the query's
+/// local-parallelism ceiling.
+fn local_parquet_scan_readers(memory: Option<&QueryMemoryPool>) -> Result<usize> {
+    let requested = match std::env::var("KAVEON_LOCAL_PARQUET_SCAN_READERS") {
+        Ok(value) => parse_local_parquet_scan_readers(Some(&value))?,
+        Err(std::env::VarError::NotPresent) => parse_local_parquet_scan_readers(None)?,
+        Err(_) => return Err(local_parquet_scan_readers_error("must contain Unicode")),
+    };
+    if requested == 1 {
+        return Ok(1);
+    }
+    let Some(memory) = memory else {
+        // Embedded callers without a query budget retain the serial reader.
+        return Ok(1);
+    };
+    Ok(
+        requested.min(kaveon_exec::local_parallel::query_parallelism(Some(
+            memory,
+        ))?),
+    )
+}
+
+fn parse_local_parquet_scan_readers(value: Option<&str>) -> Result<usize> {
+    let Some(value) = value else {
+        return Ok(1);
+    };
+    let requested = value
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| local_parquet_scan_readers_error("must be an integer from 1 to 4"))?;
+    if !(1..=4).contains(&requested) {
+        return Err(local_parquet_scan_readers_error("must be from 1 to 4"));
+    }
+    Ok(requested)
+}
+
+fn local_parquet_scan_readers_error(reason: &str) -> KaveonError {
+    KaveonError::Execution(format!("KAVEON_LOCAL_PARQUET_SCAN_READERS {reason}"))
+}
+
+/// A deliberately narrow local-file path: assign contiguous row-group ranges
+/// to bounded readers so the merge preserves the serial file order exactly.
+fn plan_local_parquet_parallel_scan(
+    path: &str,
+    catalog_schema: Arc<arrow::datatypes::Schema>,
+    columns: Option<&[String]>,
+    predicate: Option<&StoragePredicate>,
+    requested_readers: usize,
+    memory: Option<&QueryMemoryPool>,
+) -> Result<Option<(Box<dyn BatchSource>, ScanMetrics)>> {
+    plan_local_parquet_parallel_scan_with_metrics(
+        path,
+        catalog_schema,
+        columns,
+        predicate,
+        requested_readers,
+        memory,
+        None,
+    )
+}
+
+fn plan_local_parquet_parallel_scan_with_metrics(
+    path: &str,
+    catalog_schema: Arc<arrow::datatypes::Schema>,
+    columns: Option<&[String]>,
+    predicate: Option<&StoragePredicate>,
+    requested_readers: usize,
+    memory: Option<&QueryMemoryPool>,
+    initial_metrics: Option<ScanMetrics>,
+) -> Result<Option<(Box<dyn BatchSource>, ScanMetrics)>> {
+    let Some(memory) = memory else {
+        return Ok(None);
+    };
+    if requested_readers <= 1 {
+        return Ok(None);
+    }
+    let base = ParquetReader::new(path).with_catalog_schema(Arc::clone(&catalog_schema));
+    let metadata = base.metadata()?;
+    let row_group_count = metadata.row_group_count;
+    let parallelism = requested_readers.min(row_group_count);
+    if parallelism <= 1 {
+        return Ok(None);
+    }
+
+    let metrics = initial_metrics.unwrap_or_default();
+    let groups_per_reader = row_group_count.div_ceil(parallelism);
+    let mut sources: Vec<Box<dyn BatchSource + Send>> = Vec::with_capacity(parallelism);
+    for lane in 0..parallelism {
+        let start = lane * groups_per_reader;
+        let end = (start + groups_per_reader).min(row_group_count);
+        if start >= end {
+            continue;
+        }
+        let row_groups = (start..end).collect::<Vec<_>>();
+        let mut reader = ParquetReader::new(path)
+            .with_catalog_schema(Arc::clone(&catalog_schema))
+            .with_row_groups(row_groups)
+            .with_metrics(metrics.clone());
+        if let Some(columns) = columns {
+            reader = reader.with_columns(columns.to_vec());
+        }
+        if let Some(predicate) = predicate {
+            reader = reader.with_predicate(predicate.clone());
+        }
+        sources.push(Box::new(reader.read()?));
+    }
+    let source = crate::fragment_exec::bounded_ordered_local_sources(
+        sources,
+        parallelism,
+        memory,
+        "local-parquet-row-group",
+        Some(metrics.clone()),
+    )?;
+    Ok(Some((source, metrics)))
+}
+
+/// Parallelize a coordinator-local Delta scan over active files. One large
+/// file is split into ordered row-group ranges; a multi-file snapshot is
+/// consumed in its recorded file order with bounded read-ahead. The serial
+/// Delta reader remains authoritative when the physical schema includes
+/// partition-only columns or the snapshot has no readable row groups.
+fn plan_local_delta_parallel_scan(
+    path: &str,
+    catalog_schema: Arc<arrow::datatypes::Schema>,
+    columns: Option<&[String]>,
+    predicate: Option<&StoragePredicate>,
+    requested_readers: usize,
+    memory: Option<&QueryMemoryPool>,
+    version: Option<u64>,
+) -> Result<Option<(Box<dyn BatchSource>, ScanMetrics)>> {
+    let Some(memory) = memory else {
+        return Ok(None);
+    };
+    if requested_readers <= 1 {
+        return Ok(None);
+    }
+
+    let snapshot_started = Instant::now();
+    let mut delta = DeltaTableReader::new(path);
+    if let Some(version) = version {
+        delta = delta.with_version(version);
+    }
+    let snapshot = delta.snapshot()?;
+    let snapshot_elapsed = snapshot_started.elapsed();
+    if snapshot.files.is_empty() {
+        return Ok(None);
+    }
+
+    let admitted = match predicate {
+        Some(predicate) => snapshot.files_may_match(predicate),
+        None => vec![true; snapshot.files.len()],
+    };
+    let metrics = ScanMetrics::default();
+    metrics.snapshot_time(snapshot_elapsed);
+    metrics.files_skipped(admitted.iter().filter(|admitted| !**admitted).count() as u64);
+
+    let table_path = std::path::Path::new(path);
+    let mut file_specs = Vec::new();
+    let mut total_row_groups = 0usize;
+    for (file, admitted) in snapshot.files.iter().zip(admitted) {
+        if !admitted {
+            continue;
+        }
+        let file_path = table_path.join(file.as_ref());
+        let metadata = ParquetReader::new(&file_path).metadata()?;
+        let physical_fields = metadata.schema.fields();
+        let logical_fields = catalog_schema.fields();
+        if physical_fields.len() != logical_fields.len()
+            || physical_fields
+                .iter()
+                .zip(logical_fields)
+                .any(|(physical, logical)| {
+                    physical.name() != logical.name() || physical.data_type() != logical.data_type()
+                })
+        {
+            return Ok(None);
+        }
+        if metadata.row_group_count == 0 {
+            continue;
+        }
+        total_row_groups = total_row_groups.saturating_add(metadata.row_group_count);
+        file_specs.push((file_path, metadata.row_group_count));
+    }
+    if total_row_groups <= 1 || file_specs.is_empty() {
+        return Ok(None);
+    }
+
+    let reader_limit = requested_readers.min(total_row_groups);
+    let readers_per_file = if file_specs.len() < reader_limit {
+        reader_limit.div_ceil(file_specs.len())
+    } else {
+        1
+    };
+    let mut sources: Vec<Box<dyn BatchSource + Send>> = Vec::new();
+    for (file_path, row_group_count) in file_specs {
+        let lanes = readers_per_file.min(row_group_count);
+        let groups_per_lane = row_group_count.div_ceil(lanes);
+        for lane in 0..lanes {
+            let start = lane * groups_per_lane;
+            let end = (start + groups_per_lane).min(row_group_count);
+            if start >= end {
+                continue;
+            }
+            let row_groups = (start..end).collect::<Vec<_>>();
+            let mut reader = ParquetReader::new(&file_path)
+                .with_catalog_schema(Arc::clone(&catalog_schema))
+                .with_metrics(metrics.clone());
+            if lanes > 1 {
+                reader = reader.with_row_groups(row_groups);
+            }
+            if let Some(columns) = columns {
+                reader = reader.with_columns(columns.to_vec());
+            }
+            if let Some(predicate) = predicate {
+                reader = reader.with_predicate(predicate.clone());
+            }
+            sources.push(Box::new(reader.read()?));
+        }
+    }
+    if sources.len() <= 1 {
+        return Ok(None);
+    }
+    let parallelism = reader_limit.min(sources.len());
+    let source = crate::fragment_exec::bounded_ordered_local_sources(
+        sources,
+        parallelism,
+        memory,
+        "kaveon-local-delta-row-group",
+        Some(metrics.clone()),
+    )?;
+    Ok(Some((source, metrics)))
+}
+
+fn local_delta_parallel_aggregation_enabled() -> Result<bool> {
+    let value = match std::env::var("KAVEON_LOCAL_DELTA_PARALLEL_AGGREGATION") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Err(KaveonError::Execution(
+                "KAVEON_LOCAL_DELTA_PARALLEL_AGGREGATION must contain Unicode".into(),
+            ));
+        }
+    };
+    parse_local_delta_parallel_aggregation(value.as_deref())
+}
+
+fn parse_local_delta_parallel_aggregation(value: Option<&str>) -> Result<bool> {
+    let Some(value) = value else {
+        return Ok(false);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Ok(true),
+        "0" | "false" | "off" | "no" | "" => Ok(false),
+        _ => Err(KaveonError::Execution(
+            "KAVEON_LOCAL_DELTA_PARALLEL_AGGREGATION must be a boolean".into(),
+        )),
+    }
+}
+
+/// Use Parquet dictionary pages for a direct coordinator-local Delta scan
+/// when its only consumer is a grouped aggregate. This is a physical input
+/// representation hint; the aggregate still compares logical text values.
+/// Keep every more complex plan shape on the ordinary planner path so filters,
+/// aliases, joins, and other operators retain their existing semantics.
+const MAX_LOCAL_DELTA_PARALLEL_READERS: usize = 4;
+
+fn parse_local_delta_parallel_readers(value: Option<&str>) -> Result<usize> {
+    let Some(value) = value else {
+        return Ok(1);
+    };
+    let requested = value.trim().parse::<usize>().map_err(|_| {
+        KaveonError::Execution(format!(
+            "KAVEON_LOCAL_DELTA_PARALLEL_READERS must be an integer from 1 to {MAX_LOCAL_DELTA_PARALLEL_READERS}"
+        ))
+    })?;
+    if !(1..=MAX_LOCAL_DELTA_PARALLEL_READERS).contains(&requested) {
+        return Err(KaveonError::Execution(format!(
+            "KAVEON_LOCAL_DELTA_PARALLEL_READERS must be from 1 to {MAX_LOCAL_DELTA_PARALLEL_READERS}"
+        )));
+    }
+    Ok(requested)
+}
+
+fn local_delta_parallel_readers(memory: Option<&QueryMemoryPool>) -> Result<usize> {
+    let requested = match std::env::var("KAVEON_LOCAL_DELTA_PARALLEL_READERS") {
+        Ok(value) => parse_local_delta_parallel_readers(Some(&value))?,
+        Err(std::env::VarError::NotPresent) => parse_local_delta_parallel_readers(None)?,
+        Err(_) => {
+            return Err(KaveonError::Execution(
+                "KAVEON_LOCAL_DELTA_PARALLEL_READERS must contain Unicode".into(),
+            ));
+        }
+    };
+    if requested == 1 {
+        return Ok(1);
+    }
+    if memory.is_none() {
+        // Embedded callers have no query memory budget to reserve bounded
+        // read-ahead against, so retain their serial behavior.
+        return Ok(1);
+    }
+    // These are bounded read-ahead threads, not aggregate CPU lanes. A reader
+    // can block in local file IO while other readers make progress, so this
+    // opt-in cap is independent of local CPU parallelism. Each queued Arrow
+    // batch still reserves against the query memory pool.
+    Ok(requested)
+}
+
+fn plan_direct_local_delta_aggregate_scan(
+    input: &LogicalPlan,
+    group_by: &[Expr],
+    aggregates: &[AggregateExpr],
+    catalog: &CatalogManager,
+    pins: &SourcePins,
+    memory: Option<&QueryMemoryPool>,
+    reader_parallelism: usize,
+) -> Result<Option<(PlannedQuery, bool)>> {
+    let LogicalPlan::Scan {
+        table,
+        columns,
+        alias: None,
+        ..
+    } = input
+    else {
+        return Ok(None);
+    };
+    // This bounded read-ahead path accepts one exact Int64 SUM with up to the
+    // columnar aggregate's key limit of direct Utf8 grouping keys. Other key
+    // types and aggregate shapes continue through the ordinary planner.
+    if reader_parallelism > 1 {
+        if group_by.len() > kaveon_exec::columnar_aggregate::MAX_KEYS
+            || aggregates.len() != 1
+            || !matches!(
+                aggregates.first(),
+                Some(AggregateExpr::Sum {
+                    expr: Expr::Column(_),
+                    distinct: false
+                })
+            )
+        {
+            return Ok(None);
+        }
+    } else if group_by.is_empty() {
+        return Ok(None);
+    }
+    let resolved = catalog.resolve_table(&TableReference::parse(table))?;
+    if resolved.table.format != DataFormat::Delta
+        || !matches!(resolved.storage, StorageType::Local { .. })
+    {
+        return Ok(None);
+    }
+    let keys = group_by
+        .iter()
+        .map(|expression| match expression {
+            Expr::Column(name) => resolve_column_name(&resolved.table.arrow_schema, name),
+            _ => Err(KaveonError::Execution(
+                "grouping input is not a direct column".into(),
+            )),
+        })
+        .collect::<Result<Vec<_>>>();
+    let Ok(keys) = keys else {
+        return Ok(None);
+    };
+    if reader_parallelism > 1 {
+        for key in &keys {
+            if resolved
+                .table
+                .arrow_schema
+                .field_with_name(key)?
+                .data_type()
+                != &arrow::datatypes::DataType::Utf8
+            {
+                return Ok(None);
+            }
+        }
+    }
+    if reader_parallelism > 1 {
+        let AggregateExpr::Sum {
+            expr: Expr::Column(sum_column),
+            ..
+        } = &aggregates[0]
+        else {
+            return Ok(None);
+        };
+        let sum_column = resolve_column_name(&resolved.table.arrow_schema, sum_column)?;
+        if resolved
+            .table
+            .arrow_schema
+            .field_with_name(&sum_column)?
+            .data_type()
+            != &arrow::datatypes::DataType::Int64
+        {
+            return Ok(None);
+        }
+    }
+    if let Some(columns) = columns {
+        // Do not broaden a pruned projection. If the grouping key was not
+        // retained by the optimizer, use the standard path and let its usual
+        // binding error (if any) remain authoritative.
+        let projected = columns
+            .iter()
+            .filter_map(|column| resolve_column_name(&resolved.table.arrow_schema, column).ok())
+            .collect::<Vec<_>>();
+        let sum_column_projected = if reader_parallelism > 1 {
+            let AggregateExpr::Sum {
+                expr: Expr::Column(name),
+                ..
+            } = &aggregates[0]
+            else {
+                return Ok(None);
+            };
+            projected.contains(&resolve_column_name(&resolved.table.arrow_schema, name)?)
+        } else {
+            true
+        };
+        if keys.iter().any(|key| !projected.contains(key)) || !sum_column_projected {
+            return Ok(None);
+        }
+    }
+
+    let path = resolved.full_path();
+    let mut base_reader = DeltaTableReader::new(&path);
+    if let Some(version) = pins.delta_versions.get(&path) {
+        base_reader = base_reader.with_version(*version);
+    }
+    let metrics = ScanMetrics::default();
+    let snapshot = if reader_parallelism > 1 {
+        Some(Arc::new(base_reader.snapshot()?))
+    } else {
+        None
+    };
+    let file_count = snapshot.as_ref().map_or(0, |snapshot| snapshot.files.len());
+    let parallel_read = reader_parallelism > 1 && (2..=256).contains(&file_count);
+    let source: Box<dyn BatchSource> = if parallel_read {
+        let snapshot = snapshot.ok_or_else(|| {
+            KaveonError::Execution("parallel Delta plan has no pinned snapshot".into())
+        })?;
+        let mut readers: Vec<Box<dyn BatchSource + Send>> = Vec::with_capacity(file_count);
+        for index in 0..file_count {
+            let mut reader = DeltaTableReader::new(&path)
+                .with_snapshot(Arc::clone(&snapshot))
+                .with_partition(ScanPartition::new(index, file_count)?)
+                .with_metrics(metrics.clone());
+            if let Some(columns) = columns {
+                reader = reader.with_columns(columns.clone());
+            }
+            readers.push(Box::new(reader.read_for_grouping(&keys)?));
+        }
+        let memory = memory.ok_or_else(|| {
+            KaveonError::Execution("parallel Delta reads require a query memory pool".into())
+        })?;
+        crate::fragment_exec::bounded_ordered_local_sources(
+            readers,
+            reader_parallelism,
+            memory,
+            "kaveon-local-delta-read",
+            Some(metrics.clone()),
+        )?
+    } else {
+        let mut reader = base_reader.with_metrics(metrics.clone());
+        if let Some(columns) = columns {
+            reader = reader.with_columns(columns.clone());
+        }
+        crate::fragment_exec::observe_local_reader_calls(
+            Box::new(reader.read_for_grouping(&keys)?),
+            metrics.clone(),
+        )
+    };
+    let scan = ScanOperator::new(source, columns.as_deref())?;
+    Ok(Some((
+        PlannedQuery {
+            operator: Box::new(scan),
+            scan_metrics: vec![metrics],
+        },
+        parallel_read,
+    )))
+}
+
+fn delta_filter_is_proven_true(
+    input: &LogicalPlan,
+    predicate: &Expr,
+    catalog: &CatalogManager,
+    pins: &SourcePins,
+) -> Result<bool> {
+    let Some(predicate) = to_storage_predicate(predicate) else {
+        return Ok(false);
+    };
+    let LogicalPlan::Scan { table, .. } = input else {
+        return Ok(false);
+    };
+    let resolved = catalog.resolve_table(&TableReference::parse(table))?;
+    if resolved.table.format != DataFormat::Delta
+        || !matches!(resolved.storage, StorageType::Local { .. })
+    {
+        return Ok(false);
+    }
+    let path = resolved.full_path();
+    let mut reader = DeltaTableReader::new(&path);
+    if let Some(version) = pins.delta_versions.get(&path) {
+        reader = reader.with_version(*version);
+    }
+    Ok(reader.snapshot()?.all_rows_match(&predicate))
+}
+
+fn direct_delta_aggregate_scan_projection(
+    input: &LogicalPlan,
+    group_by: &[Expr],
+    aggregates: &[AggregateExpr],
+    catalog: &CatalogManager,
+) -> Result<Option<LogicalPlan>> {
+    let LogicalPlan::Scan { table, .. } = input else {
+        return Ok(None);
+    };
+    let resolved = catalog.resolve_table(&TableReference::parse(table))?;
+    if resolved.table.format != DataFormat::Delta
+        || !matches!(resolved.storage, StorageType::Local { .. })
+    {
+        return Ok(None);
+    }
+    let mut columns = Vec::with_capacity(group_by.len() + aggregates.len());
+    for expression in group_by {
+        let Expr::Column(name) = expression else {
+            return Ok(None);
+        };
+        let name = resolve_column_name(&resolved.table.arrow_schema, name)?;
+        if !columns.contains(&name) {
+            columns.push(name);
+        }
+    }
+    for aggregate in aggregates {
+        match aggregate.argument() {
+            Expr::Column(name) => {
+                let name = resolve_column_name(&resolved.table.arrow_schema, name)?;
+                if !columns.contains(&name) {
+                    columns.push(name);
+                }
+            }
+            Expr::Star => {}
+            // Keep the existing projection for expressions whose input
+            // dependencies are not a simple, fully enumerated column list.
+            _ => return Ok(None),
+        }
+    }
+    if columns.is_empty() {
+        return Ok(None);
+    }
+    let mut scan = input.clone();
+    if let LogicalPlan::Scan {
+        columns: projection,
+        ..
+    } = &mut scan
+    {
+        *projection = Some(columns);
+    }
+    Ok(Some(scan))
+}
+
+#[cfg(test)]
+fn plan_direct_grouped_local_delta_scan(
+    input: &LogicalPlan,
+    group_by: &[Expr],
+    catalog: &CatalogManager,
+    pins: &SourcePins,
+) -> Result<Option<PlannedQuery>> {
+    Ok(
+        plan_direct_local_delta_aggregate_scan(input, group_by, &[], catalog, pins, None, 1)?
+            .map(|(planned, _)| planned),
+    )
+}
+
 fn logical_agg_to_exec(
     agg: &AggregateExpr,
     input_schema: &arrow::datatypes::SchemaRef,
@@ -2829,13 +3762,20 @@ fn logical_agg_to_exec(
         AggregateExpr::Count { expr, distinct } => (AggFunc::Count, expr, *distinct),
         AggregateExpr::Sum { expr, distinct } => (AggFunc::Sum, expr, *distinct),
         AggregateExpr::Avg { expr, distinct } => (AggFunc::Avg, expr, *distinct),
+        AggregateExpr::StddevPop { expr, distinct } => (AggFunc::StddevPop, expr, *distinct),
+        AggregateExpr::StddevSamp { expr, distinct } => (AggFunc::StddevSamp, expr, *distinct),
+        AggregateExpr::VariancePop { expr, distinct } => (AggFunc::VariancePop, expr, *distinct),
+        AggregateExpr::VarianceSamp { expr, distinct } => (AggFunc::VarianceSamp, expr, *distinct),
         AggregateExpr::StringAgg { expr, distinct, .. } => (AggFunc::StringAgg, expr, *distinct),
+        AggregateExpr::ArrayAgg { expr, distinct, .. } => (AggFunc::ArrayAgg, expr, *distinct),
         AggregateExpr::Min(e) => (AggFunc::Min, e, false),
         AggregateExpr::Max(e) => (AggFunc::Max, e, false),
+        AggregateExpr::BoolAnd(e) | AggregateExpr::Every(e) => (AggFunc::BoolAnd, e, false),
+        AggregateExpr::BoolOr(e) => (AggFunc::BoolOr, e, false),
         AggregateExpr::ApproxDistinct { expr, .. } => (AggFunc::ApproxDistinct, expr, false),
-        AggregateExpr::ApproxSet(expr) => (AggFunc::ApproxSet, expr, false),
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
+        AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
         AggregateExpr::ColumnStatistics(e) => (AggFunc::ColumnStatistics, e, false),
     };
 
@@ -2868,6 +3808,35 @@ fn logical_agg_to_exec(
         }
         expression.delimiter = Some(value.clone());
         expression.string_agg_order_desc = *order_desc;
+    }
+    if let AggregateExpr::ArrayAgg { order_by, .. } = agg {
+        let mut resolved = Vec::with_capacity(order_by.len());
+        for (order_expression, ascending, nulls_first) in order_by {
+            let column = match order_expression {
+                Expr::Column(name) => resolve_column_name(input_schema, name)?,
+                _ => {
+                    return Err(KaveonError::Execution(
+                        "ARRAY_AGG ORDER BY currently requires column references".into(),
+                    ));
+                }
+            };
+            resolved.push((column, *ascending, *nulls_first));
+        }
+        if !resolved.is_empty() {
+            expression.array_agg_order_by = Some(resolved);
+        }
+    }
+    if let AggregateExpr::ArrayAgg {
+        filter: Some(filter),
+        ..
+    } = agg
+    {
+        let Expr::Column(name) = filter else {
+            return Err(KaveonError::Execution(
+                "ARRAY_AGG FILTER requires a materialized BOOLEAN input column".into(),
+            ));
+        };
+        expression.array_agg_filter = Some(resolve_column_name(input_schema, name)?);
     }
     if let AggregateExpr::ApproxPercentile { percentiles, .. } = agg {
         expression.percentiles = Some(percentiles.clone());
@@ -3035,7 +4004,7 @@ mod tests {
     use std::fs::{self, File};
     use std::sync::Arc;
 
-    use arrow::array::Int64Array;
+    use arrow::array::{Array, Int64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use kaveon_core::predicate::ScalarValue;
@@ -3059,29 +4028,524 @@ mod tests {
         }
     }
 
-    #[test]
-    fn local_single_scan_aggregates_avoid_batch_repartitioning() {
-        let scan = LogicalPlan::Scan {
-            table: "usage.events".into(),
-            alias: None,
-            columns: None,
-        };
-        let filter = LogicalPlan::Filter {
-            input: Box::new(scan.clone()),
-            predicate: Expr::Literal(ScalarValue::Bool(true)),
-        };
-        let projection = LogicalPlan::Project {
-            input: Box::new(filter),
-            columns: vec![Expr::Literal(ScalarValue::Int64(1))],
-        };
-        let multi_operator = LogicalPlan::Distinct {
-            input: Box::new(projection.clone()),
-        };
+    struct TestBatches {
+        schema: Arc<Schema>,
+        batches: std::collections::VecDeque<RecordBatch>,
+    }
 
-        assert_eq!(local_aggregate_parallelism(&scan, 4), 1);
-        assert_eq!(local_aggregate_parallelism(&projection, 4), 1);
-        assert_eq!(local_aggregate_parallelism(&multi_operator, 4), 4);
-        assert_eq!(local_aggregate_parallelism(&scan, 1), 1);
+    impl BatchOperator for TestBatches {
+        fn schema(&self) -> &Arc<Schema> {
+            &self.schema
+        }
+
+        fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+            Ok(self.batches.pop_front())
+        }
+    }
+
+    #[test]
+    fn local_delta_parallel_aggregation_setting_is_opt_in_and_validated() {
+        assert!(!parse_local_delta_parallel_aggregation(None).unwrap());
+        assert!(!parse_local_delta_parallel_aggregation(Some("false")).unwrap());
+        assert!(!parse_local_delta_parallel_aggregation(Some("off")).unwrap());
+        assert!(parse_local_delta_parallel_aggregation(Some("true")).unwrap());
+        assert!(parse_local_delta_parallel_aggregation(Some("1")).unwrap());
+        assert!(parse_local_delta_parallel_aggregation(Some("YES")).unwrap());
+        assert!(parse_local_delta_parallel_aggregation(Some("maybe")).is_err());
+    }
+
+    #[test]
+    fn local_delta_readers_are_independently_bounded_from_cpu_parallelism() {
+        assert_eq!(parse_local_delta_parallel_readers(None).unwrap(), 1);
+        assert_eq!(parse_local_delta_parallel_readers(Some("1")).unwrap(), 1);
+        assert_eq!(parse_local_delta_parallel_readers(Some("4")).unwrap(), 4);
+        for invalid in ["0", "5", "many", ""] {
+            assert!(parse_local_delta_parallel_readers(Some(invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn local_parquet_scan_readers_default_to_serial_and_validate_opt_in() {
+        assert_eq!(parse_local_parquet_scan_readers(None).unwrap(), 1);
+        assert_eq!(parse_local_parquet_scan_readers(Some("1")).unwrap(), 1);
+        assert_eq!(parse_local_parquet_scan_readers(Some("4")).unwrap(), 4);
+        for invalid in ["0", "5", "many", ""] {
+            assert!(parse_local_parquet_scan_readers(Some(invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn direct_delta_aggregate_projection_drops_only_unneeded_scan_columns() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("country", DataType::Utf8, true),
+            Field::new("event_date", DataType::Date32, false),
+            Field::new("sessions", DataType::Int64, true),
+        ]));
+        let mut provider = MemoryCatalog::new(
+            "test",
+            StorageType::Local {
+                base_path: std::env::temp_dir(),
+            },
+        )
+        .with_schema("default");
+        provider
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "events".into(),
+                    arrow_schema: schema,
+                    location: "events".into(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Delta,
+                },
+            )
+            .unwrap();
+        let mut catalog = CatalogManager::new("test", "default");
+        catalog.register_catalog(Box::new(provider));
+
+        let scan = LogicalPlan::Scan {
+            table: "events".into(),
+            alias: None,
+            columns: Some(vec![
+                "country".into(),
+                "event_date".into(),
+                "sessions".into(),
+            ]),
+        };
+        let projected = direct_delta_aggregate_scan_projection(
+            &scan,
+            &[Expr::Column("country".into())],
+            &[AggregateExpr::Sum {
+                expr: Expr::Column("sessions".into()),
+                distinct: false,
+            }],
+            &catalog,
+        )
+        .unwrap()
+        .unwrap();
+
+        let LogicalPlan::Scan { columns, .. } = projected else {
+            panic!("expected a projected Delta scan");
+        };
+        assert_eq!(columns, Some(vec!["country".into(), "sessions".into()]));
+    }
+
+    #[test]
+    fn distributed_delta_filter_elision_requires_a_pinned_snapshot_proof() {
+        let directory = std::env::temp_dir().join(format!(
+            "kaveon-delta-filter-elision-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let delta = directory.join("events");
+        fs::create_dir_all(delta.join("_delta_log")).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("event_date", DataType::Date32, false),
+            Field::new("country", DataType::Utf8, true),
+            Field::new("sessions", DataType::Int64, true),
+        ]));
+        let delta_schema = serde_json::json!({
+            "type": "struct",
+            "fields": [
+                {"name":"event_date","type":"date","nullable":false,"metadata":{}},
+                {"name":"country","type":"string","nullable":true,"metadata":{}},
+                {"name":"sessions","type":"long","nullable":true,"metadata":{}}
+            ]
+        });
+        let complete_stats = r#"{"numRecords":2,"minValues":{"event_date":"2026-07-04"},"maxValues":{"event_date":"2026-07-31"},"nullCount":{"event_date":0}}"#;
+        let actions = [
+            serde_json::json!({"protocol":{"minReaderVersion":1,"minWriterVersion":2}}),
+            serde_json::json!({"metaData":{
+                "id":"filter-elision-test",
+                "schemaString":delta_schema.to_string(),
+                "partitionColumns":[],
+                "configuration":{}
+            }}),
+            serde_json::json!({"add":{
+                "path":"part-00000.parquet",
+                "size":1,
+                "modificationTime":0,
+                "dataChange":true,
+                "stats":complete_stats
+            }}),
+        ];
+        fs::write(
+            delta.join("_delta_log/00000000000000000000.json"),
+            actions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut provider = MemoryCatalog::new(
+            "lake",
+            StorageType::Local {
+                base_path: directory.clone(),
+            },
+        )
+        .with_schema("usage");
+        provider
+            .register_table(
+                "usage",
+                TableMeta {
+                    name: "events".into(),
+                    arrow_schema: schema,
+                    location: "events".into(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Delta,
+                },
+            )
+            .unwrap();
+        let mut catalog = CatalogManager::new("lake", "usage");
+        catalog.register_catalog(Box::new(provider));
+
+        fn optimized_plan(catalog: &CatalogManager, date: &str) -> LogicalPlan {
+            let sql = format!(
+                "SELECT country, SUM(sessions) AS sessions FROM lake.usage.events WHERE event_date >= DATE '{date}' GROUP BY country"
+            );
+            let plan = kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(&sql).unwrap();
+            let plan = kaveon_optim::binder::bind(plan, catalog).unwrap();
+            kaveon_optim::rules::push_projection_down(kaveon_optim::rules::push_filter_down(plan))
+        }
+        fn contains_filter(plan: &LogicalPlan) -> bool {
+            matches!(plan, LogicalPlan::Filter { .. })
+                || plan.inputs().into_iter().any(contains_filter)
+        }
+        fn scan_columns(plan: &LogicalPlan) -> Option<&[String]> {
+            match plan {
+                LogicalPlan::Scan { columns, .. } => columns.as_deref(),
+                _ => plan.inputs().into_iter().find_map(scan_columns),
+            }
+        }
+
+        let within_snapshot = optimized_plan(&catalog, "2026-01-01");
+        let elided =
+            elide_proven_local_delta_filters(&within_snapshot, &catalog, &SourcePins::default())
+                .unwrap();
+        assert!(!contains_filter(&elided));
+        let columns = scan_columns(&elided).expect("query retains its table scan");
+        assert_eq!(columns, &["country", "sessions"]);
+
+        let outside_snapshot = optimized_plan(&catalog, "2026-08-01");
+        let retained =
+            elide_proven_local_delta_filters(&outside_snapshot, &catalog, &SourcePins::default())
+                .unwrap();
+        assert!(contains_filter(&retained));
+        assert!(
+            scan_columns(&retained)
+                .unwrap()
+                .iter()
+                .any(|column| column == "event_date")
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn local_parquet_row_group_lanes_preserve_order_and_reserve_batches() {
+        let fixture = fixture();
+        let path = fixture.directory.join("ordered-row-groups.parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let values = (0_i64..32).collect::<Vec<_>>();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(values.clone()))],
+        )
+        .unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_size(4)
+            .build();
+        let mut writer = ArrowWriter::try_new(
+            File::create(&path).unwrap(),
+            schema.clone(),
+            Some(properties),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let memory =
+            QueryMemoryPool::new("local-parquet-row-group-order", 16 * 1024 * 1024).unwrap();
+        let (mut source, metrics) = plan_local_parquet_parallel_scan(
+            path.to_str().unwrap(),
+            Arc::clone(&schema),
+            Some(&["value".to_owned()]),
+            None,
+            4,
+            Some(&memory),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(source.schema().fields(), schema.fields());
+        let mut actual = Vec::new();
+        while let Some(batch) = source.next_batch().unwrap() {
+            assert!(memory.snapshot().current_bytes > 0);
+            actual.extend(
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied(),
+            );
+            drop(batch);
+        }
+        assert_eq!(actual, values);
+        assert_eq!(metrics.snapshot().row_groups_considered, 8);
+        assert_eq!(metrics.snapshot().row_groups_selected, 8);
+        drop(source);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn local_delta_row_group_lanes_preserve_snapshot_order_and_schema() {
+        let directory = std::env::temp_dir().join(format!(
+            "kaveon-local-delta-row-groups-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let delta = directory.join("events");
+        fs::create_dir_all(delta.join("_delta_log")).unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let values = (0_i64..32).collect::<Vec<_>>();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(values.clone()))],
+        )
+        .unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_size(4)
+            .build();
+        let parquet_path = delta.join("part-00000.parquet");
+        let mut writer = ArrowWriter::try_new(
+            File::create(&parquet_path).unwrap(),
+            Arc::clone(&schema),
+            Some(properties),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let delta_schema = serde_json::json!({
+            "type": "struct",
+            "fields": [{"name":"value","type":"long","nullable":false,"metadata":{}}]
+        });
+        let actions = [
+            serde_json::json!({"protocol":{"minReaderVersion":1,"minWriterVersion":2}}),
+            serde_json::json!({"metaData":{
+                "id":"parallel-read-test",
+                "schemaString":delta_schema.to_string(),
+                "partitionColumns":[],
+                "configuration":{}
+            }}),
+            serde_json::json!({"add":{
+                "path":"part-00000.parquet",
+                "size":std::fs::metadata(&parquet_path).unwrap().len(),
+                "modificationTime":0,
+                "dataChange":true
+            }}),
+        ];
+        fs::write(
+            delta.join("_delta_log/00000000000000000000.json"),
+            actions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let memory = QueryMemoryPool::new("local-delta-row-group-order", 16 * 1024 * 1024).unwrap();
+        let (mut source, metrics) = plan_local_delta_parallel_scan(
+            delta.to_str().unwrap(),
+            Arc::clone(&schema),
+            Some(&["value".to_owned()]),
+            None,
+            4,
+            Some(&memory),
+            Some(0),
+        )
+        .unwrap()
+        .expect("one multi-row-group Delta file should use parallel readers");
+        assert_eq!(source.schema().fields(), schema.fields());
+        let mut actual = Vec::new();
+        while let Some(batch) = source.next_batch().unwrap() {
+            assert!(memory.snapshot().current_bytes > 0);
+            actual.extend(
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied(),
+            );
+            drop(batch);
+        }
+        assert_eq!(actual, values);
+        assert_eq!(metrics.snapshot().row_groups_considered, 8);
+        assert_eq!(metrics.snapshot().row_groups_selected, 8);
+        drop(source);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn local_parquet_read_ahead_respects_memory_limit_and_cancellation() {
+        let fixture = fixture();
+        let path = fixture.directory.join("read-ahead-failures.parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from((0_i64..32).collect::<Vec<_>>()))],
+        )
+        .unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_size(4)
+            .build();
+        let mut writer = ArrowWriter::try_new(
+            File::create(&path).unwrap(),
+            schema.clone(),
+            Some(properties),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let constrained = QueryMemoryPool::new("local-parquet-row-group-budget", 1).unwrap();
+        let (mut source, _) = plan_local_parquet_parallel_scan(
+            path.to_str().unwrap(),
+            Arc::clone(&schema),
+            None,
+            None,
+            4,
+            Some(&constrained),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            source.next_batch(),
+            Err(KaveonError::MemoryLimit(_))
+        ));
+        drop(source);
+        assert_eq!(constrained.snapshot().current_bytes, 0);
+
+        let canceled =
+            QueryMemoryPool::new("local-parquet-row-group-cancel", 16 * 1024 * 1024).unwrap();
+        canceled.set_cancellation_probe(|| true).unwrap();
+        let (mut source, _) = plan_local_parquet_parallel_scan(
+            path.to_str().unwrap(),
+            schema,
+            None,
+            None,
+            4,
+            Some(&canceled),
+        )
+        .unwrap()
+        .unwrap();
+        let error = source.next_batch().unwrap_err().to_string();
+        assert!(error.contains("canceled"), "{error}");
+        drop(source);
+        assert_eq!(canceled.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn parallel_integer_sum_matches_serial_overflow_after_mixed_sign_partial_merge() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let make_input = |values: &[i64]| {
+            let batches = values
+                .iter()
+                .copied()
+                .map(|value| {
+                    RecordBatch::try_new(
+                        schema.clone(),
+                        vec![Arc::new(Int64Array::from(vec![value]))],
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            Box::new(TestBatches {
+                schema: schema.clone(),
+                batches: batches.clone().into(),
+            }) as Box<dyn BatchOperator>
+        };
+        let aggregates = vec![AggExpr::new(AggFunc::Sum, "value")];
+
+        let mut serial_cancellation = kaveon_exec::partitioned::hash_aggregate(
+            make_input(&[i64::MAX, 1, -1]),
+            vec![],
+            aggregates.clone(),
+            None,
+        )
+        .unwrap();
+        let serial_cancellation = collect_batches(&mut *serial_cancellation).unwrap();
+        let mut parallel_cancellation = parallel_partial_aggregate(
+            make_input(&[i64::MAX, 1, -1]),
+            vec![],
+            aggregates.clone(),
+            QueryMemoryPool::new("parallel-sum-cancellation-test", 16 * 1024 * 1024).unwrap(),
+            2,
+        )
+        .unwrap();
+        let parallel_cancellation = collect_batches(&mut *parallel_cancellation).unwrap();
+        assert_eq!(
+            serial_cancellation[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            i64::MAX
+        );
+        assert_eq!(
+            parallel_cancellation[0]
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            i64::MAX
+        );
+
+        let mut serial = kaveon_exec::partitioned::hash_aggregate(
+            make_input(&[i64::MAX, 1]),
+            vec![],
+            aggregates.clone(),
+            None,
+        )
+        .unwrap();
+        let serial_error = collect_batches(&mut *serial).unwrap_err().to_string();
+
+        let pool = QueryMemoryPool::new("parallel-sum-overflow-test", 16 * 1024 * 1024).unwrap();
+        let mut parallel =
+            parallel_partial_aggregate(make_input(&[i64::MAX, 1]), vec![], aggregates, pool, 2)
+                .unwrap();
+        let parallel_error = collect_batches(&mut *parallel).unwrap_err().to_string();
+
+        assert!(
+            serial_error.contains("integer SUM overflow"),
+            "{serial_error}"
+        );
+        assert_eq!(parallel_error, serial_error);
     }
 
     fn fixture() -> Fixture {
@@ -3144,6 +4608,602 @@ mod tests {
         let mut catalog = CatalogManager::new("test", "default");
         catalog.register_catalog(Box::new(memory));
         Fixture { directory, catalog }
+    }
+
+    #[test]
+    fn skewed_correlated_four_way_join_reorders_without_changing_exact_rows_or_schema() {
+        let directory = std::env::temp_dir().join(format!(
+            "kaveon-optimizer-skewed-four-way-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("k", DataType::Int64, false),
+            Field::new("flag", DataType::Int64, false),
+            Field::new("segment", DataType::Int64, false),
+            Field::new("active", DataType::Int64, false),
+        ]));
+
+        fn write_rows(
+            path: &std::path::Path,
+            schema: Arc<Schema>,
+            rows: &[(i64, i64, i64, i64, i64)],
+        ) {
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.0))),
+                    Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.1))),
+                    Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.2))),
+                    Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.3))),
+                    Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.4))),
+                ],
+            )
+            .unwrap();
+            let mut writer =
+                ArrowWriter::try_new(File::create(path).unwrap(), schema, None).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        }
+
+        // Keys are intentionally skewed: a and b have 90 rows for key 1,
+        // while only 10 rows each use key 2. Their written first join creates
+        // 8,200 rows; the selective c/d branch reaches key 2 directly.
+        let a = (0..100)
+            .map(|id| (id, if id < 90 { 1 } else { 2 }, 0, 0, 0))
+            .collect::<Vec<_>>();
+        let b = (100..200)
+            .map(|id| (id, if id < 190 { 1 } else { 2 }, 0, 0, 0))
+            .collect::<Vec<_>>();
+        // flag and segment are positively correlated: five rows satisfy both,
+        // rather than the 25% conjunction an independence assumption suggests.
+        let c = (0..11)
+            .map(|index| {
+                let (key, flag, segment) = match index {
+                    0..=4 => (2, 1, 1),
+                    5 => (1, 1, 0),
+                    _ => (1, 0, 0),
+                };
+                (200 + index, key, flag, segment, 0)
+            })
+            .collect::<Vec<_>>();
+        let d = (0..11)
+            .map(|index| {
+                (
+                    300 + index,
+                    if index == 10 { 2 } else { 1 },
+                    0,
+                    0,
+                    i64::from(index == 10),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        for (name, rows) in [("a", &a), ("b", &b), ("c", &c), ("d", &d)] {
+            write_rows(
+                &directory.join(format!("{name}.parquet")),
+                Arc::clone(&schema),
+                rows,
+            );
+        }
+        let mut memory = MemoryCatalog::new(
+            "test",
+            StorageType::Local {
+                base_path: directory.clone(),
+            },
+        )
+        .with_schema("default");
+        for name in ["a", "b", "c", "d"] {
+            memory
+                .register_table(
+                    "default",
+                    TableMeta {
+                        name: name.into(),
+                        arrow_schema: Arc::clone(&schema),
+                        location: format!("{name}.parquet"),
+                        access: AccessPattern::Shortcut,
+                        format: DataFormat::Parquet,
+                    },
+                )
+                .unwrap();
+        }
+        let mut catalog = CatalogManager::new("test", "default");
+        catalog.register_catalog(Box::new(memory));
+
+        let sql = "SELECT a.id AS aid, c.id AS cid, d.id AS did \
+                   FROM a a JOIN b b ON a.k=b.k \
+                   JOIN c c ON b.k=c.k JOIN d d ON c.k=d.k \
+                   WHERE c.flag=1 AND c.segment=1 AND d.active=1";
+        let mut parsed = kaveon_sql::logical_plan::sql_to_logical_plan(sql).unwrap();
+        qualify_tables(&mut parsed, "test", "default");
+        let baseline_plan = kaveon_optim::rules::push_filter_down(parsed.clone());
+        let optimized_plan = kaveon_optim::statistics::optimize_with_statistics(
+            baseline_plan.clone(),
+            &mut |table| {
+                let rows = if table.ends_with(".a") || table.ends_with(".b") {
+                    100
+                } else {
+                    11
+                };
+                Some(
+                    kaveon_optim::statistics::RelationStatistics::exact_with_bytes(
+                        rows,
+                        vec![
+                            "id".into(),
+                            "k".into(),
+                            "flag".into(),
+                            "segment".into(),
+                            "active".into(),
+                        ],
+                        rows * 64,
+                    ),
+                )
+            },
+        );
+
+        fn leaf_tables(plan: &LogicalPlan, leaves: &mut Vec<String>) {
+            match plan {
+                LogicalPlan::Scan { table, .. } => leaves.push(table.clone()),
+                LogicalPlan::Join { left, right, .. } => {
+                    leaf_tables(left, leaves);
+                    leaf_tables(right, leaves);
+                }
+                LogicalPlan::Project { input, .. }
+                | LogicalPlan::Filter { input, .. }
+                | LogicalPlan::Sort { input, .. }
+                | LogicalPlan::Limit { input, .. }
+                | LogicalPlan::Distinct { input, .. } => leaf_tables(input, leaves),
+                _ => {}
+            }
+        }
+        fn has_selective_pair(plan: &LogicalPlan) -> bool {
+            match plan {
+                LogicalPlan::Join { left, right, .. } => {
+                    let mut left_leaves = Vec::new();
+                    let mut right_leaves = Vec::new();
+                    leaf_tables(left, &mut left_leaves);
+                    leaf_tables(right, &mut right_leaves);
+                    let left_is_c = left_leaves.len() == 1 && left_leaves[0].ends_with(".c");
+                    let right_is_d = right_leaves.len() == 1 && right_leaves[0].ends_with(".d");
+                    let left_is_d = left_leaves.len() == 1 && left_leaves[0].ends_with(".d");
+                    let right_is_c = right_leaves.len() == 1 && right_leaves[0].ends_with(".c");
+                    (left_is_c && right_is_d)
+                        || (left_is_d && right_is_c)
+                        || has_selective_pair(left)
+                        || has_selective_pair(right)
+                }
+                LogicalPlan::Project { input, .. }
+                | LogicalPlan::Filter { input, .. }
+                | LogicalPlan::Sort { input, .. }
+                | LogicalPlan::Limit { input, .. }
+                | LogicalPlan::Distinct { input, .. } => has_selective_pair(input),
+                _ => false,
+            }
+        }
+        assert!(
+            has_selective_pair(&optimized_plan),
+            "cost-based order should join the 11-row c/d branch before the 100-row a/b pair: {optimized_plan:?}"
+        );
+
+        fn run(
+            plan: &LogicalPlan,
+            catalog: &CatalogManager,
+        ) -> (Vec<String>, Vec<(i64, i64, i64)>) {
+            let mut planned = plan_query(plan, catalog).unwrap();
+            let batches = collect_batches(&mut *planned.operator).unwrap();
+            let schema = batches
+                .first()
+                .expect("fixture query returns rows")
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.name().clone())
+                .collect::<Vec<_>>();
+            let mut rows = batches
+                .iter()
+                .flat_map(|batch| {
+                    let aid = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    let cid = batch
+                        .column(1)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    let did = batch
+                        .column(2)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    (0..batch.num_rows())
+                        .map(|index| (aid.value(index), cid.value(index), did.value(index)))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            rows.sort_unstable();
+            (schema, rows)
+        }
+
+        let (baseline_schema, baseline_rows) = run(&baseline_plan, &catalog);
+        let (optimized_schema, optimized_rows) = run(&optimized_plan, &catalog);
+        assert_eq!(optimized_schema, vec!["aid", "cid", "did"]);
+        assert_eq!(optimized_schema, baseline_schema);
+        assert_eq!(optimized_rows, baseline_rows);
+        assert_eq!(optimized_rows.len(), 500);
+
+        // Missing or stale statistics must fail closed to the un-reordered
+        // plan; optimization may not invent selectivity to justify a rewrite.
+        let no_stats =
+            kaveon_optim::statistics::optimize_with_statistics(baseline_plan.clone(), &mut |_| {
+                None
+            });
+        assert_eq!(format!("{no_stats:?}"), format!("{baseline_plan:?}"));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn direct_local_delta_grouping_uses_dictionary_keys_and_preserves_null_groups() {
+        fn grouped_input(plan: &LogicalPlan) -> (&LogicalPlan, &[Expr]) {
+            let plan = match plan {
+                LogicalPlan::Project { input, .. } => input.as_ref(),
+                plan => plan,
+            };
+            let LogicalPlan::Aggregate {
+                input, group_by, ..
+            } = plan
+            else {
+                panic!("expected grouped aggregate plan");
+            };
+            (input, group_by)
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "kaveon-server-delta-grouping-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let delta = directory.join("events");
+        fs::create_dir_all(delta.join("_delta_log")).unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("region", DataType::Utf8, true),
+            Field::new("channel", DataType::Utf8, true),
+            Field::new("value", DataType::Int64, true),
+        ]));
+        let regions = [
+            Some("east"),
+            Some("west"),
+            None,
+            Some("east"),
+            Some("east"),
+            Some("west"),
+            None,
+            Some("east"),
+        ];
+        let channels = [
+            Some("web"),
+            Some("web"),
+            Some("store"),
+            None,
+            Some("web"),
+            Some("web"),
+            Some("store"),
+            None,
+        ];
+        let mut region_values = Vec::with_capacity(12_000);
+        let mut channel_values = Vec::with_capacity(12_000);
+        let mut values = Vec::with_capacity(12_000);
+        for row in 0..12_000 {
+            region_values.push(regions[row % regions.len()]);
+            channel_values.push(channels[row % channels.len()]);
+            values.push(match row % 8 {
+                0 => Some(i64::MAX),
+                1 => Some(1),
+                2 => Some(-i64::MAX),
+                3 => Some(1),
+                4 => Some(-i64::MAX),
+                5 => Some(1),
+                6 => Some(i64::MAX),
+                _ => None,
+            });
+        }
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(region_values)),
+                Arc::new(StringArray::from(channel_values)),
+                Arc::new(Int64Array::from(values)),
+            ],
+        )
+        .unwrap();
+        for file_index in 0..3 {
+            let properties = WriterProperties::builder()
+                .set_dictionary_enabled(true)
+                .set_max_row_group_size(6_000)
+                .build();
+            let mut writer = ArrowWriter::try_new(
+                File::create(delta.join(format!("part-{file_index:05}.parquet"))).unwrap(),
+                schema.clone(),
+                Some(properties),
+            )
+            .unwrap();
+            writer
+                .write(&batch.slice(file_index * 4_000, 4_000))
+                .unwrap();
+            writer.close().unwrap();
+        }
+
+        let delta_schema = serde_json::json!({
+            "type": "struct",
+            "fields": [
+                {"name":"region","type":"string","nullable":true,"metadata":{}},
+                {"name":"channel","type":"string","nullable":true,"metadata":{}},
+                {"name":"value","type":"long","nullable":true,"metadata":{}}
+            ]
+        });
+        let metadata = serde_json::json!({
+            "metaData": {
+                "id": "grouping-test",
+                "schemaString": delta_schema.to_string(),
+                "partitionColumns": [],
+                "configuration": {}
+            }
+        });
+        let protocol = serde_json::json!({"protocol":{"minReaderVersion":1,"minWriterVersion":2}});
+        let mut actions = vec![protocol, metadata];
+        actions.extend((0..3).map(|file_index| {
+            serde_json::json!({"add":{"path":format!("part-{file_index:05}.parquet")}})
+        }));
+        fs::write(
+            delta.join("_delta_log/00000000000000000000.json"),
+            actions
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut memory = MemoryCatalog::new(
+            "grouping",
+            StorageType::Local {
+                base_path: directory.clone(),
+            },
+        )
+        .with_schema("default");
+        memory
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "events".into(),
+                    arrow_schema: schema,
+                    location: "events".into(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Delta,
+                },
+            )
+            .unwrap();
+        let mut catalog = CatalogManager::new("grouping", "default");
+        catalog.register_catalog(Box::new(memory));
+
+        let plan_for = |sql: &str| kaveon_sql::logical_plan::sql_to_logical_plan(sql).unwrap();
+        let grouped = plan_for(
+            "SELECT region, SUM(value) AS total FROM grouping.default.events GROUP BY region",
+        );
+        let (input, group_by) = grouped_input(&grouped);
+        let source =
+            plan_direct_grouped_local_delta_scan(input, group_by, &catalog, &SourcePins::default())
+                .unwrap()
+                .expect("direct local Delta scan should use grouped read");
+        assert!(matches!(
+            source.operator.schema().field(0).data_type(),
+            DataType::Dictionary(_, value) if value.as_ref() == &DataType::Utf8
+        ));
+
+        let mut planned = plan_query(&grouped, &catalog).unwrap();
+        let batches = collect_batches(&mut *planned.operator).unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].schema().field(0).name(), "region");
+        assert_eq!(batches[0].schema().field(1).name(), "total");
+        assert_eq!(batches[0].schema().field(0).data_type(), &DataType::Utf8);
+        assert_eq!(batches[0].schema().field(1).data_type(), &DataType::Int64);
+        let keys = arrow::compute::cast(batches[0].column(0), &DataType::Utf8).unwrap();
+        let keys = keys.as_any().downcast_ref::<StringArray>().unwrap();
+        let totals = batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let mut actual = (0..batches[0].num_rows())
+            .map(|row| {
+                (
+                    (!keys.is_null(row)).then(|| keys.value(row).to_owned()),
+                    totals.value(row),
+                )
+            })
+            .collect::<Vec<_>>();
+        actual.sort();
+        assert_eq!(
+            actual,
+            [
+                (None, 0),
+                (Some("east".to_owned()), 1_500),
+                (Some("west".to_owned()), 3_000),
+            ]
+        );
+
+        let run_parallel_delta_sum = |logical: &LogicalPlan| {
+            let logical = match logical {
+                LogicalPlan::Project { input, .. } => input.as_ref(),
+                logical => logical,
+            };
+            let LogicalPlan::Aggregate {
+                input,
+                group_by,
+                aggregates,
+            } = logical
+            else {
+                panic!("expected aggregate plan")
+            };
+            let pool = QueryMemoryPool::new("local-delta-reader-test", 64 * 1024 * 1024).unwrap();
+            let (planned, parallel_read) = plan_direct_local_delta_aggregate_scan(
+                input,
+                group_by,
+                aggregates,
+                &catalog,
+                &SourcePins::default(),
+                Some(&pool),
+                2,
+            )
+            .unwrap()
+            .expect("supported direct Delta SUM shape should be accepted");
+            assert!(parallel_read, "fixture has three active data files");
+            let group_columns = group_by
+                .iter()
+                .map(|expression| match expression {
+                    Expr::Column(name) => resolve_column_name(planned.operator.schema(), name),
+                    _ => panic!("test uses direct grouping columns"),
+                })
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            let aggregate_expressions = aggregates
+                .iter()
+                .map(|aggregate| logical_agg_to_exec(aggregate, planned.operator.schema()))
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            let mut aggregate = parallel_partial_aggregate(
+                planned.operator,
+                group_columns,
+                aggregate_expressions,
+                pool,
+                2,
+            )
+            .unwrap();
+            collect_batches(&mut *aggregate).unwrap()
+        };
+        let canonical_rows = |batches: &[RecordBatch]| {
+            let mut rows = batches
+                .iter()
+                .flat_map(|batch| {
+                    (0..batch.num_rows()).map(move |row| {
+                        (0..batch.num_columns())
+                            .map(|column| {
+                                arrow::util::display::array_value_to_string(
+                                    batch.column(column),
+                                    row,
+                                )
+                                .unwrap()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        assert_eq!(
+            canonical_rows(&run_parallel_delta_sum(&grouped)),
+            canonical_rows(&batches)
+        );
+
+        let ungrouped = plan_for("SELECT SUM(value) AS total FROM grouping.default.events");
+        let mut serial_ungrouped_plan = plan_query(&ungrouped, &catalog).unwrap();
+        let serial_ungrouped = collect_batches(&mut *serial_ungrouped_plan.operator).unwrap();
+        assert_eq!(
+            canonical_rows(&run_parallel_delta_sum(&ungrouped)),
+            canonical_rows(&serial_ungrouped)
+        );
+        assert_eq!(
+            arrow::util::display::array_value_to_string(serial_ungrouped[0].column(0), 0).unwrap(),
+            "4500"
+        );
+
+        let pair = plan_for(
+            "SELECT region, channel, SUM(value) AS total FROM grouping.default.events GROUP BY region, channel",
+        );
+        let (input, group_by) = grouped_input(&pair);
+        let source =
+            plan_direct_grouped_local_delta_scan(input, group_by, &catalog, &SourcePins::default())
+                .unwrap()
+                .expect("direct local Delta pair scan should use grouped read");
+        assert!(group_by.iter().all(|key| {
+            let Expr::Column(name) = key else {
+                return false;
+            };
+            let name = resolve_column_name(source.operator.schema(), name).unwrap();
+            matches!(
+                source.operator.schema().field_with_name(&name).unwrap().data_type(),
+                DataType::Dictionary(_, value) if value.as_ref() == &DataType::Utf8
+            )
+        }));
+
+        let mut planned = plan_query(&pair, &catalog).unwrap();
+        let batches = collect_batches(&mut *planned.operator).unwrap();
+        assert_eq!(
+            canonical_rows(&run_parallel_delta_sum(&pair)),
+            canonical_rows(&batches)
+        );
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].num_rows(), 4);
+        assert_eq!(batches[0].schema().field(0).data_type(), &DataType::Utf8);
+        assert_eq!(batches[0].schema().field(1).data_type(), &DataType::Utf8);
+        let regions = arrow::compute::cast(batches[0].column(0), &DataType::Utf8).unwrap();
+        let regions = regions.as_any().downcast_ref::<StringArray>().unwrap();
+        let channels = arrow::compute::cast(batches[0].column(1), &DataType::Utf8).unwrap();
+        let channels = channels.as_any().downcast_ref::<StringArray>().unwrap();
+        let totals = batches[0]
+            .column(2)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let mut actual = (0..batches[0].num_rows())
+            .map(|row| {
+                (
+                    (!regions.is_null(row)).then(|| regions.value(row)),
+                    (!channels.is_null(row)).then(|| channels.value(row)),
+                    (!totals.is_null(row)).then(|| totals.value(row)),
+                )
+            })
+            .collect::<Vec<_>>();
+        actual.sort();
+        assert_eq!(
+            actual,
+            [
+                (None, Some("store"), Some(0)),
+                (Some("east"), None, Some(1_500)),
+                (Some("east"), Some("web"), Some(0)),
+                (Some("west"), Some("web"), Some(3_000)),
+            ]
+        );
+
+        let filtered = plan_for(
+            "SELECT region, SUM(value) FROM grouping.default.events WHERE value > 0 GROUP BY region",
+        );
+        let (input, group_by) = grouped_input(&filtered);
+        assert!(plan_direct_grouped_local_delta_scan(
+            input,
+            group_by,
+            &catalog,
+            &SourcePins::default(),
+        )
+        .unwrap()
+        .is_none());
+
+        let aliased = plan_for(
+            "SELECT e.region, SUM(e.value) FROM grouping.default.events AS e GROUP BY e.region",
+        );
+        let (input, group_by) = grouped_input(&aliased);
+        assert!(plan_direct_grouped_local_delta_scan(
+            input,
+            group_by,
+            &catalog,
+            &SourcePins::default(),
+        )
+        .unwrap()
+        .is_none());
+
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -3503,6 +5563,25 @@ mod tests {
             limits >= 2,
             "the limit should bound the scanning fragment as well as the final one, saw {limits}"
         );
+        let scan_batch_hints = fragments
+            .values()
+            .flat_map(|fragment| fragment.nodes.iter())
+            .filter_map(|node| match &node.operator {
+                FragmentOperator::Scan(scan) => scan.batch_size_rows,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(scan_batch_hints, vec![2]);
+        fn contains_scan(node: &kaveon_core::PlanNode) -> bool {
+            node.operator == "Scan" || node.children.iter().any(contains_scan)
+        }
+        let graph = build_stage_graph("q-test", &plan, 2).unwrap();
+        let scan_stage = graph
+            .stages
+            .iter()
+            .find(|stage| stage.id != graph.root_stage && contains_scan(&stage.plan))
+            .expect("the source fragment retains the scan");
+        assert_eq!(scan_stage.task_count, 1);
     }
 
     #[test]
@@ -3526,6 +5605,9 @@ mod tests {
             limits, 1,
             "an ordered limit must not be pushed per fragment"
         );
+        assert!(fragments.values().flat_map(|fragment| &fragment.nodes).all(
+            |node| !matches!(&node.operator, FragmentOperator::Scan(scan) if scan.batch_size_rows.is_some())
+        ));
     }
 
     #[test]
@@ -3793,6 +5875,58 @@ mod tests {
     }
 
     #[test]
+    fn exact_scan_filter_replaces_duplicate_filter_operator() {
+        let fragments = executable_fragments("SELECT id FROM items WHERE id > 50");
+        let mut saw_scan_predicate = false;
+        let mut saw_filter = false;
+        for fragment in fragments.values() {
+            for node in &fragment.nodes {
+                match &node.operator {
+                    FragmentOperator::Scan(scan) if scan.predicate.is_some() => {
+                        saw_scan_predicate = true;
+                    }
+                    FragmentOperator::Filter { .. } => saw_filter = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_scan_predicate,
+            "the reader should receive the predicate"
+        );
+        assert!(
+            !saw_filter,
+            "the exact scan predicate replaces the Filter operator"
+        );
+    }
+
+    #[test]
+    fn partial_scan_filter_keeps_exact_executor_filter() {
+        let fragments = executable_fragments("SELECT id FROM items WHERE id > 50 AND id + 1 < 200");
+        let mut saw_scan_predicate = false;
+        let mut saw_filter = false;
+        for fragment in fragments.values() {
+            for node in &fragment.nodes {
+                match &node.operator {
+                    FragmentOperator::Scan(scan) if scan.predicate.is_some() => {
+                        saw_scan_predicate = true;
+                    }
+                    FragmentOperator::Filter { .. } => saw_filter = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_scan_predicate,
+            "the supported conjunct can still be pushed"
+        );
+        assert!(
+            saw_filter,
+            "the unsupported conjunct must remain in the Filter"
+        );
+    }
+
+    #[test]
     fn translates_top_n_with_matching_single_exchange() {
         let fragments = executable_fragments("SELECT id FROM items ORDER BY id DESC LIMIT 3");
         let partial = &fragments[&StageId(0)];
@@ -3940,6 +6074,40 @@ mod tests {
             .downcast_ref::<Int64Array>()
             .unwrap();
         assert_eq!(values.values(), &[1, 2, 2, 3]);
+    }
+
+    #[test]
+    fn executes_trino_correlated_unnest_with_ordinality_without_lateral_keyword() {
+        let fixture = fixture();
+        let plan = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT source_id, item, ordinality FROM (VALUES (1, ARRAY[10, 20]), (2, ARRAY[30])) AS source(source_id, items) CROSS JOIN UNNEST(items) WITH ORDINALITY AS expanded(item, ordinality) ORDER BY source_id, ordinality",
+        )
+        .expect("Trino UNNEST is implicitly lateral in a join");
+        let mut planned = plan_query(&plan, &fixture.catalog).unwrap();
+        let batches = collect_batches(&mut *planned.operator).unwrap();
+        let batch = batches.first().expect("three expanded rows");
+        assert_eq!(
+            batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+            3
+        );
+        let source_ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let items = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let ordinality = batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(source_ids.values(), &[1, 1, 2]);
+        assert_eq!(items.values(), &[10, 20, 30]);
+        assert_eq!(ordinality.values(), &[1, 2, 1]);
     }
 
     #[test]
@@ -4207,6 +6375,42 @@ mod tests {
     }
 
     #[test]
+    fn union_distinct_target_matches_configured_exchange_partition_count() {
+        let mut plan = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT id FROM items UNION SELECT id FROM customers",
+        )
+        .unwrap();
+        qualify_tables(&mut plan, "test", "default");
+        let mut builder = StageGraphBuilder {
+            worker_count: 2,
+            exchange_partition_count: 4,
+            scan_task_counts: BTreeMap::new(),
+            stages: Vec::new(),
+            exchanges: Vec::new(),
+        };
+        builder.build(&plan).unwrap();
+        let union = builder
+            .stages
+            .iter()
+            .find(|stage| stage.plan.operator == "Union")
+            .expect("union stage");
+        assert_eq!(union.task_count, 4);
+        assert!(
+            builder
+                .exchanges
+                .iter()
+                .filter(|exchange| exchange.target_stage == union.id)
+                .all(|exchange| matches!(
+                    exchange.partitioning,
+                    Partitioning::Hash {
+                        partition_count: 4,
+                        ..
+                    }
+                ))
+        );
+    }
+
+    #[test]
     fn direct_distinct_union_plan_adds_final_deduplication() {
         let mut plan = kaveon_sql::logical_plan::sql_to_logical_plan(
             "SELECT id FROM items UNION ALL SELECT id FROM customers",
@@ -4338,18 +6542,69 @@ mod tests {
             )
         });
 
-        let graph = build_stage_graph("broadcast-query", &plan, 4).unwrap();
+        let plan_tree = physical_plan_tree(&plan);
+        assert_eq!(
+            plan_tree.attributes.get("distribution").map(String::as_str),
+            Some("BroadcastRight"),
+            "EXPLAIN must expose the strategy the stage builder consumes"
+        );
+
+        let scan_tables = scan_tables(&plan);
+        let probe_table = scan_tables
+            .iter()
+            .find(|table| table.ends_with("items"))
+            .unwrap()
+            .clone();
+        let build_table = scan_tables
+            .iter()
+            .find(|table| table.ends_with("customers"))
+            .unwrap()
+            .clone();
+        let scan_task_counts = BTreeMap::from([(probe_table, 4), (build_table, 1)]);
+        let graph =
+            build_stage_graph_with_scan_task_counts("broadcast-query", &plan, 4, &scan_task_counts)
+                .unwrap();
         assert_eq!(graph.stages.len(), 2);
         assert_eq!(graph.root_stage, StageId(0));
+        assert_eq!(graph.stages[0].task_count, 4);
+        assert_eq!(graph.stages[1].task_count, 1);
         assert_eq!(graph.exchanges.len(), 1);
         assert_eq!(graph.exchanges[0].source_stage, StageId(1));
         assert_eq!(graph.exchanges[0].target_stage, StageId(0));
         assert_eq!(graph.exchanges[0].partitioning, Partitioning::Broadcast);
         assert_eq!(graph.stages[0].plan.operator, "BroadcastHashJoin");
 
-        let fragments =
-            build_executable_fragments("broadcast-query", &plan, &fixture.catalog, 4).unwrap();
+        let fragments = build_executable_fragments_with_scan_task_counts_and_options(
+            "broadcast-query",
+            &plan,
+            &fixture.catalog,
+            4,
+            &SourcePins::default(),
+            &scan_task_counts,
+            &FragmentBuildOptions::default(),
+        )
+        .unwrap();
         assert_eq!(fragments.len(), 2);
+        for (stage_id, fragment) in &fragments {
+            let expected_tasks = graph
+                .stages
+                .iter()
+                .find(|stage| stage.id == *stage_id)
+                .unwrap()
+                .task_count;
+            for node in &fragment.nodes {
+                let FragmentOperator::Scan(scan) = &node.operator else {
+                    continue;
+                };
+                if let Some(assignment) = scan
+                    .listing
+                    .as_ref()
+                    .and_then(|listing| listing.assignment.as_ref())
+                {
+                    assert_eq!(assignment.partitions.len(), expected_tasks);
+                }
+            }
+        }
         let probe = &fragments[&StageId(0)];
         let join = probe.nodes.last().unwrap();
         assert!(matches!(
@@ -4450,10 +6705,276 @@ mod tests {
             .expect("build stage contains the customers scan");
 
         // The safe literal predicate is propagated to both sides during
-        // planning. Runtime build-key dynamic filtering remains a separate
-        // qualification boundary for Track 1.
+        // planning. Build-key runtime filtering is implemented in the
+        // partitioned join operator; this test covers only the literal
+        // predicate rewrite. Operator-level Parquet pruning is qualified in
+        // `partitioned_join_applies_late_runtime_filter_to_running_parquet_directory`;
+        // this planner test does not qualify spill-enabled stage execution.
         assert!(build_scan.predicate.is_some());
         assert!(probe_scan.predicate.is_some());
+    }
+
+    #[test]
+    fn filtered_small_build_uses_broadcast_for_runtime_filter_fixture_shape() {
+        let mut plan = kaveon_sql::logical_plan::sql_to_logical_plan(concat!(
+            "SELECT COUNT(*), SUM(e.amount) FROM runtime_filter_events e ",
+            "JOIN runtime_filter_customers c ON e.customer_id = c.customer_id ",
+            "WHERE c.segment = 1"
+        ))
+        .unwrap();
+        qualify_tables(&mut plan, "Kaveon", "default");
+        let plan = kaveon_optim::rules::push_filter_down(plan);
+        let plan = kaveon_optim::statistics::optimize_with_statistics(plan, &mut |table| {
+            Some(
+                kaveon_optim::statistics::RelationStatistics::exact_with_bytes(
+                    if table.ends_with("runtime_filter_customers") {
+                        10_000
+                    } else {
+                        5_000_000
+                    },
+                    vec!["customer_id".into(), "segment".into(), "amount".into()],
+                    if table.ends_with("runtime_filter_customers") {
+                        58_414
+                    } else {
+                        31_050_754
+                    },
+                ),
+            )
+        });
+
+        let tree = physical_plan_tree(&plan);
+        let join = &tree.children[0].children[0];
+        assert_eq!(join.operator, "Join");
+        assert_eq!(
+            join.attributes.get("distribution").map(String::as_str),
+            Some("BroadcastRight"),
+            "a 10k-row / 58 KiB filtered build fits the bounded broadcast rule; plan={tree:?}"
+        );
+    }
+
+    #[test]
+    fn planned_broadcast_join_runtime_filter_prunes_probe_scan_exactly() {
+        use std::collections::HashMap;
+
+        use crate::fragment_exec::{
+            ExchangeBatches, ExchangeInputProvider, execute_fragment, execute_fragment_with_memory,
+        };
+        use kaveon_core::{CatalogProvider, ExchangeId, MemoryCatalog, TableMeta};
+
+        struct Exchanges(HashMap<ExchangeId, crate::fragment_exec::ExchangeBatches>);
+        impl ExchangeInputProvider for Exchanges {
+            fn read(
+                &self,
+                exchange_id: &ExchangeId,
+            ) -> Result<crate::fragment_exec::ExchangeBatches> {
+                self.0
+                    .get(exchange_id)
+                    .map(|input| crate::fragment_exec::ExchangeBatches {
+                        schema: Arc::clone(&input.schema),
+                        batches: input.batches.clone(),
+                    })
+                    .ok_or_else(|| KaveonError::Execution("missing test exchange".into()))
+            }
+        }
+
+        struct NoExchanges;
+        impl ExchangeInputProvider for NoExchanges {
+            fn read(
+                &self,
+                _exchange_id: &ExchangeId,
+            ) -> Result<crate::fragment_exec::ExchangeBatches> {
+                Err(KaveonError::Execution("unexpected test exchange".into()))
+            }
+        }
+
+        struct TempDirectory(std::path::PathBuf);
+        impl Drop for TempDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn write_ids(directory: &std::path::Path, values: &[i64]) {
+            fs::create_dir_all(directory).unwrap();
+            let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(
+                    values.iter().copied().map(Some).collect::<Vec<_>>(),
+                ))],
+            )
+            .unwrap();
+            let properties = WriterProperties::builder()
+                .set_max_row_group_size(1)
+                .build();
+            let mut writer = ArrowWriter::try_new(
+                File::create(directory.join("part-00000.parquet")).unwrap(),
+                schema,
+                Some(properties),
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        }
+
+        let directory = TempDirectory(std::env::temp_dir().join(format!(
+            "kaveon-planned-runtime-filter-{}",
+            uuid::Uuid::new_v4()
+        )));
+        let probe_path = directory.0.join("items");
+        let build_path = directory.0.join("customers");
+        write_ids(&probe_path, &[1, 2, 100, 101]);
+        write_ids(&build_path, &[2]);
+
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let mut memory_catalog = MemoryCatalog::new(
+            "test",
+            StorageType::Local {
+                base_path: directory.0.clone(),
+            },
+        )
+        .with_schema("default");
+        for (name, location) in [("items", "items"), ("customers", "customers")] {
+            memory_catalog
+                .register_table(
+                    "default",
+                    TableMeta {
+                        name: name.into(),
+                        arrow_schema: Arc::clone(&schema),
+                        location: location.into(),
+                        access: AccessPattern::Shortcut,
+                        format: DataFormat::Parquet,
+                    },
+                )
+                .unwrap();
+        }
+        let mut catalog = CatalogManager::new("test", "default");
+        catalog.register_catalog(Box::new(memory_catalog));
+
+        let mut plan = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT i.id AS id FROM items i JOIN customers c ON i.id = c.id",
+        )
+        .unwrap();
+        qualify_tables(&mut plan, "test", "default");
+        plan =
+            kaveon_optim::rules::push_projection_down(kaveon_optim::rules::push_filter_down(plan));
+        plan = kaveon_optim::statistics::optimize_with_statistics(plan, &mut |table| {
+            let (rows, bytes) = if table.ends_with("customers") {
+                (1, 8)
+            } else {
+                (4, 128)
+            };
+            Some(
+                kaveon_optim::statistics::RelationStatistics::exact_with_bytes(
+                    rows,
+                    vec!["id".into()],
+                    bytes,
+                ),
+            )
+        });
+        let fragments =
+            build_executable_fragments("broadcast-runtime-filter", &plan, &catalog, 1).unwrap();
+        let probe_fragment = fragments
+            .values()
+            .find(|fragment| {
+                fragment.nodes.iter().any(|node| {
+                    matches!(&node.operator, FragmentOperator::Scan(scan) if scan.table.table == "items")
+                }) && fragment
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node.operator, FragmentOperator::HashJoin(_)))
+            })
+            .expect("planned probe stage contains the scan and broadcast join");
+        assert!(probe_fragment.nodes.iter().any(|node| {
+            matches!(&node.operator, FragmentOperator::HashJoin(join) if join.broadcast)
+        }));
+        let build_fragment = fragments
+            .values()
+            .find(|fragment| {
+                fragment.nodes.iter().any(|node| {
+                    matches!(&node.operator, FragmentOperator::Scan(scan) if scan.table.table == "customers")
+                }) && fragment.nodes.iter().any(|node| {
+                    matches!(node.operator, FragmentOperator::ExchangeOutput(_))
+                })
+            })
+            .expect("planned build stage scans customers into the broadcast exchange");
+
+        let build = execute_fragment(
+            build_fragment,
+            &catalog,
+            &NoExchanges,
+            ScanPartition::new(0, 1).unwrap(),
+        )
+        .unwrap();
+        let (exchange_id, output) = build
+            .exchange_outputs
+            .iter()
+            .next()
+            .expect("build stage has one exchange output");
+        let build_batches = output
+            .partitions
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        let memory =
+            QueryMemoryPool::new("planned-broadcast-runtime-filter", 16 * 1024 * 1024).unwrap();
+        let spill =
+            kaveon_exec::spill::SpillManager::new(directory.0.join("spill"), 64 * 1024 * 1024)
+                .unwrap();
+        kaveon_exec::partitioned::register_spill(&memory, spill, 4).unwrap();
+        let probe = execute_fragment_with_memory(
+            probe_fragment,
+            &catalog,
+            &Exchanges(HashMap::from([(
+                exchange_id.clone(),
+                ExchangeBatches {
+                    schema: output.schema.clone(),
+                    batches: build_batches,
+                },
+            )])),
+            ScanPartition::new(0, 1).unwrap(),
+            Some(&memory),
+        )
+        .unwrap();
+        let actual = probe
+            .result_batches
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut baseline = plan_query(&plan, &catalog).unwrap().operator;
+        let baseline_rows = collect_batches(&mut *baseline)
+            .unwrap()
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, vec![2]);
+        assert_eq!(actual, baseline_rows);
+        assert_eq!(probe.scan_metrics.len(), 1);
+        let scan = probe.scan_metrics[0].snapshot();
+        assert_eq!(scan.runtime_filters_applied, 1);
+        assert_eq!(scan.runtime_filter_values, 1);
+        assert!(scan.row_groups_pruned() > 0);
     }
 
     #[test]
@@ -4638,6 +7159,7 @@ mod tests {
         let plan = kaveon_optim::rules::push_filter_down(plan);
         let mut seen = Vec::new();
         let mut files = 0;
+        let mut row_groups_pruned = 0;
         for index in 0..2 {
             let mut planned = plan_partitioned_query(
                 &plan,
@@ -4649,9 +7171,13 @@ mod tests {
             assert_eq!(planned.scan_metrics.len(), 1);
             let snapshot = planned.scan_metrics[0].snapshot();
             assert_eq!(snapshot.files_opened, snapshot.files_considered);
-            assert!(snapshot.row_groups_pruned() >= 1, "{snapshot:?}");
+            row_groups_pruned += snapshot.row_groups_pruned();
             files += snapshot.files_opened;
         }
+        assert!(
+            row_groups_pruned >= 1,
+            "all partition snapshots: {row_groups_pruned} row groups pruned"
+        );
         seen.sort_unstable();
         assert_eq!(seen, (3..=20).collect::<Vec<_>>());
         // The large file is split between the two partitions; the small ones

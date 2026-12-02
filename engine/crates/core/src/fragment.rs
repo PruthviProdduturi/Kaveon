@@ -11,12 +11,35 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// The wire format a coordinator sends. Version 8 adds null-extension for
+fn deserialize_array_agg_order_by<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<SortSpec>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum LegacyOrMany {
+        One(SortSpec),
+        Many(Vec<SortSpec>),
+    }
+
+    Ok(
+        Option::<LegacyOrMany>::deserialize(deserializer)?.map(|order_by| match order_by {
+            LegacyOrMany::One(spec) => vec![spec],
+            LegacyOrMany::Many(specs) => specs,
+        }),
+    )
+}
+
+/// The wire format a coordinator sends. Version 10 changes `ARRAY_AGG`
+/// ordering from one key to an ordered key list and still decodes version 9
+/// single-key objects. Version 8 adds null-extension for
 /// left-lateral UNNEST; version 7 added the input-aware
 /// `LateralUnnest` operator; version 6 added the directory listing to a scan
 /// (`ScanSpec::listing`), and version 5 carried the location alone. A worker
 /// accepts older fragments with those fields absent.
-pub const EXECUTABLE_FRAGMENT_VERSION: u16 = 9;
+pub const EXECUTABLE_FRAGMENT_VERSION: u16 = 10;
 /// The oldest wire format a worker still executes.
 pub const OLDEST_EXECUTABLE_FRAGMENT_VERSION: u16 = 5;
 
@@ -121,6 +144,10 @@ pub struct ScanSpec {
     /// using their local listing/partition fallback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assigned_splits: Vec<crate::SplitDescriptor>,
+    /// A bounded physical batch hint for simple unordered LIMIT scans. It
+    /// changes only the scan's batch size, never which rows are read or kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_size_rows: Option<usize>,
 }
 
 /// The listing of a directory table as the coordinator took it for the
@@ -209,21 +236,29 @@ pub enum AggregateFunction {
     Sum,
     Min,
     Max,
+    BoolAnd,
+    BoolOr,
     Avg,
+    StddevPop,
+    StddevSamp,
+    VariancePop,
+    VarianceSamp,
     /// Unordered, mergeable string concatenation with a literal separator.
     StringAgg,
+    /// Ordered collection of input values as an Arrow array.
+    ArrayAgg,
     CountDistinct,
     /// `APPROX_COUNT_DISTINCT`: a HyperLogLog sketch of the argument, the
     /// estimate as the result.
     ApproxDistinct,
-    /// Trino-compatible HyperLogLog object returned by `APPROX_SET`.
-    ApproxSet,
     /// `APPROX_PERCENTILE`: a KLL sketch of the argument, the values at
     /// the spec's `percentiles` as the result.
     ApproxPercentile,
     /// `APPROX_COUNT_DISTINCT_STATE`: the HyperLogLog sketch of the
     /// argument as the result — its compact bytes, base64.
     ApproxDistinctState,
+    /// `APPROX_SET`: Airlift/Trino-compatible serialized HyperLogLog value.
+    ApproxSet,
     /// `COLUMN_STATISTICS`: the argument's read profile (null count, exact
     /// bounds, both sketches) as the result — JSON, the statistics
     /// document's own rendering.
@@ -283,6 +318,18 @@ pub struct AggregateSpec {
     /// partial/final aggregation. `true` means descending; `false` ascending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub string_agg_order_desc: Option<bool>,
+    /// `ARRAY_AGG` ordering keys in SQL precedence order. The decoder accepts
+    /// the version 9 single-object representation for rolling compatibility.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_array_agg_order_by"
+    )]
+    pub array_agg_order_by: Option<Vec<SortSpec>>,
+    /// Input-row predicate for ARRAY_AGG FILTER. Present only on single or
+    /// partial aggregation; final merge states have already applied it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_agg_filter: Option<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -324,6 +371,22 @@ pub struct JoinSpec {
     pub right_keys: Vec<Expr>,
     pub residual: Option<Expr>,
     pub broadcast: bool,
+    /// Preserve SQL NOT IN's three-valued NULL behavior. Ordinary anti joins
+    /// (including NOT EXISTS) emit a probe row with a NULL key because it
+    /// cannot equal any build key.
+    // Fragments written before this flag existed used null-aware anti
+    // semantics; retain that behavior when an older serialized fragment is
+    // read by a newer worker.
+    #[serde(default = "default_null_aware")]
+    pub null_aware: bool,
+    /// Fail with SUBQUERY_MULTIPLE_ROWS when one probe row matches more than
+    /// one build row. Used only for scalar subquery LEFT joins.
+    #[serde(default)]
+    pub assert_single_match: bool,
+}
+
+fn default_null_aware() -> bool {
+    true
 }
 
 impl ExecutableFragment {
@@ -486,6 +549,9 @@ impl ScanSpec {
                 "Iceberg scans require a pinned snapshot ID (-1 for empty); other formats cannot set it",
             );
         }
+        if self.batch_size_rows == Some(0) {
+            return invalid("scan batch-size hint must be greater than zero");
+        }
         validate_name(&self.table.catalog, "scan catalog")?;
         validate_name(&self.table.schema, "scan schema")?;
         validate_name(&self.table.table, "scan table")?;
@@ -634,6 +700,7 @@ mod tests {
                 predicate: None,
                 listing: None,
                 assigned_splits: Vec::new(),
+                batch_size_rows: None,
             }),
         }
     }
@@ -660,6 +727,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zero_scan_batch_size_hint() {
+        let mut fragment = valid_fragment();
+        let FragmentOperator::Scan(scan) = &mut fragment.nodes[0].operator else {
+            unreachable!("fixture starts with a scan")
+        };
+        scan.batch_size_rows = Some(0);
+
+        assert!(
+            fragment
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("batch-size hint")
+        );
+    }
+
+    #[test]
     fn rejects_unknown_versions() {
         let mut fragment = valid_fragment();
         fragment.version += 1;
@@ -670,6 +754,40 @@ mod tests {
                 .to_string()
                 .contains("version")
         );
+    }
+
+    #[test]
+    fn reads_legacy_and_current_array_agg_order_shapes() {
+        let legacy = serde_json::json!({
+            "function": "array_agg",
+            "argument": {"Column": "value"},
+            "output": "items",
+            "array_agg_order_by": {
+                "expression": {"Column": "sort_key"},
+                "ascending": true,
+                "nulls_first": false
+            }
+        });
+        let decoded: AggregateSpec = serde_json::from_value(legacy).unwrap();
+        let order = decoded.array_agg_order_by.unwrap();
+        assert_eq!(order.len(), 1);
+        assert_eq!(order[0].expression, Expr::Column("sort_key".into()));
+
+        let current = serde_json::json!({
+            "function": "array_agg",
+            "argument": {"Column": "value"},
+            "output": "items",
+            "array_agg_order_by": [
+                {"expression": {"Column": "sort_key"}, "ascending": true, "nulls_first": false},
+                {"expression": {"Column": "tie_breaker"}, "ascending": false, "nulls_first": true}
+            ]
+        });
+        let decoded: AggregateSpec = serde_json::from_value(current).unwrap();
+        let order = decoded.array_agg_order_by.unwrap();
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[1].expression, Expr::Column("tie_breaker".into()));
+        assert!(!order[1].ascending);
+        assert!(order[1].nulls_first);
     }
 
     /// A fragment from a coordinator of the previous version carries no
@@ -817,6 +935,8 @@ mod tests {
                 right_keys: vec![],
                 residual: None,
                 broadcast: false,
+                null_aware: false,
+                assert_single_match: false,
             }),
         };
         let error = join.validate_shape().unwrap_err();
