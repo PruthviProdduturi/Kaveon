@@ -51,6 +51,10 @@ pub struct SourcePins {
     /// Exact scan work units in the source-version snapshot: row groups when
     /// footers were inspected, otherwise active files from the table format.
     pub scan_work_units: BTreeMap<String, u64>,
+    /// Exact per-column distinct counts from table statistics that match the
+    /// pinned source version. These are optimizer inputs only; missing or
+    /// stale counts are never inferred as zero.
+    pub scan_distinct_counts: BTreeMap<String, BTreeMap<String, u64>>,
     /// Exact stored bytes for each pinned source, when the format exposes
     /// them. Planning uses this only for bounded local-vs-distributed choice;
     /// an absent byte count must never be treated as an empty source.

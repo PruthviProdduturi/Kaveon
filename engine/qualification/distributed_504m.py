@@ -147,6 +147,16 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.query_id not in query_specs:
         raise ValueError(f"Unknown scale-suite query ID: {args.query_id}")
     base_query = query_specs[args.query_id]["sql"]
+    analyze_columns = []
+    if args.analyze_distinct_columns:
+        available_columns = {column["name"].casefold(): column["name"] for column in columns}
+        for requested in args.analyze_distinct_columns.split(","):
+            key = requested.strip().casefold()
+            if not key or key not in available_columns:
+                raise ValueError(f"Unknown or empty ANALYZE column: {requested!r}")
+            canonical = available_columns[key]
+            if canonical not in analyze_columns:
+                analyze_columns.append(canonical)
 
     run_id = secrets.token_hex(6)
     schema_name = "dist504m_" + run_id
@@ -244,6 +254,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "scan_cpu_timing_enabled": args.scan_cpu_timing,
             "parquet_range_diagnostics_enabled": args.parquet_range_diagnostics,
         },
+        "statistics_preparation": None,
         "cluster": {},
         "queries": [],
         "local_only": True,
@@ -405,6 +416,22 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "CREATE TABLE IF NOT EXISTS Kaveon.usage.kaveon_events_enriched WITH (location = 'events', format = 'delta')",
             ):
                 scale.kaveon_execute(session, base, {}, ddl)
+
+            if analyze_columns:
+                analyze_sql = (
+                    "ANALYZE Kaveon.usage.kaveon_events_enriched WITH (columns = ARRAY["
+                    + ", ".join("'" + column.replace("'", "''") + "'" for column in analyze_columns)
+                    + "])"
+                )
+                analyze_started = time.perf_counter()
+                analyze_result = scale.kaveon_execute(session, base, {}, analyze_sql)
+                report["statistics_preparation"] = {
+                    "statement": analyze_sql,
+                    "columns": analyze_columns,
+                    "elapsed_ms": (time.perf_counter() - analyze_started) * 1000,
+                    "result": analyze_result,
+                    "scope": "one-time exact distinct counts; excluded from query latency samples",
+                }
 
         cluster = wait_catalog_compatible_workers(base, args.worker_count)
         report["cluster"]["post_ddl_snapshot_barrier"] = cluster
@@ -712,6 +739,10 @@ def main() -> int:
         choices=fixture_query_ids,
         default="sum_by_country",
         help="A query ID from the checked-in 504M scale-suite fixture.",
+    )
+    parser.add_argument(
+        "--analyze-distinct-columns",
+        help="Before timing, run ANALYZE with exact distinct counts for these comma-separated columns; report its one-time scan separately.",
     )
     parser.add_argument("--worker-count", type=int, choices=(2, 4), default=2,
                         help="Distributed qualification requires at least two workers.")

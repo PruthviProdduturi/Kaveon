@@ -114,6 +114,85 @@ fn scan_partition_count_for_filtered_scan(
     scan_partition_count_for_work_units(workers, work_units).min(workers.saturating_mul(2))
 }
 
+/// Exact low-cardinality group keys do not benefit from extra scan fragments:
+/// each worker already sees enough rows to produce the same tiny partial
+/// aggregate, and extra fragments multiply task/exchange overhead. Only use
+/// counts attached to the exact pinned source version. The composite bound is
+/// the product of per-column distinct counts plus one possible NULL group per
+/// column; this cannot understate the number of distinct key tuples because
+/// COUNT(DISTINCT) excludes NULL.
+const LOW_CARDINALITY_GROUP_KEY_BOUND: u64 = 16;
+
+fn simple_aggregate_group_columns(plan: &LogicalPlan) -> Option<Vec<String>> {
+    match plan {
+        LogicalPlan::Aggregate {
+            input, group_by, ..
+        } => {
+            if !simple_scan_input(input) {
+                return None;
+            }
+            group_by
+                .iter()
+                .map(|expression| {
+                    let column = expression_column(expression)?;
+                    Some(
+                        column
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(column)
+                            .to_ascii_lowercase(),
+                    )
+                })
+                .collect()
+        }
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Project { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. } => simple_aggregate_group_columns(input),
+        _ => None,
+    }
+}
+
+fn simple_scan_input(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Scan { .. } => true,
+        LogicalPlan::Filter { input, .. } => simple_scan_input(input),
+        _ => false,
+    }
+}
+
+fn exact_low_cardinality_grouping(plan: &LogicalPlan, pins: &SourcePins) -> bool {
+    let tables = crate::planner::scan_tables(plan);
+    let [table] = tables.as_slice() else {
+        return false;
+    };
+    let Some(group_columns) = simple_aggregate_group_columns(plan) else {
+        return false;
+    };
+    if group_columns.is_empty() {
+        return false;
+    }
+    let Some(column_counts) = pins.scan_distinct_counts.get(table) else {
+        return false;
+    };
+    let mut upper_bound = 1_u64;
+    for column in group_columns {
+        let Some(count) = column_counts.get(&column).copied() else {
+            return false;
+        };
+        let group_values = count.saturating_add(1);
+        let Some(product) = upper_bound.checked_mul(group_values) else {
+            return false;
+        };
+        upper_bound = product;
+        if upper_bound > LOW_CARDINALITY_GROUP_KEY_BOUND {
+            return false;
+        }
+    }
+    true
+}
+
 fn scan_has_storage_predicate(
     predicates: &BTreeMap<String, Vec<Option<kaveon_core::StoragePredicate>>>,
     table: &str,
@@ -156,7 +235,11 @@ fn distributed_scan_partition_count(
         partition_count = partition_count.max(candidate);
     }
 
-    partition_count
+    if exact_low_cardinality_grouping(plan, pins) {
+        workers
+    } else {
+        partition_count
+    }
 }
 
 /// Cap each scan stage's task count at the work pinned to that table. A tiny
@@ -13332,6 +13415,21 @@ async fn optimize_with_durable_statistics(
         {
             pins.scan_work_units.insert(table.clone(), work_units);
         }
+        if let Some(statistics) = relation.current_statistics() {
+            let exact_counts = statistics
+                .columns
+                .iter()
+                .filter_map(|column| {
+                    column
+                        .distinct_exact
+                        .map(|count| (column.name.to_ascii_lowercase(), count))
+                })
+                .collect::<BTreeMap<_, _>>();
+            if !exact_counts.is_empty() {
+                pins.scan_distinct_counts
+                    .insert(table.clone(), exact_counts);
+            }
+        }
         if let Some(bytes) = relation.current.as_ref().and_then(|current| {
             pinned_source_bytes(current.bytes, current.parquet_listing.as_deref())
         }) {
@@ -20100,6 +20198,67 @@ mod tests {
         assert_eq!(super::scan_partition_count_for_work_units(4, Some(756)), 16);
         assert_eq!(super::scan_partition_count_for_work_units(0, Some(756)), 4);
         assert_eq!(super::scan_partition_count_for_work_units(2, Some(0)), 2);
+    }
+
+    #[test]
+    fn exact_low_cardinality_grouping_uses_only_pinned_exact_distinct_counts() {
+        use kaveon_core::Expr;
+        use kaveon_sql::logical_plan::LogicalPlan;
+        use std::collections::BTreeMap;
+
+        let scan = || LogicalPlan::Scan {
+            table: "Kaveon.usage.events".to_owned(),
+            alias: None,
+            columns: None,
+        };
+        let aggregate = |columns: &[&str]| LogicalPlan::Aggregate {
+            input: Box::new(scan()),
+            group_by: columns
+                .iter()
+                .map(|column| Expr::Column((*column).to_owned()))
+                .collect(),
+            aggregates: Vec::new(),
+        };
+        let stats = super::SourcePins {
+            scan_distinct_counts: BTreeMap::from([(
+                "Kaveon.usage.events".to_owned(),
+                BTreeMap::from([
+                    ("surface".to_owned(), 3),
+                    ("region".to_owned(), 2),
+                    ("country".to_owned(), 4),
+                    ("low_cardinality".to_owned(), 6),
+                    ("user_id".to_owned(), 504_000_000),
+                ]),
+            )]),
+            ..super::SourcePins::default()
+        };
+
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["surface"]),
+            &stats
+        ));
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["surface", "region"]),
+            &stats
+        ));
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["low_cardinality"]),
+            &stats
+        ));
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["surface", "country"]),
+            &stats
+        ));
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["user_id"]),
+            &stats
+        ));
+
+        let missing_stats = super::SourcePins::default();
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["surface"]),
+            &missing_stats
+        ));
     }
 
     #[test]
