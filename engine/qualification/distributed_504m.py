@@ -152,7 +152,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     schema_name = "dist504m_" + run_id
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    stage_parent = (scale.ROOT / "tmp/qualification-lake" / schema_name).resolve()
+    stage_parent = (scale.qualification_lake_root(args.scratch_root) / schema_name).resolve()
     staged = stage_parent / "events"
     stage_info = scale.stage_hardlinks(delta_root, snapshot, staged)
     image_info = docker_json("image", "inspect", args.docker_image)[0]
@@ -696,6 +696,12 @@ def main() -> int:
     parser.add_argument("--docker-image", required=True)
     parser.add_argument("--delta-table", type=Path, default=scale.DEFAULT_DELTA)
     parser.add_argument("--data-root", type=Path, default=scale.DEFAULT_DATA_ROOT)
+    parser.add_argument(
+        "--scratch-root",
+        type=Path,
+        default=scale.ROOT / "tmp",
+        help="Host parent whose qualification-lake child is mounted read-only in the Trino reference container.",
+    )
     parser.add_argument("--delta-version", type=int)
     fixture_query_ids = tuple(
         item["id"]
