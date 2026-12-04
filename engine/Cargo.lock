@@ -1989,6 +1989,7 @@ dependencies = [
  "arrow",
  "chrono-tz",
  "criterion",
+ "form_urlencoded",
  "hashbrown 0.15.5",
  "kaveon-core",
  "kaveon-storage",

@@ -3108,10 +3108,12 @@ fn lifecycle_error_response(message: String) -> Response {
     task_failure_response(StatusCode::SERVICE_UNAVAILABLE, &message)
 }
 
-/// Fragment tasks and their retained outcomes store Arrow errors as Display
-/// strings. Only recognize the original, unwrapped Arrow diagnostic here.
+/// Fragment tasks and their retained outcomes store execution errors as Display
+/// strings. Recognize only stable user-error diagnostics here.
 fn task_arithmetic_code(message: &str) -> Option<&'static str> {
-    if message.starts_with("arrow: Arithmetic overflow: ") {
+    if message.contains("INVALID_FUNCTION_ARGUMENT:") {
+        Some("INVALID_FUNCTION_ARGUMENT")
+    } else if message.starts_with("arrow: Arithmetic overflow: ") {
         Some("NUMERIC_VALUE_OUT_OF_RANGE")
     } else if message == "arrow: Divide by zero error" {
         Some("DIVISION_BY_ZERO")
@@ -4296,6 +4298,22 @@ fn trino_expr_type(expression: &Expr) -> String {
                 && args.iter().all(|arg| trino_expr_type(arg) != "unknown") =>
         {
             trino_container_element_type(args)
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("URL_DECODE") && args.len() == 1 =>
+        {
+            trino_expr_type(&args[0])
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("URL_ENCODE") && args.len() == 1 =>
+        {
+            let input_type = trino_expr_type(&args[0]);
+            let bound = input_type
+                .strip_prefix("varchar(")
+                .and_then(|value| value.strip_suffix(')'))
+                .and_then(|value| value.parse::<u32>().ok())
+                .and_then(|value| value.checked_mul(12));
+            bound.map_or_else(|| "varchar".to_owned(), |n| format!("varchar({n})"))
         }
         Expr::Function { name, args }
             if name.eq_ignore_ascii_case("REGEXP_EXTRACT_ALL") && !args.is_empty() =>
@@ -6502,6 +6520,9 @@ async fn shape_trino_response(
             (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT") => {
                 Some((9, "INVALID_CAST_ARGUMENT", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT") => {
+                Some((7, "INVALID_FUNCTION_ARGUMENT", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND") => {
                 Some((47, "COLUMN_NOT_FOUND", "USER_ERROR"))
             }
@@ -6574,6 +6595,8 @@ async fn shape_trino_response(
                 let physical = physical["type"].as_str().unwrap_or_default();
                 let inferred_from_physical = (physical.starts_with("Timestamp(")
                     && inferred.starts_with("timestamp("))
+                    || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
+                        && inferred.starts_with("varchar("))
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
                     || (physical == "Int64" && inferred == "integer")
@@ -6602,6 +6625,8 @@ async fn shape_trino_response(
                     .any(|prefix| physical_type.starts_with(prefix));
                 let json_text = data_type == "json"
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
+                let bounded_text = data_type.starts_with("varchar(")
+                    && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
                 let typed_text = (matches!(data_type.as_str(), "uuid" | "ipaddress" | "Geometry")
                     || data_type.eq_ignore_ascii_case("hyperloglog"))
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
@@ -6617,7 +6642,12 @@ async fn shape_trino_response(
                     || (matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View")
                         && data_type.starts_with("time(")
                         && data_type.ends_with("with time zone"));
-                if !physical_container && !json_text && !typed_text && !binary && !physical_temporal
+                if !physical_container
+                    && !json_text
+                    && !bounded_text
+                    && !typed_text
+                    && !binary
+                    && !physical_temporal
                 {
                     continue;
                 }
@@ -6830,6 +6860,8 @@ fn trino_result_types(
                     && inferred.starts_with("timestamp("))
                     || (physical == "Int64" && inferred == "integer")
                     || (physical == "UInt64" && inferred == "bigint")
+                    || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
+                        && inferred.starts_with("varchar("))
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
                     || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
@@ -8580,6 +8612,11 @@ async fn run_statement_dialect(
         Ok(b) => b,
         Err(e) => {
             let (status, code) = match &e {
+                kaveon_core::KaveonError::Execution(message)
+                    if message.starts_with("INVALID_FUNCTION_ARGUMENT:") =>
+                {
+                    (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT")
+                }
                 kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(
                     _,
                 )) => (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE"),
@@ -28846,6 +28883,10 @@ mod streamed_root_tests {
             task_arithmetic_code("arrow: Cast error: Cannot cast value"),
             Some("INVALID_CAST_ARGUMENT")
         );
+        assert_eq!(
+            task_arithmetic_code("execution: INVALID_FUNCTION_ARGUMENT: invalid URL encoding"),
+            Some("INVALID_FUNCTION_ARGUMENT")
+        );
         assert_eq!(task_arithmetic_code("worker task failed"), None);
     }
 
@@ -29090,6 +29131,15 @@ mod trino_result_serialization_tests {
     fn trino_wire_errors_include_column_position_and_normalize_decimal_overflow() {
         assert_eq!(
             trino_wire_error_message(
+                "INVALID_FUNCTION_ARGUMENT",
+                "INVALID_FUNCTION_ARGUMENT: invalid URL encoding at byte offset 0",
+                "SELECT URL_DECODE('%GG')",
+            )
+            .0,
+            "INVALID_FUNCTION_ARGUMENT: invalid URL encoding at byte offset 0"
+        );
+        assert_eq!(
+            trino_wire_error_message(
                 "COLUMN_NOT_FOUND",
                 "SQL analysis error: column 'absent' cannot be resolved",
                 "SELECT absent FROM (SELECT 7 AS present) s",
@@ -29116,6 +29166,35 @@ mod trino_result_serialization_tests {
             )
             .0,
             "integer overflow"
+        );
+    }
+
+    #[test]
+    fn url_encoding_functions_preserve_trino_bounded_varchar_metadata() {
+        let output = trino_output_metadata(
+            "SELECT URL_ENCODE('a b+c&日本') AS encoded, URL_DECODE('a+b%2Bc%26%E6%97%A5%E6%9C%AC') AS decoded, URL_DECODE('%FF') AS replacement",
+        )
+        .unwrap();
+        assert_eq!(
+            output
+                .iter()
+                .map(|(_, ty, _)| ty.as_str())
+                .collect::<Vec<_>>(),
+            ["varchar(96)", "varchar(28)", "varchar(3)"]
+        );
+        let columns = serde_json::json!([
+            {"type": "Utf8"},
+            {"type": "Utf8"},
+            {"type": "Utf8"}
+        ]);
+        assert_eq!(
+            trino_result_types(
+                Some(&columns),
+                Some(
+                    "SELECT URL_ENCODE('a b+c&日本') AS encoded, URL_DECODE('a+b%2Bc%26%E6%97%A5%E6%9C%AC') AS decoded, URL_DECODE('%FF') AS replacement"
+                ),
+            ),
+            ["varchar(96)", "varchar(28)", "varchar(3)"]
         );
     }
 

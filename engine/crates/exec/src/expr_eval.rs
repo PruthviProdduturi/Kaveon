@@ -1900,6 +1900,62 @@ fn map_text_array(
     }
 }
 
+fn try_map_text_array(
+    arr: &ArrayRef,
+    num_rows: usize,
+    transform: impl Fn(&str) -> Result<String>,
+) -> Result<ArrayRef> {
+    if arr.data_type() == &DataType::LargeUtf8 {
+        let mut result = LargeStringBuilder::with_capacity(num_rows, 0);
+        for row in 0..num_rows {
+            match text_value(arr, row)? {
+                Some(value) => result.append_value(transform(value)?),
+                None => result.append_null(),
+            }
+        }
+        Ok(Arc::new(result.finish()))
+    } else {
+        let mut result = StringBuilder::with_capacity(num_rows, 0);
+        for row in 0..num_rows {
+            match text_value(arr, row)? {
+                Some(value) => result.append_value(transform(value)?),
+                None => result.append_null(),
+            }
+        }
+        Ok(Arc::new(result.finish()))
+    }
+}
+
+fn decode_url_form_component(value: &str) -> Result<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match bytes[offset] {
+            b'+' => {
+                decoded.push(b' ');
+                offset += 1;
+            }
+            b'%' => {
+                let high = bytes.get(offset + 1).and_then(|byte| hex_digit(*byte));
+                let low = bytes.get(offset + 2).and_then(|byte| hex_digit(*byte));
+                let (Some(high), Some(low)) = (high, low) else {
+                    return Err(KaveonError::Execution(format!(
+                        "INVALID_FUNCTION_ARGUMENT: invalid URL encoding at byte offset {offset}"
+                    )));
+                };
+                decoded.push((high << 4) | low);
+                offset += 3;
+            }
+            byte => {
+                decoded.push(byte);
+                offset += 1;
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
 /// Parse the bounded SQL Server DATE style forms used by CONVERT/TRY_CONVERT
 /// over a text column.  The parser returns canonical ISO text so the shared
 /// date-literal validator remains the single calendar implementation.
@@ -9473,6 +9529,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "LOWER" => {
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, str::to_lowercase)
+        }
+        "URL_ENCODE" => {
+            check_arity(name, args, 1)?;
+            map_text_array(&args[0], num_rows, |value| {
+                form_urlencoded::byte_serialize(value.as_bytes()).collect()
+            })
+        }
+        "URL_DECODE" => {
+            check_arity(name, args, 1)?;
+            try_map_text_array(&args[0], num_rows, decode_url_form_component)
         }
         "STRING_ESCAPE" => {
             check_arity(name, args, 2)?;
@@ -18646,6 +18712,40 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_form_encoding_matches_trino_and_replaces_invalid_utf8() {
+        let input: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("a b+c&日本"),
+            Some("a+b%2Bc%26%E6%97%A5%E6%9C%AC"),
+            Some("%FF"),
+            None,
+        ]));
+        let encoded = eval_scalar_function("URL_ENCODE", std::slice::from_ref(&input), 4).unwrap();
+        let encoded = encoded.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(encoded.value(0), "a+b%2Bc%26%E6%97%A5%E6%9C%AC");
+        assert_eq!(
+            encoded.value(1),
+            "a%2Bb%252Bc%2526%25E6%2597%25A5%25E6%259C%25AC"
+        );
+        assert_eq!(encoded.value(2), "%25FF");
+        assert!(encoded.is_null(3));
+
+        let decoded = eval_scalar_function("URL_DECODE", &[input], 4).unwrap();
+        let decoded = decoded.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(decoded.value(0), "a b c&日本");
+        assert_eq!(decoded.value(1), "a b+c&日本");
+        assert_eq!(decoded.value(2), "�");
+        assert!(decoded.is_null(3));
+    }
+
+    #[test]
+    fn url_form_decoder_rejects_malformed_percent_escapes() {
+        for value in ["%", "%G0", "%0G", "%GG"] {
+            let error = decode_url_form_component(value).unwrap_err().to_string();
+            assert!(error.contains("INVALID_FUNCTION_ARGUMENT:"), "{error}");
+        }
+    }
 
     #[test]
     fn geometry_from_text_preserves_point_and_nulls() {
