@@ -4270,6 +4270,49 @@ fn trino_expr_type(expression: &Expr) -> String {
         {
             "bigint".to_owned()
         }
+        Expr::Function { name, args }
+            if matches!(
+                name.to_ascii_uppercase().as_str(),
+                "DATE_ADD_DAYS"
+                    | "DATE_ADD_MONTHS"
+                    | "DATE_ADD_SECONDS"
+                    | "DATE_ADD_MILLISECONDS"
+                    | "DATE_ADD_MICROSECONDS"
+                    | "DATE_ADD_NANOSECONDS"
+            ) =>
+        {
+            args.first()
+                .map(trino_expr_type)
+                .unwrap_or_else(|| "unknown".to_owned())
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("DATE_TRUNC") && args.len() == 2 =>
+        {
+            trino_expr_type(&args[1])
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("MOD")
+                && args.len() == 2
+                && args.iter().all(|arg| trino_expr_type(arg) != "unknown") =>
+        {
+            trino_container_element_type(args)
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("REGEXP_EXTRACT_ALL") && !args.is_empty() =>
+        {
+            format!("array({})", trino_expr_type(&args[0]))
+        }
+        Expr::Function { name, args }
+            if matches!(name.to_ascii_uppercase().as_str(), "SUBSTRING" | "SUBSTR")
+                && !args.is_empty() =>
+        {
+            trino_expr_type(&args[0])
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("REGEXP_EXTRACT") && !args.is_empty() =>
+        {
+            trino_expr_type(&args[0])
+        }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("ST_GEOMETRYFROMTEXT") => {
             "Geometry".to_owned()
@@ -6533,6 +6576,7 @@ async fn shape_trino_response(
                     && inferred.starts_with("timestamp("))
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
+                    || (physical == "Int64" && inferred == "integer")
                     || (physical == "UInt64" && inferred == "bigint")
                     || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
                         && inferred.starts_with("time(")
@@ -6568,6 +6612,7 @@ async fn shape_trino_response(
                     || ((physical_type.starts_with("Time32(")
                         || physical_type.starts_with("Time64("))
                         && data_type.starts_with("time("))
+                    || (physical_type == "Int64" && data_type == "integer")
                     || (physical_type == "UInt64" && data_type == "bigint")
                     || (matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View")
                         && data_type.starts_with("time(")
@@ -6783,6 +6828,7 @@ fn trino_result_types(
                 let physical = column["type"].as_str().unwrap_or_default();
                 let inferred_from_physical = (physical.starts_with("Timestamp(")
                     && inferred.starts_with("timestamp("))
+                    || (physical == "Int64" && inferred == "integer")
                     || (physical == "UInt64" && inferred == "bigint")
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
@@ -27854,6 +27900,29 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_scalar_functions_preserve_result_types_and_bounded_varchar_widths() {
+        let metadata = trino_output_metadata(
+            "SELECT MOD(-7, 3) AS remainder, DATE_ADD('month', 1, DATE '2024-01-31') AS next_month, DATE_TRUNC('month', TIMESTAMP '2024-03-31 23:10:11.123') AS month_start, LAST_DAY_OF_MONTH(DATE '2024-02-10') AS month_end, SUBSTRING('café🙂', 2, 3) AS excerpt, REGEXP_EXTRACT_ALL('a1b22', '[0-9]+') AS digits, REGEXP_EXTRACT('café-42', '([0-9]+)', 1) AS digits_text",
+        )
+        .expect("scalar-function projection metadata");
+        assert_eq!(
+            metadata
+                .iter()
+                .map(|(_, ty, _)| ty.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "integer",
+                "date",
+                "timestamp(3)",
+                "date",
+                "varchar(5)",
+                "array(varchar(5))",
+                "varchar(7)"
+            ]
+        );
+    }
+
+    #[test]
     fn trino_typed_uuid_and_binary_functions_infer_reference_types() {
         let metadata = trino_output_metadata(
             "SELECT UUID '123e4567-e89b-12d3-a456-426614174000' AS id, IPADDRESS '192.0.2.1' AS address, FROM_HEX('00ff80') AS payload",
@@ -28401,6 +28470,24 @@ mod streamed_root_tests {
         );
         assert_eq!(page["data"][0][0], serde_json::json!([1, 2]));
         assert_eq!(page["data"][0][1], serde_json::json!({"a": 1, "bb": 2}));
+    }
+
+    #[tokio::test]
+    async fn trino_response_shape_preserves_integer_mod_type_over_int64_storage() {
+        let native = Json(serde_json::json!({
+            "columns": [{"name":"remainder", "type":"Int64"}],
+            "data": [[-1]]
+        }))
+        .into_response();
+        let response =
+            shape_trino_response(native, None, None, Some("SELECT MOD(-7, 3) AS remainder")).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["columns"][0]["type"], "integer");
+        assert_eq!(page["columns"][0]["typeSignature"]["rawType"], "integer");
+        assert_eq!(page["data"][0][0], -1);
     }
 
     #[tokio::test]

@@ -5749,11 +5749,13 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                                 }
                                 _ => ast_expr_to_expr(e)?,
                             }
-                        } else if written_name == "FORMAT" && arg_index == 0 {
-                            // Keep typed DATE projections as Date32 rather
-                            // than the compact Int64 day representation used
-                            // by storage predicates. This makes FORMAT's
-                            // temporal contract distinct from numeric input.
+                        } else if matches!(written_name.as_str(), "FORMAT" | "LAST_DAY_OF_MONTH")
+                            && arg_index == 0
+                        {
+                            // Preserve typed DATE projections for functions
+                            // whose result contract depends on the temporal
+                            // input, rather than the compact Int64 day form
+                            // used by storage predicates.
                             ast_projection_expr_to_expr(e)?
                         } else {
                             ast_expr_to_expr(e)?
@@ -5794,6 +5796,37 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         ast::FunctionArguments::None => Vec::new(),
         _ => return Err(sql_err(format!("unsupported function arguments in {name}"))),
     };
+
+    // Trino's LAST_DAY_OF_MONTH accepts DATE and timestamp values and always
+    // returns DATE. Compose it from the shared calendar operators so null
+    // propagation and leap years use the same semantics as DATE_TRUNC and
+    // DATE_ADD throughout local and distributed execution.
+    if written_name == "LAST_DAY_OF_MONTH" {
+        let [value] = args.as_slice() else {
+            return Err(sql_err(
+                "LAST_DAY_OF_MONTH requires exactly one date or timestamp argument",
+            ));
+        };
+        let month_start = Expr::Function {
+            name: "DATE_TRUNC".into(),
+            args: vec![
+                Expr::Literal(ScalarValue::Utf8("month".into())),
+                value.clone(),
+            ],
+        };
+        let next_month = Expr::Function {
+            name: "DATE_ADD_MONTHS".into(),
+            args: vec![month_start, Expr::Literal(ScalarValue::Int64(1))],
+        };
+        let last_day = Expr::Function {
+            name: "DATE_ADD_DAYS".into(),
+            args: vec![next_month, Expr::Literal(ScalarValue::Int64(-1))],
+        };
+        return Ok(Expr::Cast {
+            expr: Box::new(last_day),
+            data_type: CastTarget::Date32,
+        });
+    }
 
     if matches!(written_name.as_str(), "YEAR" | "MONTH" | "DAY") {
         if args.len() != 1 {
@@ -5977,7 +6010,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             Expr::Literal(ScalarValue::Int64(offset)),
         ) = (value, &amount)
         {
-            return Ok(Expr::Literal(ScalarValue::Int64(match operator {
+            let value = Expr::Literal(ScalarValue::Int64(match operator {
                 "DATE_ADD_DAYS" => days.checked_add(*offset).ok_or_else(|| {
                     sql_err(format!("{function_name} day offset overflows INT64"))
                 })?,
@@ -5987,7 +6020,15 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                         "DATE_ADD hour/minute/second requires a timestamp operand",
                     ));
                 }
-            })));
+            }));
+            // DATE literals use an integer day count in the execution
+            // expression model. Preserve their SQL type across constant
+            // folding so result metadata and downstream date operations do
+            // not mistake a DATE for an INTEGER.
+            return Ok(Expr::Cast {
+                expr: Box::new(value),
+                data_type: CastTarget::Date32,
+            });
         }
         return Ok(Expr::Function {
             name: operator.into(),

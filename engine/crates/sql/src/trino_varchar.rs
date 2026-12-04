@@ -69,6 +69,9 @@ fn expression(expr: &Expr, input: &[Field]) -> Width {
                 return Width::Bounded(width);
             }
             match (name.as_str(), args.as_slice()) {
+                ("SUBSTRING" | "SUBSTR" | "REGEXP_EXTRACT", [source, ..]) => {
+                    expression(source, input)
+                }
                 ("REPLACE", [s, _]) => expression(s, input),
                 ("REPLACE", [s, _, replacement]) => {
                     match (expression(s, input), expression(replacement, input)) {
