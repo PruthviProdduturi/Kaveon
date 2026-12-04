@@ -255,7 +255,7 @@ fn plan_with_predicate(
                 .iter()
                 .map(|p| plan_to_operator(p, catalog))
                 .collect::<Result<_>>()?;
-            Ok(Box::new(UnionOperator::new(operators)))
+            Ok(Box::new(UnionOperator::new_coercing(operators)?))
         }
 
         LogicalPlan::Window {
@@ -269,7 +269,7 @@ fn plan_with_predicate(
         LogicalPlan::Intersect { left, right, all } => {
             let left = plan_to_operator(left, catalog)?;
             let right = plan_to_operator(right, catalog)?;
-            Ok(Box::new(SetOpOperator::new(
+            Ok(Box::new(SetOpOperator::new_coercing(
                 left,
                 right,
                 if *all {
@@ -277,13 +277,13 @@ fn plan_with_predicate(
                 } else {
                     SetOpMode::Intersect
                 },
-            )))
+            )?))
         }
 
         LogicalPlan::Except { left, right, all } => {
             let left = plan_to_operator(left, catalog)?;
             let right = plan_to_operator(right, catalog)?;
-            Ok(Box::new(SetOpOperator::new(
+            Ok(Box::new(SetOpOperator::new_coercing(
                 left,
                 right,
                 if *all {
@@ -291,7 +291,7 @@ fn plan_with_predicate(
                 } else {
                     SetOpMode::Except
                 },
-            )))
+            )?))
         }
         LogicalPlan::SemiJoin {
             left,

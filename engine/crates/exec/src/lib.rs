@@ -1,4 +1,5 @@
 pub mod aggregate;
+pub mod coerce;
 pub mod columnar_aggregate;
 pub mod distinct;
 pub mod exchange;

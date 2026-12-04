@@ -100,6 +100,38 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertFalse(parity.compare_outcomes(error, {"columns": [], "rows": []}))
         self.assertFalse(parity.compare_outcomes(error, {"error": {"name": "OTHER", "type": "USER_ERROR", "code": 9}}))
 
+    def test_kaveon_completed_results_are_deleted_through_authenticated_trino_request(self):
+        class Request:
+            def __init__(self):
+                self.urls = []
+
+            def delete(self, url):
+                self.urls.append(url)
+                return type("Response", (), {"status_code": 204})()
+
+        request = Request()
+        cursor = type(
+            "Cursor",
+            (),
+            {"_query": type("Query", (), {"query_id": "q/a?b", "_request": request})()},
+        )()
+        origin = parity.local_endpoint("http://127.0.0.1:8081")
+
+        parity.release_kaveon_result(origin, cursor)
+
+        self.assertEqual(request.urls, ["http://127.0.0.1:8081/v1/trino/query/q%2Fa%3Fb"])
+
+    def test_kaveon_result_cleanup_rejects_unexpected_success_status(self):
+        class Request:
+            def delete(self, _url):
+                return type("Response", (), {"status_code": 200, "raise_for_status": lambda self: None})()
+
+        cursor = type(
+            "Cursor", (), {"_query": type("Query", (), {"query_id": "q1", "_request": Request()})()}
+        )()
+        with self.assertRaisesRegex(RuntimeError, "cleanup returned HTTP 200"):
+            parity.release_kaveon_result(parity.local_endpoint("http://127.0.0.1:8081"), cursor)
+
     def test_malformed_protocol_metadata_is_reported_and_cursor_cleanup_failure_is_contained(self):
         class Cursor:
             def execute(self, _sql):

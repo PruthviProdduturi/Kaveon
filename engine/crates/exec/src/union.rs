@@ -17,6 +17,27 @@ impl UnionOperator {
             schema,
         }
     }
+
+    /// Build a UNION operator using the common SQL output type of all branch
+    /// columns. Casts are applied batch-wise so dictionaries and nullable
+    /// branch literals are normalized before batches are exposed downstream.
+    pub fn new_coercing(inputs: Vec<Box<dyn BatchOperator>>) -> Result<Self> {
+        let schemas = inputs
+            .iter()
+            .map(|input| input.schema().clone())
+            .collect::<Vec<_>>();
+        let schema = crate::coerce::common_setop_schema(&schemas)?;
+        let inputs = inputs
+            .into_iter()
+            .map(|input| {
+                Box::new(crate::coerce::CoerceOperator::new(input, schema.clone()))
+                    as Box<dyn BatchOperator>
+            })
+            .collect();
+        let mut operator = Self::new(inputs);
+        operator.schema = schema;
+        Ok(operator)
+    }
 }
 
 impl BatchOperator for UnionOperator {

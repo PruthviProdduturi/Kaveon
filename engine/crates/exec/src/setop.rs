@@ -17,6 +17,7 @@ pub struct SetOpOperator {
     left: Box<dyn BatchOperator>,
     right: Box<dyn BatchOperator>,
     mode: SetOpMode,
+    schema: SchemaRef,
     right_set: Option<HashSet<Vec<AggregateValue>>>,
     right_counts: Option<HashMap<Vec<AggregateValue>, usize>>,
     emitted: HashSet<Vec<AggregateValue>>,
@@ -30,16 +31,34 @@ impl SetOpOperator {
         right: Box<dyn BatchOperator>,
         mode: SetOpMode,
     ) -> Self {
+        let schema = left.schema().clone();
         Self {
             left,
             right,
             mode,
+            schema,
             right_set: None,
             right_counts: None,
             emitted: HashSet::new(),
             memory: None,
             reservations: ReservationSlab::default(),
         }
+    }
+
+    /// Build a set operator whose input branches are normalized to their SQL
+    /// common type before equality, duplicate accounting, and result delivery.
+    pub fn new_coercing(
+        left: Box<dyn BatchOperator>,
+        right: Box<dyn BatchOperator>,
+        mode: SetOpMode,
+    ) -> Result<Self> {
+        let schema =
+            crate::coerce::common_setop_schema(&[left.schema().clone(), right.schema().clone()])?;
+        let left = Box::new(crate::coerce::CoerceOperator::new(left, schema.clone()));
+        let right = Box::new(crate::coerce::CoerceOperator::new(right, schema.clone()));
+        let mut operator = Self::new(left, right, mode);
+        operator.schema = schema;
+        Ok(operator)
     }
 
     pub fn with_memory(mut self, memory: OperatorMemoryAccount) -> Self {
@@ -111,7 +130,7 @@ impl SetOpOperator {
 
 impl BatchOperator for SetOpOperator {
     fn schema(&self) -> &SchemaRef {
-        self.left.schema()
+        &self.schema
     }
 
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
@@ -338,8 +357,8 @@ mod tests {
 
     use arrow::array::{
         ArrayRef, Date32Array, Decimal128Array, DictionaryArray, Float32Array, Int32Array,
-        Int32Builder, LargeStringArray, ListArray, ListBuilder, MapArray, StringArray, StructArray,
-        UInt8Array,
+        Int32Builder, Int64Array, LargeStringArray, ListArray, ListBuilder, MapArray, StringArray,
+        StructArray, UInt8Array,
     };
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
     use arrow::datatypes::{DataType, Field, Schema};
@@ -412,6 +431,21 @@ mod tests {
             }
             assert_eq!(strings(batches), expected);
         }
+    }
+
+    #[test]
+    fn except_distinct_coerces_branch_types_and_treats_nulls_as_equal() {
+        let left: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), Some(1), None, None]));
+        let right: ArrayRef = Arc::new(Int64Array::from(vec![Some(1)]));
+        let mut operator =
+            SetOpOperator::new_coercing(side(left), side(right), SetOpMode::Except).unwrap();
+
+        assert_eq!(operator.schema().field(0).data_type(), &DataType::Int64);
+        let batch = operator.next_batch().unwrap().unwrap();
+        assert_eq!(batch.num_rows(), 1);
+        assert!(batch.column(0).is_null(0));
+        assert_eq!(batch.schema().field(0).data_type(), &DataType::Int64);
+        assert!(operator.next_batch().unwrap().is_none());
     }
 
     #[test]

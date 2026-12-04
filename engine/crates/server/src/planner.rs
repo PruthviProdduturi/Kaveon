@@ -2717,7 +2717,7 @@ fn plan_query_with_predicate(
                 operators.push(planned.operator);
                 scan_metrics.extend(planned.scan_metrics);
             }
-            let operator = Box::new(UnionOperator::new(operators));
+            let operator = Box::new(UnionOperator::new_coercing(operators)?);
             let operator = if *all {
                 operator
             } else {
@@ -2749,7 +2749,7 @@ fn plan_query_with_predicate(
             let right_planned = plan_query_inner(right, catalog, partition, memory, pins)?;
             let mut scan_metrics = left_planned.scan_metrics;
             scan_metrics.extend(right_planned.scan_metrics);
-            let mut operator = SetOpOperator::new(
+            let mut operator = SetOpOperator::new_coercing(
                 left_planned.operator,
                 right_planned.operator,
                 if *all {
@@ -2757,7 +2757,7 @@ fn plan_query_with_predicate(
                 } else {
                     SetOpMode::Intersect
                 },
-            );
+            )?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("set-operation")?);
             }
@@ -2772,7 +2772,7 @@ fn plan_query_with_predicate(
             let right_planned = plan_query_inner(right, catalog, partition, memory, pins)?;
             let mut scan_metrics = left_planned.scan_metrics;
             scan_metrics.extend(right_planned.scan_metrics);
-            let mut operator = SetOpOperator::new(
+            let mut operator = SetOpOperator::new_coercing(
                 left_planned.operator,
                 right_planned.operator,
                 if *all {
@@ -2780,7 +2780,7 @@ fn plan_query_with_predicate(
                 } else {
                     SetOpMode::Except
                 },
-            );
+            )?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("set-operation")?);
             }

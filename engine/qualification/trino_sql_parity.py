@@ -11,7 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 import trino
@@ -119,6 +119,23 @@ def compare_outcomes(reference, candidate):
     return reference == candidate
 
 
+def release_kaveon_result(origin, cursor):
+    """Delete the Engine's retained result pages after consuming a query."""
+    query = getattr(cursor, "_query", None)
+    query_id = getattr(query, "query_id", None)
+    request = getattr(query, "_request", None)
+    if not query_id or request is None:
+        return
+
+    url = f"{origin.geturl().rstrip('/')}/v1/trino/query/{quote(str(query_id), safe='')}"
+    response = request.delete(url)
+    if response.status_code != requests.codes.no_content:
+        response.raise_for_status()
+        raise RuntimeError(
+            f"Kaveon result cleanup returned HTTP {response.status_code} for query {query_id}."
+        )
+
+
 def origin_address(origin):
     return origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80)
 
@@ -166,6 +183,14 @@ def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, sc
             # for this case, not a reason to abandon the remaining corpus.
             return {"client_protocol_error": {"name": type(error).__name__, "message": str(error)}}
         finally:
+            # Trino's DB-API cursor.close() does not issue DELETE after a query
+            # has completed (_next_uri is None). Kaveon retains completed result
+            # pages until explicit cancellation or expiry, so release them after
+            # every Engine case to keep long corpus runs independent of the
+            # configured result-retention cap. The query's TrinoRequest carries
+            # the same authentication/session headers used to submit it.
+            if kaveon:
+                release_kaveon_result(origin, cursor)
             # Closing a cursor after malformed metadata may attempt to cancel
             # through the same invalid nextUri that caused the decode failure.
             # Preserve the original per-case result and let the next case run.

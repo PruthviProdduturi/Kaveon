@@ -1018,7 +1018,7 @@ fn compile_node(
             if operators.is_empty() {
                 return Err(exec_err("Union requires at least one input"));
             }
-            Ok(Box::new(UnionOperator::new(operators)))
+            Ok(Box::new(UnionOperator::new_coercing(operators)?))
         }
         FragmentOperator::HashJoin(join) => {
             // Residual predicates are evaluated over equality-key candidates
@@ -1154,7 +1154,7 @@ fn compile_node(
                 memory,
                 scan_metrics,
             )?;
-            let mut operator = SetOpOperator::new(left, right, SetOpMode::Intersect);
+            let mut operator = SetOpOperator::new_coercing(left, right, SetOpMode::Intersect)?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("fragment-set-operation")?);
             }
@@ -1181,7 +1181,7 @@ fn compile_node(
                 memory,
                 scan_metrics,
             )?;
-            let mut operator = SetOpOperator::new(left, right, SetOpMode::Except);
+            let mut operator = SetOpOperator::new_coercing(left, right, SetOpMode::Except)?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("fragment-set-operation")?);
             }
@@ -1208,7 +1208,7 @@ fn compile_node(
                 memory,
                 scan_metrics,
             )?;
-            let mut operator = SetOpOperator::new(left, right, SetOpMode::IntersectAll);
+            let mut operator = SetOpOperator::new_coercing(left, right, SetOpMode::IntersectAll)?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("fragment-set-operation")?);
             }
@@ -1235,7 +1235,7 @@ fn compile_node(
                 memory,
                 scan_metrics,
             )?;
-            let mut operator = SetOpOperator::new(left, right, SetOpMode::ExceptAll);
+            let mut operator = SetOpOperator::new_coercing(left, right, SetOpMode::ExceptAll)?;
             if let Some(memory) = memory {
                 operator = operator.with_memory(memory.operator("fragment-set-operation")?);
             }
