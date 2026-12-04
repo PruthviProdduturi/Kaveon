@@ -11,12 +11,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// The wire format a coordinator sends. Version 8 adds null-extension for
+/// The wire format a coordinator sends. Version 10 carries the anti-join
+/// NULL mode so `NOT EXISTS` and `NOT IN` remain distinct on workers. Version
+/// 8 adds null-extension for
 /// left-lateral UNNEST; version 7 added the input-aware
 /// `LateralUnnest` operator; version 6 added the directory listing to a scan
 /// (`ScanSpec::listing`), and version 5 carried the location alone. A worker
 /// accepts older fragments with those fields absent.
-pub const EXECUTABLE_FRAGMENT_VERSION: u16 = 9;
+pub const EXECUTABLE_FRAGMENT_VERSION: u16 = 10;
 /// The oldest wire format a worker still executes.
 pub const OLDEST_EXECUTABLE_FRAGMENT_VERSION: u16 = 5;
 
@@ -318,12 +320,21 @@ pub enum JoinType {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JoinSpec {
     pub join_type: JoinType,
+    /// `NOT IN` requires three-valued, set-wide NULL semantics. Ordinary
+    /// anti joins (including `NOT EXISTS`) keep NULL probe keys unmatched.
+    /// Fragments written before version 10 used null-aware anti semantics.
+    #[serde(default = "legacy_anti_null_aware")]
+    pub null_aware: bool,
     pub left_qualifier: Option<String>,
     pub right_qualifier: Option<String>,
     pub left_keys: Vec<Expr>,
     pub right_keys: Vec<Expr>,
     pub residual: Option<Expr>,
     pub broadcast: bool,
+}
+
+fn legacy_anti_null_aware() -> bool {
+    true
 }
 
 impl ExecutableFragment {
@@ -672,6 +683,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn legacy_anti_join_defaults_to_null_aware_semantics() {
+        let spec = JoinSpec {
+            join_type: JoinType::Anti,
+            null_aware: false,
+            left_qualifier: None,
+            right_qualifier: None,
+            left_keys: vec![Expr::Column("left_key".into())],
+            right_keys: vec![Expr::Column("right_key".into())],
+            residual: None,
+            broadcast: false,
+        };
+        let mut encoded = serde_json::to_value(spec).unwrap();
+        encoded.as_object_mut().unwrap().remove("null_aware");
+        let decoded: JoinSpec = serde_json::from_value(encoded).unwrap();
+        assert!(decoded.null_aware);
+    }
+
     /// A fragment from a coordinator of the previous version carries no
     /// listing and still executes: the field reads as absent.
     #[test]
@@ -810,6 +839,7 @@ mod tests {
             id: FragmentNodeId(3),
             inputs: vec![FragmentNodeId(1), FragmentNodeId(2)],
             operator: FragmentOperator::HashJoin(JoinSpec {
+                null_aware: false,
                 left_qualifier: None,
                 right_qualifier: None,
                 join_type: JoinType::Inner,

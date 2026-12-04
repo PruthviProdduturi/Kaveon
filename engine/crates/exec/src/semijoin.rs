@@ -83,6 +83,7 @@ pub struct SemiJoinOperator {
     left_key: Expr,
     right_key: Expr,
     anti: bool,
+    null_aware: bool,
     residual: Option<Residual>,
     build: Option<Build>,
     right_has_null: bool,
@@ -155,6 +156,7 @@ impl SemiJoinOperator {
             left_key,
             right_key,
             anti,
+            null_aware: anti,
             residual: None,
             build: None,
             right_has_null: false,
@@ -173,6 +175,13 @@ impl SemiJoinOperator {
     /// facts of the whole.
     pub fn with_build_facts(mut self, facts: BuildFacts) -> Self {
         self.facts = Some(facts);
+        self
+    }
+
+    /// Select SQL `NOT IN`'s three-valued NULL rules. `NOT EXISTS` uses an
+    /// ordinary anti join: a NULL probe key cannot match and is retained.
+    pub fn with_null_aware(mut self, null_aware: bool) -> Self {
+        self.null_aware = self.anti && null_aware;
         self
     }
 
@@ -415,7 +424,7 @@ impl BatchOperator for SemiJoinOperator {
                             Some(facts) => (facts.has_null, !facts.nonempty),
                             None => (self.right_has_null, keys.is_empty()),
                         };
-                        probe_keys(keys, has_null, empty, self.anti, col)?
+                        probe_keys(keys, has_null, empty, self.anti, self.null_aware, col)?
                     }
                     (
                         Build::Rows {
@@ -469,6 +478,7 @@ fn probe_keys(
     right_has_null: bool,
     right_empty: bool,
     anti: bool,
+    null_aware: bool,
     col: ArrayRef,
 ) -> Result<Vec<u32>> {
     // A dictionary column is probed once per distinct value, then every
@@ -505,7 +515,7 @@ fn probe_keys(
             None => col.is_null(row),
         };
         if is_null {
-            if anti && right_empty && !right_has_null {
+            if anti && (!null_aware || (right_empty && !right_has_null)) {
                 indices.push(row as u32);
             }
             continue;
@@ -516,7 +526,7 @@ fn probe_keys(
             }
             _ => keys.contains(&extract_value(col.as_ref(), row)?),
         };
-        if (found && !anti) || (!found && anti && !right_has_null) {
+        if (found && !anti) || (!found && anti && (!null_aware || !right_has_null)) {
             indices.push(row as u32);
         }
     }
@@ -992,6 +1002,26 @@ mod tests {
             run(&left, &[Some(2), Some(2), None], false, false),
             vec![Some(2), Some(2)]
         );
+    }
+
+    #[test]
+    fn not_exists_keeps_null_probe_keys_and_ignores_null_build_keys() {
+        let left = [Some(1), Some(2), None];
+        let right = [Some(1), None];
+        let mut operator = SemiJoinOperator::new(
+            source(&left),
+            source(&right),
+            Expr::Column("x".into()),
+            Expr::Column("x".into()),
+            true,
+        )
+        .unwrap()
+        .with_null_aware(false);
+        let mut rows = Vec::new();
+        while let Some(batch) = operator.next_batch().unwrap() {
+            rows.extend(batch.column(0).as_primitive::<Int64Type>().iter());
+        }
+        assert_eq!(rows, vec![Some(2), None]);
     }
     #[test]
     fn exists_checks_cardinality_and_preserves_outer_duplicates_nulls() {

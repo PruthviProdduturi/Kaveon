@@ -2261,19 +2261,41 @@ pub fn semi_join(
     residual: Option<Expr>,
     memory: Option<OperatorMemoryAccount>,
 ) -> Result<Box<dyn BatchOperator>> {
+    semi_join_with_null_aware(
+        left, right, left_key, right_key, anti, anti, residual, memory,
+    )
+}
+
+/// Build a semi or anti join with explicit `NOT IN` NULL semantics.
+#[allow(clippy::too_many_arguments)]
+pub fn semi_join_with_null_aware(
+    left: Box<dyn BatchOperator>,
+    right: Box<dyn BatchOperator>,
+    left_key: Expr,
+    right_key: Expr,
+    anti: bool,
+    null_aware: bool,
+    residual: Option<Expr>,
+    memory: Option<OperatorMemoryAccount>,
+) -> Result<Box<dyn BatchOperator>> {
     if let Some(memory) = memory {
         if let Some((spill, count)) = spill_from_environment(memory.query())? {
-            return Ok(Box::new(PartitionedSemiJoin::new(
-                left, right, left_key, right_key, anti, residual, memory, spill, count,
-            )?));
+            return Ok(Box::new(
+                PartitionedSemiJoin::new(
+                    left, right, left_key, right_key, anti, residual, memory, spill, count,
+                )?
+                .with_null_aware(null_aware),
+            ));
         }
-        let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?;
+        let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?
+            .with_null_aware(null_aware);
         if let Some(residual) = residual {
             operator = operator.with_residual(residual)?;
         }
         return Ok(Box::new(operator.with_memory(memory)));
     }
-    let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?;
+    let mut operator =
+        SemiJoinOperator::new(left, right, left_key, right_key, anti)?.with_null_aware(null_aware);
     if let Some(residual) = residual {
         operator = operator.with_residual(residual)?;
     }
@@ -2299,6 +2321,7 @@ pub struct PartitionedSemiJoin {
     left_key: Expr,
     right_key: Expr,
     anti: bool,
+    null_aware: bool,
     residual: Option<Expr>,
     memory: OperatorMemoryAccount,
     spill: SpillManager,
@@ -2349,6 +2372,7 @@ impl PartitionedSemiJoin {
             left_key,
             right_key,
             anti,
+            null_aware: anti,
             residual,
             memory,
             spill,
@@ -2359,6 +2383,13 @@ impl PartitionedSemiJoin {
             active: None,
             metrics,
         })
+    }
+
+    /// Select SQL `NOT IN`'s three-valued NULL behavior; ordinary
+    /// anti joins preserve NULL probe keys that cannot match.
+    pub fn with_null_aware(mut self, null_aware: bool) -> Self {
+        self.null_aware = self.anti && null_aware;
+        self
     }
 
     fn operator(
@@ -2373,7 +2404,8 @@ impl PartitionedSemiJoin {
             self.left_key.clone(),
             self.right_key.clone(),
             self.anti,
-        )?;
+        )?
+        .with_null_aware(self.null_aware);
         if let Some(residual) = &self.residual {
             operator = operator.with_residual(residual.clone())?;
         }
@@ -2844,6 +2876,48 @@ mod tests {
             .collect();
         Box::new(Input { schema, batches })
     }
+
+    #[test]
+    fn spilled_not_exists_keeps_null_probe_keys() {
+        let pool = QueryMemoryPool::new("spilled-not-exists", 32 * 1024).unwrap();
+        let spill = spill();
+        let mut operator = PartitionedSemiJoin::new(
+            input(vec![Some(1), Some(2), None], 3),
+            input(
+                std::iter::once(Some(1))
+                    .chain((100..1100).map(Some))
+                    .collect(),
+                16,
+            ),
+            kaveon_core::Expr::Column("id".into()),
+            kaveon_core::Expr::Column("id".into()),
+            true,
+            None,
+            pool.operator("anti-join").unwrap(),
+            spill.clone(),
+            4,
+        )
+        .unwrap()
+        .with_null_aware(false);
+        let mut rows = Vec::new();
+        while let Some(batch) = operator.next_batch().unwrap() {
+            rows.extend(
+                batch
+                    .column(0)
+                    .as_primitive::<arrow::datatypes::Int64Type>()
+                    .iter(),
+            );
+        }
+        rows.sort();
+        assert_eq!(rows, vec![None, Some(2)]);
+        assert!(
+            spill.snapshot().peak_bytes > 0,
+            "the test must exercise spill"
+        );
+        assert_eq!(pool.snapshot().current_bytes, 0);
+        assert_eq!(spill.snapshot().current_bytes, 0);
+    }
+
     fn spill() -> SpillManager {
         SpillManager::new(
             std::env::temp_dir().join("kaveon-partition-tests"),

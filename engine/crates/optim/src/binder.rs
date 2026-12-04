@@ -1298,6 +1298,9 @@ impl Binder<'_> {
             && correlated_projection_matches(&right.plan, correlated_key);
         if lateral.is_empty() {
             let left_key = self.bind_expr(left_key, &left_scope, None)?;
+            // Only uncorrelated NOT IN needs the whole right relation's NULL
+            // state. Uncorrelated NOT EXISTS asks only whether any row exists.
+            let null_aware = anti && matches!(&right_key, Expr::Column(name) if name == "*");
             // The subquery side binds its key by position (`*`) or not at
             // all (a literal marks an uncorrelated EXISTS).
             let right_key = match right_key {
@@ -1312,7 +1315,7 @@ impl Binder<'_> {
                 left_key,
                 right_key,
                 residual,
-                null_aware: anti,
+                null_aware,
                 correlations: left.correlations,
             });
         }

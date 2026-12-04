@@ -953,6 +953,7 @@ impl ExecutableFragmentBuilder<'_> {
                         right_stage,
                         JoinSpec {
                             join_type,
+                            null_aware,
                             left_qualifier: None,
                             right_qualifier: None,
                             left_keys: vec![left_key.clone()],
@@ -971,6 +972,7 @@ impl ExecutableFragmentBuilder<'_> {
                         right_stage,
                         JoinSpec {
                             join_type,
+                            null_aware,
                             left_qualifier: None,
                             right_qualifier: None,
                             left_keys: vec![left_key.clone()],
@@ -1011,6 +1013,7 @@ impl ExecutableFragmentBuilder<'_> {
                 target_draft.push(
                     FragmentOperator::HashJoin(JoinSpec {
                         join_type,
+                        null_aware,
                         left_qualifier: None,
                         right_qualifier: None,
                         left_keys: vec![Expr::Column(left_column)],
@@ -1143,6 +1146,7 @@ impl ExecutableFragmentBuilder<'_> {
                 right_stage,
                 JoinSpec {
                     join_type: fragment_join_type(join_type),
+                    null_aware: false,
                     left_qualifier: relation_qualifier(left),
                     right_qualifier: relation_qualifier(right),
                     left_keys: left_keys.into_iter().map(Expr::Column).collect(),
@@ -1184,6 +1188,7 @@ impl ExecutableFragmentBuilder<'_> {
         target_draft.push(
             FragmentOperator::HashJoin(JoinSpec {
                 join_type: fragment_join_type(join_type),
+                null_aware: false,
                 left_qualifier: relation_qualifier(left),
                 right_qualifier: relation_qualifier(right),
                 left_keys: left_keys.into_iter().map(Expr::Column).collect(),
@@ -2804,12 +2809,19 @@ fn plan_query_with_predicate(
             let mut scan_metrics = left_planned.scan_metrics;
             scan_metrics.extend(right_planned.scan_metrics);
             Ok(PlannedQuery {
-                operator: kaveon_exec::partitioned::semi_join(
+                operator: kaveon_exec::partitioned::semi_join_with_null_aware(
                     left_planned.operator,
                     right_planned.operator,
                     left_key.clone(),
                     right_key.clone(),
                     matches!(plan, LogicalPlan::AntiJoin { .. }),
+                    matches!(
+                        plan,
+                        LogicalPlan::AntiJoin {
+                            null_aware: true,
+                            ..
+                        }
+                    ),
                     residual.clone(),
                     memory
                         .map(|memory| memory.operator("semi-join"))

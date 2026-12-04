@@ -1059,12 +1059,13 @@ fn compile_node(
                 // partitions to disk when the budget refuses it. A
                 // broadcast build is the same rows on every task, so each
                 // task spills its own.
-                return kaveon_exec::partitioned::semi_join(
+                return kaveon_exec::partitioned::semi_join_with_null_aware(
                     left,
                     right,
                     left_key.clone(),
                     right_key.clone(),
                     join.join_type == kaveon_core::JoinType::Anti,
+                    join.null_aware,
                     join.residual.clone(),
                     memory
                         .map(|memory| memory.operator("fragment-semi-join"))
@@ -3689,6 +3690,7 @@ mod tests {
                     2,
                     vec![0, 1],
                     FragmentOperator::HashJoin(JoinSpec {
+                        null_aware: false,
                         left_qualifier: None,
                         right_qualifier: None,
                         join_type: kaveon_core::JoinType::Inner,
@@ -3757,6 +3759,7 @@ mod tests {
                     2,
                     vec![0, 1],
                     FragmentOperator::HashJoin(JoinSpec {
+                        null_aware: false,
                         left_qualifier: None,
                         right_qualifier: None,
                         join_type: if anti {
