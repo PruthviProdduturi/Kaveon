@@ -10413,6 +10413,21 @@ fn analyze_client_tags(parent_id: &str, cube_grouping: bool) -> Vec<String> {
     tags
 }
 
+/// Whether an `ANALYZE` child is one of several under its parent, run a few at
+/// a time, and so must take a share of the statement budget rather than all of
+/// it.
+///
+/// Both fan-outs starve themselves otherwise. Measured on the work cluster: the
+/// coordinator admits 8 GiB and a statement reserves 4 GiB, so of ten distinct
+/// counts run four at a time, two were admitted and the rest waited the full
+/// 60 s and failed `MEMORY_ADMISSION_REJECTED: 8589934592 of 8589934592 bytes
+/// admitted` -- the parent counted nothing. The cube path has had the bounded
+/// budget since it was written; the distinct counts fan out exactly as widely
+/// and did not.
+fn analyze_child_fans_out(label: &str) -> bool {
+    label.starts_with("cube grouping over ") || label.starts_with("distinct count of column ")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_sub_statement(
     state: &Arc<AppState>,
@@ -10436,14 +10451,22 @@ async fn run_sub_statement(
     };
     settings.insert("result_cache".into(), serde_json::Value::Bool(false));
     let cube_grouping = label.starts_with("cube grouping over ");
+    // Distinct counts fan out the same way a cube build does -- several
+    // children under one parent, four at a time -- and so they starve
+    // themselves the same way. Measured on the work cluster: the coordinator
+    // admits 8 GiB and a statement reserves 4 GiB, so two children of ten were
+    // admitted, the rest waited the full 60 s and failed
+    // `MEMORY_ADMISSION_REJECTED: 8589934592 of 8589934592 bytes admitted`,
+    // and the parent came back with nothing counted. The cube path has carried
+    // the bounded child budget for this since it was written; the comment
+    // below said other children keep the caller's bound, and that is the gap.
+    let fans_out = analyze_child_fans_out(label);
     let mut client_tags = context.client_tags.clone();
     client_tags.extend(analyze_client_tags(parent_id, cube_grouping));
-    // Cube analysis fans out several grouping scans under one parent. Keep
-    // those children from each reserving the full interactive statement cap:
-    // otherwise the cube can exhaust its own admission pool and wait on
-    // itself until the admission timeout. Other ANALYZE children retain the
-    // caller's requested bound.
-    if cube_grouping {
+    // A child of a fan-out must not reserve the full interactive statement
+    // cap: otherwise the statement exhausts its own admission pool and waits
+    // on itself until the admission timeout.
+    if fans_out {
         let configured = context.settings.query_memory_limit_bytes(&state.config);
         let width = context.resource_group.max_concurrent;
         settings.insert(
@@ -18513,6 +18536,21 @@ mod tests {
             assert!(!tag.contains("parent"));
             assert!(!tag.contains(':'));
         }
+    }
+
+    #[test]
+    fn both_analyze_fan_outs_take_a_share_of_the_budget() {
+        // The labels are the contract: `run_sub_statement` decides the child's
+        // budget from them, and `analyze_counts` / the cube build produce them.
+        assert!(super::analyze_child_fans_out(
+            "cube grouping over surface, platform"
+        ));
+        assert!(super::analyze_child_fans_out(
+            "distinct count of column 'surface'"
+        ));
+        // A child that is the only one of its kind keeps the caller's bound.
+        assert!(!super::analyze_child_fans_out("statistics read"));
+        assert!(!super::analyze_child_fans_out("row count"));
     }
 
     #[test]
