@@ -168,7 +168,12 @@ fn normalize_ipaddress_typed_literals(sql: &str) -> String {
         let end = cursor + KEYWORD.len();
         if matches!(bytes[cursor], b'I' | b'i')
             && end <= bytes.len()
-            && sql[cursor..end].eq_ignore_ascii_case(KEYWORD)
+            // `cursor` and `end` are byte offsets. The scan deliberately walks
+            // bytes so it can skip SQL comments and quoted spans, but an ASCII
+            // `I` followed by a multibyte character can leave `end` inside that
+            // character. Compare the ASCII keyword as bytes instead of slicing
+            // the UTF-8 source at an unchecked boundary.
+            && bytes[cursor..end].eq_ignore_ascii_case(KEYWORD.as_bytes())
             && (cursor == 0 || !is_sql_word_byte(bytes[cursor - 1]))
             && (end == bytes.len() || !is_sql_word_byte(bytes[end]))
         {
@@ -4694,6 +4699,15 @@ mod tests {
         );
         let statements = parse_sql(sql).expect("Trino IPADDRESS literal should parse");
         assert_eq!(statements.len(), 1);
+    }
+
+    #[test]
+    fn ipaddress_normalizer_does_not_slice_inside_utf8_characters() {
+        // The keyword-length lookahead used to slice one byte into `é` and
+        // panic even though this is an ordinary identifier, not a typed literal.
+        let sql = "SELECT I1234567é";
+        assert_eq!(normalize_ipaddress_typed_literals(sql), sql);
+        assert_eq!(parse_sql(sql).unwrap().len(), 1);
     }
 
     #[test]
