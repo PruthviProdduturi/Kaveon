@@ -215,6 +215,14 @@ impl Selector {
     }
 }
 
+/// The client tag every `ANALYZE` sub-statement carries, and the one a cube
+/// build's grouping scans carry as well. A selector matches a client tag by
+/// equality, so the per-build `analyze:<parent id>` tag can never be named in
+/// a configuration; these can, which is what lets an operator give bulk
+/// measurement a resource group of its own.
+pub const ANALYZE_CLIENT_TAG: &str = "analyze";
+pub const ANALYZE_CUBE_CLIENT_TAG: &str = "analyze-cube";
+
 /// The whole configuration: every group and the ordered selectors.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1081,6 +1089,37 @@ mod tests {
             rate: None,
             default_settings: Map::new(),
         }
+    }
+
+    #[test]
+    fn a_selector_can_place_analyze_by_its_stable_tag() {
+        // What the per-build `analyze:<id>` tag made impossible: naming bulk
+        // measurement in a configuration so it does not queue beside
+        // interactive work.
+        let groups = ResourceGroups {
+            groups: vec![group(DEFAULT_ADMISSION_GROUP), group("bulk")],
+            selectors: vec![Selector {
+                client_tag: Some(ANALYZE_CLIENT_TAG.to_owned()),
+                group: "bulk".to_owned(),
+                ..Selector::default()
+            }],
+            demo: Demo::default(),
+        };
+        let caller = identity("alice", Role::Analyst);
+        assert_eq!(
+            groups
+                .select(&caller, &[ANALYZE_CLIENT_TAG.to_owned()])
+                .name,
+            "bulk",
+        );
+        assert_eq!(
+            groups
+                .select(&caller, &["analyze:0b9c1f2e-build".to_owned()])
+                .name,
+            DEFAULT_ADMISSION_GROUP,
+            "a per-build tag still cannot be placed, which is why the stable one exists",
+        );
+        assert_eq!(groups.select(&caller, &[]).name, DEFAULT_ADMISSION_GROUP);
     }
 
     #[test]

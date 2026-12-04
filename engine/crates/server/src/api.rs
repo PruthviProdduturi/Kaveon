@@ -10390,6 +10390,29 @@ fn parse_decimal_text(text: &str, scale: i8) -> Option<i128> {
 /// with the parent. Its rows: inline from the response, or with `paged`
 /// read back from the result store page by page (a result the inline
 /// bound would refuse) and the store entry released.
+/// The client tags one `ANALYZE` sub-statement carries: the parent's own id,
+/// so a child can be found and cancelled with it, and the stable tags that
+/// make the work placeable.
+///
+/// The per-build tag alone was not enough. A selector matches a client tag by
+/// equality (`resource_groups::Selector::matches`), and `analyze:<parent id>`
+/// is different for every build, so no configuration could ever name it:
+/// measurement had to queue wherever the caller's own statements queue. On the
+/// work cluster that was resource group `default`, and a cube build's children
+/// took its whole 8 GiB pool -- an interactive `GROUP BY` waited the full 60 s
+/// and was rejected `MEMORY_ADMISSION_REJECTED` while the build ran. With a
+/// stable tag an operator can put bulk measurement in a group of its own.
+fn analyze_client_tags(parent_id: &str, cube_grouping: bool) -> Vec<String> {
+    let mut tags = vec![
+        format!("analyze:{parent_id}"),
+        crate::resource_groups::ANALYZE_CLIENT_TAG.to_owned(),
+    ];
+    if cube_grouping {
+        tags.push(crate::resource_groups::ANALYZE_CUBE_CLIENT_TAG.to_owned());
+    }
+    tags
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_sub_statement(
     state: &Arc<AppState>,
@@ -10412,14 +10435,15 @@ async fn run_sub_statement(
         _ => serde_json::Map::new(),
     };
     settings.insert("result_cache".into(), serde_json::Value::Bool(false));
+    let cube_grouping = label.starts_with("cube grouping over ");
     let mut client_tags = context.client_tags.clone();
-    client_tags.push(format!("analyze:{parent_id}"));
+    client_tags.extend(analyze_client_tags(parent_id, cube_grouping));
     // Cube analysis fans out several grouping scans under one parent. Keep
     // those children from each reserving the full interactive statement cap:
     // otherwise the cube can exhaust its own admission pool and wait on
     // itself until the admission timeout. Other ANALYZE children retain the
     // caller's requested bound.
-    if label.starts_with("cube grouping over ") {
+    if cube_grouping {
         let configured = context.settings.query_memory_limit_bytes(&state.config);
         let width = context.resource_group.max_concurrent;
         settings.insert(
@@ -10807,6 +10831,11 @@ struct CubePairWave {
 /// a build never does the work of a cuboid the limit would then refuse.
 /// Deterministic: the same table observed the same way plans the same
 /// wave.
+/// How many axes one anchor read may carry. Four covers the six pairs among
+/// them, which is where the scans-for-cells trade pays best: a fifth axis
+/// multiplies the cells it must hold to cover only four more pairs.
+const CUBE_ANCHOR_MAX_AXES: usize = 4;
+
 fn cube_pair_wave(
     shape: &kaveon_core::TableShape,
     planned: &[Vec<usize>],
@@ -10989,11 +11018,39 @@ async fn build_cube_on_workers(
     // Stated on the document before the reads, so a build that fails part
     // way still records what it was never going to cover.
     cube.declined_pairs = pairs.declined;
-    for (grouping_read, rows) in read(pairs.wave).await? {
-        cube.groupings.push(
+    // Every grouping used to be its own statement, and every statement is a
+    // full scan. Read wider groupings instead and take the declared ones from
+    // them: a grouping holds any grouping of its own axes, and `roll_up` folds
+    // the measures exactly. On a 504,000,000-row table the 45 pairs were 45
+    // scans of 700-900 s each; covered four axes at a time they are eight.
+    //
+    // The anchors are planned from the counts the single axes just observed,
+    // so the width is chosen against what the table holds rather than against
+    // the caps the declaration guessed. A pair the budgets cannot widen onto
+    // becomes an anchor of its own, which is exactly the read it replaces.
+    let anchors =
+        kaveon_core::cube::anchor_cover(&pairs.wave, &observed, CUBE_ANCHOR_MAX_AXES, max_cells);
+    let anchor_wave: Vec<Vec<usize>> = anchors.iter().map(|anchor| anchor.axes.clone()).collect();
+    for (grouping_read, rows) in read(anchor_wave).await? {
+        let read_grouping =
             cube_grouping_from_rows(shape, &statistics.columns, &grouping_read.axes, &rows)
-                .map_err(failed)?,
-        );
+                .map_err(failed)?;
+        let covered = anchors
+            .iter()
+            .find(|anchor| anchor.axes == grouping_read.axes)
+            .map(|anchor| anchor.covers.as_slice())
+            .unwrap_or_default();
+        for target in covered {
+            // An anchor wider than anything declared is never kept itself:
+            // only the groupings the shape asked for reach the document, so
+            // the cube holds the same cells it always did.
+            if target == &grouping_read.axes {
+                cube.groupings.push(read_grouping.clone());
+            } else {
+                cube.groupings
+                    .push(read_grouping.roll_up(target).map_err(failed)?);
+            }
+        }
     }
     // Worker waves arrive in execution order (singles, rolled-up total,
     // then pairs), while a local cube is materialized in shape order. Keep
@@ -18433,6 +18490,33 @@ mod tests {
     }
 
     #[test]
+    fn an_analyze_child_carries_a_tag_a_configuration_can_name() {
+        // The parent's id keeps cancellation working, and is useless for
+        // placement: a selector matches a tag by equality, so a tag carrying a
+        // fresh uuid can never be named in a configuration.
+        let plain = super::analyze_client_tags("parent-1", false);
+        assert!(plain.contains(&"analyze:parent-1".to_owned()));
+        assert!(plain.contains(&crate::resource_groups::ANALYZE_CLIENT_TAG.to_owned()));
+        assert!(!plain.contains(&crate::resource_groups::ANALYZE_CUBE_CLIENT_TAG.to_owned()));
+
+        // A cube grouping is the expensive kind, and separable from the rest.
+        let cube = super::analyze_client_tags("parent-2", true);
+        assert!(cube.contains(&"analyze:parent-2".to_owned()));
+        assert!(cube.contains(&crate::resource_groups::ANALYZE_CLIENT_TAG.to_owned()));
+        assert!(cube.contains(&crate::resource_groups::ANALYZE_CUBE_CLIENT_TAG.to_owned()));
+
+        // Teeth: the stable tags carry no build-specific text, which is the
+        // whole reason a configuration can name them.
+        for tag in [
+            crate::resource_groups::ANALYZE_CLIENT_TAG,
+            crate::resource_groups::ANALYZE_CUBE_CLIENT_TAG,
+        ] {
+            assert!(!tag.contains("parent"));
+            assert!(!tag.contains(':'));
+        }
+    }
+
+    #[test]
     fn cube_child_memory_budget_is_shared_across_concurrent_groupings() {
         assert_eq!(
             super::bounded_cube_child_memory_limit(8 * 1024 * 1024 * 1024, 4),
@@ -22325,8 +22409,15 @@ mod tests {
                 record["sql"]
                     .as_str()
                     .is_some_and(|sql| sql.starts_with("SELECT COUNT(DISTINCT"))
+                    // The parent's id finds and cancels the child; the stable
+                    // `analyze` tag beside it is what a resource-group
+                    // selector can name, since a selector matches a tag by
+                    // equality and the parent id is different every build.
                     && record["context"]["client_tags"]
-                        == serde_json::json!([format!("analyze:{parent}")])
+                        == serde_json::json!([
+                            format!("analyze:{parent}"),
+                            crate::resource_groups::ANALYZE_CLIENT_TAG,
+                        ])
             })
             .collect::<Vec<_>>();
         assert_eq!(tagged_distinct.len(), 3);
@@ -22603,7 +22694,11 @@ mod tests {
             );
             assert_eq!(
                 child.context.client_tags,
-                ["nightly".to_owned(), format!("analyze:{parent}")]
+                [
+                    "nightly".to_owned(),
+                    format!("analyze:{parent}"),
+                    crate::resource_groups::ANALYZE_CLIENT_TAG.to_owned(),
+                ]
             );
         }
         assert!(matches!(

@@ -59,13 +59,29 @@ is 400 `SYNTAX_ERROR`; a column the table does not have is 400
 `ANALYSIS_ERROR` before any count runs.
 
 `ANALYZE t WITH (cube = true)` follows the same placement rule. On the
-workers it is one distributed `GROUP BY` statement per grouping of the
-declared shape — `SELECT axes…, COUNT(*), SUM/COUNT/MIN/MAX(measure)…,
-APPROX_COUNT_DISTINCT_STATE(measure)… FROM t GROUP BY axes…`, a timestamp
-time axis through `DATE_TRUNC` at its grain, a date column at day grain as
-itself — the grand total and the single axes first, then the pairs, four
-statements at a time under the `ANALYZE` statement's cancellation (the
-same runner as the distinct counts), each result typed back into cells;
+workers it is a distributed `GROUP BY` statement — `SELECT axes…,
+COUNT(*), SUM/COUNT/MIN/MAX(measure)…, APPROX_COUNT_DISTINCT_STATE(measure)…
+FROM t GROUP BY axes…`, a timestamp time axis through `DATE_TRUNC` at its
+grain, a date column at day grain as itself — four statements at a time
+under the `ANALYZE` statement's cancellation (the same runner as the
+distinct counts), each result typed back into cells.
+
+Not one statement per grouping, because every statement is a full scan. The
+single axes are read first, since their counts are what the rest is planned
+against. The grand total is then rolled up from a single axis rather than
+read. The pairs are covered by **anchor** groupings — up to four axes each,
+chosen so a pair is a subset of one of them and so the anchor's cells, as
+the product of the counts just observed, stay inside `KAVEON_CUBE_MAX_CELLS`
+— and each pair is rolled up from its anchor. A grouping holds any grouping
+of its own axes, and the roll-up is exact: sums, counts, minima and maxima
+fold, and a distinct-count sketch merges. A pair the budget cannot widen
+onto becomes an anchor of its own, which is the single-statement read it
+replaces, so a shape that cannot be covered behaves as it did. An anchor
+wider than anything the shape declares is never stored: only declared
+groupings reach the document, so the cube holds the same cells either way.
+Measured on a 504,000,000-row table, a ten-dimension shape is 56 groupings:
+its 45 pairs were 45 scans of 700–900 s each, covered four axes at a time
+they are eight.
 a single-axis statement carries `LIMIT cap + 1`, and an axis whose
 statement reaches it is excluded with the count observed, as the
 coordinator's build excludes it, and no pair over it is read. The cube

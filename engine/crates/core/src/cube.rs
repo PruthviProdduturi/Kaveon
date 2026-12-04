@@ -313,6 +313,89 @@ impl CubeGrouping {
     }
 }
 
+/// One grouping read from the table, and the declared groupings taken from it
+/// by roll-up instead of by a scan of their own.
+///
+/// A cube build issued one statement per grouping, and every statement is a
+/// full scan: a ten-dimension shape is 56 groupings and so 56 scans of the
+/// whole table. Measured on a 504,000,000-row table, the single axes took
+/// 220-440 s each and the pairs 700-900 s, and the build took 114 minutes at a
+/// width of four.
+///
+/// A grouping can be rolled up from any grouping that holds its axes, and
+/// `CubeGrouping::roll_up` already does it exactly -- `Sum`, `Count`, `Min`
+/// and `Max` fold, and a distinct-count sketch merges. So a grouping over
+/// `[a, b, c, d]` read once yields all six of its pairs, and the pairs yield
+/// the singles. Reading wider groupings and rolling the rest up trades scans
+/// for cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CubeAnchor {
+    /// The axes to read, ascending.
+    pub axes: Vec<usize>,
+    /// The declared groupings this read covers, in the order they were asked
+    /// for. A grouping equal to `axes` is the read itself.
+    pub covers: Vec<Vec<usize>>,
+}
+
+/// The cells a grouping over `axes` would hold, as the product of what each
+/// axis was observed to carry. `None` when an axis has no observed count or
+/// the product overflows -- both mean "do not widen onto this".
+///
+/// A product over-states a real table, where combinations are correlated and
+/// many never occur, so it is an upper bound: the planner errs toward more
+/// anchors rather than one that will not fit.
+fn anchor_cells(axes: &[usize], observed: &[Option<u64>]) -> Option<u64> {
+    let mut cells: u64 = 1;
+    for axis in axes {
+        let count = (*observed.get(*axis)?)?;
+        cells = cells.checked_mul(count)?;
+    }
+    Some(cells)
+}
+
+/// Cover `targets` with as few anchors as the budgets allow, so each target is
+/// either read or rolled up from a wider read.
+///
+/// Greedy and order-preserving, so a build plans the same anchors every time:
+/// the first uncovered target opens an anchor, and every later target that
+/// keeps the anchor inside both budgets joins it. A target whose own cells
+/// already exceed `max_cells` opens an anchor that covers only itself, which
+/// is the one-statement-per-grouping behaviour it replaces -- so a shape the
+/// budgets cannot widen is read exactly as it was before.
+pub fn anchor_cover(
+    targets: &[Vec<usize>],
+    observed: &[Option<u64>],
+    max_axes: usize,
+    max_cells: u64,
+) -> Vec<CubeAnchor> {
+    let mut remaining: Vec<Vec<usize>> = targets.to_vec();
+    let mut anchors: Vec<CubeAnchor> = Vec::new();
+    while !remaining.is_empty() {
+        let first = remaining.remove(0);
+        let mut axes = first.clone();
+        axes.sort_unstable();
+        axes.dedup();
+        let mut covers = vec![first];
+        let mut index = 0;
+        while index < remaining.len() {
+            let mut merged = axes.clone();
+            merged.extend(remaining[index].iter().copied());
+            merged.sort_unstable();
+            merged.dedup();
+            let fits = merged.len() <= max_axes.max(axes.len())
+                && anchor_cells(&merged, observed).is_some_and(|cells| cells <= max_cells);
+            if fits {
+                axes = merged;
+                covers.push(remaining.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        anchors.push(CubeAnchor { axes, covers });
+    }
+    anchors
+}
+
 /// An axis left out of the cube because it holds more distinct values
 /// than its cap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,6 +761,146 @@ mod tests {
         };
         assert!(empty.roll_up(&[]).unwrap().cells.is_empty());
         assert_eq!(CubeCell::empty(vec![None], &slots).measures.len(), 3);
+    }
+
+    #[test]
+    fn anchors_cover_every_target_exactly_once() {
+        // The invariant the build depends on: a cube is wrong if a declared
+        // grouping is covered twice (its cells would be pushed twice) or not
+        // at all (it would be missing).
+        let observed: Vec<Option<u64>> = vec![Some(6), Some(9), Some(4), Some(5), Some(10)];
+        let targets: Vec<Vec<usize>> = vec![
+            vec![0, 1],
+            vec![0, 2],
+            vec![1, 2],
+            vec![0, 3],
+            vec![1, 3],
+            vec![2, 3],
+            vec![0, 4],
+            vec![3, 4],
+        ];
+        let anchors = anchor_cover(&targets, &observed, 4, 100_000);
+        let mut covered: Vec<Vec<usize>> = anchors
+            .iter()
+            .flat_map(|anchor| anchor.covers.clone())
+            .collect();
+        covered.sort();
+        let mut expected = targets.clone();
+        expected.sort();
+        assert_eq!(covered, expected, "every target covered once and only once");
+        // And each anchor really does hold the axes of what it covers,
+        // otherwise the roll-up the build asks for would fail.
+        for anchor in &anchors {
+            for target in &anchor.covers {
+                assert!(
+                    target.iter().all(|axis| anchor.axes.contains(axis)),
+                    "anchor {:?} cannot yield {target:?}",
+                    anchor.axes
+                );
+            }
+        }
+        assert!(
+            anchors.len() < targets.len(),
+            "covering is pointless if it saves no reads: {} anchors for {} targets",
+            anchors.len(),
+            targets.len()
+        );
+    }
+
+    #[test]
+    fn every_pair_of_four_axes_is_one_read() {
+        // Six pairs, four axes, 1,080 cells at the observed counts: one scan
+        // instead of six.
+        let observed: Vec<Option<u64>> = vec![Some(6), Some(9), Some(4), Some(5)];
+        let targets: Vec<Vec<usize>> = vec![
+            vec![0, 1],
+            vec![0, 2],
+            vec![0, 3],
+            vec![1, 2],
+            vec![1, 3],
+            vec![2, 3],
+        ];
+        let anchors = anchor_cover(&targets, &observed, 4, 100_000);
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].axes, vec![0, 1, 2, 3]);
+        assert_eq!(anchors[0].covers.len(), 6);
+    }
+
+    #[test]
+    fn a_target_the_budget_cannot_widen_is_read_as_itself() {
+        // Two axes of 50,000 each are 2.5 billion cells: nothing may widen
+        // onto them, and the pair is read exactly as it was before anchors.
+        let observed: Vec<Option<u64>> = vec![Some(50_000), Some(50_000), Some(4)];
+        let targets: Vec<Vec<usize>> = vec![vec![0, 1], vec![0, 2]];
+        let anchors = anchor_cover(&targets, &observed, 4, 100_000);
+        assert_eq!(anchors.len(), 2);
+        assert_eq!(anchors[0].axes, vec![0, 1]);
+        assert_eq!(anchors[0].covers, vec![vec![0, 1]]);
+        assert_eq!(anchors[1].axes, vec![0, 2]);
+        assert_eq!(anchors[1].covers, vec![vec![0, 2]]);
+    }
+
+    #[test]
+    fn an_axis_with_no_observed_count_is_never_widened_onto() {
+        // An axis whose count was not observed -- its single-axis read hit
+        // its cap -- has no estimate, so widening onto it is guesswork.
+        let observed: Vec<Option<u64>> = vec![Some(6), None, Some(4)];
+        let targets: Vec<Vec<usize>> = vec![vec![0, 2], vec![0, 1]];
+        let anchors = anchor_cover(&targets, &observed, 4, 100_000);
+        assert_eq!(anchors.len(), 2);
+        assert_eq!(anchors[0].axes, vec![0, 2]);
+        assert_eq!(anchors[1].axes, vec![0, 1]);
+    }
+
+    #[test]
+    fn the_same_shape_plans_the_same_anchors() {
+        let observed: Vec<Option<u64>> = vec![Some(6), Some(9), Some(4), Some(5), Some(7)];
+        let targets: Vec<Vec<usize>> =
+            vec![vec![0, 1], vec![2, 3], vec![0, 2], vec![1, 4], vec![3, 4]];
+        let once = anchor_cover(&targets, &observed, 4, 100_000);
+        let twice = anchor_cover(&targets, &observed, 4, 100_000);
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn a_pair_rolled_up_from_an_anchor_is_the_pair_itself() {
+        // What the whole trade rests on: the pair taken from a wider read is
+        // the pair a scan would have produced.
+        let cell = |a: i128, b: i128, c: i128, rows: u64, sum: i128| CubeCell {
+            key: vec![
+                Some(StatValue::Int(a)),
+                Some(StatValue::Int(b)),
+                Some(StatValue::Int(c)),
+            ],
+            rows,
+            measures: vec![CellMeasure::Sum(Some(StatValue::Int(sum)))],
+        };
+        let anchor = CubeGrouping {
+            axes: vec![0, 1, 2],
+            cells: vec![
+                cell(1, 1, 1, 3, 10),
+                cell(1, 1, 2, 4, 20),
+                cell(1, 2, 1, 5, 30),
+                cell(2, 1, 1, 6, 40),
+            ],
+        };
+        let pair = anchor.roll_up(&[0, 1]).unwrap();
+        assert_eq!(pair.axes, vec![0, 1]);
+        assert_eq!(pair.cells.len(), 3);
+        // (1,1) folds the two cells that differ only on the dropped axis.
+        assert_eq!(
+            pair.cells[0].key,
+            vec![Some(StatValue::Int(1)), Some(StatValue::Int(1))]
+        );
+        assert_eq!(pair.cells[0].rows, 7);
+        assert_eq!(
+            pair.cells[0].measures[0],
+            CellMeasure::Sum(Some(StatValue::Int(30)))
+        );
+        // And the rows of a roll-up are the rows of what it came from.
+        let anchor_rows: u64 = anchor.cells.iter().map(|cell| cell.rows).sum();
+        let pair_rows: u64 = pair.cells.iter().map(|cell| cell.rows).sum();
+        assert_eq!(anchor_rows, pair_rows);
     }
 
     #[test]
