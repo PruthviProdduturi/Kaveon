@@ -2714,9 +2714,13 @@ fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<Arr
         } else {
             arr.clone()
         };
-        let naive = compute::cast(
+        let naive = compute::cast_with_options(
             &cast_input,
             &DataType::Timestamp(TimeUnit::Microsecond, None),
+            &compute::CastOptions {
+                safe: false,
+                ..Default::default()
+            },
         )?;
         let values = naive
             .as_any()
@@ -2738,7 +2742,14 @@ fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<Arr
     if matches!(target, CastTarget::Array(_) | CastTarget::Map { .. }) {
         return cast_nested_container(&arr, &arrow_type);
     }
-    Ok(compute::cast(&arr, &arrow_type)?)
+    Ok(compute::cast_with_options(
+        &arr,
+        &arrow_type,
+        &compute::CastOptions {
+            safe: false,
+            ..Default::default()
+        },
+    )?)
 }
 
 /// Evaluate the bounded SQL Server/Fabric sized-text contract lowered by the
@@ -2888,7 +2899,14 @@ fn cast_nested_or_scalar(array: &ArrayRef, target: &DataType) -> Result<ArrayRef
     if matches!(target, DataType::List(_) | DataType::Map(_, _)) {
         cast_nested_container(array, target)
     } else {
-        Ok(compute::cast(array, target)?)
+        Ok(compute::cast_with_options(
+            array,
+            target,
+            &compute::CastOptions {
+                safe: false,
+                ..Default::default()
+            },
+        )?)
     }
 }
 
@@ -18912,6 +18930,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(12), None, None, Some(-4)]
         );
+    }
+
+    #[test]
+    fn strict_cast_rejects_invalid_values() {
+        let schema = Arc::new(arrow::datatypes::Schema::new(vec![
+            arrow::datatypes::Field::new("value", DataType::Utf8, true),
+        ]));
+        let input =
+            RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(vec![Some("bad")]))])
+                .unwrap();
+        let error = evaluate(
+            &Expr::Cast {
+                expr: Box::new(Expr::Column("value".into())),
+                data_type: CastTarget::Int64,
+            },
+            &input,
+        )
+        .expect_err("strict CAST must reject malformed input instead of returning NULL");
+        assert!(matches!(
+            error,
+            KaveonError::Arrow(arrow::error::ArrowError::CastError(_))
+        ));
     }
 
     #[test]

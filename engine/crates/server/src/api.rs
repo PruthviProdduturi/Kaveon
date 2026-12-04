@@ -3115,6 +3115,8 @@ fn task_arithmetic_code(message: &str) -> Option<&'static str> {
         Some("NUMERIC_VALUE_OUT_OF_RANGE")
     } else if message == "arrow: Divide by zero error" {
         Some("DIVISION_BY_ZERO")
+    } else if message.contains("arrow: Cast error: ") {
+        Some("INVALID_CAST_ARGUMENT")
     } else {
         None
     }
@@ -6451,6 +6453,9 @@ async fn shape_trino_response(
             (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO") => {
                 Some((8, "DIVISION_BY_ZERO", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT") => {
+                Some((9, "INVALID_CAST_ARGUMENT", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND") => {
                 Some((47, "COLUMN_NOT_FOUND", "USER_ERROR"))
             }
@@ -8528,6 +8533,9 @@ async fn run_statement_dialect(
                 )) => (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE"),
                 kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::DivideByZero) => {
                     (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO")
+                }
+                kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::CastError(_)) => {
+                    (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT")
                 }
                 _ => (StatusCode::INTERNAL_SERVER_ERROR, "EXECUTION_ERROR"),
             };
@@ -28719,6 +28727,37 @@ mod streamed_root_tests {
             let response = shape_trino_response(native, id, None, None).await;
             assert_eq!(response.status(), expected);
         }
+    }
+
+    #[test]
+    fn distributed_cast_failures_are_classified_as_user_errors() {
+        assert_eq!(
+            task_arithmetic_code("arrow: Cast error: Cannot cast value"),
+            Some("INVALID_CAST_ARGUMENT")
+        );
+        assert_eq!(task_arithmetic_code("worker task failed"), None);
+    }
+
+    #[tokio::test]
+    async fn trino_cast_failure_uses_invalid_cast_argument_contract() {
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "code": "INVALID_CAST_ARGUMENT",
+                "error": "arrow: Cast error: Cannot cast value"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(native, Some("q-cast"), None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["stats"]["state"], "FAILED");
+        assert_eq!(value["error"]["errorCode"], 9);
+        assert_eq!(value["error"]["errorName"], "INVALID_CAST_ARGUMENT");
+        assert_eq!(value["error"]["errorType"], "USER_ERROR");
     }
 
     #[tokio::test]
