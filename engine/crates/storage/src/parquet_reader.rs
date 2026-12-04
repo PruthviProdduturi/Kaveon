@@ -418,6 +418,20 @@ pub(crate) fn dictionary_key_schema(schema: &SchemaRef, keys: &[String]) -> Sche
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
+/// Keep dictionary representation for grouped strings only when the Parquet
+/// dictionary and encoded indices stay compact. Four uncompressed bytes per
+/// input row leaves room for small dictionaries whose page overhead slightly
+/// exceeds one byte per row, without turning near-unique columns into a large
+/// dictionary array.
+fn is_compact_group_dictionary(uncompressed_size: i64, row_count: i64) -> bool {
+    let (Ok(uncompressed_size), Ok(row_count)) =
+        (u64::try_from(uncompressed_size), u64::try_from(row_count))
+    else {
+        return false;
+    };
+    row_count > 0 && uncompressed_size > 0 && uncompressed_size <= row_count.saturating_mul(4)
+}
+
 impl ParquetReader {
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
@@ -487,8 +501,8 @@ impl ParquetReader {
     }
 
     /// Select a physical representation for a downstream grouped aggregate.
-    /// A dictionary page plus less than one uncompressed byte per row is a
-    /// cheap indication of repeated keys. This estimate affects speed only.
+    /// A dictionary page plus a compact uncompressed footprint is a cheap
+    /// indication of repeated keys. This estimate affects speed only.
     pub(crate) fn grouped_schema(&self, candidates: &[String]) -> Result<(SchemaRef, Vec<String>)> {
         let builder = self.open_builder()?;
         let schema = Arc::clone(builder.schema());
@@ -509,8 +523,10 @@ impl ParquetReader {
                         group.columns().iter().any(|column| {
                             column.column_path().parts() == std::slice::from_ref(*name)
                                 && column.dictionary_page_offset().is_some()
-                                && column.uncompressed_size() > 0
-                                && column.uncompressed_size() < group.num_rows()
+                                && is_compact_group_dictionary(
+                                    column.uncompressed_size(),
+                                    group.num_rows(),
+                                )
                         })
                     })
             })
@@ -1685,6 +1701,20 @@ mod tests {
     use parquet::arrow::ArrowWriter;
     use parquet::file::properties::WriterProperties;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    #[test]
+    fn compact_group_dictionary_accepts_country_sized_pages_but_rejects_wide_keys() {
+        // The 504M Delta workload's country dictionary averages 1.009
+        // uncompressed bytes per row and is useful to preserve. The old
+        // one-byte cutoff excluded all 756 row groups despite their dictionary
+        // encoding.
+        assert!(is_compact_group_dictionary(605_337, 600_000));
+        assert!(is_compact_group_dictionary(2_400_000, 600_000));
+        assert!(!is_compact_group_dictionary(2_400_001, 600_000));
+        assert!(!is_compact_group_dictionary(0, 600_000));
+        assert!(!is_compact_group_dictionary(10, 0));
+        assert!(!is_compact_group_dictionary(-1, 600_000));
+    }
 
     const ROW_GROUP_SIZE: usize = 3;
     static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(0);

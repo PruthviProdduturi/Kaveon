@@ -2181,21 +2181,93 @@ impl ColumnarGroups {
             Some(KeyColumn::Text { arena, .. }) => arena.bytes(),
             _ => return Err(exec_err("text sum fast path requires a text key")),
         };
-        let mut created = 0usize;
-        for row in 0..rows {
-            let (word, null) = {
+        // The storage reader can preserve a Parquet dictionary on the group
+        // key.  Translate each dictionary value into the query-local arena
+        // once, then use its integer code for every row in the batch.  Calling
+        // `text_value_at` + `arena.intern` for every row discards the page
+        // dictionary and re-hashes the same short labels hundreds of millions
+        // of times on low-cardinality group-by workloads.
+        let dictionary = if matches!(key_array.data_type(), DataType::Dictionary(_, _)) {
+            Some(
+                key_array
+                    .as_any()
+                    .downcast_ref::<Int32DictionaryArray>()
+                    .ok_or_else(|| exec_err("dictionary text sum key has an invalid key type"))?,
+            )
+        } else {
+            None
+        };
+        let dictionary_ids = if let Some(dictionary) = dictionary {
+            let values = dictionary.values();
+            let cached = match self.keys.first() {
+                Some(KeyColumn::Text {
+                    dictionary_cache: Some(cache),
+                    ..
+                }) if Arc::ptr_eq(&cache.values, values) => Some(cache.by_code.clone()),
+                _ => None,
+            };
+            Some(if let Some(cached) = cached {
+                cached
+            } else {
+                let mut by_code = Vec::with_capacity(values.len());
                 let key = self
                     .keys
                     .first_mut()
                     .ok_or_else(|| exec_err("text sum fast path has no key"))?;
-                let KeyColumn::Text { arena, .. } = key else {
+                let KeyColumn::Text {
+                    arena,
+                    dictionary_cache,
+                    ..
+                } = key
+                else {
                     return Err(exec_err("text sum fast path requires a text key"));
                 };
-                match text_value_at(key_array, row)? {
-                    Some(text) => (arena.intern(&self.hasher, text)?.0 as u64, false),
-                    None => (u64::MAX, true),
+                for code in 0..values.len() {
+                    let text = text_value_at(values, code)?;
+                    by_code.push(
+                        text.map(|text| arena.intern(&self.hasher, text).map(|(id, _)| id))
+                            .transpose()?,
+                    );
                 }
-            };
+                *dictionary_cache = Some(DictionaryCodeCache {
+                    values: Arc::clone(values),
+                    by_code: by_code.clone(),
+                });
+                by_code
+            })
+        } else {
+            None
+        };
+        let mut created = 0usize;
+        for row in 0..rows {
+            let (word, null) =
+                if let (Some(dictionary), Some(by_code)) = (dictionary, dictionary_ids.as_ref()) {
+                    let keys = dictionary.keys();
+                    if keys.is_null(row) {
+                        (u64::MAX, true)
+                    } else {
+                        let code = usize::try_from(keys.value(row))
+                            .map_err(|_| exec_err("dictionary text sum key code is negative"))?;
+                        match by_code.get(code).ok_or_else(|| {
+                            exec_err("dictionary text sum key code is out of bounds")
+                        })? {
+                            Some(id) => (u64::from(*id), false),
+                            None => (u64::MAX, true),
+                        }
+                    }
+                } else {
+                    let key = self
+                        .keys
+                        .first_mut()
+                        .ok_or_else(|| exec_err("text sum fast path has no key"))?;
+                    let KeyColumn::Text { arena, .. } = key else {
+                        return Err(exec_err("text sum fast path requires a text key"));
+                    };
+                    match text_value_at(key_array, row)? {
+                        Some(text) => (arena.intern(&self.hasher, text)?.0 as u64, false),
+                        None => (u64::MAX, true),
+                    }
+                };
             let packed = [word, u64::from(null)];
             let hash = packed_hash(&packed);
             if self.index.is_full() {
@@ -3667,6 +3739,74 @@ mod tests {
         assert_eq!(outputs[0].as_primitive::<Int64Type>().value(0), 24);
         assert_eq!(outputs[0].as_primitive::<Int64Type>().value(1), 7);
         assert_eq!(outputs[0].as_primitive::<Int64Type>().value(2), 5);
+    }
+
+    #[test]
+    fn dictionary_utf8_sum_reuses_translation_for_batches_sharing_a_dictionary() {
+        let dictionary_type =
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let mut groups = ColumnarGroups::new(
+            &[dictionary_type],
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .unwrap();
+        let dictionary_values: ArrayRef = Arc::new(StringArray::from(vec!["surface", "other"]));
+
+        let first_keys: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![Some(0), Some(1), Some(0)]),
+            Arc::clone(&dictionary_values),
+        ));
+        let first_sums: ArrayRef = Arc::new(Int64Array::from(vec![Some(2), Some(7), Some(3)]));
+        groups
+            .push_batch(&[first_keys], &[Some(&first_sums)], 3)
+            .unwrap();
+
+        let arena_bytes_after_first_batch = match &groups.keys[0] {
+            KeyColumn::Text {
+                arena,
+                dictionary_cache: Some(cache),
+                ..
+            } => {
+                assert!(Arc::ptr_eq(&cache.values, &dictionary_values));
+                assert_eq!(cache.by_code.len(), 2);
+                arena.bytes()
+            }
+            _ => panic!("dictionary translation was not cached"),
+        };
+
+        let second_keys: ArrayRef = Arc::new(DictionaryArray::<Int32Type>::new(
+            Int32Array::from(vec![Some(0), Some(0), Some(1)]),
+            Arc::clone(&dictionary_values),
+        ));
+        let second_sums: ArrayRef = Arc::new(Int64Array::from(vec![Some(5), None, Some(11)]));
+        groups
+            .push_batch(&[second_keys], &[Some(&second_sums)], 3)
+            .unwrap();
+
+        let KeyColumn::Text {
+            arena,
+            dictionary_cache: Some(cache),
+            ..
+        } = &groups.keys[0]
+        else {
+            panic!("dictionary translation was lost");
+        };
+        assert!(Arc::ptr_eq(&cache.values, &dictionary_values));
+        assert_eq!(arena.bytes(), arena_bytes_after_first_batch);
+        assert_eq!(
+            groups.group(0),
+            (
+                vec![GroupKey::Utf8(Arc::from("surface"))],
+                vec![AggregateState::IntegerSum { sum: 10, count: 3 }]
+            )
+        );
+        assert_eq!(
+            groups.group(1),
+            (
+                vec![GroupKey::Utf8(Arc::from("other"))],
+                vec![AggregateState::IntegerSum { sum: 18, count: 2 }]
+            )
+        );
     }
 
     #[test]
