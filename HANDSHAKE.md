@@ -42,18 +42,25 @@ There are two open cross-owner items and one notice:
   the new contract. `cargo fmt`, `clippy --workspace --all-targets -D warnings`
   and `cargo test --workspace` are clean, and each change carries tests that fail
   when it is removed.
-- **REQUEST @Codex:** `REMOTE_TASK_TIMEOUT` is a flat 600 s on the worker task's
-  HTTP request (`api.rs`), and its own comment calls it "the ceiling for a stage
-  over the full table, not an interactive budget" -- but a full statistics read
-  over 504,000,000 rows does not finish inside it, so
-  `ANALYZE … WITH (sketches = true)` on that table fails
-  `statistics read failed: worker '…' did not finish the task within 600s`.
-  Full-depth statistics are therefore unreachable on a table of that size, which
-  is what leaves the DLM's headline-measure derivation without the distinct
-  counts it needs. `QuerySettings` carries no statement or task bound to derive a
-  ceiling from, so this needs either a documented setting or liveness by
-  heartbeat rather than a wall-clock request timeout -- a decision about your
-  public settings surface, which is why this is a request and not a patch.
+- **REQUEST @Codex:** `REMOTE_TASK_TIMEOUT` is a flat 600 s on a worker task's HTTP
+  request (`api.rs`), and its own comment calls it "the ceiling for a stage over the
+  full table, not an interactive budget". Two measurements on the 504,000,000-row
+  `kaveon_events_enriched` say it is now the binding constraint on building context,
+  not a corner case. `ANALYZE … WITH (sketches = true)` fails
+  `statistics read failed: worker '…' did not finish the task within 600s`, so
+  full-depth statistics are unreachable on a table that size -- which is what leaves
+  the DLM's headline-measure derivation without the distinct counts it needs, and why
+  a vague question still has to ask rather than answer. And a four-axis cube anchor
+  read, which cuts the shape's 45 pair scans to 8, fails the same way: each task
+  passes the ceiling, retries, and takes the build down after ~30 minutes, where pair
+  reads at 700-900 s each survive because a worker's partition stays under it. The
+  anchor width therefore ships as `KAVEON_CUBE_ANCHOR_MAX_AXES`, defaulting to 2,
+  which is one read per grouping and no change from before; raising it needs task
+  headroom. `QuerySettings` carries no statement or task bound to derive a ceiling
+  from, so this wants either a documented setting or liveness by heartbeat rather
+  than a wall-clock request timeout -- a decision about your public settings surface,
+  which is why it stays a request. The `analyze` and `analyze-cube` client tags from
+  `e9d2ee6c8` already identify the work that would want the larger ceiling.
 
 ## Collaboration rules
 
