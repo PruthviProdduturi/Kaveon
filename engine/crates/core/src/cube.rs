@@ -808,6 +808,25 @@ mod tests {
     }
 
     #[test]
+    fn the_narrowest_width_is_one_read_per_grouping() {
+        // Two axes is the width at which an anchor is the grouping itself --
+        // the behaviour anchors replace, and the default, because the trade
+        // only pays where a worker finishes the wider task inside its own
+        // ceiling. On two workers over 504,000,000 rows a four-axis read did
+        // not: each task passed the 600 s `REMOTE_TASK_TIMEOUT`, retried, and
+        // the build failed, where the same shape read pair by pair got 52 of
+        // its 56 groupings done.
+        let observed: Vec<Option<u64>> = vec![Some(6), Some(9), Some(4)];
+        let targets: Vec<Vec<usize>> = vec![vec![0, 1], vec![0, 2], vec![1, 2]];
+        let anchors = anchor_cover(&targets, &observed, 2, 100_000);
+        assert_eq!(anchors.len(), targets.len(), "no grouping shares a read");
+        for (anchor, target) in anchors.iter().zip(&targets) {
+            assert_eq!(&anchor.axes, target);
+            assert_eq!(anchor.covers, vec![target.clone()]);
+        }
+    }
+
+    #[test]
     fn every_pair_of_four_axes_is_one_read() {
         // Six pairs, four axes, 1,080 cells at the observed counts: one scan
         // instead of six.

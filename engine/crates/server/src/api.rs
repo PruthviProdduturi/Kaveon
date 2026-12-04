@@ -10831,11 +10831,6 @@ struct CubePairWave {
 /// a build never does the work of a cuboid the limit would then refuse.
 /// Deterministic: the same table observed the same way plans the same
 /// wave.
-/// How many axes one anchor read may carry. Four covers the six pairs among
-/// them, which is where the scans-for-cells trade pays best: a fifth axis
-/// multiplies the cells it must hold to cover only four more pairs.
-const CUBE_ANCHOR_MAX_AXES: usize = 4;
-
 fn cube_pair_wave(
     shape: &kaveon_core::TableShape,
     planned: &[Vec<usize>],
@@ -11028,8 +11023,12 @@ async fn build_cube_on_workers(
     // so the width is chosen against what the table holds rather than against
     // the caps the declaration guessed. A pair the budgets cannot widen onto
     // becomes an anchor of its own, which is exactly the read it replaces.
-    let anchors =
-        kaveon_core::cube::anchor_cover(&pairs.wave, &observed, CUBE_ANCHOR_MAX_AXES, max_cells);
+    let anchors = kaveon_core::cube::anchor_cover(
+        &pairs.wave,
+        &observed,
+        state.config.cube_anchor_max_axes,
+        max_cells,
+    );
     let anchor_wave: Vec<Vec<usize>> = anchors.iter().map(|anchor| anchor.axes.clone()).collect();
     for (grouping_read, rows) in read(anchor_wave).await? {
         let read_grouping =
