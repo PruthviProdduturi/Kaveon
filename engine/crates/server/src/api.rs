@@ -4338,7 +4338,12 @@ fn trino_expr_type(expression: &Expr) -> String {
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
             "HyperLogLog".to_owned()
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_HEX") => {
+        Expr::Function { name, .. }
+            if matches!(
+                name.to_ascii_uppercase().as_str(),
+                "FROM_HEX" | "FROM_BASE64"
+            ) =>
+        {
             "varbinary".to_owned()
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("UUID_LITERAL") => {

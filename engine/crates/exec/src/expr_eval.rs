@@ -1,11 +1,11 @@
 use arrow::array::{
-    Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
-    Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, Float32Array, Float32Builder,
-    Float64Array, Float64Builder, GenericListArray, GenericListBuilder, GenericStringBuilder,
-    Int8Array, Int16Array, Int32Array, Int32Builder, Int32DictionaryArray, Int64Array,
-    Int64Builder, LargeListArray, LargeListBuilder, LargeStringArray, LargeStringBuilder,
-    ListArray, ListBuilder, MapArray, NullBuilder, OffsetSizeTrait, PrimitiveArray,
-    PrimitiveBuilder, StringArray, StringBuilder, StringViewArray, StructArray,
+    Array, ArrayRef, AsArray, BinaryBuilder, BinaryViewArray, BooleanArray, BooleanBuilder,
+    Date32Array, Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, Float32Array,
+    Float32Builder, Float64Array, Float64Builder, GenericListArray, GenericListBuilder,
+    GenericStringBuilder, Int8Array, Int16Array, Int32Array, Int32Builder, Int32DictionaryArray,
+    Int64Array, Int64Builder, LargeListArray, LargeListBuilder, LargeStringArray,
+    LargeStringBuilder, ListArray, ListBuilder, MapArray, NullBuilder, OffsetSizeTrait,
+    PrimitiveArray, PrimitiveBuilder, StringArray, StringBuilder, StringViewArray, StructArray,
     Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
@@ -1818,6 +1818,26 @@ fn text_value(arr: &ArrayRef, row: usize) -> Result<Option<&str>> {
         }
         other => Err(KaveonError::Execution(format!(
             "expected VARCHAR, got {other}"
+        ))),
+    }
+}
+
+fn binary_value(arr: &ArrayRef, row: usize) -> Result<Option<&[u8]>> {
+    if arr.is_null(row) {
+        return Ok(None);
+    }
+    match arr.data_type() {
+        DataType::Binary => Ok(Some(arr.as_binary::<i32>().value(row))),
+        DataType::LargeBinary => Ok(Some(arr.as_binary::<i64>().value(row))),
+        DataType::BinaryView => {
+            let values = arr
+                .as_any()
+                .downcast_ref::<BinaryViewArray>()
+                .ok_or_else(|| KaveonError::Execution("expected binary view array".into()))?;
+            Ok(Some(values.value(row)))
+        }
+        other => Err(KaveonError::Execution(format!(
+            "expected VARBINARY, got {other}"
         ))),
     }
 }
@@ -7330,33 +7350,73 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         return Ok(Arc::clone(&args[0]));
     }
-    if upper == "FROM_HEX" {
+    if matches!(upper.as_str(), "FROM_HEX" | "FROM_BASE64") {
         check_arity(name, args, 1)?;
-        let source = as_string_array(&args[0])?;
-        let mut output = BinaryBuilder::with_capacity(num_rows, source.values().len() / 2);
+        let mut output = BinaryBuilder::with_capacity(num_rows, 0);
         for row in 0..num_rows {
-            if source.is_null(row) {
+            let Some(text) = text_value(&args[0], row)? else {
                 output.append_null();
                 continue;
+            };
+            let decoded = if upper == "FROM_BASE64" {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(|_| {
+                        KaveonError::Execution(
+                            "INVALID_FUNCTION_ARGUMENT: invalid base64 input".into(),
+                        )
+                    })?
+            } else {
+                let text = text.as_bytes();
+                if text.len() % 2 != 0 {
+                    return Err(KaveonError::Execution(format!(
+                        "INVALID_FUNCTION_ARGUMENT: FROM_HEX requires an even number of hexadecimal digits, got {}",
+                        text.len()
+                    )));
+                }
+                let mut bytes = Vec::with_capacity(text.len() / 2);
+                for pair in text.as_chunks::<2>().0 {
+                    let high = hex_digit(pair[0]).ok_or_else(|| {
+                        KaveonError::Execution(
+                            "INVALID_FUNCTION_ARGUMENT: FROM_HEX contains a non-hexadecimal digit"
+                                .into(),
+                        )
+                    })?;
+                    let low = hex_digit(pair[1]).ok_or_else(|| {
+                        KaveonError::Execution(
+                            "INVALID_FUNCTION_ARGUMENT: FROM_HEX contains a non-hexadecimal digit"
+                                .into(),
+                        )
+                    })?;
+                    bytes.push((high << 4) | low);
+                }
+                bytes
+            };
+            output.append_value(decoded);
+        }
+        return Ok(Arc::new(output.finish()));
+    }
+    if matches!(upper.as_str(), "TO_HEX" | "TO_BASE64") {
+        check_arity(name, args, 1)?;
+        let mut output = StringBuilder::with_capacity(num_rows, 0);
+        for row in 0..num_rows {
+            let Some(bytes) = binary_value(&args[0], row)? else {
+                output.append_null();
+                continue;
+            };
+            if upper == "TO_BASE64" {
+                use base64::Engine as _;
+                output.append_value(base64::engine::general_purpose::STANDARD.encode(bytes));
+            } else {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let mut encoded = String::with_capacity(bytes.len() * 2);
+                for byte in bytes {
+                    encoded.push(char::from(HEX[usize::from(*byte >> 4)]));
+                    encoded.push(char::from(HEX[usize::from(*byte & 0x0f)]));
+                }
+                output.append_value(encoded);
             }
-            let text = source.value(row).as_bytes();
-            if text.len() % 2 != 0 {
-                return Err(KaveonError::Execution(format!(
-                    "FROM_HEX requires an even number of hexadecimal digits, got {}",
-                    text.len()
-                )));
-            }
-            let mut bytes = Vec::with_capacity(text.len() / 2);
-            for pair in text.as_chunks::<2>().0 {
-                let high = hex_digit(pair[0]).ok_or_else(|| {
-                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
-                })?;
-                let low = hex_digit(pair[1]).ok_or_else(|| {
-                    KaveonError::Execution("FROM_HEX contains a non-hexadecimal digit".into())
-                })?;
-                bytes.push((high << 4) | low);
-            }
-            output.append_value(bytes);
         }
         return Ok(Arc::new(output.finish()));
     }
@@ -18712,6 +18772,49 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_and_hex_codecs_round_trip_binary_values_and_nulls() {
+        let hex: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("4B6176656F6E20E29C93"),
+            Some(""),
+            None,
+        ]));
+        let binary = eval_scalar_function("FROM_HEX", std::slice::from_ref(&hex), 3).unwrap();
+        let base64 = eval_scalar_function("TO_BASE64", std::slice::from_ref(&binary), 3).unwrap();
+        let base64 = base64.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(base64.value(0), "S2F2ZW9uIOKckw==");
+        assert_eq!(base64.value(1), "");
+        assert!(base64.is_null(2));
+
+        let encoded: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("S2F2ZW9uIOKckw=="),
+            Some(""),
+            None,
+        ]));
+        let decoded = eval_scalar_function("FROM_BASE64", &[encoded], 3).unwrap();
+        let decoded = decoded.as_binary::<i32>();
+        assert_eq!(decoded.value(0), b"Kaveon \xe2\x9c\x93");
+        assert_eq!(decoded.value(1), b"");
+        assert!(decoded.is_null(2));
+
+        let hexadecimal = eval_scalar_function("TO_HEX", &[Arc::clone(&binary)], 3).unwrap();
+        let hexadecimal = hexadecimal.as_any().downcast_ref::<StringArray>().unwrap();
+        assert_eq!(hexadecimal.value(0), "4B6176656F6E20E29C93");
+        assert_eq!(hexadecimal.value(1), "");
+        assert!(hexadecimal.is_null(2));
+    }
+
+    #[test]
+    fn binary_codecs_reject_malformed_values_as_function_arguments() {
+        for (function, value) in [("FROM_BASE64", "YQ="), ("FROM_HEX", "0G")] {
+            let input: ArrayRef = Arc::new(StringArray::from(vec![value]));
+            let error = eval_scalar_function(function, &[input], 1)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("INVALID_FUNCTION_ARGUMENT:"), "{error}");
+        }
+    }
 
     #[test]
     fn url_form_encoding_matches_trino_and_replaces_invalid_utf8() {

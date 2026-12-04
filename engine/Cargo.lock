@@ -1987,6 +1987,7 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "arrow",
+ "base64",
  "chrono-tz",
  "criterion",
  "form_urlencoded",
