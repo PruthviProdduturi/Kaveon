@@ -1,6 +1,6 @@
 {
   "scope": "Loopback Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim.",
-  "started_at_utc": "2026-12-04T10:16:52.526617+00:00",
+  "started_at_utc": "2026-12-04T10:24:52.816407+00:00",
   "kaveon_origin": "http://127.0.0.1:18091",
   "kaveon_health_readiness": {
     "health": {
@@ -14,9 +14,9 @@
   },
   "kaveon_binary_name": null,
   "kaveon_binary_sha256": null,
-  "kaveon_image_id": "sha256:d7141a9d14dd3c9bef583cdff025569cb0558856c41a1a64e7f60a22910a2c34",
-  "harness_git_revision": "4403e1147e77ea0dff23c6f6c4652cf1954368b1",
-  "harness_worktree_dirty": true,
+  "kaveon_image_id": "sha256:db666ed30c5110fa2f05163fb1020d772421ec535bbc5038c566f172ebd68c28",
+  "harness_git_revision": "35a2436651125975b6eadaa4eb6116575a9a5a27",
+  "harness_worktree_dirty": false,
   "fixture_sha256": "a357baf418138113690ebf5ef6e12eba696ce33aaa426df338f875e3c7c58dab",
   "python_version": "3.11.9",
   "reference_version": "483",
