@@ -4263,7 +4263,10 @@ fn trino_expr_type(expression: &Expr) -> String {
         }
         .to_owned(),
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("COUNT") || name.eq_ignore_ascii_case("CARDINALITY") =>
+            if name.eq_ignore_ascii_case("COUNT")
+                || name.eq_ignore_ascii_case("CARDINALITY")
+                || name.eq_ignore_ascii_case("APPROX_DISTINCT")
+                || name.eq_ignore_ascii_case("APPROX_COUNT_DISTINCT") =>
         {
             "bigint".to_owned()
         }
@@ -6526,14 +6529,15 @@ async fn shape_trino_response(
         ) {
             for (index, (physical, (_, inferred, _))) in columns.iter().zip(metadata).enumerate() {
                 let physical = physical["type"].as_str().unwrap_or_default();
-                let temporal = (physical.starts_with("Timestamp(")
+                let inferred_from_physical = (physical.starts_with("Timestamp(")
                     && inferred.starts_with("timestamp("))
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
+                    || (physical == "UInt64" && inferred == "bigint")
                     || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
                         && inferred.starts_with("time(")
                         && inferred.ends_with("with time zone"));
-                if temporal && let Some(presented) = presented_types.get_mut(index) {
+                if inferred_from_physical && let Some(presented) = presented_types.get_mut(index) {
                     *presented = inferred.clone();
                 }
             }
@@ -6564,6 +6568,7 @@ async fn shape_trino_response(
                     || ((physical_type.starts_with("Time32(")
                         || physical_type.starts_with("Time64("))
                         && data_type.starts_with("time("))
+                    || (physical_type == "UInt64" && data_type == "bigint")
                     || (matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View")
                         && data_type.starts_with("time(")
                         && data_type.ends_with("with time zone"));
@@ -6776,14 +6781,15 @@ fn trino_result_types(
         {
             for (index, (column, (_, inferred, _))) in columns.iter().zip(metadata).enumerate() {
                 let physical = column["type"].as_str().unwrap_or_default();
-                let temporal = (physical.starts_with("Timestamp(")
+                let inferred_from_physical = (physical.starts_with("Timestamp(")
                     && inferred.starts_with("timestamp("))
+                    || (physical == "UInt64" && inferred == "bigint")
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
                         && inferred.starts_with("time("))
                     || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
                         && inferred.starts_with("time(")
                         && inferred.ends_with("with time zone"));
-                if temporal {
+                if inferred_from_physical {
                     types[index] = inferred;
                 }
             }
@@ -27894,6 +27900,24 @@ mod streamed_root_tests {
             trino_signature_for_sql_type(&metadata[0].1),
             Some(serde_json::json!({"rawType": "HyperLogLog", "arguments": []}))
         );
+    }
+
+    #[tokio::test]
+    async fn trino_approx_distinct_exposes_bigint_without_decimal_wrapping() {
+        let sql = "SELECT APPROX_DISTINCT(x) AS n FROM (VALUES (1), (2)) AS t(x)";
+        let native = Json(serde_json::json!({
+            "columns": [{"name": "n", "type": "UInt64"}],
+            "data": [[3]]
+        }))
+        .into_response();
+        let response = shape_trino_response(native, None, None, Some(sql)).await;
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["columns"][0]["type"], "bigint");
+        assert_eq!(value["columns"][0]["typeSignature"]["rawType"], "bigint");
+        assert_eq!(value["data"][0][0], 3);
     }
 
     #[test]
