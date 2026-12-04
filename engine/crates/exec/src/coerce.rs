@@ -101,7 +101,7 @@ fn normalized_type(data_type: &DataType) -> DataType {
     }
 }
 
-fn common_type(left: &DataType, right: &DataType) -> Result<DataType> {
+pub(crate) fn common_type(left: &DataType, right: &DataType) -> Result<DataType> {
     use DataType::*;
     if left == right {
         return Ok(left.clone());
@@ -118,6 +118,16 @@ fn common_type(left: &DataType, right: &DataType) -> Result<DataType> {
         } else {
             Utf8
         });
+    }
+    if let (List(left_field), List(right_field)) = (left, right) {
+        let element_type = common_type(left_field.data_type(), right_field.data_type())?;
+        return Ok(List(Arc::new(
+            left_field
+                .as_ref()
+                .clone()
+                .with_data_type(element_type)
+                .with_nullable(left_field.is_nullable() || right_field.is_nullable()),
+        )));
     }
 
     if let (Some((left_signed, left_bits)), Some((right_signed, right_bits))) =

@@ -3694,6 +3694,70 @@ fn array_has_duplicates<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Resul
     Ok(Arc::new(result.finish()))
 }
 
+/// Repeat each nested-array value in a list without flattening its child
+/// structure. This uses Arrow slices so it works for arbitrary nested value
+/// types (including lists of maps/rows) and preserves null inner arrays.
+fn array_repeat_nested<L: OffsetSizeTrait>(
+    elements: &GenericListArray<L>,
+    counts: &Int64Array,
+    num_rows: usize,
+    max_repeat: i64,
+) -> Result<ArrayRef> {
+    let mut offsets = Vec::with_capacity(num_rows + 1);
+    let mut valid = Vec::with_capacity(num_rows);
+    let mut chunks = Vec::<ArrayRef>::new();
+    let mut total_values = 0usize;
+    offsets.push(L::zero());
+
+    for row in 0..num_rows {
+        if counts.is_null(row) {
+            valid.push(false);
+            offsets.push(L::from_usize(total_values).ok_or_else(|| {
+                KaveonError::Execution("ARRAY_REPEAT result offset overflow".into())
+            })?);
+            continue;
+        }
+
+        let count = counts.value(row);
+        if !(0..=max_repeat).contains(&count) {
+            return Err(KaveonError::Execution(format!(
+                "ARRAY_REPEAT count must be between 0 and {max_repeat}"
+            )));
+        }
+        valid.push(true);
+        for _ in 0..count {
+            // A slice retains the row's validity and nested value buffers, so
+            // null and non-null inner arrays are repeated without rebuilding.
+            chunks.push(Arc::new(elements.slice(row, 1)) as ArrayRef);
+            total_values = total_values.checked_add(1).ok_or_else(|| {
+                KaveonError::Execution("ARRAY_REPEAT result offset overflow".into())
+            })?;
+        }
+        offsets.push(
+            L::from_usize(total_values).ok_or_else(|| {
+                KaveonError::Execution("ARRAY_REPEAT result offset overflow".into())
+            })?,
+        );
+    }
+
+    let values = if chunks.is_empty() {
+        arrow::array::new_empty_array(elements.data_type())
+    } else {
+        let chunks = chunks
+            .iter()
+            .map(|chunk| chunk.as_ref() as &dyn Array)
+            .collect::<Vec<_>>();
+        compute::concat(&chunks)?
+    };
+    let field = Arc::new(Field::new("item", elements.data_type().clone(), true));
+    Ok(Arc::new(GenericListArray::<L>::try_new(
+        field,
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        values,
+        Some(arrow::buffer::NullBuffer::from(valid)),
+    )?))
+}
+
 fn array_reverse_generic<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<ArrayRef> {
     let mut selected = Vec::<ArrayRef>::new();
     let mut offsets = vec![L::zero()];
@@ -5962,23 +6026,25 @@ fn array_concat_variadic<L: OffsetSizeTrait>(
     let mut chunks = Vec::<ArrayRef>::new();
     let mut offsets = vec![L::zero()];
     let mut valid = Vec::with_capacity(num_rows);
+    let mut total_values = 0usize;
     for row in 0..num_rows {
         if arrays.iter().any(|array| array.is_null(row)) {
             valid.push(false);
-            offsets.push(
-                L::from_usize(chunks.iter().map(|chunk| chunk.len()).sum()).ok_or_else(|| {
-                    KaveonError::Execution("ARRAY_CONCAT result offset overflow".into())
-                })?,
-            );
+            offsets.push(L::from_usize(total_values).ok_or_else(|| {
+                KaveonError::Execution("ARRAY_CONCAT result offset overflow".into())
+            })?);
             continue;
         }
         valid.push(true);
         for array in arrays {
-            chunks.push(array.value(row));
+            let chunk = array.value(row);
+            total_values = total_values.checked_add(chunk.len()).ok_or_else(|| {
+                KaveonError::Execution("ARRAY_CONCAT result offset overflow".into())
+            })?;
+            chunks.push(chunk);
         }
-        let length = chunks.iter().map(|chunk| chunk.len()).sum::<usize>();
         offsets.push(
-            L::from_usize(length).ok_or_else(|| {
+            L::from_usize(total_values).ok_or_else(|| {
                 KaveonError::Execution("ARRAY_CONCAT result offset overflow".into())
             })?,
         );
@@ -7534,6 +7600,62 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         {
             data_type = DataType::LargeUtf8;
         }
+        if args
+            .iter()
+            .any(|arg| matches!(arg.data_type(), DataType::List(_)))
+        {
+            let mut common = DataType::Null;
+            for arg in args {
+                if matches!(arg.data_type(), DataType::List(_) | DataType::Null) {
+                    common = crate::coerce::common_type(&common, arg.data_type())?;
+                } else {
+                    return Err(KaveonError::Execution(format!(
+                        "ARRAY elements must have one common type, found {}",
+                        arg.data_type()
+                    )));
+                }
+            }
+            let normalized = args
+                .iter()
+                .map(|arg| {
+                    if arg.data_type() == &common {
+                        Ok(Arc::clone(arg))
+                    } else if arg.data_type() == &DataType::Null {
+                        Ok(arrow::array::new_null_array(&common, arg.len()))
+                    } else {
+                        cast_nested_container(arg, &common)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut child_chunks = Vec::with_capacity(num_rows.saturating_mul(args.len()));
+            let mut offsets = vec![0_i32];
+            for row in 0..num_rows {
+                for arg in &normalized {
+                    child_chunks.push(arg.slice(row, 1));
+                }
+                offsets.push(
+                    i32::try_from(child_chunks.len()).map_err(|_| {
+                        KaveonError::Execution("ARRAY result offset overflow".into())
+                    })?,
+                );
+            }
+            let values = if child_chunks.is_empty() {
+                arrow::array::new_empty_array(&common)
+            } else {
+                let chunks = child_chunks
+                    .iter()
+                    .map(|chunk| chunk.as_ref() as &dyn Array)
+                    .collect::<Vec<_>>();
+                compute::concat(&chunks)?
+            };
+            let field = Arc::new(Field::new("item", common, true));
+            return Ok(Arc::new(ListArray::try_new(
+                field,
+                OffsetBuffer::new(ScalarBuffer::from(offsets)),
+                values,
+                None,
+            )?));
+        }
         if args.iter().any(|arg| {
             arg.data_type() != &data_type
                 && arg.data_type() != &DataType::Null
@@ -8167,11 +8289,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }};
         }
         return match args[0].data_type() {
-            DataType::List(field) if field.data_type() == &DataType::Int64 => {
-                // Keep the nested-array case explicit until the generic Arrow
-                // builder path can preserve every nested type.  This covers
-                // the common Trino ARRAY<bigint> form without silently
-                // coercing or flattening the inner list.
+            DataType::List(_) => {
                 let elements = args[0]
                     .as_any()
                     .downcast_ref::<ListArray>()
@@ -8180,37 +8298,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             "ARRAY_REPEAT requires a regular LIST for nested values".into(),
                         )
                     })?;
-                let mut builder = ListBuilder::new(ListBuilder::new(Int64Builder::new()));
-                for row in 0..num_rows {
-                    if counts.is_null(row) {
-                        builder.append(false);
-                        continue;
-                    }
-                    let count = counts.value(row);
-                    if !(0..=MAX_ARRAY_REPEAT).contains(&count) {
-                        return Err(KaveonError::Execution(
-                            "ARRAY_REPEAT count must be between 0 and 1000000".into(),
-                        ));
-                    }
-                    if elements.is_null(row) {
-                        for _ in 0..count {
-                            builder.values().append(false);
-                        }
-                    } else {
-                        let inner = elements.value(row);
-                        let inner = inner.as_primitive::<Int64Type>();
-                        for _ in 0..count {
-                            for value in inner.iter() {
-                                builder.values().values().append_option(value);
-                            }
-                            builder.values().append(true);
-                        }
-                    }
-                    builder.append(true);
-                }
-                Ok(Arc::new(builder.finish()) as ArrayRef)
+                array_repeat_nested(elements, counts, num_rows, MAX_ARRAY_REPEAT)
             }
-            DataType::LargeList(field) if field.data_type() == &DataType::Int64 => {
+            DataType::LargeList(_) => {
                 let elements = args[0]
                     .as_any()
                     .downcast_ref::<LargeListArray>()
@@ -8219,35 +8309,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             "ARRAY_REPEAT requires a large LIST for nested values".into(),
                         )
                     })?;
-                let mut builder = LargeListBuilder::new(LargeListBuilder::new(Int64Builder::new()));
-                for row in 0..num_rows {
-                    if counts.is_null(row) {
-                        builder.append(false);
-                        continue;
-                    }
-                    let count = counts.value(row);
-                    if !(0..=MAX_ARRAY_REPEAT).contains(&count) {
-                        return Err(KaveonError::Execution(
-                            "ARRAY_REPEAT count must be between 0 and 1000000".into(),
-                        ));
-                    }
-                    if elements.is_null(row) {
-                        for _ in 0..count {
-                            builder.values().append(false);
-                        }
-                    } else {
-                        let inner = elements.value(row);
-                        let inner = inner.as_primitive::<Int64Type>();
-                        for _ in 0..count {
-                            for value in inner.iter() {
-                                builder.values().values().append_option(value);
-                            }
-                            builder.values().append(true);
-                        }
-                    }
-                    builder.append(true);
-                }
-                Ok(Arc::new(builder.finish()) as ArrayRef)
+                array_repeat_nested(elements, counts, num_rows, MAX_ARRAY_REPEAT)
             }
             DataType::Boolean => repeat_primitive!(
                 BooleanArray,
@@ -8821,7 +8883,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 "MAP_CONCAT requires at least 2 arguments".into(),
             ));
         }
-        let maps = args
+        let source_maps = args
             .iter()
             .map(|arg| {
                 arg.as_any()
@@ -8829,8 +8891,63 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     .ok_or_else(|| KaveonError::Execution("MAP_CONCAT requires MAP values".into()))
             })
             .collect::<Result<Vec<_>>>()?;
-        let key_type = maps[0].keys().data_type().clone();
-        let value_type = maps[0].values().data_type().clone();
+        let mut key_type = source_maps[0].keys().data_type().clone();
+        let mut value_type = source_maps[0].values().data_type().clone();
+        for map in source_maps.iter().skip(1) {
+            key_type = crate::coerce::common_type(&key_type, map.keys().data_type())?;
+            value_type = crate::coerce::common_type(&value_type, map.values().data_type())?;
+        }
+        let DataType::Map(entry_field, sorted) = args[0].data_type() else {
+            return Err(KaveonError::Execution(
+                "MAP_CONCAT requires MAP values".into(),
+            ));
+        };
+        let DataType::Struct(entry_fields) = entry_field.data_type() else {
+            return Err(KaveonError::Execution(
+                "MAP_CONCAT requires key/value entry fields".into(),
+            ));
+        };
+        let target_fields: arrow::datatypes::Fields = vec![
+            Arc::new(
+                entry_fields[0]
+                    .as_ref()
+                    .clone()
+                    .with_data_type(key_type.clone()),
+            ),
+            Arc::new(
+                entry_fields[1]
+                    .as_ref()
+                    .clone()
+                    .with_data_type(value_type.clone()),
+            ),
+        ]
+        .into();
+        let target_map_type = DataType::Map(
+            Arc::new(Field::new(
+                entry_field.name(),
+                DataType::Struct(target_fields),
+                entry_field.is_nullable(),
+            )),
+            *sorted,
+        );
+        let normalized = args
+            .iter()
+            .map(|arg| {
+                if arg.data_type() == &target_map_type {
+                    Ok(Arc::clone(arg))
+                } else {
+                    cast_nested_container(arg, &target_map_type)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let maps = normalized
+            .iter()
+            .map(|arg| {
+                arg.as_any()
+                    .downcast_ref::<MapArray>()
+                    .ok_or_else(|| KaveonError::Execution("MAP_CONCAT requires MAP values".into()))
+            })
+            .collect::<Result<Vec<_>>>()?;
         if !matches!(
             &key_type,
             DataType::Boolean
@@ -11372,6 +11489,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     }};
                 }
                 match list.value_type() {
+                    DataType::Int32 => contains_primitive!(Int32Type, DataType::Int32),
                     DataType::Int64 => {
                         let needle = compute::cast(&args[1], &DataType::Int64)?;
                         let needle = needle.as_primitive::<Int64Type>();
@@ -12414,6 +12532,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }};
             }
             match list.value_type() {
+                DataType::Int32 => reverse_primitive!(Int32Type, Int32Builder::new()),
                 DataType::Int64 => {
                     let mut builder = ListBuilder::new(Int64Builder::new());
                     for row in 0..num_rows {
@@ -12633,6 +12752,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }};
             }
             match list.value_type() {
+                DataType::Int32 => slice_primitive!(Int32Type, Int32Builder::new()),
                 DataType::Int64 => {
                     let mut builder = ListBuilder::new(Int64Builder::new());
                     for row in 0..num_rows {
@@ -14699,11 +14819,27 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .ok_or_else(|| {
                     KaveonError::Execution("ARRAY_CONCAT requires ARRAY/List values".into())
                 })?;
-            if left.len() != right.len() || left.value_type() != right.value_type() {
+            if left.len() != right.len() {
                 return Err(KaveonError::Execution(
-                    "ARRAY_CONCAT requires arrays with matching row counts and element types"
-                        .into(),
+                    "ARRAY_CONCAT requires arrays with matching row counts".into(),
                 ));
+            }
+            if left.value_type() != right.value_type() {
+                let common_type =
+                    crate::coerce::common_type(&left.value_type(), &right.value_type())?;
+                let target = DataType::List(Arc::new(Field::new("item", common_type, true)));
+                let normalized_left = compute::cast(&args[0], &target)?;
+                let normalized_right = compute::cast(&args[1], &target)?;
+                let normalized = [normalized_left, normalized_right];
+                let lists = normalized
+                    .iter()
+                    .map(|array| {
+                        array.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+                            KaveonError::Execution("ARRAY_CONCAT requires ARRAY/List values".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return array_concat_variadic(&lists, num_rows);
             }
             // Complex element types (nested arrays, ROWs, and MAPs) cannot
             // use the primitive builders below, but Arrow can concatenate
@@ -14791,6 +14927,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }};
             }
             match left.value_type() {
+                DataType::Int32 => concat_primitive!(Int32Type, Int32Builder::new()),
                 DataType::Int64 => concat_primitive!(Int64Type, Int64Builder::new()),
                 DataType::Float64 => concat_primitive!(Float64Type, Float64Builder::new()),
                 DataType::Date32 => {
@@ -15023,6 +15160,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }};
             }
             match list.value_type() {
+                DataType::Int32 => append_primitive!(Int32Type, Int32Builder::new()),
                 DataType::Int64 => append_primitive!(Int64Type, Int64Builder::new()),
                 DataType::Float64 => append_primitive!(Float64Type, Float64Builder::new()),
                 DataType::Date32 => {
@@ -15255,6 +15393,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }};
             }
             match list.value_type() {
+                DataType::Int32 => remove_primitive!(Int32Type, Int32Builder::new()),
                 DataType::Int64 => remove_primitive!(Int64Type, Int64Builder::new()),
                 DataType::Float64 => remove_primitive!(Float64Type, Float64Builder::new()),
                 DataType::Date32 => {
@@ -21177,6 +21316,49 @@ mod tests {
     }
 
     #[test]
+    fn array_concat_append_and_prepend_support_int32_elements() {
+        let mut left = ListBuilder::new(Int32Builder::new());
+        left.values().append_value(1);
+        left.values().append_value(2);
+        left.append(true);
+        let mut right = ListBuilder::new(Int32Builder::new());
+        right.values().append_value(3);
+        right.append(true);
+        let left = Arc::new(left.finish()) as ArrayRef;
+        let right = Arc::new(right.finish()) as ArrayRef;
+
+        let concatenated =
+            eval_scalar_function("ARRAY_CONCAT", &[Arc::clone(&left), Arc::clone(&right)], 1)
+                .unwrap();
+        let concatenated = concatenated.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            concatenated.value(0).as_primitive::<Int32Type>().values(),
+            &[1, 2, 3]
+        );
+
+        let element = Arc::new(Int32Array::from(vec![Some(3)])) as ArrayRef;
+        let appended = eval_scalar_function(
+            "ARRAY_APPEND",
+            &[Arc::clone(&left), Arc::clone(&element)],
+            1,
+        )
+        .unwrap();
+        let appended = appended.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            appended.value(0).as_primitive::<Int32Type>().values(),
+            &[1, 2, 3]
+        );
+
+        let element = Arc::new(Int32Array::from(vec![Some(0)])) as ArrayRef;
+        let prepended = eval_scalar_function("ARRAY_PREPEND", &[left, element], 1).unwrap();
+        let prepended = prepended.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            prepended.value(0).as_primitive::<Int32Type>().values(),
+            &[0, 1, 2]
+        );
+    }
+
+    #[test]
     fn array_concat_accepts_mixed_list_offset_widths() {
         use arrow::array::{Int64Builder, LargeListBuilder, ListBuilder};
 
@@ -22408,6 +22590,28 @@ mod tests {
         let list = value.as_any().downcast_ref::<ListArray>().unwrap();
         let values = list.value(0).as_primitive::<Int64Type>().clone();
         assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some(40), Some(20)]);
+
+        let mut input = ListBuilder::new(Int32Builder::new());
+        input.values().append_value(1);
+        input.values().append_value(2);
+        input.values().append_value(3);
+        input.append(true);
+        let sliced = eval_scalar_function(
+            "ARRAY_SLICE",
+            &[
+                Arc::new(input.finish()) as ArrayRef,
+                Arc::new(Int64Array::from(vec![Some(2)])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![Some(3)])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![Some(1)])) as ArrayRef,
+            ],
+            1,
+        )
+        .unwrap();
+        let sliced = sliced.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(
+            sliced.value(0).as_primitive::<Int32Type>().values(),
+            &[2, 3]
+        );
     }
 
     #[test]

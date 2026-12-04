@@ -5613,6 +5613,19 @@ fn ast_value_to_expr(value: &ast::Value) -> Result<Expr> {
         ast::Value::Number(n, _) => {
             if let Ok(i) = n.parse::<i64>() {
                 Ok(Expr::Literal(ScalarValue::Int64(i)))
+            } else if !n.contains('.')
+                && let Ok(value) = n.parse::<i128>()
+                && n.trim_start_matches(['-', '+']).len() <= 38
+            {
+                // Keep wide integer literals exact. Falling back to f64 here
+                // loses low bits above 2^53 and can make a valid UINT64 cast
+                // fail before the cast expression is evaluated.
+                let precision = n.trim_start_matches(['-', '+']).len().max(1) as u8;
+                Ok(Expr::Literal(ScalarValue::Decimal128 {
+                    value,
+                    precision,
+                    scale: 0,
+                }))
             } else if n.contains('.') {
                 let (int_part, frac_part) = n.split_once('.').unwrap();
                 let scale = frac_part.len() as i8;

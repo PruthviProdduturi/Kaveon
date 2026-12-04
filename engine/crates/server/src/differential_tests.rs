@@ -4467,15 +4467,13 @@ fn distributed_array_uint64_outside_bigint_range_fails_closed() {
     let plan = bound_plan(statement, &manager);
     let pool = QueryMemoryPool::new("distributed-array-uint64-overflow", 16 << 20).unwrap();
     let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool).unwrap();
-    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
-    assert_eq!(expected, vec!["[, 2]"]);
+    let local_error = local.operator.next_batch().unwrap_err().to_string();
+    assert!(local_error.contains("UINT64 value is outside BIGINT range"));
     drop(local);
-    let actual = canonical_rows(
-        &execute_distributed(statement, &plan, &manager, 3, &pool)
-            .expect("distributed overflow query must fail closed as NULL"),
-        true,
-    );
-    assert_eq!(actual, expected);
+    let distributed_error = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_err()
+        .to_string();
+    assert!(distributed_error.contains("UINT64 value is outside BIGINT range"));
     assert_eq!(pool.snapshot().current_bytes, 0);
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -4942,7 +4940,9 @@ fn distributed_unnest_typed_null_decimal_map_preserves_schema_and_padding() {
             vec![
                 DataType::Decimal128(10, 2),
                 DataType::Decimal128(8, 3),
-                DataType::Int64,
+                // Trino types bare integer literals as INTEGER; only
+                // WITH ORDINALITY is BIGINT.
+                DataType::Int32,
                 DataType::Int64,
             ],
             vec![
@@ -7930,7 +7930,15 @@ fn the_differential_sweep_matches_across_parquet_encodings_and_execution_paths()
         let pool = QueryMemoryPool::new("differential", 256 * 1024 * 1024).unwrap();
         let mut planned = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
             .unwrap_or_else(|error| panic!("{statement}: {error}"));
-        let rows = canonical_rows(&drain(planned.operator.as_mut()), ordered);
+        let mut batches = Vec::new();
+        while let Some(batch) = planned
+            .operator
+            .next_batch()
+            .unwrap_or_else(|error| panic!("{statement} (local execution): {error}"))
+        {
+            batches.push(batch);
+        }
+        let rows = canonical_rows(&batches, ordered);
         drop(planned);
         assert_eq!(
             pool.snapshot().current_bytes,
@@ -7957,11 +7965,16 @@ fn the_differential_sweep_matches_across_parquet_encodings_and_execution_paths()
         .map(|(name, template, ordered)| (*name, *template, *ordered, 0.0))
         .chain(APPROXIMATE_CASES.iter().copied())
         .collect::<Vec<_>>();
-    let only_case = std::env::var("KAVEON_DIFF_ONLY").ok();
+    let only_cases = std::env::var("KAVEON_DIFF_ONLY").ok().map(|value| {
+        value
+            .split(',')
+            .map(str::to_owned)
+            .collect::<std::collections::HashSet<_>>()
+    });
     for (name, template, ordered, tolerance) in &cases {
-        if only_case
-            .as_deref()
-            .is_some_and(|selected| selected != *name)
+        if only_cases
+            .as_ref()
+            .is_some_and(|selected| !selected.contains(*name))
         {
             continue;
         }

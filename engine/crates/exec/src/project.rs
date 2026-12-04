@@ -225,10 +225,11 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
             // projection probe has zero rows. Infer its element type from
             // the lambda's parameter columns instead of accepting the
             // evaluator's empty-input Null array.
-            if name.eq_ignore_ascii_case("ZIP_WITH")
-                && let Some(data_type) = expression_data_type(expr, schema)
-            {
-                return Ok((Field::new(output_name, data_type, true), None));
+            if name.eq_ignore_ascii_case("ZIP_WITH") {
+                let inferred = expression_data_type(expr, schema);
+                if let Some(data_type) = inferred {
+                    return Ok((Field::new(output_name, data_type, true), None));
+                }
             }
             if name.eq_ignore_ascii_case("FILTER")
                 && let Some(data_type) = expression_data_type(expr, schema)
@@ -280,6 +281,7 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
 fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
     match expr {
         Expr::Literal(value) => Some(value.data_type()),
+        Expr::Cast { data_type, .. } => Some(data_type.to_arrow_type()),
         Expr::Column(name) => crate::expr_eval::resolve_column_index(schema, name)
             .ok()
             .map(|index| schema.field(index).data_type().clone()),
@@ -888,12 +890,38 @@ fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
                 Some(left)
             } else if matches!(left, DataType::Float64) || matches!(right, DataType::Float64) {
                 Some(DataType::Float64)
+            } else if matches!(
+                op,
+                kaveon_core::BinaryOp::Plus
+                    | kaveon_core::BinaryOp::Minus
+                    | kaveon_core::BinaryOp::Multiply
+                    | kaveon_core::BinaryOp::TrinoMultiply
+                    | kaveon_core::BinaryOp::Divide
+                    | kaveon_core::BinaryOp::Modulo
+            ) && is_integer_type(&left)
+                && is_integer_type(&right)
+            {
+                crate::coerce::common_type(&left, &right).ok()
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+fn is_integer_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+    )
 }
 
 fn format_function_name(name: &str, args: &[Expr]) -> String {
