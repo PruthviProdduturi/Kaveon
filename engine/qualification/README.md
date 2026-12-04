@@ -285,47 +285,63 @@ on the same image and 504M Delta snapshot with:
 The runner rotates all four capacities and fixes the query to `sum_by_country`,
 batch size to 8192 rows, reader cap to 2, local parallelism to 4, parallel
 aggregation off, and both engines to 4 CPUs/8 GiB. It rotates the starting
-capacity, checks the active-file
-manifest, exact Trino 483 rows/schema, and records local read calls/bytes/time,
-Parquet CPU/residual, and container resource samples. It rotates the first
-capacity to reduce order bias. Treat all larger
-capacities with the same image, snapshot and query. On the current local 504M
-grouped-SUM experiment (three warm samples per capacity, rotated order), the
-medians were 27.40 s at 8 KiB, 20.22 s at 16 KiB, 18.74 s at 32 KiB and 29.97 s
-at 64 KiB. Exact result/schema checks passed. The 32 KiB setting reduced local
-read calls from about 121k to 51.6k without a material memory increase; 64 KiB
-was slower. The runtime default is 32 KiB for local Parquet reads. These are
-local candidate measurements from a dirty source tree and one query shape; they
-do not establish a general or distributed performance claim. Requalify on a
-clean immutable build before broadening the claim.
+capacity, checks the active-file manifest, exact Trino 483 rows/schema, and
+records local read calls/bytes/time, Parquet CPU/residual, and container
+resource samples. It rotates the first capacity to reduce order bias. Treat
+all larger capacities with the same image, snapshot and query. An earlier
+comparison reported 27.40 s at 8 KiB, 20.22 s at 16 KiB, 18.74 s at 32 KiB
+and 29.97 s at 64 KiB. A later source audit found that the Engine did not
+consume the buffer-size setting during those runs: every local reader used the
+standard 8 KiB `BufReader`. Those numbers are retained only as observations of
+the effective 8 KiB path; they are not valid evidence for comparing buffer
+sizes or choosing a default.
+
+The corrected setting is wired into `CountingFile` and covered by storage unit
+tests. On a new immutable release image, eight interleaved runs used the same
+504M-row Delta snapshot, Trino 483, four CPUs/eight GiB, eight Delta readers
+and 32K-row batches. Every run passed exact result and schema checks. This
+initial result is superseded by the expanded comparison below. For `sum_1col`,
+the first two invocations per setting had medians of 2.743 s at 8 KiB and
+1.707 s at 32 KiB. For `sum_by_country`, they were 8.478 s and 8.477 s.
+
+After an expanded comparison of four invocations and 20 measured samples per
+setting, 32 KiB is now the local Parquet reader default. On this snapshot, the
+`sum_1col` median fell from 2.679 s to 1.649 s (38.5%); its maximum sampled
+Kaveon memory peak did not increase (25.8 MB at 8 KiB, 25.1 MB at 32 KiB).
+For `sum_by_country`, the median changed from 8.345 s to 8.238 s (1.3%), with
+maximum sampled memory peaks of 47.5 MB and 49.6 MB. All samples had exact
+results and schemas. This is a local-file default supported by two query shapes
+on one immutable dataset and a four-CPU/eight-GiB host; it does not establish a
+distributed, remote-storage, or engine-wide performance claim. Requalify other
+local file workloads before claiming a general benefit.
 
 ### Local Delta read-ahead concurrency
 
 For the narrow direct local-Delta grouped-SUM path, `--local-delta-parallel-readers`
-opts into at most four source-reader threads. The reader cap is independent of
+opts into at most eight source-reader threads. The reader cap is independent of
 `--local-parallelism`: readers can block on local I/O while aggregate CPU lanes
 remain at their separately configured limit. Every queued Arrow batch reserves
 from the query memory pool, and scan telemetry records the actual maximum
 overlap. The override applies only to eligible direct scans of 2–256 files; it
 does not change distributed worker task parallelism or enable other query shapes.
 
-Compare cap 1 and cap 4 by changing only this setting, keeping the same image,
+Compare reader caps by changing only this setting, keeping the same image,
 snapshot, query, batch size, Parquet buffer, CPU/memory limits, and cache policy.
-On the current local 504M-row grouped-SUM run with the 32 KiB default read
-buffer, three warm samples had medians of 33.14 s at cap 1 and 18.55 s at cap 4,
-with exact result and schema parity. Cap 8 did not improve over cap 4 and is no
-longer supported. These runs are local candidate evidence from a dirty source
-tree; they are coordinator-only and filesystem-cache sensitive, not a
-distributed or release-performance claim. For example:
+On a local 504M-row grouped-SUM workload, increasing read-ahead above eight did
+not improve the Kaveon-to-Trino latency ratio. Requests above eight are clamped
+by the Engine. The qualification runner's Parquet read-buffer setting controls
+the actual `BufReader` capacity used by local file readers. The Engine and
+qualification-runner defaults are both 32 KiB. Local candidate results are
+not a distributed or release-performance claim. For example:
 
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/scale_504m.py `
   --docker-image kaveon-engine:range-reader-current-source `
   --query-id sum_by_country `
   --warmups 1 --repetitions 3 `
-  --local-parallelism 4 --local-delta-parallel-readers 4 `
-  --delta-batch-size 8192 --local-parquet-buffer-capacity 8192 `
-  --output tmp/qualification-matched/local-delta-readers-4
+  --local-parallelism 1 --local-delta-parallel-readers 8 `
+  --delta-batch-size 32768 --local-parquet-buffer-capacity 32768 `
+  --output tmp/qualification-matched/local-delta-readers-8
 ```
 
 This is an experiment, not a production default. Retain exact result/schema

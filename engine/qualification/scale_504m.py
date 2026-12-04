@@ -685,16 +685,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "KAVEON_LOCAL_PARALLELISM": str(args.local_parallelism),
         "KAVEON_LOCAL_DELTA_PARALLEL_READERS": str(args.local_delta_parallel_readers),
         "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY": str(args.local_parquet_buffer_capacity),
-        "KAVEON_LOCAL_PARQUET_MMAP": str(args.local_parquet_mmap).lower(),
         "KAVEON_DELTA_BATCH_SIZE": str(args.delta_batch_size),
         "KAVEON_QUERY_MEMORY_LIMIT_BYTES": str(4 * 1024**3),
         "KAVEON_MEMORY_ADMISSION_LIMIT_BYTES": str(6 * 1024**3),
     }
-    scan_cpu_timing_enabled = os.environ.get("KAVEON_SCAN_CPU_TIMING", "").strip().lower() in {
-        "1", "true", "on", "yes",
-    }
-    if scan_cpu_timing_enabled:
-        env["KAVEON_SCAN_CPU_TIMING"] = "1"
     parquet_range_diagnostics_enabled = args.parquet_range_diagnostics
     if parquet_range_diagnostics_enabled:
         env["KAVEON_PARQUET_RANGE_DIAGNOSTICS"] = "1"
@@ -723,9 +717,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "scan_configuration": {
             "delta_batch_size_rows": args.delta_batch_size,
             "local_parquet_buffer_capacity_bytes": args.local_parquet_buffer_capacity,
-            "local_parquet_mmap": args.local_parquet_mmap,
             "local_parallelism": args.local_parallelism,
-            "scan_cpu_timing_enabled": scan_cpu_timing_enabled,
             "parquet_range_diagnostics_enabled": parquet_range_diagnostics_enabled,
             "local_delta_parallel_readers_requested": args.local_delta_parallel_readers,
             "active_delta_file_count": active_delta_file_count,
@@ -1133,8 +1125,6 @@ def main() -> int:
                         choices=LOCAL_PARQUET_BUFFER_CAPACITY_CHOICES,
                         default=DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
                         help="Local Parquet BufReader capacity per active local reader in bytes (32768 default; includes an experimental 24576-byte candidate).")
-    parser.add_argument("--local-parquet-mmap", action="store_true",
-                        help="Opt in to Linux read-only memory mapping for immutable local Parquet files; not supported on other operating systems.")
     parser.add_argument("--parquet-range-diagnostics", action="store_true",
                         help="Record selected Parquet byte ranges and gaps; diagnostic runs include instrumentation overhead.")
     parser.add_argument("--output", type=Path, required=True)

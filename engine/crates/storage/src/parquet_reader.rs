@@ -27,9 +27,26 @@ use crate::scan_predicate::{
 };
 use crate::{ScanMetrics, ScanPartition};
 
+fn local_parquet_buffer_capacity() -> usize {
+    parse_local_parquet_buffer_capacity(
+        std::env::var("KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_local_parquet_buffer_capacity(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|capacity| LOCAL_PARQUET_BUFFER_CAPACITIES.contains(capacity))
+        .unwrap_or(DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY)
+}
+
 // Larger batches amortize parquet decoder and aggregate dispatch overhead on
 // analytic scans while remaining bounded by the query memory admission.
 const DEFAULT_BATCH_SIZE: usize = 65_536;
+const DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY: usize = 32_768;
+const LOCAL_PARQUET_BUFFER_CAPACITIES: [usize; 5] = [8_192, 16_384, 24_576, 32_768, 65_536];
 
 #[derive(Clone, Debug)]
 pub struct ParquetFileMetadata {
@@ -73,6 +90,7 @@ enum ParquetBatchInner {
 struct CountingFile {
     file: Arc<File>,
     metrics: ScanMetrics,
+    read_buffer_capacity: usize,
 }
 
 struct CountingReader {
@@ -105,7 +123,7 @@ impl ChunkReader for CountingFile {
         file.seek(SeekFrom::Start(start))
             .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
         Ok(CountingReader {
-            reader: BufReader::new(file),
+            reader: BufReader::with_capacity(self.read_buffer_capacity, file),
             metrics: self.metrics.clone(),
         })
     }
@@ -793,6 +811,7 @@ impl ParquetReader {
         let file = CountingFile {
             file: Arc::new(file),
             metrics: self.metrics.clone().unwrap_or_default(),
+            read_buffer_capacity: local_parquet_buffer_capacity(),
         };
         let metadata = parquet::file::metadata::ParquetMetaDataReader::new()
             .parse_and_finish(&file)
@@ -1714,6 +1733,33 @@ mod tests {
         assert!(!is_compact_group_dictionary(0, 600_000));
         assert!(!is_compact_group_dictionary(10, 0));
         assert!(!is_compact_group_dictionary(-1, 600_000));
+    }
+
+    #[test]
+    fn local_parquet_buffer_capacity_accepts_only_qualified_sizes() {
+        assert_eq!(parse_local_parquet_buffer_capacity(Some("8192")), 8_192);
+        assert_eq!(parse_local_parquet_buffer_capacity(Some("32768")), 32_768);
+        assert_eq!(parse_local_parquet_buffer_capacity(None), 32_768);
+        assert_eq!(parse_local_parquet_buffer_capacity(Some("0")), 32_768);
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some("not-a-size")),
+            32_768
+        );
+        assert_eq!(parse_local_parquet_buffer_capacity(Some("12345")), 32_768);
+    }
+
+    #[test]
+    fn local_counting_reader_uses_configured_buffer_capacity() {
+        let fixture = fixture();
+        let counting = CountingFile {
+            file: Arc::new(File::open(&fixture.0).expect("fixture should open")),
+            metrics: ScanMetrics::default(),
+            read_buffer_capacity: 32_768,
+        };
+        let reader = counting
+            .get_read(0)
+            .expect("counting reader should be constructed");
+        assert_eq!(reader.reader.capacity(), 32_768);
     }
 
     const ROW_GROUP_SIZE: usize = 3;
