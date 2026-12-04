@@ -380,7 +380,11 @@ class AnalyzeTests(unittest.TestCase):
     def test_the_depth_flags_reach_the_bridge_and_the_summary_comes_back(self):
         result, analyze = self._run(TableAnalyze(sketches=True))
         self.assertEqual(analyze.call_args.args[:3], ("Benchmarks", "tpch_sf1", "region"))
-        self.assertEqual(analyze.call_args.kwargs, {"sketches": True, "distinct": False, "cube": False})
+        self.assertEqual(analyze.call_args.kwargs,
+                         {"sketches": True, "distinct": False, "cube": False,
+                          # No column list asked for: the cheap per-column count
+                          # is opt-in, so the statement is the one it always was.
+                          "columns": None})
         self.assertEqual(result["result"]["row_count"], 5)
         self.assertEqual(result["result"]["cube_cells"], 240)
         self.assertEqual(result["queryId"], "q9")
@@ -604,3 +608,66 @@ class ADeclaredShapeReachesTheEngine(unittest.TestCase):
             with self.subTest(reason=reason):
                 with self.assertRaises(ValidationError):
                     TableCreate(**{**TABLE_BODY, "shape": bad})
+
+
+class CountingNamedColumnsExactly(unittest.TestCase):
+    """`ANALYZE t WITH (columns = ARRAY[…])` is the cheapest useful form -- one
+    `COUNT(DISTINCT col)` scan per column named -- and nothing could ask for
+    it: `TableAnalyze` carried `sketches`, `distinct` and `cube` only, so a
+    request naming columns was silently dropped by pydantic and the Engine ran
+    a bare metadata `ANALYZE` instead, answering `distinct_columns: 0`.
+
+    It matters because the cardinality of a few dimensions is exactly what the
+    DLM's value index and its headline-measure derivation need. On a
+    504,000,000-row table, paying for every column (`distinct`) or a whole
+    table read (`sketches`) to learn it is the difference between minutes and
+    hours -- and on a small cluster, between finishing and not.
+    """
+
+    def test_the_named_columns_reach_the_statement(self):
+        seen = {}
+
+        def capture(statement, catalog, schema, tag, _x, maintenance=False):
+            seen["statement"] = statement
+            raise RuntimeError("stop once the statement is assembled")
+
+        with patch.object(engine_bridge, "_statement_payload", side_effect=capture):
+            with self.assertRaises(RuntimeError):
+                engine_bridge.analyze_table("C", "public", "t", "a@b.c", "Admin",
+                                            columns=["surface", "team_size"])
+        self.assertEqual(seen["statement"],
+                         "ANALYZE public.t WITH (columns = ARRAY['surface', 'team_size'])")
+
+    def test_no_columns_is_the_statement_it_always_was(self):
+        seen = {}
+
+        def capture(statement, catalog, schema, tag, _x, maintenance=False):
+            seen["statement"] = statement
+            raise RuntimeError("stop")
+
+        with patch.object(engine_bridge, "_statement_payload", side_effect=capture):
+            with self.assertRaises(RuntimeError):
+                engine_bridge.analyze_table("C", "public", "t", "a@b.c", "Admin", sketches=True)
+        self.assertEqual(seen["statement"], "ANALYZE public.t WITH (sketches = true)")
+
+    def test_a_column_list_is_accepted_and_normalised(self):
+        self.assertEqual(TableAnalyze(columns=["surface", "team_size"]).columns,
+                         ["surface", "team_size"])
+        self.assertIsNone(TableAnalyze().columns)
+
+    def test_the_two_spellings_of_the_same_count_are_refused_together(self):
+        with self.assertRaises(ValidationError):
+            TableAnalyze(distinct=True, columns=["surface"])
+
+    def test_a_column_name_that_is_not_an_identifier_is_refused_here(self):
+        """Teeth: the name becomes an escaped string literal either way, so
+        this is about answering a typo with the reason instead of the Engine's
+        "no such column"."""
+        for bad in ("bad name", "a;DROP TABLE t", "1col", "sur face"):
+            with self.subTest(column=bad):
+                with self.assertRaises(ValidationError):
+                    TableAnalyze(columns=[bad])
+
+    def test_a_repeated_column_is_refused(self):
+        with self.assertRaises(ValidationError):
+            TableAnalyze(columns=["surface", "surface"])

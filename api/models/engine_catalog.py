@@ -5,6 +5,7 @@ schemas and tables, Trino type names for columns. The Engine's own ids,
 revisions and Arrow types are derived here, never typed by hand.
 """
 
+import re
 from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -253,11 +254,50 @@ class TableAnalyze(BaseModel):
     `sketches` reads the columns once to build the distinct-count and quantile
     sketches; `distinct` counts distinct values exactly instead of estimating
     them; `cube` builds the cells of the table's declared shape in the same
-    scan. Each is a property of the Engine's ANALYZE statement, assembled from
-    these flags alone."""
+    scan. `columns` counts just those columns exactly, which is the cheapest
+    useful form -- one `COUNT(DISTINCT col)` scan per column named, against
+    `distinct`'s scan of every column and `sketches`' read of the whole table.
+
+    Each is a property of the Engine's ANALYZE statement, assembled from these
+    fields alone; a column name is checked here against the identifier form
+    before it reaches the statement."""
     sketches: bool = False
     distinct: bool = False
     cube: bool = False
+    # The Engine has always accepted `WITH (columns = ARRAY[...])`, and nothing
+    # could ask for it: the cardinality of a few dimensions is what the DLM's
+    # value index and its headline-measure derivation need, and paying for
+    # every column or a full table read to get it is the difference between
+    # minutes and hours on a large table.
+    columns: Optional[list[str]] = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("columns")
+    @classmethod
+    def plain_columns(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        if value is None:
+            return None
+        names = [_plain(name, "Column name") for name in value]
+        for name in names:
+            # A plain SQL identifier, as every other column name here is. The
+            # name reaches the statement as an escaped string literal either
+            # way, so this is about answering a typo with the reason rather
+            # than with the Engine's "no such column".
+            if not re.match(IDENTIFIER, name):
+                raise ValueError(f"Column name is not a plain identifier: {name}")
+        if len(set(names)) != len(names):
+            raise ValueError("Each column may be named once")
+        return names
+
+    @model_validator(mode="after")
+    def one_distinct_form(self):
+        # The Engine refuses `distinct` beside `columns` -- they are two
+        # spellings of the same count -- so say so here rather than at the
+        # Engine, naming both.
+        if self.distinct and self.columns:
+            raise ValueError(
+                "distinct counts every column and columns counts the ones you name; "
+                "use one or the other")
+        return self
 
 
 class TableReplace(BaseModel):

@@ -908,7 +908,7 @@ READ_ANALYZE_TIMEOUT_SECONDS = 600
 
 
 def analyze_table(catalog, schema, table, actor, role, *, sketches=False, distinct=False,
-                  cube=False, metadata_only=False, timeout=None):
+                  cube=False, columns=None, metadata_only=False, timeout=None):
     """Run ANALYZE over one table.
 
     The statement is assembled here from the table's own catalog names and
@@ -927,6 +927,13 @@ def analyze_table(catalog, schema, table, actor, role, *, sketches=False, distin
         timeout = CUBE_ANALYZE_TIMEOUT_SECONDS if cube else READ_ANALYZE_TIMEOUT_SECONDS
     properties = [f"{name} = true" for name, on in
                   (("distinct", distinct), ("sketches", sketches), ("cube", cube)) if on]
+    if columns:
+        # The column list is the one part of this statement that comes from a
+        # caller, so each name is quoted as an identifier and never
+        # interpolated raw -- the same rule as the schema and table above.
+        names = ", ".join("'" + _quote_ident(name).strip('"').replace("'", "''") + "'"
+                          for name in columns)
+        properties.append(f"columns = ARRAY[{names}]")
     statement = f"ANALYZE {_quote_ident(schema)}.{_quote_ident(table)}"
     if properties:
         statement += " WITH (" + ", ".join(properties) + ")"
