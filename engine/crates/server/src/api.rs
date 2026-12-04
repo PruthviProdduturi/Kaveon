@@ -4268,7 +4268,8 @@ fn trino_expr_type(expression: &Expr) -> String {
             if name.eq_ignore_ascii_case("COUNT")
                 || name.eq_ignore_ascii_case("CARDINALITY")
                 || name.eq_ignore_ascii_case("APPROX_DISTINCT")
-                || name.eq_ignore_ascii_case("APPROX_COUNT_DISTINCT") =>
+                || name.eq_ignore_ascii_case("APPROX_COUNT_DISTINCT")
+                || name.eq_ignore_ascii_case("BIT_COUNT") =>
         {
             "bigint".to_owned()
         }

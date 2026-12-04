@@ -7285,6 +7285,39 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
     } else {
         name.to_uppercase()
     };
+    if upper == "BIT_COUNT" {
+        check_arity(name, args, 2)?;
+        let values = args[0].as_primitive::<Int64Type>();
+        let widths = args[1].as_primitive::<Int64Type>();
+        let mut result = Vec::with_capacity(num_rows);
+        for row in 0..num_rows {
+            if values.is_null(row) || widths.is_null(row) {
+                result.push(None);
+                continue;
+            }
+            let value = values.value(row);
+            let bits = widths.value(row);
+            if !(2..=64).contains(&bits) {
+                return Err(KaveonError::Execution(format!(
+                    "INVALID_FUNCTION_ARGUMENT: Bits specified in bit_count must be between 2 and 64, got {bits}"
+                )));
+            }
+            let minimum = -(1_i128 << (bits - 1));
+            let maximum = (1_i128 << (bits - 1)) - 1;
+            if i128::from(value) < minimum || i128::from(value) > maximum {
+                return Err(KaveonError::Execution(format!(
+                    "INVALID_FUNCTION_ARGUMENT: Number must be representable with the bits specified. {value} cannot be represented with {bits} bits"
+                )));
+            }
+            let mask = if bits == 64 {
+                u64::MAX
+            } else {
+                (1_u64 << bits) - 1
+            };
+            result.push(Some(i64::from((value as u64 & mask).count_ones())));
+        }
+        return Ok(Arc::new(Int64Array::from(result)));
+    }
     if matches!(
         upper.as_str(),
         "INTERVAL_YEAR_MONTH_LITERAL" | "INTERVAL_DAY_TIME_LITERAL"
@@ -18814,6 +18847,23 @@ mod tests {
                 .to_string();
             assert!(error.contains("INVALID_FUNCTION_ARGUMENT:"), "{error}");
         }
+    }
+
+    #[test]
+    fn bit_count_uses_signed_width_and_rejects_unrepresentable_values() {
+        let values: ArrayRef = Arc::new(Int64Array::from(vec![7, -1, -7, -128]));
+        let widths: ArrayRef = Arc::new(Int64Array::from(vec![64, 64, 8, 8]));
+        let result = eval_scalar_function("BIT_COUNT", &[values, widths], 4).unwrap();
+        let result = result.as_primitive::<Int64Type>();
+        assert_eq!(result.values(), &[3, 64, 6, 1]);
+
+        let values: ArrayRef = Arc::new(Int64Array::from(vec![7]));
+        let widths: ArrayRef = Arc::new(Int64Array::from(vec![2]));
+        let error = eval_scalar_function("BIT_COUNT", &[values, widths], 1)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("INVALID_FUNCTION_ARGUMENT:"), "{error}");
+        assert!(error.contains("7 cannot be represented with 2 bits"));
     }
 
     #[test]
