@@ -282,13 +282,15 @@ impl TransactionRegistry {
     async fn stage_product_command(
         &self,
         owner: &str,
+        admin: bool,
         id: &str,
         command: kaveon_sql::parser::ProductDmlCommand,
     ) -> Result<CatalogSnapshot, RegistryError> {
         let mut sessions = self.sessions.lock().await;
         expire(&mut sessions);
         let session = owned_session(&mut sessions, owner, id)?;
-        let (change, document) = product_change(session.transaction.snapshot(), owner, command)?;
+        let (change, document) =
+            product_change(session.transaction.snapshot(), owner, admin, command)?;
         reject_grant_changes(&change)?;
         let document_total =
             document
@@ -317,6 +319,7 @@ impl TransactionRegistry {
     async fn stage_product_commands(
         &self,
         owner: &str,
+        admin: bool,
         id: &str,
         commands: Vec<kaveon_sql::parser::ProductDmlCommand>,
         capture_deleted_documents: bool,
@@ -424,12 +427,14 @@ impl TransactionRegistry {
                             {
                                 continue;
                             }
-                            if record
-                                .unique_values
-                                .get("owner_principal")
-                                .map(String::as_str)
-                                != Some(owner)
-                            {
+                            if !product_write_permitted(
+                                record
+                                    .unique_values
+                                    .get("owner_principal")
+                                    .map(String::as_str),
+                                owner,
+                                admin,
+                            ) {
                                 return Err(RegistryError::OwnershipForbidden);
                             }
                             if expanded.len() >= MAX_PRODUCT_INSERT_SELECT_ROWS {
@@ -495,12 +500,14 @@ impl TransactionRegistry {
                             {
                                 continue;
                             }
-                            if record
-                                .unique_values
-                                .get("owner_principal")
-                                .map(String::as_str)
-                                != Some(owner)
-                            {
+                            if !product_write_permitted(
+                                record
+                                    .unique_values
+                                    .get("owner_principal")
+                                    .map(String::as_str),
+                                owner,
+                                admin,
+                            ) {
                                 return Err(RegistryError::OwnershipForbidden);
                             }
                             if expanded.len() >= MAX_PRODUCT_INSERT_SELECT_ROWS {
@@ -539,12 +546,14 @@ impl TransactionRegistry {
                             {
                                 continue;
                             }
-                            if record
-                                .unique_values
-                                .get("owner_principal")
-                                .map(String::as_str)
-                                != Some(owner)
-                            {
+                            if !product_write_permitted(
+                                record
+                                    .unique_values
+                                    .get("owner_principal")
+                                    .map(String::as_str),
+                                owner,
+                                admin,
+                            ) {
                                 return Err(RegistryError::OwnershipForbidden);
                             }
                             if expanded.len() >= MAX_PRODUCT_INSERT_SELECT_ROWS {
@@ -576,7 +585,7 @@ impl TransactionRegistry {
                     } => {
                         if kind == "typed_row" {
                             let (table, row) =
-                                typed_row_document(&row_id, &document_json, owner, 1)?;
+                                typed_row_document(&row_id, &document_json, owner, admin, 1)?;
                             if let Some(existing) = session
                                 .transaction
                                 .snapshot()
@@ -828,7 +837,7 @@ impl TransactionRegistry {
                 } = &command
                     && kind == "typed_row"
                 {
-                    let (table, row) = typed_row_document(row_id, document_json, owner, 1)?;
+                    let (table, row) = typed_row_document(row_id, document_json, owner, admin, 1)?;
                     if let Some(existing) = session
                         .transaction
                         .snapshot()
@@ -848,7 +857,7 @@ impl TransactionRegistry {
                     None
                 };
                 let (change, document) =
-                    product_change(session.transaction.snapshot(), owner, command)?;
+                    product_change(session.transaction.snapshot(), owner, admin, command)?;
                 reject_grant_changes(&change)?;
                 let document_total =
                     document
@@ -1407,6 +1416,7 @@ fn reject_grant_changes(change: &CatalogChange) -> Result<(), RegistryError> {
 fn product_change(
     snapshot: &CatalogSnapshot,
     owner: &str,
+    admin: bool,
     command: kaveon_sql::parser::ProductDmlCommand,
 ) -> Result<ProductStage, RegistryError> {
     use kaveon_sql::parser::ProductDmlCommand;
@@ -1418,6 +1428,7 @@ fn product_change(
         } => product_change(
             snapshot,
             owner,
+            admin,
             ProductDmlCommand::Create {
                 kind,
                 id,
@@ -1430,7 +1441,7 @@ fn product_change(
             document_json,
         } => {
             if kind == "typed_row" {
-                let (table, row) = typed_row_document(&id, &document_json, owner, 1)?;
+                let (table, row) = typed_row_document(&id, &document_json, owner, admin, 1)?;
                 return Ok((CatalogChange::InsertTypedRow { table, row }, None));
             }
             let kind = record_kind(&kind)?;
@@ -1467,7 +1478,7 @@ fn product_change(
                             RegistryError::Invalid("typed row revision overflow".into())
                         })?;
                         let (incoming_table, _) =
-                            typed_row_document(&id, &document_json, owner, next_revision)?;
+                            typed_row_document(&id, &document_json, owner, admin, next_revision)?;
                         if incoming_table != table {
                             return Err(RegistryError::Invalid(
                                 "typed row upsert cannot change its table".into(),
@@ -1476,6 +1487,7 @@ fn product_change(
                         return product_change(
                             snapshot,
                             owner,
+                            admin,
                             ProductDmlCommand::Update {
                                 kind,
                                 id,
@@ -1490,6 +1502,7 @@ fn product_change(
                         return product_change(
                             snapshot,
                             owner,
+                            admin,
                             ProductDmlCommand::Create {
                                 kind,
                                 id,
@@ -1509,6 +1522,7 @@ fn product_change(
                 product_change(
                     snapshot,
                     owner,
+                    admin,
                     ProductDmlCommand::Update {
                         kind,
                         id,
@@ -1520,6 +1534,7 @@ fn product_change(
                 product_change(
                     snapshot,
                     owner,
+                    admin,
                     ProductDmlCommand::Create {
                         kind,
                         id,
@@ -1542,6 +1557,7 @@ fn product_change(
                 product_change(
                     snapshot,
                     owner,
+                    admin,
                     ProductDmlCommand::Delete {
                         kind,
                         id,
@@ -1552,6 +1568,7 @@ fn product_change(
                 product_change(
                     snapshot,
                     owner,
+                    admin,
                     ProductDmlCommand::Create {
                         kind,
                         id,
@@ -1591,7 +1608,7 @@ fn product_change(
                 let revision = expected_revision
                     .checked_add(1)
                     .ok_or_else(|| RegistryError::Invalid("typed row revision overflow".into()))?;
-                let (table, row) = typed_row_document(&id, &document_json, owner, revision)?;
+                let (table, row) = typed_row_document(&id, &document_json, owner, admin, revision)?;
                 let current = snapshot
                     .typed_rows
                     .get(&table)
@@ -1700,10 +1717,24 @@ struct TypedRowDocument {
     owner_principal: String,
 }
 
+/// Whether a writer may change a product record that belongs to
+/// `record_owner`.
+///
+/// Ownership is the rule. Admin is the exception, and it is the one the read
+/// path already makes (`product_document_at` admits `Role::Admin` over any
+/// owner): without it the records the platform seeds -- owned by `system` --
+/// could be read by an Admin and changed by nobody, so a seeded dataset could
+/// never be renamed, described or curated. A record keeps the owner it had;
+/// admitting the write does not transfer it.
+fn product_write_permitted(record_owner: Option<&str>, owner: &str, admin: bool) -> bool {
+    admin || record_owner == Some(owner)
+}
+
 fn typed_row_document(
     id: &str,
     document_json: &str,
     owner: &str,
+    admin: bool,
     expected_revision: u64,
 ) -> Result<(String, TypedRow), RegistryError> {
     let document: TypedRowDocument = serde_json::from_str(document_json)
@@ -1713,7 +1744,7 @@ fn typed_row_document(
             "typed row identity or revision does not match the SQL mutation".into(),
         ));
     }
-    if document.owner_principal != owner {
+    if !product_write_permitted(Some(document.owner_principal.as_str()), owner, admin) {
         return Err(RegistryError::OwnershipForbidden);
     }
     let mut columns = document.columns;
@@ -2807,8 +2838,13 @@ async fn execute_sql(
         kaveon_sql::parser::parse_native_transactional(&request.sql),
         Ok(kaveon_sql::parser::NativeTransactionalStatement::Commit)
     );
-    let response =
-        execute_sql_request(&state.product_transactions, &identity.principal, request).await;
+    let response = execute_sql_request(
+        &state.product_transactions,
+        &identity.principal,
+        identity.role == crate::security::Role::Admin,
+        request,
+    )
+    .await;
     if commits && response.status().is_success() {
         // Committed product data may be what a cached result read.
         state.result_cache.clear();
@@ -2852,7 +2888,13 @@ async fn stage_sql_batch(
     }
     match state
         .product_transactions
-        .stage_product_commands(&identity.principal, &transaction_id, commands, false)
+        .stage_product_commands(
+            &identity.principal,
+            identity.role == crate::security::Role::Admin,
+            &transaction_id,
+            commands,
+            false,
+        )
         .await
     {
         Ok((snapshot, _, _)) => Json(snapshot).into_response(),
@@ -3064,6 +3106,7 @@ fn bind_transaction_parameters(
 async fn execute_sql_request(
     registry: &TransactionRegistry,
     owner: &str,
+    admin: bool,
     request: SqlTransactionRequest,
 ) -> Response {
     use kaveon_sql::parser::{
@@ -3216,6 +3259,7 @@ async fn execute_sql_request(
             match registry
                 .stage_product_commands(
                     owner,
+                    admin,
                     &id,
                     commands.clone(),
                     returning
@@ -3953,6 +3997,7 @@ mod tests {
         let dml = registry
             .stage_product_command(
                 "ana",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "typed_row".into(),
@@ -4014,6 +4059,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('restart-proof', '{"name":"Restart proof"}')"#.into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -4026,6 +4072,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -4270,6 +4317,7 @@ mod tests {
         let preview = registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -4298,6 +4346,7 @@ mod tests {
         let preview = registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Update {
                     kind: "dataset".into(),
@@ -4327,6 +4376,7 @@ mod tests {
         let preview = registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Delete {
                     kind: "dataset".into(),
@@ -4366,6 +4416,7 @@ mod tests {
         let error = registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -4535,6 +4586,40 @@ mod tests {
     }
 
     #[test]
+    fn an_admin_may_write_a_record_it_does_not_own_and_a_stranger_may_not() {
+        // Ownership is the rule; Admin is the exception the read path already
+        // makes. Without it the records the platform seeds -- owned by
+        // `system` -- are readable by an Admin and changeable by nobody.
+        assert!(product_write_permitted(Some("system"), "system", false));
+        assert!(!product_write_permitted(Some("system"), "alice", false));
+        assert!(product_write_permitted(Some("system"), "alice", true));
+        assert!(!product_write_permitted(Some("bob"), "alice", false));
+        assert!(product_write_permitted(Some("bob"), "alice", true));
+        // A record with no owner recorded is still not a free-for-all.
+        assert!(!product_write_permitted(None, "alice", false));
+        assert!(product_write_permitted(None, "alice", true));
+    }
+
+    #[test]
+    fn an_admin_edit_leaves_the_record_with_the_owner_it_had() {
+        // Admitting the write must not transfer the record: the point is to
+        // curate what the platform seeded, not to take it.
+        let document = r#"{"table":"dataset","primary_key":"ds-1","revision":1,"columns":{},"owner_principal":"system"}"#;
+        assert_eq!(
+            typed_row_document("ds-1", document, "alice", false, 1).unwrap_err(),
+            RegistryError::OwnershipForbidden,
+            "a stranger is refused exactly as before"
+        );
+        let (table, row) = typed_row_document("ds-1", document, "alice", true, 1).unwrap();
+        assert_eq!(table, "dataset");
+        assert_eq!(
+            row.columns["owner_principal"],
+            TypedValue::String("system".into()),
+            "the Admin's write keeps `system` as the owner"
+        );
+    }
+
+    #[test]
     fn query_history_is_owner_isolated_and_binds_optional_dataset() {
         let (_,_,references,values)=product_document(ProductRecordKind::QueryHistory,"q1",1,
             r#"{"id":"q1","sql_text":"SELECT 1","database_name":"db","executed_at":"2026-01-01T00:00:00","execution_time":1,"row_count":1,"status":"success","error_message":null,"user_email":"alice","trigger_source":"lab","dataset_id":"ds","tables_used":"[]"}"#).unwrap();
@@ -4590,13 +4675,14 @@ mod tests {
             },
         ] {
             registry
-                .stage_product_command("alice", &begun.transaction_id, command)
+                .stage_product_command("alice", false, &begun.transaction_id, command)
                 .await
                 .unwrap();
         }
         let stale = registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "chart".into(),
@@ -4650,7 +4736,7 @@ mod tests {
             },
         ] {
             registry
-                .stage_product_command("alice", &begun.transaction_id, command)
+                .stage_product_command("alice", false, &begun.transaction_id, command)
                 .await
                 .unwrap();
         }
@@ -4701,7 +4787,7 @@ mod tests {
                 document_json: r#"{"definition_id":"orders","definition_revision":1,"status":"building","artifact":null}"#.into(),
             },
         ] {
-            registry.stage_product_command("alice", &begun.transaction_id, command).await.unwrap();
+            registry.stage_product_command("alice", false, &begun.transaction_id, command).await.unwrap();
         }
         let mut transaction = registry.take("alice", &begun.transaction_id).await.unwrap();
         transaction.bind_request_digest(b"dlm-run-create").unwrap();
@@ -4712,6 +4798,7 @@ mod tests {
             registry
                 .stage_product_command(
                     "bob",
+                    false,
                     &bob_session.transaction_id,
                     ProductDmlCommand::Update {
                         kind: "dlm_run".into(),
@@ -4739,6 +4826,7 @@ mod tests {
                 registry
                     .stage_product_command(
                         "alice",
+                        false,
                         &invalid.transaction_id,
                         ProductDmlCommand::Create {
                             kind: "dlm_run".into(),
@@ -4752,7 +4840,7 @@ mod tests {
         }
 
         let begun = registry.begin("alice").await.unwrap();
-        registry.stage_product_command("alice", &begun.transaction_id, ProductDmlCommand::Update {
+        registry.stage_product_command("alice", false, &begun.transaction_id, ProductDmlCommand::Update {
             kind: "dlm_run".into(), id: "run-1".into(), expected_revision: 1,
             document_json: format!(r#"{{"definition_id":"orders","definition_revision":1,"status":"ready","artifact":{{"path":"dlm/orders/run-1/manifest.json","sha256":"{}"}}}}"#, "a".repeat(64)),
         }).await.unwrap();
@@ -4761,7 +4849,7 @@ mod tests {
         transaction.commit().await.unwrap();
 
         let begun = registry.begin("alice").await.unwrap();
-        let error = registry.stage_product_command("alice", &begun.transaction_id, ProductDmlCommand::Update {
+        let error = registry.stage_product_command("alice", false, &begun.transaction_id, ProductDmlCommand::Update {
             kind: "dlm_run".into(), id: "run-1".into(), expected_revision: 2,
             document_json: r#"{"definition_id":"orders","definition_revision":1,"status":"failed","artifact":null}"#.into(),
         }).await.unwrap_err();
@@ -4809,6 +4897,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "dashboard".into(),
@@ -4838,7 +4927,7 @@ mod tests {
             let begun = registry.begin("bob").await.unwrap();
             assert_eq!(
                 registry
-                    .stage_product_command("bob", &begun.transaction_id, command)
+                    .stage_product_command("bob", false, &begun.transaction_id, command)
                     .await
                     .unwrap_err(),
                 RegistryError::OwnershipForbidden
@@ -4858,7 +4947,7 @@ mod tests {
     async fn sql_endpoint_dispatches_product_dml_and_commit_to_owner_session() {
         let (registry, catalog) = registry().await;
         let begun = registry.begin("alice").await.unwrap();
-        let response = execute_sql_request(&registry, "alice", SqlTransactionRequest {
+        let response = execute_sql_request(&registry, "alice", false, SqlTransactionRequest {
             sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Orders"}')"#.into(),
             transaction_id: Some(begun.transaction_id.clone()),
             parameters: vec![],
@@ -4868,6 +4957,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -4899,6 +4989,7 @@ mod tests {
             let response = execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: sql.into(),
                     transaction_id: Some(begun.transaction_id.clone()),
@@ -4914,6 +5005,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE kaveon.product.datasets SET document_json = '{\"updated\":true}' WHERE id IN ('one', 'two') AND revision = 1".into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -4926,6 +5018,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -4963,6 +5056,7 @@ mod tests {
             let response = execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: sql.into(),
                     transaction_id: Some(begun.transaction_id.clone()),
@@ -4978,6 +5072,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE kaveon.product.datasets SET document_json = '{\"updated\":true}' WHERE id IN ('one', 'missing') AND revision = 1".into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -4993,6 +5088,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -5024,6 +5120,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Orders"}') RETURNING *"#.into(),
                 transaction_id: Some(begun.transaction_id),
@@ -5052,6 +5149,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Orders"}')"#.into(),
                 transaction_id: Some(first.transaction_id.clone()),
@@ -5065,6 +5163,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -5081,6 +5180,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Changed"}') ON CONFLICT ON CONSTRAINT datasets_pkey DO NOTHING RETURNING id, revision, document_json"#.into(),
                 transaction_id: Some(retry.transaction_id.clone()),
@@ -5099,6 +5199,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(retry.transaction_id),
@@ -5126,6 +5227,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('orders', '{}')"
                         .into(),
@@ -5142,6 +5244,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(create.transaction_id),
@@ -5158,6 +5261,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE product.datasets AS target SET document_json = CAST('{\"name\":\"Orders\"}' AS JSON) WHERE id = 'orders' AND revision = 1 RETURNING *".into(),
                 transaction_id: Some(update.transaction_id.clone()),
@@ -5181,6 +5285,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(update.transaction_id),
@@ -5197,6 +5302,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "DELETE FROM product.datasets AS target OUTPUT deleted.id, deleted.revision, deleted.document_json WHERE id = 'orders' AND revision = 2".into(),
                 transaction_id: Some(delete.transaction_id.clone()),
@@ -5220,6 +5326,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(delete.transaction_id),
@@ -5250,6 +5357,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('target', '{"name":"before"}'), ('source', '{"name":"after"}')"#.into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5265,6 +5373,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5281,6 +5390,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE product.datasets AS target SET target.document_json = CAST(source.document_json AS JSON) FROM product.datasets AS source WHERE target.id = 'target' AND target.revision = 1 AND source.id = 'source' RETURNING id, revision, document_json".into(),
                 transaction_id: Some(update.transaction_id.clone()),
@@ -5306,6 +5416,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(update.transaction_id),
@@ -5341,6 +5452,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('target-1', '{"name":"before-1"}'), ('target-2', '{"name":"before-2"}'), ('source', '{"name":"after"}')"#.into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5356,6 +5468,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5372,6 +5485,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE product.datasets AS target SET target.document_json = source.document_json FROM product.datasets AS source WHERE target.id IN ('target-1', 'target-2') AND target.revision = 1 AND source.id = 'source' RETURNING id, revision, document_json".into(),
                 transaction_id: Some(update.transaction_id.clone()),
@@ -5396,6 +5510,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(update.transaction_id),
@@ -5434,6 +5549,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('target-1', '{"name":"one"}'), ('target-2', '{"name":"two"}'), ('source', '{"name":"source"}')"#.into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5449,6 +5565,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5465,6 +5582,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "DELETE FROM product.datasets AS target USING product.datasets AS source WHERE target.id IN ('target-1', 'target-2') AND target.revision = 1 AND source.id = 'source' RETURNING id, revision".into(),
                 transaction_id: Some(delete.transaction_id.clone()),
@@ -5489,6 +5607,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(delete.transaction_id),
@@ -5525,6 +5644,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Orders"}')"#.into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -5540,6 +5660,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -5556,6 +5677,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('orders', '{"name":"Inserted"}') ON CONFLICT ON CONSTRAINT datasets_pkey DO UPDATE SET document_json = CAST('{"name":"Conflict override"}' AS JSON) WHERE id = excluded.id RETURNING id, revision, document_json"#.into(),
                 transaction_id: Some(upsert.transaction_id.clone()),
@@ -5579,6 +5701,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(upsert.transaction_id),
@@ -5605,6 +5728,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('one', '{}'), ('two', '{}')"#.into(),
                 transaction_id: Some(first.transaction_id.clone()),
@@ -5618,6 +5742,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -5634,6 +5759,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('one', '{"n":1}'), ('two', '{"n":2}'), ('three', '{"n":3}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND target.id = source.id THEN UPDATE SET document_json = CAST(source.document_json AS JSON) WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, CAST(source.document_json AS JSON))"#.into(),
                 transaction_id: Some(merge.transaction_id.clone()),
@@ -5647,6 +5773,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -5679,6 +5806,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql:
                         "INSERT INTO product.datasets (id, document_json) VALUES ('existing', '{}')"
@@ -5696,6 +5824,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5712,6 +5841,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('existing', '{"updated":true}'), ('new', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT inserted.*"#.into(),
                 transaction_id: Some(merge.transaction_id),
@@ -5739,6 +5869,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('update-me', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5754,6 +5885,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5770,6 +5902,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"changed":true}'), ('missing', '{"ignored":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json OUTPUT inserted.id, inserted.revision, inserted.document_json"#.into(),
                 transaction_id: Some(merge.transaction_id),
@@ -5800,6 +5933,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('remove-me', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5815,6 +5949,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5831,6 +5966,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('remove-me', '{}'), ('missing', '{}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN DELETE OUTPUT deleted.id, deleted.revision, deleted.document_json"#.into(),
                 transaction_id: Some(merge.transaction_id),
@@ -5858,6 +5994,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('already-there', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5873,6 +6010,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5889,6 +6027,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('already-there', '{}'), ('new-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT inserted.id, inserted.revision"#.into(),
                 transaction_id: Some(merge.transaction_id),
@@ -5915,6 +6054,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('delete-me', '{}'), ('second-delete', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -5930,6 +6070,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -5946,6 +6087,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('delete-me', '{}'), ('new-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT inserted.id, inserted.revision"#.into(),
                 transaction_id: Some(inserted.transaction_id.clone()),
@@ -5966,6 +6108,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(inserted.transaction_id),
@@ -5982,6 +6125,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('second-delete', '{}'), ('another-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT deleted.id, deleted.revision"#.into(),
                 transaction_id: Some(deleted.transaction_id),
@@ -6008,6 +6152,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('remove-me', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -6023,6 +6168,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -6039,6 +6185,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('keep-me', '{}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) WHEN NOT MATCHED BY SOURCE THEN DELETE OUTPUT deleted.id, deleted.revision, deleted.document_json"#.into(),
                 transaction_id: Some(transaction.transaction_id.clone()),
@@ -6060,6 +6207,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(transaction.transaction_id),
@@ -6074,6 +6222,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('new-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) WHEN NOT MATCHED BY SOURCE THEN DELETE OUTPUT inserted.id, inserted.revision, inserted.document_json"#.into(),
                 transaction_id: Some(transaction.transaction_id.clone()),
@@ -6098,6 +6247,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(transaction.transaction_id),
@@ -6112,6 +6262,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('created', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) WHEN NOT MATCHED BY SOURCE THEN DELETE OUTPUT $action"#.into(),
                 transaction_id: Some(transaction.transaction_id.clone()),
@@ -6137,6 +6288,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(transaction.transaction_id),
@@ -6158,6 +6310,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('remove-me', '{}'), ('keep-me', '{}')".into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -6173,6 +6326,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -6190,6 +6344,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "MERGE INTO product.datasets AS target USING (VALUES ('remove-me', '{}'), ('keep-me', '{}'), ('missing', '{}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND source.id IN ('remove-me') THEN DELETE".into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -6205,6 +6360,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -6245,6 +6401,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('keep-me', '{}'), ('remove-me', '{}'), ('also-remove', '{}')".into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -6260,6 +6417,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -6277,6 +6435,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('keep-me', '{"kept":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) WHEN NOT MATCHED BY SOURCE AND target.id IN ('remove-me') THEN DELETE"#.into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -6292,6 +6451,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -6331,6 +6491,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('keep-me', '{}'), ('archive-me', '{}'), ('leave-me', '{}')".into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -6346,6 +6507,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -6363,6 +6525,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('keep-me', '{"kept":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, CAST('{"created":true}' AS JSON)) WHEN NOT MATCHED BY SOURCE AND target.id IN ('archive-me') THEN UPDATE SET document_json = CAST('{"archived":true}' AS JSON)"#.into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -6378,6 +6541,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -6430,6 +6594,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('archive-me', '{}'), ('leave-me', '{}')".into(),
                     transaction_id: Some(seed.transaction_id.clone()),
@@ -6445,6 +6610,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -6461,6 +6627,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('keep-me', '{"kept":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) WHEN NOT MATCHED BY SOURCE AND target.id IN ('archive-me') THEN UPDATE SET document_json = CAST('{"archived":true}' AS JSON) OUTPUT inserted.id, inserted.revision, inserted.document_json"#.into(),
                 transaction_id: Some(transaction.transaction_id.clone()),
@@ -6495,6 +6662,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(transaction.transaction_id),
@@ -6522,6 +6690,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "INSERT INTO product.datasets (id, document_json) VALUES ('update-me', '{}')".into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -6537,6 +6706,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -6554,6 +6724,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"changed":true}'), ('missing', '{"ignored":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = source.document_json"#.into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -6569,6 +6740,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -6610,6 +6782,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"ignored":true}'), ('missing-literal', '{}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN UPDATE SET document_json = CAST('{"literal":true}' AS JSON)"#.into(),
                     transaction_id: Some(literal_merge.transaction_id.clone()),
@@ -6625,6 +6798,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(literal_merge.transaction_id),
@@ -6663,6 +6837,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"ignored":true}'), ('missing-literal', '{"ignored":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND source.id IN ('update-me') THEN UPDATE SET document_json = '{"filtered":true}'"#.into(),
                     transaction_id: Some(filtered_merge.transaction_id.clone()),
@@ -6678,6 +6853,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(filtered_merge.transaction_id),
@@ -6710,6 +6886,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"ignored":true}'), ('missing-target', '{"ignored":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND target.id = 'update-me' THEN UPDATE SET document_json = '{"target_filtered":true}'"#.into(),
                     transaction_id: Some(target_filtered_merge.transaction_id.clone()),
@@ -6725,6 +6902,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(target_filtered_merge.transaction_id),
@@ -6771,6 +6949,7 @@ mod tests {
                 execute_sql_request(
                     &registry,
                     "alice",
+                    false,
                     SqlTransactionRequest {
                         sql: format!(
                             "INSERT INTO product.datasets (id, document_json) VALUES ('{id}', '{document}')"
@@ -6789,6 +6968,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -6806,6 +6986,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('update-me', '{"changed":true}'), ('keep-existing', '{"must_not_change":true}'), ('new-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND source.id IN ('update-me') THEN UPDATE SET document_json = source.document_json WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json)"#.into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -6821,6 +7002,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -6872,6 +7054,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('keep-existing', '{"ignored":true}'), ('action-new', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND source.id IN ('keep-existing') THEN DELETE WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT $action"#.into(),
                 transaction_id: Some(actions.transaction_id.clone()),
@@ -6893,6 +7076,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(actions.transaction_id),
@@ -6918,6 +7102,7 @@ mod tests {
                 execute_sql_request(
                     &registry,
                     "alice",
+                    false,
                     SqlTransactionRequest {
                         sql: format!(
                             "INSERT INTO product.datasets (id, document_json) VALUES ('{id}', '{document}')"
@@ -6936,6 +7121,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(seed.transaction_id),
@@ -6952,6 +7138,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('delete-me', '{"ignored":true}'), ('keep-existing', '{"must_not_change":true}'), ('new-row', '{"created":true}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED AND source.id IN ('delete-me') THEN DELETE WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json) OUTPUT deleted.id, deleted.revision, deleted.document_json"#.into(),
                 transaction_id: Some(merge.transaction_id.clone()),
@@ -6973,6 +7160,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -7021,6 +7209,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql:
                         "INSERT INTO product.datasets (id, document_json) VALUES ('existing', '{}')"
@@ -7038,6 +7227,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -7054,6 +7244,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "MERGE INTO product.datasets AS target USING (VALUES ('existing', '{\"changed\":true}'), ('new', '{\"n\":1}')) AS source (id, document_json) ON target.id = source.id WHEN NOT MATCHED AND source.id IN ('new') THEN INSERT (id, document_json) VALUES (source.id, source.document_json)".into(),
                     transaction_id: Some(merge.transaction_id.clone()),
@@ -7069,6 +7260,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -7107,6 +7299,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('remove-me', '{}')"#.into(),
                     transaction_id: Some(first.transaction_id.clone()),
@@ -7122,6 +7315,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(first.transaction_id),
@@ -7138,6 +7332,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"MERGE INTO product.datasets AS target USING (VALUES ('remove-me', '{"ignored":true}'), ('new-row', '{"n":2}')) AS source (id, document_json) ON target.id = source.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id, document_json) VALUES (source.id, source.document_json)"#.into(),
                 transaction_id: Some(merge.transaction_id.clone()),
@@ -7151,6 +7346,7 @@ mod tests {
             execute_sql_request(
                 &registry,
                 "alice",
+                false,
                 SqlTransactionRequest {
                     sql: "COMMIT".into(),
                     transaction_id: Some(merge.transaction_id),
@@ -7187,6 +7383,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -7199,6 +7396,7 @@ mod tests {
         let savepoint = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "SAVEPOINT before_extra".into(),
                 transaction_id: Some(id.clone()),
@@ -7211,6 +7409,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -7223,6 +7422,7 @@ mod tests {
         let rollback = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "ROLLBACK TO SAVEPOINT before_extra".into(),
                 transaction_id: Some(id.clone()),
@@ -7235,6 +7435,7 @@ mod tests {
         let commit = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(id),
@@ -7266,6 +7467,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('one', '{}'), ('two', '{"name":"Two"}')"#.into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7283,6 +7485,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7314,6 +7517,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) OUTPUT inserted.id, inserted.revision VALUES ('output-insert', '{}')".into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7332,6 +7536,7 @@ mod tests {
         let commit = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7359,6 +7564,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) OUTPUT inserted.* VALUES ('output-wildcard', '{}')".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7384,6 +7590,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO product.datasets (document_json, id) VALUES ('{"name":"Orders"}', 'orders')"#.into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7396,6 +7603,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7426,6 +7634,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO product.datasets (id, document_json) SELECT 'orders', '{"name":"Orders"}'"#.into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7438,6 +7647,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7467,6 +7677,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('orders', '{"name":"Orders"}'), ('other', '{"name":"Other"}')"#.into(),
                 transaction_id: Some(seed.transaction_id.clone()),
@@ -7479,6 +7690,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(seed.transaction_id),
@@ -7493,6 +7705,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) SELECT id, CAST(document_json AS JSON) FROM product.datasets WHERE id IN ('orders') ON CONFLICT (id) DO UPDATE SET document_json = excluded.document_json RETURNING *".into(),
                 transaction_id: Some(copy.transaction_id.clone()),
@@ -7515,6 +7728,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(copy.transaction_id),
@@ -7546,6 +7760,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) SELECT id, document_json FROM product.datasets ON CONFLICT (id) DO UPDATE SET document_json = excluded.document_json RETURNING id, revision, document_json".into(),
                 transaction_id: Some(unfiltered.transaction_id.clone()),
@@ -7574,6 +7789,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(unfiltered.transaction_id),
@@ -7592,6 +7808,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "bob",
+            false,
             SqlTransactionRequest {
                 sql: r#"INSERT INTO product.datasets (id, document_json) VALUES ('private', '{"owner":"bob"}')"#.into(),
                 transaction_id: Some(seed.transaction_id.clone()),
@@ -7604,6 +7821,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "bob",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(seed.transaction_id),
@@ -7618,6 +7836,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) SELECT id, document_json FROM product.datasets WHERE id IN ('private') ON CONFLICT (id) DO UPDATE SET document_json = excluded.document_json RETURNING id, revision, document_json".into(),
                 transaction_id: Some(copy.transaction_id.clone()),
@@ -7722,6 +7941,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.datasets (id, document_json) VALUES ($1, $2)".into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7737,6 +7957,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "COMMIT".into(),
                 transaction_id: Some(begun.transaction_id),
@@ -7761,6 +7982,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "DELETE FROM app.users WHERE id = 'alice'".into(),
                 transaction_id: Some(begun.transaction_id.clone()),
@@ -7781,6 +8003,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -7868,6 +8091,7 @@ mod tests {
             registry
                 .stage_product_command(
                     owner,
+                    false,
                     &begun.transaction_id,
                     ProductDmlCommand::Create {
                         kind: "dataset".into(),
@@ -7942,6 +8166,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "dataset".into(),
@@ -7991,6 +8216,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &begun.transaction_id,
                 ProductDmlCommand::Create {
                     kind: "typed_row".into(),
@@ -8012,6 +8238,7 @@ mod tests {
         registry
             .stage_product_commands(
                 "alice",
+                false,
                 &replay.transaction_id,
                 vec![ProductDmlCommand::CreateIgnore {
                     kind: "typed_row".into(),
@@ -8038,6 +8265,7 @@ mod tests {
             registry
                 .stage_product_command(
                     "bob",
+                    false,
                     &bob.transaction_id,
                     ProductDmlCommand::Update {
                         kind: "typed_row".into(),
@@ -8060,6 +8288,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &update.transaction_id,
                 ProductDmlCommand::Update {
                     kind: "typed_row".into(),
@@ -8083,6 +8312,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &upsert.transaction_id,
                 ProductDmlCommand::Upsert {
                     kind: "typed_row".into(),
@@ -8109,6 +8339,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "INSERT INTO product.typed_rows (id, document_json) VALUES ('u-1', '{\"table\":\"app.users\",\"primary_key\":\"u-1\",\"revision\":4,\"owner_principal\":\"alice\",\"columns\":{\"email\":{\"type\":\"string\",\"value\":\"alan@example.com\"}},\"unique_keys\":{\"email\":\"alan@example.com\"}}') ON CONFLICT (id) DO UPDATE SET document_json = excluded.document_json RETURNING *".into(),
                 transaction_id: Some(sql_upsert.transaction_id.clone()),
@@ -8143,6 +8374,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "UPDATE product.typed_rows SET document_json = CAST('{\"table\":\"app.users\",\"primary_key\":\"u-1\",\"revision\":5,\"owner_principal\":\"alice\",\"columns\":{\"email\":{\"type\":\"string\",\"value\":\"ada@example.com\"}},\"unique_keys\":{\"email\":\"ada@example.com\"}}' AS JSON) WHERE id = 'u-1' AND revision = 4 RETURNING *".into(),
                 transaction_id: Some(sql_update.transaction_id.clone()),
@@ -8177,6 +8409,7 @@ mod tests {
         let response = execute_sql_request(
             &registry,
             "alice",
+            false,
             SqlTransactionRequest {
                 sql: "DELETE FROM product.typed_rows WHERE id = 'u-1' AND revision = 5 RETURNING *"
                     .into(),
@@ -8204,6 +8437,7 @@ mod tests {
         registry
             .stage_product_command(
                 "alice",
+                false,
                 &rollback.transaction_id,
                 ProductDmlCommand::Delete {
                     kind: "typed_row".into(),
@@ -8235,6 +8469,7 @@ mod tests {
             registry
                 .stage_product_command(
                     "admin",
+                    false,
                     &begun.transaction_id,
                     ProductDmlCommand::Create {
                         kind: "typed_row".into(),
