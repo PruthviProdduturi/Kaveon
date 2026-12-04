@@ -3134,7 +3134,10 @@ fn build_aggregate(
                     1
                 };
                 group_by.push(Expr::Alias {
-                    expr: Box::new(Expr::Literal(ScalarValue::Int64(flag))),
+                    expr: Box::new(Expr::Cast {
+                        expr: Box::new(Expr::Literal(ScalarValue::Int64(flag))),
+                        data_type: CastTarget::Int32,
+                    }),
                     name: grouping_marker_name(column),
                 });
             }
@@ -3529,7 +3532,11 @@ fn replace_bound_expression(expr: Expr, bindings: &ExpressionBindings) -> Expr {
             let grouping = resolved.iter().all(|expr| matches!(expr, Expr::Column(_)));
             if grouping {
                 let argument_count = resolved.len();
-                let mut value = Expr::Literal(ScalarValue::Int64(0));
+                let int32 = |value| Expr::Cast {
+                    expr: Box::new(Expr::Literal(ScalarValue::Int64(value))),
+                    data_type: CastTarget::Int32,
+                };
+                let mut value = int32(0);
                 for (index, column) in resolved.into_iter().enumerate() {
                     let bit = replace_bound_expression(
                         Expr::Function {
@@ -3545,17 +3552,29 @@ fn replace_bound_expression(expr: Expr, bindings: &ExpressionBindings) -> Expr {
                         right: Box::new(Expr::BinaryOp {
                             left: Box::new(bit),
                             op: BinaryOp::Multiply,
-                            right: Box::new(Expr::Literal(ScalarValue::Int64(weight))),
+                            right: Box::new(int32(weight)),
                         }),
                     };
                 }
-                replace_bound_expression(value, bindings)
+                Expr::Cast {
+                    expr: Box::new(replace_bound_expression(value, bindings)),
+                    data_type: CastTarget::Int32,
+                }
             } else {
                 Expr::Function {
                     name,
                     args: resolved,
                 }
             }
+        }
+        Expr::Function { name, args } if name == "GROUPING" && args.len() > 1 => {
+            replace_bound_expression(
+                Expr::Function {
+                    name: "GROUPING_ID".to_owned(),
+                    args,
+                },
+                bindings,
+            )
         }
         Expr::Function { name, args } => Expr::Function {
             name,
@@ -7362,7 +7381,7 @@ fn collect_grouping_columns_from_ast_expr(expr: &ast::Expr, out: &mut Vec<String
                 let ast::FunctionArguments::List(args) = &func.args else {
                     return Err(sql_err(format!("{name} requires grouping columns")));
                 };
-                if args.args.is_empty() || (name == "GROUPING" && args.args.len() != 1) {
+                if args.args.is_empty() {
                     return Err(sql_err(format!("{name} requires grouping columns")));
                 }
                 for argument in &args.args {
@@ -10657,6 +10676,15 @@ mod tests {
         assert!(debug.contains("__kaveon_grouping_region"), "{debug}");
         assert!(debug.contains("__kaveon_grouping_platform"), "{debug}");
         assert!(!debug.contains("name: \"GROUPING_ID\""), "{debug}");
+
+        let grouping = sql_to_logical_plan(
+            "SELECT GROUPING(region, platform), COUNT(*) FROM events GROUP BY CUBE (region, platform)",
+        )
+        .expect("GROUPING accepts multiple columns and returns the same bit mask as GROUPING_ID");
+        let debug = format!("{grouping:?}");
+        assert!(debug.contains("__kaveon_grouping_region"), "{debug}");
+        assert!(debug.contains("__kaveon_grouping_platform"), "{debug}");
+        assert!(!debug.contains("name: \"GROUPING\""), "{debug}");
     }
 
     #[test]
