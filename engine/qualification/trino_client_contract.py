@@ -240,6 +240,9 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
     options = dict(
         host=host, port=port, http_scheme=scheme, user="qualification",
         source="trino-client-contract", request_timeout=30,
+        # Pin the session zone so AT TIME ZONE results do not depend on the
+        # machine running the harness.
+        timezone="UTC",
         session_properties={"result_cache": "false"} if kaveon else {},
         verify=verify,
     )
@@ -577,6 +580,7 @@ def main():
         "python_version": sys.version.split()[0],
         "reference_version": reference,
         "client_version": trino.__version__,
+        "session_timezone": "UTC",
         "cases": {},
     }
     for case in cases:

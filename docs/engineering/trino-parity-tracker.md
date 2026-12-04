@@ -460,6 +460,13 @@ with 12/12 exact cases (`docs/qualification/trino-differential-docker-current-2w
 
 ## Track 2 — SQL compatibility and types
 
+The bounded Trino Python client result contract passes 42/42 declared cases
+against local Trino 483 using client 0.339.0. The report pins both container
+image IDs and the fixture digest at
+`engine/qualification/reports/trino-client-result-contract-local-2026-12-04.json`.
+This is local candidate evidence from a dirty source worktree, not release
+qualification or broad driver compatibility.
+
 The large capability row below contains historical evidence pointers from
 earlier corpus revisions; the authoritative current corpus is 199 cases as
 stated above and enforced by the tracker validator.

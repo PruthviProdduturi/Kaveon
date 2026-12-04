@@ -1987,6 +1987,7 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "arrow",
+ "chrono-tz",
  "criterion",
  "hashbrown 0.15.5",
  "kaveon-core",
@@ -2063,6 +2064,7 @@ name = "kaveon-sql"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "chrono-tz",
  "kaveon-core",
  "serde_json",
  "sqlparser",

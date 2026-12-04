@@ -104,6 +104,14 @@
     "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment"
   },
   {
+    "name": "timestamp at fixed time zone",
+    "sql": "SELECT TIMESTAMP '2025-01-01 00:00:00' AT TIME ZONE '+05:30' AS zoned_moment"
+  },
+  {
+    "name": "timestamp at IANA time zone",
+    "sql": "SELECT TIMESTAMP '2024-11-03 01:30:00' AT TIME ZONE 'America/Los_Angeles' AS zoned_moment"
+  },
+  {
     "name": "nested nullable arrays",
     "sql": "SELECT ARRAY[ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)], ARRAY[CAST(3 AS BIGINT), CAST(4 AS BIGINT)]] AS nested"
   },

@@ -4221,14 +4221,14 @@ fn trino_expr_type(expression: &Expr) -> String {
                 };
             }
             kaveon_core::CastTarget::Decimal128 { precision, scale } => {
-                return format!("decimal({precision},{scale})");
+                return format!("decimal({precision}, {scale})");
             }
             kaveon_core::CastTarget::Array(element) => {
                 return format!("array({})", trino_cast_target_type(element));
             }
             kaveon_core::CastTarget::Map { key, value } => {
                 return format!(
-                    "map({},{})",
+                    "map({}, {})",
                     trino_cast_target_type(key),
                     trino_cast_target_type(value)
                 );
@@ -4250,12 +4250,12 @@ fn trino_expr_type(expression: &Expr) -> String {
             ScalarValue::Decimal128 {
                 precision, scale, ..
             } => {
-                return format!("decimal({precision},{scale})");
+                return format!("decimal({precision}, {scale})");
             }
             ScalarValue::Decimal256 {
                 precision, scale, ..
             } => {
-                return format!("decimal({precision},{scale})");
+                return format!("decimal({precision}, {scale})");
             }
             ScalarValue::Null => "unknown",
         }
@@ -4286,6 +4286,22 @@ fn trino_expr_type(expression: &Expr) -> String {
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("INTERVAL_DAY_TIME_LITERAL") => {
             "interval day to second".to_owned()
+        }
+        Expr::Function { name, args }
+            if name
+                .to_ascii_uppercase()
+                .starts_with("TIMESTAMP_WITH_TIME_ZONE_LITERAL_") =>
+        {
+            let precision = args
+                .first()
+                .and_then(|value| match value {
+                    Expr::Literal(ScalarValue::Utf8(value)) => {
+                        Some(trino_temporal_literal_precision(value))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(6);
+            format!("timestamp({precision}) with time zone")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("TIME_LITERAL") => {
             let precision = args
@@ -4331,14 +4347,14 @@ fn trino_expr_type(expression: &Expr) -> String {
                 .and_then(|data_type| data_type.strip_suffix(')'))
                 .unwrap_or("unknown")
                 .to_owned();
-            format!("map({key_type},{value_type})")
+            format!("map({key_type}, {value_type})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ROW") => {
             let fields = args
                 .iter()
                 .map(trino_expr_type)
                 .collect::<Vec<_>>()
-                .join(",");
+                .join(", ");
             format!("row({fields})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ROW_FIELD") => {
@@ -4361,10 +4377,21 @@ fn trino_expr_type(expression: &Expr) -> String {
             else {
                 return "unknown".to_owned();
             };
-            fields.split(',').nth(index).unwrap_or("unknown").to_owned()
+            split_top_level_type_arguments(fields)
+                .get(index)
+                .map(|field| field.trim())
+                .unwrap_or("unknown")
+                .to_owned()
         }
         Expr::Function { name, args } if name == "TRY_ARITHMETIC" && args.len() == 1 => {
             trino_expr_type(&args[0])
+        }
+        Expr::Function { name, .. } if name.starts_with("AT_TIME_ZONE_") => {
+            let precision = name
+                .rsplit_once("_PRECISION_")
+                .and_then(|(_, precision)| precision.parse::<u8>().ok())
+                .unwrap_or(6);
+            format!("timestamp({precision}) with time zone")
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_FORMAT") => {
             "varchar".to_owned()
@@ -4393,7 +4420,7 @@ fn trino_expr_type(expression: &Expr) -> String {
                     )
                 {
                     let (p, s) = kaveon_core::expr::trino_product_type(lp, ls, rp, rs);
-                    return format!("decimal({p},{s})");
+                    return format!("decimal({p}, {s})");
                 }
                 if left_type == "double" || right_type == "double" {
                     "double".to_owned()
@@ -4417,6 +4444,27 @@ fn trino_expr_type(expression: &Expr) -> String {
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
     }
+}
+
+fn split_top_level_type_arguments(arguments: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    for (index, character) in arguments.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&arguments[start..index]);
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start <= arguments.len() {
+        parts.push(&arguments[start..]);
+    }
+    parts
 }
 
 /// Infer the common element type used by Trino array constructors. The
@@ -4469,6 +4517,28 @@ fn trino_container_element_type(expressions: &[Expr]) -> String {
         return format!("varchar({max_length})");
     }
 
+    if types
+        .iter()
+        .all(|data_type| data_type.starts_with("decimal(") && data_type.ends_with(')'))
+    {
+        let common = types.iter().try_fold((0_i16, 0_i16), |common, data_type| {
+            let (precision, scale) = data_type
+                .strip_prefix("decimal(")?
+                .strip_suffix(')')?
+                .split_once(',')?;
+            let precision = precision.trim().parse::<i16>().ok()?;
+            let scale = scale.trim().parse::<i16>().ok()?;
+            Some((common.0.max(precision - scale), common.1.max(scale)))
+        });
+        if let Some((integral, scale)) = common {
+            let precision = integral + scale;
+            if (1..=38).contains(&precision) && (-128..=127).contains(&scale) {
+                return format!("decimal({precision}, {scale})");
+            }
+        }
+        return "unknown".to_owned();
+    }
+
     types.sort();
     types.dedup();
     if types.len() == 1 {
@@ -4497,14 +4567,14 @@ fn trino_cast_target_type(target: &kaveon_core::CastTarget) -> String {
         }
         .into(),
         kaveon_core::CastTarget::Decimal128 { precision, scale } => {
-            format!("decimal({precision},{scale})")
+            format!("decimal({precision}, {scale})")
         }
         kaveon_core::CastTarget::Array(element) => {
             format!("array({})", trino_cast_target_type(element))
         }
         kaveon_core::CastTarget::Map { key, value } => {
             format!(
-                "map({},{})",
+                "map({}, {})",
                 trino_cast_target_type(key),
                 trino_cast_target_type(value)
             )
@@ -6125,6 +6195,19 @@ fn split_presented_row_field(field: &str) -> Option<(String, &str)> {
 }
 
 fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) -> serde_json::Value {
+    // Keep the timestamp-with-zone wire separator canonical even if an
+    // upstream renderer supplied an ISO `T` separator or repeated spaces.
+    // The stock Trino Python mapper splits the offset from the timestamp at
+    // the final space and treats every remaining character as fractional
+    // precision; a second space therefore changes `.123456` into `.012346`.
+    if data_type.to_ascii_lowercase().ends_with("with time zone")
+        && let serde_json::Value::String(text) = &value
+        && let Some((timestamp, zone)) = text.rsplit_once(' ')
+    {
+        let timestamp = timestamp.replace('T', " ");
+        let timestamp = timestamp.split_whitespace().collect::<Vec<_>>().join(" ");
+        return serde_json::Value::String(format!("{timestamp} {}", zone.trim()));
+    }
     if let Some(inner) = data_type
         .strip_prefix("array(")
         .and_then(|s| s.strip_suffix(')'))
@@ -6382,17 +6465,19 @@ async fn shape_trino_response(
             _ => None,
         };
         if let Some((number, name, kind)) = wire_error {
+            let (wire_message, derived_position) =
+                trino_wire_error_message(code, message, submitted_sql.unwrap_or_default());
             let mut error = serde_json::json!({
-                "message": if code == "DIVISION_BY_ZERO" {
-                    "Division by zero"
-                } else {
-                    message
-                },
+                "message": wire_message,
                 "errorCode": number, "errorName": name, "errorType": kind
             });
             if let Some(position) = value.get("position") {
                 error["errorLocation"] = serde_json::json!({
                     "lineNumber": position["line"], "columnNumber": position["column"]
+                });
+            } else if let Some((line, column)) = derived_position {
+                error["errorLocation"] = serde_json::json!({
+                    "lineNumber": line, "columnNumber": column
                 });
             }
             return Json(serde_json::json!({
@@ -6603,6 +6688,64 @@ async fn shape_trino_response(
         }
     }
     (status, Json(value)).into_response()
+}
+
+fn trino_wire_error_message(
+    code: &str,
+    message: &str,
+    submitted_sql: &str,
+) -> (String, Option<(usize, usize)>) {
+    if code == "DIVISION_BY_ZERO" {
+        return ("Division by zero".to_owned(), None);
+    }
+    if code == "NUMERIC_VALUE_OUT_OF_RANGE"
+        && submitted_sql.to_ascii_lowercase().contains("decimal")
+        && message.to_ascii_lowercase().contains("overflow")
+    {
+        return ("Decimal overflow".to_owned(), None);
+    }
+    if code == "COLUMN_NOT_FOUND"
+        && let Some((column_name, line, column)) =
+            trino_missing_column_location(message, submitted_sql)
+    {
+        return (
+            format!("line {line}:{column}: Column '{column_name}' cannot be resolved"),
+            Some((line, column)),
+        );
+    }
+    (message.to_owned(), None)
+}
+
+fn trino_missing_column_location(
+    message: &str,
+    submitted_sql: &str,
+) -> Option<(String, usize, usize)> {
+    let lower_message = message.to_ascii_lowercase();
+    let marker = "column '";
+    let marker_start = lower_message.find(marker)?;
+    let name_start = marker_start + marker.len();
+    let name_end = message[name_start..].find('\'')? + name_start;
+    let name = &message[name_start..name_end];
+    let lower_sql = submitted_sql.to_ascii_lowercase();
+    let lower_name = name.to_ascii_lowercase();
+    let byte_offset = lower_sql
+        .match_indices(&lower_name)
+        .find_map(|(offset, _)| {
+            let before = lower_sql[..offset].chars().next_back();
+            let after = lower_sql[offset + lower_name.len()..].chars().next();
+            let identifier_char =
+                |ch: Option<char>| ch.is_some_and(|ch| ch == '_' || ch.is_alphanumeric());
+            (!identifier_char(before) && !identifier_char(after)).then_some(offset)
+        })?;
+    let prefix = &submitted_sql[..byte_offset];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit_once('\n')
+        .map_or(prefix, |(_, suffix)| suffix)
+        .chars()
+        .count()
+        + 1;
+    Some((name.to_owned(), line, column))
 }
 
 fn trino_result_types(
@@ -17130,18 +17273,24 @@ fn timestamp_value_to_json(
             utc: false,
         }
         .to_json();
-        if let Some(text) = result.as_str().map(str::to_owned) {
+        if let Some(text) = result
+            .as_str()
+            .map(|text| text.replacen('T', " ", 1).trim().to_owned())
+        {
             if offset_seconds % 60 == 0 {
                 let magnitude = offset_seconds.unsigned_abs();
                 let hours = magnitude / 3_600;
                 let minutes = (magnitude % 3_600) / 60;
                 let sign = if offset_seconds < 0 { '-' } else { '+' };
-                result = serde_json::Value::String(format!("{text}{sign}{hours:02}:{minutes:02}"));
+                result = serde_json::Value::String(format_zoned_timestamp(
+                    &text,
+                    &format!("{sign}{hours:02}:{minutes:02}"),
+                ));
             } else {
                 // Historical IANA offsets can include seconds; preserve the
                 // zone token because the Trino client offset syntax is only
                 // precise to minutes.
-                result = serde_json::Value::String(format!("{text} {timezone}"));
+                result = serde_json::Value::String(format_zoned_timestamp(&text, timezone));
             }
         }
         return result;
@@ -17186,10 +17335,18 @@ fn timestamp_value_to_json(
         utc: false,
     }
     .to_json();
-    if let Some(text) = result.as_str().map(str::to_owned) {
-        result = serde_json::Value::String(format!("{text}{timezone}"));
+    if let Some(text) = result
+        .as_str()
+        .map(|text| text.replacen('T', " ", 1).trim().to_owned())
+    {
+        result = serde_json::Value::String(format_zoned_timestamp(&text, timezone));
     }
     result
+}
+
+fn format_zoned_timestamp(timestamp: &str, timezone: &str) -> String {
+    let timestamp = timestamp.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{timestamp} {}", timezone.trim())
 }
 
 fn interval_year_month_to_json(total_months: i32) -> serde_json::Value {
@@ -27207,7 +27364,7 @@ mod streamed_root_tests {
         assert_eq!(value["data"][0][0], serde_json::json!("state"));
         assert_eq!(
             value["data"][0][4],
-            serde_json::json!("row(integer,varchar(5))")
+            serde_json::json!("row(integer, varchar(5))")
         );
         assert_eq!(
             value["columns"][4],
@@ -27219,7 +27376,7 @@ mod streamed_root_tests {
         );
         assert_eq!(
             value["data"][0][5],
-            serde_json::json!("row(integer,varchar(5))")
+            serde_json::json!("row(integer, varchar(5))")
         );
     }
 
@@ -27644,7 +27801,7 @@ mod streamed_root_tests {
         .unwrap();
         assert_eq!(
             product,
-            vec![("scaled".to_owned(), "decimal(22,2)".to_owned(), true)]
+            vec![("scaled".to_owned(), "decimal(22, 2)".to_owned(), true)]
         );
     }
 
@@ -27773,10 +27930,22 @@ mod streamed_root_tests {
                 ("ids".to_owned(), "array(integer)".to_owned(), true),
                 (
                     "flags".to_owned(),
-                    "map(varchar(1),integer)".to_owned(),
+                    "map(varchar(1), integer)".to_owned(),
                     true,
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn trino_array_metadata_uses_the_lossless_common_decimal_type() {
+        let metadata = trino_output_metadata(
+            "SELECT ARRAY[DECIMAL '123.4500', DECIMAL '-0.0001', NULL] AS values",
+        )
+        .expect("mixed-scale decimal array metadata");
+        assert_eq!(
+            metadata,
+            vec![("values".to_owned(), "array(decimal(7, 4))".to_owned(), true)]
         );
     }
 
@@ -27786,7 +27955,7 @@ mod streamed_root_tests {
             .expect("typed NULL map metadata");
         assert_eq!(
             metadata,
-            vec![("merged".to_owned(), "map(varchar,bigint)".to_owned(), true,)]
+            vec![("merged".to_owned(), "map(varchar, bigint)".to_owned(), true,)]
         );
     }
 
@@ -27800,12 +27969,12 @@ mod streamed_root_tests {
             vec![
                 (
                     "state".to_owned(),
-                    "row(integer,varchar(5))".to_owned(),
+                    "row(integer, varchar(5))".to_owned(),
                     true,
                 ),
                 (
                     "measurements".to_owned(),
-                    "row(integer,decimal(2,1))".to_owned(),
+                    "row(integer, decimal(2, 1))".to_owned(),
                     true,
                 ),
             ]
@@ -27825,12 +27994,12 @@ mod streamed_root_tests {
                 ("wide_ids".to_owned(), "array(bigint)".to_owned(), true),
                 (
                     "values_by_key".to_owned(),
-                    "map(varchar(2),integer)".to_owned(),
+                    "map(varchar(2), integer)".to_owned(),
                     true,
                 ),
                 (
                     "state".to_owned(),
-                    "row(integer,varchar(5))".to_owned(),
+                    "row(integer, varchar(5))".to_owned(),
                     true,
                 ),
             ]
@@ -28193,7 +28362,7 @@ mod streamed_root_tests {
             page["columns"],
             serde_json::json!([
                 {"name":"ids", "type":"array(integer)", "typeSignature":{"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
-                {"name":"values_by_key", "type":"map(varchar(2),integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
+                {"name":"values_by_key", "type":"map(varchar(2), integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
                 {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}},
                 {"name":"day", "type":"date", "typeSignature":{"rawType":"date", "arguments":[]}}
             ])
@@ -28768,12 +28937,45 @@ mod trino_result_serialization_tests {
     use std::sync::Arc;
 
     #[test]
+    fn trino_wire_errors_include_column_position_and_normalize_decimal_overflow() {
+        assert_eq!(
+            trino_wire_error_message(
+                "COLUMN_NOT_FOUND",
+                "SQL analysis error: column 'absent' cannot be resolved",
+                "SELECT absent FROM (SELECT 7 AS present) s",
+            ),
+            (
+                "line 1:8: Column 'absent' cannot be resolved".to_owned(),
+                Some((1, 8)),
+            )
+        );
+        assert_eq!(
+            trino_wire_error_message(
+                "NUMERIC_VALUE_OUT_OF_RANGE",
+                "Arrow decimal arithmetic overflow: value out of range",
+                "SELECT CAST(1 AS DECIMAL(38,0)) * 10",
+            )
+            .0,
+            "Decimal overflow"
+        );
+        assert_eq!(
+            trino_wire_error_message(
+                "NUMERIC_VALUE_OUT_OF_RANGE",
+                "integer overflow",
+                "SELECT 1 + 1",
+            )
+            .0,
+            "integer overflow"
+        );
+    }
+
+    #[test]
     fn paged_trino_rows_use_the_sql_row_type_when_the_page_has_no_columns() {
         let types = trino_result_types(
             Some(&serde_json::Value::Null),
             Some("SELECT ROW(1, 'ready') AS state"),
         );
-        assert_eq!(types, ["row(integer,varchar(5))"]);
+        assert_eq!(types, ["row(integer, varchar(5))"]);
         assert_eq!(
             trino_value_from_presented_type(
                 serde_json::json!({"field0": 1, "field1": "ready"}),
@@ -28784,11 +28986,22 @@ mod trino_result_serialization_tests {
     }
 
     #[test]
+    fn trino_zoned_timestamp_values_have_one_separator_before_the_zone() {
+        assert_eq!(
+            trino_value_from_presented_type(
+                serde_json::json!("2026-10-13T12:34:56.123456  +05:30"),
+                "timestamp(6) with time zone",
+            ),
+            serde_json::json!("2026-10-13 12:34:56.123456 +05:30"),
+        );
+    }
+
+    #[test]
     fn paged_nested_rows_are_converted_recursively_for_trino_clients() {
         assert_eq!(
             trino_value_from_presented_type(
                 serde_json::json!({"nested": {"field0": [1, null]}}),
-                "map(varchar(6),row(array(bigint)))",
+                "map(varchar(6), row(array(bigint)))",
             ),
             serde_json::json!({"nested": [[1, null]]}),
         );
@@ -28968,7 +29181,7 @@ mod trino_result_serialization_tests {
             .with_timezone("+05:30");
         assert_eq!(
             array_value_to_json(Arc::new(timestamp)),
-            serde_json::json!("2026-10-13T12:34:56.123456+05:30")
+            serde_json::json!("2026-10-13 12:34:56.123456 +05:30")
         );
         assert_eq!(
             array_value_to_json(Arc::new(Time32MillisecondArray::from(vec![Some(
@@ -29022,8 +29235,8 @@ mod trino_result_serialization_tests {
         assert_eq!(
             array_value_to_json(array),
             serde_json::json!([
-                "2024-03-10T01:30:00.000000-08:00",
-                "2024-03-10T03:30:00.000000-07:00"
+                "2024-03-10 01:30:00.000000 -08:00",
+                "2024-03-10 03:30:00.000000 -07:00"
             ])
         );
     }

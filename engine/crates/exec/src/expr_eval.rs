@@ -7336,6 +7336,24 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         {
             data_type = DataType::Float64;
         }
+        if has_decimal && data_type != DataType::Float64 {
+            let (integral_digits, scale) = args.iter().fold((0_i16, 0_i16), |common, arg| {
+                let DataType::Decimal128(precision, scale) = arg.data_type() else {
+                    return common;
+                };
+                (
+                    common.0.max(i16::from(*precision) - i16::from(*scale)),
+                    common.1.max(i16::from(*scale)),
+                )
+            });
+            let precision = integral_digits + scale;
+            if !(1..=38).contains(&precision) || !(-128..=127).contains(&scale) {
+                return Err(KaveonError::Execution(
+                    "ARRAY decimal common type exceeds DECIMAL(38)".into(),
+                ));
+            }
+            data_type = DataType::Decimal128(precision as u8, scale as i8);
+        }
         if data_type == DataType::Utf8
             && args
                 .iter()
@@ -7372,6 +7390,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             | DataType::UInt32
                             | DataType::UInt64
                     ))
+                && !(matches!(data_type, DataType::Decimal128(_, _))
+                    && matches!(arg.data_type(), DataType::Decimal128(_, _)))
         }) {
             return Err(KaveonError::Execution(
                 "ARRAY elements must have one common type".into(),
@@ -7677,13 +7697,17 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 Ok(Arc::new(builder.finish()) as ArrayRef)
             }
             DataType::Decimal128(precision, scale) => {
+                let values = args
+                    .iter()
+                    .map(|arg| compute::cast(arg, &DataType::Decimal128(precision, scale)))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 let mut builder = ListBuilder::new(
                     Decimal128Builder::new()
                         .with_precision_and_scale(precision, scale)
                         .map_err(|error| KaveonError::Execution(error.to_string()))?,
                 );
                 for row in 0..num_rows {
-                    for arg in args {
+                    for arg in &values {
                         if arg.data_type() == &DataType::Null {
                             builder.values().append_null();
                             continue;
@@ -9225,14 +9249,90 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         check_arity(name, args, 1)?;
         return eval_tsql_runtime_timestamp_style(name, &args[0], style, num_rows);
     }
-    if let Some(zone) = upper.strip_prefix("AT_TIME_ZONE_") {
+    if upper.starts_with("TIMESTAMP_WITH_TIME_ZONE_LITERAL_") {
         check_arity(name, args, 1)?;
+        let expected_zone = name
+            .get("TIMESTAMP_WITH_TIME_ZONE_LITERAL_".len()..)
+            .filter(|zone| !zone.is_empty())
+            .unwrap_or("UTC");
+        if num_rows == 0 {
+            return Ok(Arc::new(
+                TimestampMicrosecondArray::from(Vec::<Option<i64>>::new())
+                    .with_timezone(expected_zone),
+            ));
+        }
+        let mut timezone = None;
+        for row in 0..num_rows {
+            let Some(value) = text_value(&args[0], row)? else {
+                continue;
+            };
+            let candidate = timestamp_literal_timezone(value);
+            if candidate != expected_zone {
+                return Err(KaveonError::Execution(format!(
+                    "timestamp literal zone '{candidate}' does not match planned zone '{expected_zone}'"
+                )));
+            }
+            if timezone
+                .as_deref()
+                .is_some_and(|current| current != candidate)
+            {
+                return Err(KaveonError::Execution(
+                    "timestamp-with-time-zone literals require one zone per batch".into(),
+                ));
+            }
+            timezone = Some(candidate);
+        }
+        let timezone = timezone.unwrap_or_else(|| "UTC".to_owned());
+        let casted = compute::cast(
+            &args[0],
+            // Arrow's SQL timestamp parser accepts explicit numeric offsets;
+            // its UTC alias requires the optional chrono-tz build feature.
+            // Parse to an equivalent zero-offset type, then attach the
+            // original presentation zone below.
+            &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+00:00"))),
+        )?;
+        let values = casted.as_primitive::<TimestampMicrosecondType>();
+        return Ok(Arc::new(
+            TimestampMicrosecondArray::from(values.iter().collect::<Vec<_>>())
+                .with_timezone(timezone),
+        ));
+    }
+    if upper.starts_with("AT_TIME_ZONE_") {
+        check_arity(name, args, 1)?;
+        let (zone, precision) = name
+            .get("AT_TIME_ZONE_".len()..)
+            .filter(|zone| !zone.is_empty())
+            .unwrap_or_default()
+            .rsplit_once("_PRECISION_")
+            .map_or_else(
+                || (name.get("AT_TIME_ZONE_".len()..).unwrap_or_default(), None),
+                |(zone, precision)| (zone, precision.parse::<u8>().ok()),
+            );
         let (zone_name, offset_micros) = parse_fixed_timezone(zone).ok_or_else(|| {
             KaveonError::Execution(format!(
-                "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{zone}'"
+                "AT TIME ZONE requires UTC, a fixed offset, or a valid IANA zone, got '{zone}'"
             ))
         })?;
-        return eval_at_time_zone(&args[0], &zone_name, offset_micros, num_rows);
+        let result = eval_at_time_zone(&args[0], &zone_name, offset_micros, num_rows)?;
+        // Keep the physical Arrow unit aligned with the SQL timestamp
+        // precision. In particular, timestamp(0) must not be serialized with
+        // a synthetic `.000000` fraction: Trino's stock client rejects that
+        // wire value for a precision-zero result.
+        if let Some(precision) = precision {
+            let unit = match precision {
+                0 => TimeUnit::Second,
+                1..=3 => TimeUnit::Millisecond,
+                4..=6 => TimeUnit::Microsecond,
+                _ => TimeUnit::Nanosecond,
+            };
+            if let DataType::Timestamp(_, timezone) = result.data_type() {
+                return Ok(compute::cast(
+                    &result,
+                    &DataType::Timestamp(unit, timezone.clone()),
+                )?);
+            }
+        }
+        return Ok(result);
     }
     match upper.as_str() {
         "ST_GEOMETRYFROMTEXT" => {
@@ -9260,7 +9360,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             })?;
             let (zone_name, offset_micros) = parse_fixed_timezone(zone).ok_or_else(|| {
                 KaveonError::Execution(format!(
-                    "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{zone}'"
+                    "AT TIME ZONE requires UTC, a fixed offset, or a valid IANA zone, got '{zone}'"
                 ))
             })?;
             for row in 1..num_rows {
@@ -9271,7 +9371,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 })?;
                 let (other_name, _) = parse_fixed_timezone(other).ok_or_else(|| {
                     KaveonError::Execution(format!(
-                        "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{other}'"
+                        "AT TIME ZONE requires UTC, a fixed offset, or a valid IANA zone, got '{other}'"
                     ))
                 })?;
                 if other_name != zone_name {
@@ -14184,15 +14284,35 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     builder.append(true);
                 }
                 Ok(Arc::new(builder.finish()))
-            } else if let Some((precision, scale)) = decimal_type {
+            } else if decimal_type.is_some() {
+                // Decimal literals in one Trino ARRAY need not have identical
+                // precision and scale. Pick the smallest common DECIMAL that
+                // can represent every operand without rounding: retain the
+                // largest integral width and the largest fractional scale.
                 if args.iter().any(|arg| {
-                    !matches!(arg.data_type(), DataType::Decimal128(p, s) if *p == precision && *s == scale)
-                        && arg.data_type() != &DataType::Null
+                    !matches!(arg.data_type(), DataType::Decimal128(_, _) | DataType::Null)
                 }) {
                     return Err(KaveonError::Execution(
-                        "ARRAY decimal elements must share precision and scale".into(),
+                        "ARRAY decimal elements must share a numeric type".into(),
                     ));
                 }
+                let (integral_digits, scale) = args.iter().fold((0_i16, 0_i16), |common, arg| {
+                    let DataType::Decimal128(precision, scale) = arg.data_type() else {
+                        return common;
+                    };
+                    (
+                        common.0.max(i16::from(*precision) - i16::from(*scale)),
+                        common.1.max(i16::from(*scale)),
+                    )
+                });
+                let common_precision = integral_digits + scale;
+                if !(1..=38).contains(&common_precision) || !(-128..=127).contains(&scale) {
+                    return Err(KaveonError::Execution(
+                        "ARRAY decimal common type exceeds DECIMAL(38)".into(),
+                    ));
+                }
+                let precision = common_precision as u8;
+                let scale = scale as i8;
                 let values = args
                     .iter()
                     .map(|arg| compute::cast(arg, &DataType::Decimal128(precision, scale)))
@@ -16748,6 +16868,9 @@ fn parse_fixed_timezone(zone: &str) -> Option<(String, i64)> {
     if zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("Z") {
         return Some(("UTC".to_owned(), 0));
     }
+    if zone.parse::<chrono_tz::Tz>().is_ok() {
+        return Some((zone.to_owned(), 0));
+    }
     let bytes = zone.as_bytes();
     if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
         return None;
@@ -16763,78 +16886,69 @@ fn parse_fixed_timezone(zone: &str) -> Option<(String, i64)> {
     Some((zone.to_owned(), offset_micros))
 }
 
+fn timestamp_literal_timezone(value: &str) -> String {
+    let value = value.trim();
+    if value.ends_with('Z') || value.ends_with('z') {
+        return "UTC".to_owned();
+    }
+    if value.to_ascii_uppercase().ends_with(" UTC") {
+        return "UTC".to_owned();
+    }
+    if value.len() >= 6 {
+        let suffix = &value[value.len() - 6..];
+        if parse_fixed_timezone(suffix).is_some() {
+            return suffix.to_owned();
+        }
+    }
+    "UTC".to_owned()
+}
+
 fn eval_at_time_zone(
     source: &ArrayRef,
     zone_name: &str,
-    offset_micros: i64,
+    _offset_micros: i64,
     num_rows: usize,
 ) -> Result<ArrayRef> {
     let values = (0..num_rows)
         .map(|row| {
             let value = match source.data_type() {
                 DataType::Date32 => {
-                    let array = source.as_primitive::<Date32Type>();
-                    if array.is_null(row) {
-                        return Ok(None);
-                    }
-                    i64::from(array.value(row))
-                        .checked_mul(86_400_000_000)
-                        .and_then(|value| value.checked_sub(offset_micros))
+                    return Err(KaveonError::Execution(
+                        "AT TIME ZONE requires TIME or TIMESTAMP input".into(),
+                    ));
                 }
-                DataType::Timestamp(TimeUnit::Second, timezone) => {
+                DataType::Timestamp(TimeUnit::Second, _) => {
                     let array = source.as_primitive::<TimestampSecondType>();
                     if array.is_null(row) {
                         return Ok(None);
                     }
-                    array.value(row).checked_mul(1_000_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
+                    array.value(row).checked_mul(1_000_000)
                 }
-                DataType::Timestamp(TimeUnit::Millisecond, timezone) => {
+                DataType::Timestamp(TimeUnit::Millisecond, _) => {
                     let array = source.as_primitive::<TimestampMillisecondType>();
                     if array.is_null(row) {
                         return Ok(None);
                     }
-                    array.value(row).checked_mul(1_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
+                    array.value(row).checked_mul(1_000)
                 }
-                DataType::Timestamp(TimeUnit::Microsecond, timezone) => {
+                DataType::Timestamp(TimeUnit::Microsecond, _) => {
                     let array = source.as_primitive::<TimestampMicrosecondType>();
                     if array.is_null(row) {
                         return Ok(None);
                     }
                     let value = array.value(row);
-                    let adjusted = if timezone.is_some() {
-                        value
-                    } else {
-                        value.checked_sub(offset_micros).ok_or_else(|| {
-                            KaveonError::Execution("AT TIME ZONE timestamp overflows".into())
-                        })?
-                    };
-                    Some(adjusted)
+                    Some(value)
                 }
-                DataType::Timestamp(TimeUnit::Nanosecond, timezone) => {
+                DataType::Timestamp(TimeUnit::Nanosecond, _) => {
                     let array = source.as_primitive::<TimestampNanosecondType>();
                     if array.is_null(row) {
                         return Ok(None);
                     }
-                    array.value(row).checked_div(1_000).and_then(|value| {
-                        timezone
-                            .is_some()
-                            .then_some(value)
-                            .or_else(|| value.checked_sub(offset_micros))
-                    })
+                    array.value(row).checked_div(1_000)
                 }
                 other => {
                     return Err(KaveonError::Execution(format!(
-                        "AT TIME ZONE requires DATE or timestamp input, got {other}"
+                        "AT TIME ZONE requires TIME or TIMESTAMP input, got {other}"
                     )));
                 }
             };
@@ -18555,6 +18669,28 @@ mod tests {
         );
         assert!(parse_time_with_zone_literal("12:34:56.1234567 +05:30").is_none());
         assert!(parse_time_with_zone_literal("12:34:56 +14:01").is_none());
+    }
+
+    #[test]
+    fn timestamp_with_time_zone_literal_preserves_explicit_offset_and_instant() {
+        let input = Arc::new(StringArray::from(vec![
+            Some("2026-10-13 12:34:56.123456 +05:30"),
+            None,
+        ])) as ArrayRef;
+        let result = eval_scalar_function("TIMESTAMP_WITH_TIME_ZONE_LITERAL_+05:30", &[input], 2)
+            .expect("valid zoned timestamp literal");
+        assert_eq!(
+            result.data_type(),
+            &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+05:30")))
+        );
+        let values = result.as_primitive::<TimestampMicrosecondType>();
+        assert_eq!(values.value(0), 1_791_875_096_123_456);
+        assert!(values.is_null(1));
+
+        let empty = Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef;
+        let result = eval_scalar_function("TIMESTAMP_WITH_TIME_ZONE_LITERAL_+05:30", &[empty], 0)
+            .expect("empty evaluation keeps the planned timezone");
+        assert_eq!(result.data_type(), values.data_type());
     }
 
     #[test]
@@ -20577,6 +20713,29 @@ mod tests {
             arrays.value(0).as_primitive::<Float64Type>().values(),
             &[1.25, 2.5]
         );
+    }
+
+    #[test]
+    fn array_constructor_unifies_decimal_precision_and_scale_without_rounding() {
+        let wide = Arc::new(
+            Decimal128Array::from(vec![Some(1_234_500_i128)])
+                .with_precision_and_scale(7, 4)
+                .unwrap(),
+        ) as ArrayRef;
+        let narrow = Arc::new(
+            Decimal128Array::from(vec![Some(-1_i128)])
+                .with_precision_and_scale(4, 4)
+                .unwrap(),
+        ) as ArrayRef;
+        let null = Arc::new(arrow::array::NullArray::new(1)) as ArrayRef;
+        let result = eval_scalar_function("ARRAY", &[wide, narrow, null], 1).unwrap();
+        let arrays = result.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(arrays.value_type(), DataType::Decimal128(7, 4));
+        let values = arrays.value(0);
+        let values = values.as_primitive::<arrow::datatypes::Decimal128Type>();
+        assert_eq!(values.value(0), 1_234_500);
+        assert_eq!(values.value(1), -1);
+        assert!(values.is_null(2));
     }
 
     #[test]
@@ -28807,7 +28966,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_fixed_offset_at_time_zone_without_host_timezone() {
+    fn evaluates_fixed_offset_at_time_zone_preserves_timestamp_instant() {
         let source = Arc::new(TimestampMicrosecondArray::from(vec![
             Some(1_735_603_200_000_000),
             None,
@@ -28829,15 +28988,15 @@ mod tests {
             &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+05:30")))
         );
         let values = result.as_primitive::<TimestampMicrosecondType>();
-        assert_eq!(values.value(0), 1_735_583_400_000_000);
+        assert_eq!(values.value(0), 1_735_603_200_000_000);
         assert!(values.is_null(1));
     }
 
     #[test]
-    fn evaluates_date_at_time_zone_as_midnight_in_the_requested_offset() {
+    fn rejects_date_at_time_zone_like_trino() {
         let source = Arc::new(Date32Array::from(vec![Some(0), None])) as ArrayRef;
         let batch = RecordBatch::try_from_iter([("value", source)]).unwrap();
-        let result = evaluate(
+        let error = evaluate(
             &Expr::Function {
                 name: "AT_TIME_ZONE".into(),
                 args: vec![
@@ -28847,18 +29006,12 @@ mod tests {
             },
             &batch,
         )
-        .unwrap();
-        assert_eq!(
-            result.data_type(),
-            &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("+05:30")))
-        );
-        let values = result.as_primitive::<TimestampMicrosecondType>();
-        assert_eq!(values.value(0), -19_800_000_000);
-        assert!(values.is_null(1));
+        .expect_err("Trino rejects DATE AT TIME ZONE");
+        assert!(error.to_string().contains("requires TIME or TIMESTAMP"));
     }
 
     #[test]
-    fn at_time_zone_preserves_instants_for_zoned_inputs_and_rejects_bad_zones() {
+    fn at_time_zone_preserves_instants_for_zoned_inputs_and_supports_iana_zones() {
         let source = Arc::new(
             TimestampMicrosecondArray::from(vec![Some(1_735_603_200_000_000)]).with_timezone("UTC"),
         ) as ArrayRef;
@@ -28883,7 +29036,7 @@ mod tests {
             &DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("-08:00")))
         );
 
-        let error = evaluate(
+        let iana = evaluate(
             &Expr::Function {
                 name: "AT_TIME_ZONE".into(),
                 args: vec![
@@ -28893,8 +29046,31 @@ mod tests {
             },
             &batch,
         )
-        .expect_err("named timezone databases remain outside the bounded contract");
-        assert!(error.to_string().contains("fixed offsets"));
+        .expect("IANA timezone should preserve the instant and annotate the result");
+        assert_eq!(
+            iana.data_type(),
+            &DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::from("America/Los_Angeles"))
+            )
+        );
+        assert_eq!(
+            iana.as_primitive::<TimestampMicrosecondType>().value(0),
+            1_735_603_200_000_000
+        );
+
+        let error = evaluate(
+            &Expr::Function {
+                name: "AT_TIME_ZONE".into(),
+                args: vec![
+                    Expr::Column("value".into()),
+                    Expr::Literal(ScalarValue::Utf8("Not/A_Zone".into())),
+                ],
+            },
+            &batch,
+        )
+        .expect_err("invalid timezone names must be rejected");
+        assert!(error.to_string().contains("valid IANA zone"));
     }
 
     #[test]

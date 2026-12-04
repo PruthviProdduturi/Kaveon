@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 kaveon-core = { path = "../core" }
 arrow = { workspace = true }
+chrono-tz = { workspace = true }
 sqlparser = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

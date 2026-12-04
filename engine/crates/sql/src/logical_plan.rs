@@ -4227,6 +4227,57 @@ fn timestamp_literal_has_zone(value: &str) -> bool {
         && suffix[5].is_ascii_digit()
 }
 
+fn timestamp_literal_timezone(value: &str) -> String {
+    let value = value.trim();
+    if value.ends_with('Z') || value.ends_with('z') {
+        return "UTC".to_owned();
+    }
+    if value.to_ascii_uppercase().ends_with(" UTC") {
+        return "UTC".to_owned();
+    }
+    if value.len() >= 6
+        && let Some(suffix) = value.get(value.len() - 6..)
+        && is_supported_timezone(suffix)
+    {
+        return suffix.to_owned();
+    }
+    "UTC".to_owned()
+}
+
+fn ast_timestamp_precision(expr: &ast::Expr) -> Option<u8> {
+    match expr {
+        ast::Expr::Nested(expr) => ast_timestamp_precision(expr),
+        ast::Expr::TypedString {
+            data_type: ast::DataType::Timestamp(precision, _),
+            value,
+        } => precision
+            .and_then(|precision| u8::try_from(precision).ok())
+            .or_else(|| {
+                value
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|time| time.split_once('.').map(|(_, fraction)| fraction))
+                    .map(|fraction| {
+                        fraction
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .count()
+                            .min(6) as u8
+                    })
+                    .or(Some(0))
+            }),
+        ast::Expr::Cast {
+            data_type: ast::DataType::Timestamp(precision, _),
+            ..
+        } => Some(
+            precision
+                .and_then(|precision| u8::try_from(precision).ok())
+                .unwrap_or(3),
+        ),
+        _ => None,
+    }
+}
+
 fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
     match expr {
         ast::Expr::Identifier(ident) => Ok(Expr::Column(ident.value.clone())),
@@ -4538,11 +4589,8 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             })
         }
 
-        // Keep SQL Server's `AT TIME ZONE` bounded to explicit fixed-offset
-        // zones.  IANA/Windows zone databases and DST gap/overlap rules are
-        // deliberately outside the Engine's deterministic timestamp
-        // contract; rejecting them here is safer than silently applying a
-        // host-local timezone.
+        // Preserve an explicit time-zone name in the expression so workers
+        // use the same IANA rules independently of their host-local zone.
         ast::Expr::AtTimeZone {
             timestamp,
             time_zone,
@@ -4552,19 +4600,22 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                 | ast::Expr::Value(ast::Value::DoubleQuotedString(value)) => value.trim(),
                 other => {
                     return Err(sql_err(format!(
-                        "AT TIME ZONE requires a literal fixed offset or UTC zone, got {other}"
+                        "AT TIME ZONE requires a literal UTC, fixed-offset, or IANA zone, got {other}"
                     )));
                 }
             };
-            if !is_supported_fixed_timezone(zone) {
+            if !is_supported_timezone(zone) {
                 return Err(sql_err(format!(
-                    "AT TIME ZONE supports only UTC or fixed offsets (+HH:MM/-HH:MM), got '{zone}'"
+                    "AT TIME ZONE requires UTC, a fixed offset, or a valid IANA zone, got '{zone}'"
                 )));
             }
+            let precision = ast_timestamp_precision(timestamp)
+                .map(|precision| format!("_PRECISION_{precision}"))
+                .unwrap_or_default();
             Ok(Expr::Function {
                 // Encode the validated zone in the internal function name so
                 // empty fragments retain the output timezone metadata.
-                name: format!("AT_TIME_ZONE_{zone}"),
+                name: format!("AT_TIME_ZONE_{zone}{precision}"),
                 args: vec![ast_expr_to_expr(timestamp)?],
             })
         }
@@ -4624,15 +4675,31 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         ast::Expr::TypedString {
             data_type: ast::DataType::Timestamp(_, timezone),
             value,
-        } => Ok(Expr::Cast {
-            expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
-            data_type: CastTarget::TimestampMicros {
-                with_timezone: matches!(
-                    timezone,
-                    ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
-                ) || timestamp_literal_has_zone(value),
-            },
-        }),
+        } => {
+            let with_timezone = matches!(
+                timezone,
+                ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
+            ) || timestamp_literal_has_zone(value);
+            if with_timezone {
+                // A timezone-aware literal's offset is part of its SQL value.
+                // Keep the original spelling until the executor has parsed
+                // the instant and attached the matching Arrow timezone.
+                Ok(Expr::Function {
+                    name: format!(
+                        "TIMESTAMP_WITH_TIME_ZONE_LITERAL_{}",
+                        timestamp_literal_timezone(value)
+                    ),
+                    args: vec![Expr::Literal(ScalarValue::Utf8(value.clone()))],
+                })
+            } else {
+                Ok(Expr::Cast {
+                    expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
+                    data_type: CastTarget::TimestampMicros {
+                        with_timezone: false,
+                    },
+                })
+            }
+        }
 
         // Trino's typed JSON literal (`JSON '{"key": 1}'`) is equivalent to
         // parsing the UTF-8 payload, while Arrow carries JSON values as text.
@@ -4977,9 +5044,12 @@ fn cast_target_name(target: CastTarget) -> String {
     }
 }
 
-fn is_supported_fixed_timezone(zone: &str) -> bool {
+fn is_supported_timezone(zone: &str) -> bool {
     let zone = zone.trim();
     if zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("Z") {
+        return true;
+    }
+    if zone.parse::<chrono_tz::Tz>().is_ok() {
         return true;
     }
     let bytes = zone.as_bytes();
@@ -8479,7 +8549,7 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_literals_lower_to_typed_timestamp_casts() {
+    fn timestamp_literals_lower_to_timezone_preserving_expressions() {
         let plan = sql_to_logical_plan(
             "SELECT TIMESTAMP '2026-10-13 12:34:56.789' AS ts, TIMESTAMP WITH TIME ZONE '2026-10-13 12:34:56Z' AS utc_ts, TIMESTAMP '2026-10-13 12:34:56.123Z' AS implicit_utc, TIMESTAMP '2026-10-13 12:34:56.123-07:00' AS offset_ts FROM t",
         )
@@ -8501,25 +8571,34 @@ mod tests {
                 name: "ts".into(),
             }
         );
-        assert!(matches!(
-            &columns[1],
-            Expr::Alias {
-                expr,
-                name
-            } if name == "utc_ts"
-                && matches!(expr.as_ref(), Expr::Cast {
-                    data_type: CastTarget::TimestampMicros { with_timezone: true },
-                    ..
-                })
-        ));
-        for column in &columns[2..] {
+        for (column, alias, function, expected_value) in [
+            (
+                &columns[1],
+                "utc_ts",
+                "TIMESTAMP_WITH_TIME_ZONE_LITERAL_UTC",
+                "2026-10-13 12:34:56Z",
+            ),
+            (
+                &columns[2],
+                "implicit_utc",
+                "TIMESTAMP_WITH_TIME_ZONE_LITERAL_UTC",
+                "2026-10-13 12:34:56.123Z",
+            ),
+            (
+                &columns[3],
+                "offset_ts",
+                "TIMESTAMP_WITH_TIME_ZONE_LITERAL_-07:00",
+                "2026-10-13 12:34:56.123-07:00",
+            ),
+        ] {
             assert!(matches!(
                 column,
-                Expr::Alias { expr, .. }
-                    if matches!(expr.as_ref(), Expr::Cast {
-                        data_type: CastTarget::TimestampMicros { with_timezone: true },
-                        ..
-                    })
+                Expr::Alias { expr, name }
+                    if name == alias
+                        && matches!(expr.as_ref(), Expr::Function { name, args }
+                            if name == function
+                                && matches!(args.as_slice(), [Expr::Literal(ScalarValue::Utf8(value))]
+                                    if value == expected_value))
             ));
         }
     }
@@ -9683,7 +9762,21 @@ mod tests {
     }
 
     #[test]
-    fn lowers_at_time_zone_for_fixed_offsets_and_rejects_named_zones() {
+    fn timestamp_literal_with_offset_preserves_zone_metadata_for_execution() {
+        let plan = sql_to_logical_plan(
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment",
+        )
+        .unwrap();
+        let rendered = format!("{plan:?}");
+        assert!(
+            rendered.contains("TIMESTAMP_WITH_TIME_ZONE_LITERAL"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("12:34:56.123456 +05:30"), "{rendered}");
+    }
+
+    #[test]
+    fn lowers_at_time_zone_for_fixed_offsets_and_iana_zones() {
         let plan = sql_to_logical_plan(
             "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE '+05:30' FROM events",
         )
@@ -9691,12 +9784,21 @@ mod tests {
         let rendered = format!("{plan:?}");
         assert!(rendered.contains("AT_TIME_ZONE"), "{rendered}");
         assert!(rendered.contains("+05:30"), "{rendered}");
-        let error = sql_to_logical_plan(
+        let plan = sql_to_logical_plan(
             "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE 'America/Los_Angeles' FROM events",
         )
-        .expect_err("named zones must remain outside the fixed-offset contract")
+        .expect("IANA zones should lower after validation");
+        let rendered = format!("{plan:?}");
+        assert!(
+            rendered.contains("AT_TIME_ZONE_America/Los_Angeles"),
+            "{rendered}"
+        );
+        let error = sql_to_logical_plan(
+            "SELECT CAST(event_time AS TIMESTAMP) AT TIME ZONE 'Not/A_Zone' FROM events",
+        )
+        .expect_err("invalid zones must be rejected")
         .to_string();
-        assert!(error.contains("fixed offset"), "{error}");
+        assert!(error.contains("valid IANA zone"), "{error}");
     }
 
     #[test]

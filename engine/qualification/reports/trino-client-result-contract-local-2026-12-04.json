@@ -1,0 +1,2606 @@
+{
+  "scope": "Loopback Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim.",
+  "started_at_utc": "2026-12-04T10:16:52.526617+00:00",
+  "kaveon_origin": "http://127.0.0.1:18091",
+  "kaveon_health_readiness": {
+    "health": {
+      "status": "ok",
+      "version": "0.1.0"
+    },
+    "ready": {
+      "catalog_snapshot_id": "sha256:5d68adc4629a2cb54e9aaad09bad2509024878dfc59ab33dc6793a16c52a8d80",
+      "ready": true
+    }
+  },
+  "kaveon_binary_name": null,
+  "kaveon_binary_sha256": null,
+  "kaveon_image_id": "sha256:d7141a9d14dd3c9bef583cdff025569cb0558856c41a1a64e7f60a22910a2c34",
+  "harness_git_revision": "4403e1147e77ea0dff23c6f6c4652cf1954368b1",
+  "harness_worktree_dirty": true,
+  "fixture_sha256": "a357baf418138113690ebf5ef6e12eba696ce33aaa426df338f875e3c7c58dab",
+  "python_version": "3.11.9",
+  "reference_version": "483",
+  "client_version": "0.339.0",
+  "session_timezone": "UTC",
+  "cases": {
+    "group and nulls": {
+      "sql": "SELECT k, COUNT(*), SUM(v) FROM (VALUES ('a',1),('a',NULL),('b',2)) t(k,v) GROUP BY k ORDER BY k",
+      "reference": {
+        "rows": [
+          [
+            "a",
+            2,
+            1
+          ],
+          [
+            "b",
+            1,
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "k",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "rawType": "varchar",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ]
+            }
+          },
+          {
+            "name": "_col1",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          },
+          {
+            "name": "_col2",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "a",
+            2,
+            1
+          ],
+          [
+            "b",
+            1,
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "k",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ],
+              "rawType": "varchar"
+            }
+          },
+          {
+            "name": "_col1",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          },
+          {
+            "name": "_col2",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "qualified join labels": {
+      "sql": "SELECT a.x,b.y FROM (VALUES (1),(2),(2)) a(x) JOIN (VALUES (2,'p'),(2,'q')) b(k,y) ON a.x=b.k ORDER BY a.x,b.y",
+      "reference": {
+        "rows": [
+          [
+            2,
+            "p"
+          ],
+          [
+            2,
+            "p"
+          ],
+          [
+            2,
+            "q"
+          ],
+          [
+            2,
+            "q"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          },
+          {
+            "name": "y",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "rawType": "varchar",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            2,
+            "p"
+          ],
+          [
+            2,
+            "p"
+          ],
+          [
+            2,
+            "q"
+          ],
+          [
+            2,
+            "q"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          },
+          {
+            "name": "y",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ],
+              "rawType": "varchar"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "parenthesized qualified label": {
+      "sql": "SELECT (a.x) FROM (VALUES (1),(2)) a(x) ORDER BY a.x",
+      "reference": {
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "quoted qualified label": {
+      "sql": "SELECT a.\"MixedCase\" FROM (VALUES (1),(2)) a(\"MixedCase\") ORDER BY a.\"MixedCase\"",
+      "reference": {
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "MixedCase",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "MixedCase",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "explicit alias with qualified label": {
+      "sql": "SELECT a.x AS \"Case Label\",b.y FROM (VALUES (1)) a(x) JOIN (VALUES (2,'p')) b(k,y) ON a.x < b.k",
+      "reference": {
+        "rows": [
+          [
+            1,
+            "p"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "Case Label",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          },
+          {
+            "name": "y",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "rawType": "varchar",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1,
+            "p"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "Case Label",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          },
+          {
+            "name": "y",
+            "type": "varchar(1)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 1
+                }
+              ],
+              "rawType": "varchar"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "distinct null": {
+      "sql": "SELECT COUNT(DISTINCT x) FROM (VALUES (1),(1),(2),(NULL)) t(x)",
+      "reference": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "window peers": {
+      "sql": "SELECT x, DENSE_RANK() OVER (ORDER BY x) FROM (VALUES (2),(1),(2)) t(x) ORDER BY x",
+      "reference": {
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          },
+          {
+            "name": "_col1",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          },
+          {
+            "name": "_col1",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "cast failure": {
+      "sql": "SELECT TRY_CAST('bad' AS BIGINT)",
+      "reference": {
+        "rows": [
+          [
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "UTF-8 text": {
+      "sql": "SELECT replace('café','é','ø')",
+      "reference": {
+        "rows": [
+          [
+            "cafø"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "varchar(9)",
+            "typeSignature": {
+              "rawType": "varchar",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 9
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "cafø"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "varchar(9)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 9
+                }
+              ],
+              "rawType": "varchar"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "integer widths": {
+      "sql": "SELECT 1 AS narrow, 2147483648 AS wide",
+      "reference": {
+        "rows": [
+          [
+            1,
+            2147483648
+          ]
+        ],
+        "columns": [
+          {
+            "name": "narrow",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          },
+          {
+            "name": "wide",
+            "type": "bigint",
+            "typeSignature": {
+              "rawType": "bigint",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1,
+            2147483648
+          ]
+        ],
+        "columns": [
+          {
+            "name": "narrow",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          },
+          {
+            "name": "wide",
+            "type": "bigint",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "bigint"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "array and null element": {
+      "sql": "SELECT ARRAY[1, 2, NULL] AS ids",
+      "reference": {
+        "rows": [
+          [
+            [
+              1,
+              2,
+              null
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "ids",
+            "type": "array(integer)",
+            "typeSignature": {
+              "rawType": "array",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "integer",
+                    "arguments": []
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            [
+              1,
+              2,
+              null
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "ids",
+            "type": "array(integer)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [],
+                    "rawType": "integer"
+                  }
+                }
+              ],
+              "rawType": "array"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "array of decimal values": {
+      "sql": "SELECT ARRAY[CAST(DECIMAL '123.4500' AS DECIMAL(11, 4))] AS amounts",
+      "reference": {
+        "rows": [
+          [
+            [
+              {
+                "decimal": "123.4500"
+              }
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "amounts",
+            "type": "array(decimal(11, 4))",
+            "typeSignature": {
+              "rawType": "array",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "decimal",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 11
+                      },
+                      {
+                        "kind": "LONG",
+                        "value": 4
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            [
+              {
+                "decimal": "123.4500"
+              }
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "amounts",
+            "type": "array(decimal(11, 4))",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 11
+                      },
+                      {
+                        "kind": "LONG",
+                        "value": 4
+                      }
+                    ],
+                    "rawType": "decimal"
+                  }
+                }
+              ],
+              "rawType": "array"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "map and bounded key type": {
+      "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key",
+      "reference": {
+        "rows": [
+          [
+            {
+              "a": 1,
+              "bb": 2
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "values_by_key",
+            "type": "map(varchar(2), integer)",
+            "typeSignature": {
+              "rawType": "map",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "varchar",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "integer",
+                    "arguments": []
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "a": 1,
+              "bb": 2
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "values_by_key",
+            "type": "map(varchar(2), integer)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2
+                      }
+                    ],
+                    "rawType": "varchar"
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [],
+                    "rawType": "integer"
+                  }
+                }
+              ],
+              "rawType": "map"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "map with integer key": {
+      "sql": "SELECT MAP(ARRAY[7], ARRAY['east']) AS values_by_key",
+      "reference": {
+        "rows": [
+          [
+            {
+              "7": "east"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "values_by_key",
+            "type": "map(integer, varchar(4))",
+            "typeSignature": {
+              "rawType": "map",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "integer",
+                    "arguments": []
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "varchar",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 4
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "7": "east"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "values_by_key",
+            "type": "map(integer, varchar(4))",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [],
+                    "rawType": "integer"
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 4
+                      }
+                    ],
+                    "rawType": "varchar"
+                  }
+                }
+              ],
+              "rawType": "map"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "row and bounded text field": {
+      "sql": "SELECT ROW(1, 'ready') AS state",
+      "reference": {
+        "rows": [
+          [
+            [
+              1,
+              "ready"
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "state",
+            "type": "row(integer, varchar(5))",
+            "typeSignature": {
+              "rawType": "row",
+              "arguments": [
+                {
+                  "kind": "NAMED_TYPE",
+                  "value": {
+                    "typeSignature": {
+                      "rawType": "integer",
+                      "arguments": []
+                    }
+                  }
+                },
+                {
+                  "kind": "NAMED_TYPE",
+                  "value": {
+                    "typeSignature": {
+                      "rawType": "varchar",
+                      "arguments": [
+                        {
+                          "kind": "LONG",
+                          "value": 5
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            [
+              1,
+              "ready"
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "state",
+            "type": "row(integer, varchar(5))",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "NAMED_TYPE",
+                  "value": {
+                    "typeSignature": {
+                      "arguments": [],
+                      "rawType": "integer"
+                    }
+                  }
+                },
+                {
+                  "kind": "NAMED_TYPE",
+                  "value": {
+                    "typeSignature": {
+                      "arguments": [
+                        {
+                          "kind": "LONG",
+                          "value": 5
+                        }
+                      ],
+                      "rawType": "varchar"
+                    }
+                  }
+                }
+              ],
+              "rawType": "row"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "JSON value type": {
+      "sql": "SELECT JSON_PARSE('{\"x\":1}') AS document",
+      "reference": {
+        "rows": [
+          [
+            "{\"x\":1}"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "document",
+            "type": "json",
+            "typeSignature": {
+              "rawType": "json",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "{\"x\":1}"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "document",
+            "type": "json",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "json"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "date and timestamp precision": {
+      "sql": "SELECT DATE '2026-10-13' AS day, TIMESTAMP '2026-10-13 12:34:56.123' AS moment",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13"
+            },
+            {
+              "temporal": "2026-10-13T12:34:56.123000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "day",
+            "type": "date",
+            "typeSignature": {
+              "rawType": "date",
+              "arguments": []
+            }
+          },
+          {
+            "name": "moment",
+            "type": "timestamp(3)",
+            "typeSignature": {
+              "rawType": "timestamp",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13"
+            },
+            {
+              "temporal": "2026-10-13T12:34:56.123000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "day",
+            "type": "date",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "date"
+            }
+          },
+          {
+            "name": "moment",
+            "type": "timestamp(3)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ],
+              "rawType": "timestamp"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "time precision": {
+      "sql": "SELECT TIME '12:34:56.789' AS local_time",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "12:34:56.789000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "local_time",
+            "type": "time(3)",
+            "typeSignature": {
+              "rawType": "time",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "12:34:56.789000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "local_time",
+            "type": "time(3)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ],
+              "rawType": "time"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "timestamp with time zone": {
+      "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123Z' AS zoned_moment",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13T12:34:56.123000+00:00"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(3) with time zone",
+            "typeSignature": {
+              "rawType": "timestamp with time zone",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13T12:34:56.123000+00:00"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(3) with time zone",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ],
+              "rawType": "timestamp with time zone"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "REAL non-finite values": {
+      "sql": "SELECT CAST('NaN' AS REAL) AS not_a_number, CAST('Infinity' AS REAL) AS positive_infinity, CAST('-Infinity' AS REAL) AS negative_infinity",
+      "reference": {
+        "rows": [
+          [
+            {
+              "float": "NaN"
+            },
+            {
+              "float": "Infinity"
+            },
+            {
+              "float": "-Infinity"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "not_a_number",
+            "type": "real",
+            "typeSignature": {
+              "rawType": "real",
+              "arguments": []
+            }
+          },
+          {
+            "name": "positive_infinity",
+            "type": "real",
+            "typeSignature": {
+              "rawType": "real",
+              "arguments": []
+            }
+          },
+          {
+            "name": "negative_infinity",
+            "type": "real",
+            "typeSignature": {
+              "rawType": "real",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "float": "NaN"
+            },
+            {
+              "float": "Infinity"
+            },
+            {
+              "float": "-Infinity"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "not_a_number",
+            "type": "real",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "real"
+            }
+          },
+          {
+            "name": "positive_infinity",
+            "type": "real",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "real"
+            }
+          },
+          {
+            "name": "negative_infinity",
+            "type": "real",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "real"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "BOOLEAN result and NULL": {
+      "sql": "SELECT CAST(TRUE AS BOOLEAN) AS enabled, CAST(FALSE AS BOOLEAN) AS disabled, CAST(NULL AS BOOLEAN) AS unknown_value",
+      "reference": {
+        "rows": [
+          [
+            true,
+            false,
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "enabled",
+            "type": "boolean",
+            "typeSignature": {
+              "rawType": "boolean",
+              "arguments": []
+            }
+          },
+          {
+            "name": "disabled",
+            "type": "boolean",
+            "typeSignature": {
+              "rawType": "boolean",
+              "arguments": []
+            }
+          },
+          {
+            "name": "unknown_value",
+            "type": "boolean",
+            "typeSignature": {
+              "rawType": "boolean",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            true,
+            false,
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "enabled",
+            "type": "boolean",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "boolean"
+            }
+          },
+          {
+            "name": "disabled",
+            "type": "boolean",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "boolean"
+            }
+          },
+          {
+            "name": "unknown_value",
+            "type": "boolean",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "boolean"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "DOUBLE finite and non-finite values": {
+      "sql": "SELECT CAST(1.25 AS DOUBLE) AS finite_value, CAST('NaN' AS DOUBLE) AS not_a_number, CAST('Infinity' AS DOUBLE) AS positive_infinity, CAST('-Infinity' AS DOUBLE) AS negative_infinity",
+      "reference": {
+        "rows": [
+          [
+            1.25,
+            {
+              "float": "NaN"
+            },
+            {
+              "float": "Infinity"
+            },
+            {
+              "float": "-Infinity"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "finite_value",
+            "type": "double",
+            "typeSignature": {
+              "rawType": "double",
+              "arguments": []
+            }
+          },
+          {
+            "name": "not_a_number",
+            "type": "double",
+            "typeSignature": {
+              "rawType": "double",
+              "arguments": []
+            }
+          },
+          {
+            "name": "positive_infinity",
+            "type": "double",
+            "typeSignature": {
+              "rawType": "double",
+              "arguments": []
+            }
+          },
+          {
+            "name": "negative_infinity",
+            "type": "double",
+            "typeSignature": {
+              "rawType": "double",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            1.25,
+            {
+              "float": "NaN"
+            },
+            {
+              "float": "Infinity"
+            },
+            {
+              "float": "-Infinity"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "finite_value",
+            "type": "double",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "double"
+            }
+          },
+          {
+            "name": "not_a_number",
+            "type": "double",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "double"
+            }
+          },
+          {
+            "name": "positive_infinity",
+            "type": "double",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "double"
+            }
+          },
+          {
+            "name": "negative_infinity",
+            "type": "double",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "double"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "untyped NULL result": {
+      "sql": "SELECT NULL AS unknown_value",
+      "reference": {
+        "rows": [
+          [
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "unknown_value",
+            "type": "unknown",
+            "typeSignature": {
+              "rawType": "unknown",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            null
+          ]
+        ],
+        "columns": [
+          {
+            "name": "unknown_value",
+            "type": "unknown",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "unknown"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "nested map row and array result": {
+      "sql": "SELECT MAP(ARRAY['nested'], ARRAY[ROW(ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)])]) AS nested_value",
+      "reference": {
+        "rows": [
+          [
+            {
+              "nested": [
+                [
+                  1,
+                  null
+                ]
+              ]
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "nested_value",
+            "type": "map(varchar(6), row(array(bigint)))",
+            "typeSignature": {
+              "rawType": "map",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "varchar",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 6
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "row",
+                    "arguments": [
+                      {
+                        "kind": "NAMED_TYPE",
+                        "value": {
+                          "typeSignature": {
+                            "rawType": "array",
+                            "arguments": [
+                              {
+                                "kind": "TYPE",
+                                "value": {
+                                  "rawType": "bigint",
+                                  "arguments": []
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "nested": [
+                [
+                  1,
+                  null
+                ]
+              ]
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "nested_value",
+            "type": "map(varchar(6), row(array(bigint)))",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 6
+                      }
+                    ],
+                    "rawType": "varchar"
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "NAMED_TYPE",
+                        "value": {
+                          "typeSignature": {
+                            "arguments": [
+                              {
+                                "kind": "TYPE",
+                                "value": {
+                                  "arguments": [],
+                                  "rawType": "bigint"
+                                }
+                              }
+                            ],
+                            "rawType": "array"
+                          }
+                        }
+                      }
+                    ],
+                    "rawType": "row"
+                  }
+                }
+              ],
+              "rawType": "map"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "VARBINARY empty and bytes": {
+      "sql": "SELECT FROM_HEX('') AS empty_bytes, FROM_HEX('00ff80') AS payload",
+      "reference": {
+        "rows": [
+          [
+            {
+              "varbinary_base64": ""
+            },
+            {
+              "varbinary_base64": "AP+A"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "empty_bytes",
+            "type": "varbinary",
+            "typeSignature": {
+              "rawType": "varbinary",
+              "arguments": []
+            }
+          },
+          {
+            "name": "payload",
+            "type": "varbinary",
+            "typeSignature": {
+              "rawType": "varbinary",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "varbinary_base64": ""
+            },
+            {
+              "varbinary_base64": "AP+A"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "empty_bytes",
+            "type": "varbinary",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "varbinary"
+            }
+          },
+          {
+            "name": "payload",
+            "type": "varbinary",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "varbinary"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "timestamp with time zone offset precision": {
+      "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13T12:34:56.123456+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "offset_moment",
+            "type": "timestamp(6) with time zone",
+            "typeSignature": {
+              "rawType": "timestamp with time zone",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 6
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "2026-10-13T12:34:56.123456+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "offset_moment",
+            "type": "timestamp(6) with time zone",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 6
+                }
+              ],
+              "rawType": "timestamp with time zone"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "timestamp at fixed time zone": {
+      "sql": "SELECT TIMESTAMP '2025-01-01 00:00:00' AT TIME ZONE '+05:30' AS zoned_moment",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "2025-01-01T05:30:00+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(0) with time zone",
+            "typeSignature": {
+              "rawType": "timestamp with time zone",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "2025-01-01T05:30:00+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(0) with time zone",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 0
+                }
+              ],
+              "rawType": "timestamp with time zone"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "timestamp at IANA time zone": {
+      "sql": "SELECT TIMESTAMP '2024-11-03 01:30:00' AT TIME ZONE 'America/Los_Angeles' AS zoned_moment",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "2024-11-02T18:30:00-07:00"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(0) with time zone",
+            "typeSignature": {
+              "rawType": "timestamp with time zone",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "2024-11-02T18:30:00-07:00"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "zoned_moment",
+            "type": "timestamp(0) with time zone",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 0
+                }
+              ],
+              "rawType": "timestamp with time zone"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "nested nullable arrays": {
+      "sql": "SELECT ARRAY[ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)], ARRAY[CAST(3 AS BIGINT), CAST(4 AS BIGINT)]] AS nested",
+      "reference": {
+        "rows": [
+          [
+            [
+              [
+                1,
+                null
+              ],
+              [
+                3,
+                4
+              ]
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "nested",
+            "type": "array(array(bigint))",
+            "typeSignature": {
+              "rawType": "array",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "array",
+                    "arguments": [
+                      {
+                        "kind": "TYPE",
+                        "value": {
+                          "rawType": "bigint",
+                          "arguments": []
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            [
+              [
+                1,
+                null
+              ],
+              [
+                3,
+                4
+              ]
+            ]
+          ]
+        ],
+        "columns": [
+          {
+            "name": "nested",
+            "type": "array(array(bigint))",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "TYPE",
+                        "value": {
+                          "arguments": [],
+                          "rawType": "bigint"
+                        }
+                      }
+                    ],
+                    "rawType": "array"
+                  }
+                }
+              ],
+              "rawType": "array"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "empty and null containers": {
+      "sql": "SELECT CAST(ARRAY[] AS ARRAY(VARCHAR)) AS empty_array, CAST(NULL AS ARRAY(BIGINT)) AS null_array, CAST(MAP(ARRAY['a','b'], ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)]) AS MAP(VARCHAR, BIGINT)) AS nullable_map",
+      "reference": {
+        "rows": [
+          [
+            [],
+            null,
+            {
+              "a": 1,
+              "b": null
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "empty_array",
+            "type": "array(varchar)",
+            "typeSignature": {
+              "rawType": "array",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "varchar",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2147483647
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "null_array",
+            "type": "array(bigint)",
+            "typeSignature": {
+              "rawType": "array",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "bigint",
+                    "arguments": []
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "nullable_map",
+            "type": "map(varchar, bigint)",
+            "typeSignature": {
+              "rawType": "map",
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "varchar",
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2147483647
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "rawType": "bigint",
+                    "arguments": []
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            [],
+            null,
+            {
+              "a": 1,
+              "b": null
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "empty_array",
+            "type": "array(varchar)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2147483647
+                      }
+                    ],
+                    "rawType": "varchar"
+                  }
+                }
+              ],
+              "rawType": "array"
+            }
+          },
+          {
+            "name": "null_array",
+            "type": "array(bigint)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [],
+                    "rawType": "bigint"
+                  }
+                }
+              ],
+              "rawType": "array"
+            }
+          },
+          {
+            "name": "nullable_map",
+            "type": "map(varchar, bigint)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [
+                      {
+                        "kind": "LONG",
+                        "value": 2147483647
+                      }
+                    ],
+                    "rawType": "varchar"
+                  }
+                },
+                {
+                  "kind": "TYPE",
+                  "value": {
+                    "arguments": [],
+                    "rawType": "bigint"
+                  }
+                }
+              ],
+              "rawType": "map"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "time with time zone": {
+      "sql": "SELECT TIME '12:34:56.789 +05:30' AS offset_time",
+      "reference": {
+        "rows": [
+          [
+            {
+              "temporal": "12:34:56.789000+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "offset_time",
+            "type": "time(3) with time zone",
+            "typeSignature": {
+              "rawType": "time with time zone",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "temporal": "12:34:56.789000+05:30"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "offset_time",
+            "type": "time(3) with time zone",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 3
+                }
+              ],
+              "rawType": "time with time zone"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "interval year to month": {
+      "sql": "SELECT INTERVAL '2-3' YEAR TO MONTH AS months",
+      "reference": {
+        "rows": [
+          [
+            {
+              "interval_years": 2,
+              "interval_months": 3
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "months",
+            "type": "INTERVAL YEAR TO MONTH",
+            "typeSignature": {
+              "rawType": "interval year to month",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "interval_years": 2,
+              "interval_months": 3
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "months",
+            "type": "interval year to month",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "interval year to month"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "interval day to second": {
+      "sql": "SELECT INTERVAL '3 04:05:06.789' DAY TO SECOND AS duration",
+      "reference": {
+        "rows": [
+          [
+            {
+              "interval_microseconds": 273906789000
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "duration",
+            "type": "INTERVAL DAY TO SECOND",
+            "typeSignature": {
+              "rawType": "interval day to second",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "interval_microseconds": 273906789000
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "duration",
+            "type": "interval day to second",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "interval day to second"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "UUID result type": {
+      "sql": "SELECT UUID '123e4567-e89b-12d3-a456-426614174000' AS id",
+      "reference": {
+        "rows": [
+          [
+            {
+              "uuid": "123e4567-e89b-12d3-a456-426614174000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "type": "uuid",
+            "typeSignature": {
+              "rawType": "uuid",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "uuid": "123e4567-e89b-12d3-a456-426614174000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "id",
+            "type": "uuid",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "uuid"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "IPADDRESS result type": {
+      "sql": "SELECT IPADDRESS '192.0.2.1' AS address",
+      "reference": {
+        "rows": [
+          [
+            "192.0.2.1"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "address",
+            "type": "ipaddress",
+            "typeSignature": {
+              "rawType": "ipaddress",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "192.0.2.1"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "address",
+            "type": "ipaddress",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "ipaddress"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "HyperLogLog result type": {
+      "sql": "SELECT APPROX_SET(x) AS sketch FROM (VALUES (1),(2),(2)) t(x)",
+      "reference": {
+        "rows": [
+          [
+            "AgwCAIADRACAIAje"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "sketch",
+            "type": "HyperLogLog",
+            "typeSignature": {
+              "rawType": "HyperLogLog",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "AgwCAIADRACAIAje"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "sketch",
+            "type": "HyperLogLog",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "HyperLogLog"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "Geometry result type": {
+      "sql": "SELECT ST_GeometryFromText('POINT (1 2)') AS shape",
+      "reference": {
+        "rows": [
+          [
+            "POINT (1 2)"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "shape",
+            "type": "Geometry",
+            "typeSignature": {
+              "rawType": "Geometry",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            "POINT (1 2)"
+          ]
+        ],
+        "columns": [
+          {
+            "name": "shape",
+            "type": "Geometry",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "Geometry"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "decimal multiplication": {
+      "sql": "SELECT CAST(1.20 AS DECIMAL(5,2))*CAST(2.50 AS DECIMAL(5,2))",
+      "reference": {
+        "rows": [
+          [
+            {
+              "decimal": "3.0000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "decimal(10, 4)",
+            "typeSignature": {
+              "rawType": "decimal",
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 10
+                },
+                {
+                  "kind": "LONG",
+                  "value": 4
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            {
+              "decimal": "3.0000"
+            }
+          ]
+        ],
+        "columns": [
+          {
+            "name": "_col0",
+            "type": "decimal(10, 4)",
+            "typeSignature": {
+              "arguments": [
+                {
+                  "kind": "LONG",
+                  "value": 10
+                },
+                {
+                  "kind": "LONG",
+                  "value": 4
+                }
+              ],
+              "rawType": "decimal"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "semi join": {
+      "sql": "SELECT x FROM (VALUES (1),(2)) a(x) WHERE EXISTS (SELECT 1 FROM (VALUES (2),(3)) b(y) WHERE b.y=a.x) ORDER BY x",
+      "reference": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "except": {
+      "sql": "SELECT x FROM (VALUES (1),(2),(2)) a(x) EXCEPT SELECT y FROM (VALUES (1)) b(y)",
+      "reference": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "rawType": "integer",
+              "arguments": []
+            }
+          }
+        ]
+      },
+      "kaveon": {
+        "rows": [
+          [
+            2
+          ]
+        ],
+        "columns": [
+          {
+            "name": "x",
+            "type": "integer",
+            "typeSignature": {
+              "arguments": [],
+              "rawType": "integer"
+            }
+          }
+        ]
+      },
+      "exact": true
+    },
+    "missing column": {
+      "sql": "SELECT absent FROM (SELECT 7 AS present) s",
+      "reference": {
+        "error": {
+          "name": "COLUMN_NOT_FOUND",
+          "code": 47,
+          "type": "USER_ERROR"
+        }
+      },
+      "kaveon": {
+        "error": {
+          "name": "COLUMN_NOT_FOUND",
+          "code": 47,
+          "type": "USER_ERROR"
+        }
+      },
+      "exact": true
+    },
+    "division by zero": {
+      "sql": "SELECT x / y FROM (VALUES (CAST(1 AS BIGINT), CAST(0 AS BIGINT))) AS t(x, y)",
+      "reference": {
+        "error": {
+          "name": "DIVISION_BY_ZERO",
+          "code": 8,
+          "type": "USER_ERROR",
+          "message_normalized": "division by zero"
+        }
+      },
+      "kaveon": {
+        "error": {
+          "name": "DIVISION_BY_ZERO",
+          "code": 8,
+          "type": "USER_ERROR",
+          "message_normalized": "division by zero"
+        }
+      },
+      "exact": true
+    }
+  },
+  "summary": {
+    "passed": 42,
+    "total": 42,
+    "failed": 0
+  }
+}
