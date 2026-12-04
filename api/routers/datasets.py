@@ -154,7 +154,7 @@ def create_dataset(
     # An Engine-backed dataset takes its names, columns and semantics from
     # the Engine's table definition; the caller names the table by its id.
     payload = engine_datasets.apply_binding(payload, ctx.email, ctx.role)
-    created = svc.create_dataset(payload, ctx.email)
+    created = svc.create_dataset(payload, ctx.email, ctx.role)
     # Compiled after the response, not during it: profiling a dataset reads
     # its source, and a create that blocked on that would be slow in exactly
     # the case the DLM matters most -- a large table. The client gets its 201
@@ -186,7 +186,7 @@ def _apply_dataset_update(dataset_id: str, data: DatasetUpdate, ctx: UserContext
         payload["visibility"] = "internal"
     payload = engine_datasets.apply_binding(payload, ctx.email, ctx.role, existing=existing)
 
-    result = svc.update_dataset(dataset_id, payload, ctx.email)
+    result = svc.update_dataset(dataset_id, payload, ctx.email, ctx.role)
     if not result:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return result

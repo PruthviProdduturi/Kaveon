@@ -100,3 +100,53 @@ class SeededDashboardWriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeededDatasetWriteTests(unittest.TestCase):
+    """The same rule on datasets, which did not use it.
+
+    `update_dataset` passed the caller's own principal and a hardcoded
+    `"Analyst"`, so editing a seeded dataset was authorized by the API and then
+    refused by the Engine -- `PUT /api/v1/datasets/144` answered 403 for an
+    Admin on the work cluster, where every dataset the platform seeds is owned
+    by `system`. Charts and dashboards already wrote through `writer`; datasets
+    did not.
+    """
+
+    SEEDED = {"id": "144", "dataset_name": "Kaveon Events", "created_by": "system",
+              "visibility": "published"}
+
+    def _update(self, document, actor, role):
+        from services import datasets
+        with patch("services.product_read_authority.enabled", return_value=True), \
+             patch.object(datasets.product_store, "read",
+                          return_value={"revision": 7, "document": document}), \
+             patch.object(datasets.product_store, "transact") as transact, \
+             patch.object(datasets, "get_dataset_by_id", return_value=document), \
+             patch.object(datasets, "_dataset_product_document", return_value=document):
+            datasets.update_dataset("144", {"description": "Usage telemetry"}, actor, role)
+        return transact.call_args.args[1], transact.call_args.args[2]
+
+    def test_an_admin_editing_a_seeded_dataset_writes_as_the_sentinel(self):
+        principal, role = self._update(self.SEEDED, "pruthvi@example.test", "Admin")
+        self.assertEqual(principal, "system")
+        self.assertEqual(role, "Admin", "the caller's role travels, not a literal")
+
+    def test_an_editor_editing_a_seeded_dataset_writes_as_the_sentinel(self):
+        self.assertEqual(self._update(self.SEEDED, "ed@example.test", "Editor")[0], "system")
+
+    def test_an_admin_editing_their_own_dataset_writes_as_themselves(self):
+        owned = {**self.SEEDED, "created_by": "pruthvi@example.test"}
+        self.assertEqual(
+            self._update(owned, "pruthvi@example.test", "Admin")[0], "pruthvi@example.test")
+
+    def test_an_analyst_is_not_a_steward_of_a_seeded_dataset(self):
+        """Teeth: the sentinel is not handed out by asking. An Analyst stays
+        itself and the Engine goes on refusing the write."""
+        self.assertEqual(self._update(self.SEEDED, "an@example.test", "Analyst")[0],
+                         "an@example.test")
+
+    def test_another_persons_dataset_is_never_written_as_them(self):
+        theirs = {**self.SEEDED, "created_by": "someone@example.test"}
+        self.assertEqual(
+            self._update(theirs, "pruthvi@example.test", "Admin")[0], "pruthvi@example.test")
