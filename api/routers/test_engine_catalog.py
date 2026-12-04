@@ -448,6 +448,35 @@ class MeasurementBridgeTests(unittest.TestCase):
             result = engine_bridge.table_measurement("t", "a@b.c", "Viewer")
         self.assertEqual(result, {"state": "unreadable", "error": message})
 
+    def test_a_column_count_is_bounded_as_bulk_work_too(self):
+        """A count of named columns fans out exactly as a cube build does --
+        one scan per column, four at a time -- and ten columns of a
+        504,000,000-row table did not finish inside the interactive bound. The
+        bound expired with four children still running and threw every count
+        away, which is the waste the cube bound exists to prevent."""
+        seen = []
+
+        def capture(method, path, token, actor, payload=None, role=None, timeout=None):
+            seen.append(timeout)
+            raise AssertionError("stop after recording the bound")
+
+        cases = (
+            ({"columns": ["surface", "platform"]}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            ({"distinct": True}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            ({"cube": True}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            # A single read of the whole table is not a fan-out: one statement,
+            # and it keeps the interactive bound it always had.
+            ({"sketches": True}, engine_bridge.READ_ANALYZE_TIMEOUT_SECONDS),
+            ({}, engine_bridge.READ_ANALYZE_TIMEOUT_SECONDS),
+        )
+        for kwargs, expected in cases:
+            with self.subTest(**kwargs):
+                seen.clear()
+                with patch.object(engine_bridge, "_send", side_effect=capture):
+                    with self.assertRaises(AssertionError):
+                        engine_bridge.analyze_table("C", "s", "t", "a@b.c", "Editor", **kwargs)
+                self.assertEqual(seen, [expected])
+
     def test_a_cube_build_is_bounded_as_bulk_work_not_as_a_read(self):
         """The caller cancels the statement when its bound passes, so a bound
         shorter than the build throws the work away. A cube over a large fact
