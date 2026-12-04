@@ -4278,6 +4278,23 @@ fn ast_timestamp_precision(expr: &ast::Expr) -> Option<u8> {
     }
 }
 
+/// Trino assigns an untyped integer literal the narrowest signed SQL integer
+/// type that can represent it. Arrow's scalar ABI carries ordinary integer
+/// literals as Int64, so preserve the SQL type at array-construction sites by
+/// narrowing in-range literal elements before the typed LIST is built. Other
+/// expressions retain their own type and continue through normal coercion.
+fn ast_array_element_to_expr(expression: &ast::Expr) -> Result<Expr> {
+    if let ast::Expr::Value(ast::Value::Number(text, _)) = expression
+        && let Ok(value) = text.parse::<i32>()
+    {
+        return Ok(Expr::Cast {
+            expr: Box::new(Expr::Literal(ScalarValue::Int64(i64::from(value)))),
+            data_type: CastTarget::Int32,
+        });
+    }
+    ast_expr_to_expr(expression)
+}
+
 fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
     match expr {
         ast::Expr::Identifier(ident) => Ok(Expr::Column(ident.value.clone())),
@@ -4419,7 +4436,7 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             args: array
                 .elem
                 .iter()
-                .map(ast_expr_to_expr)
+                .map(ast_array_element_to_expr)
                 .collect::<Result<_>>()?,
         }),
         ast::Expr::Wildcard(_) => Ok(Expr::Star),

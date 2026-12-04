@@ -7184,7 +7184,13 @@ fn geometry_from_wkt_point(value: &str) -> Result<String> {
 }
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
-    let upper = name.to_uppercase();
+    // Trino names this function NGRAMS; ARRAY_NGRAMS remains an explicit
+    // spelling supported by Kaveon.
+    let upper = if name.eq_ignore_ascii_case("NGRAMS") {
+        "ARRAY_NGRAMS".to_owned()
+    } else {
+        name.to_uppercase()
+    };
     if matches!(
         upper.as_str(),
         "INTERVAL_YEAR_MONTH_LITERAL" | "INTERVAL_DAY_TIME_LITERAL"
@@ -26020,7 +26026,7 @@ mod tests {
         }
         input.append(true);
         let result = eval_scalar_function(
-            "ARRAY_NGRAMS",
+            "NGRAMS",
             &[
                 Arc::new(input.finish()) as ArrayRef,
                 Arc::new(Int64Array::from(vec![2])) as ArrayRef,
