@@ -376,6 +376,32 @@ def _verify_trino(origin, expected_version: str) -> str:
     return version
 
 
+def result_has_approximate_numeric(outcome: dict) -> bool:
+    """Whether a successful result contains REAL/DOUBLE/FLOAT output columns."""
+    columns = outcome.get("columns")
+    if not isinstance(columns, list):
+        return False
+    return any(
+        isinstance(column, dict)
+        and isinstance(column.get("type"), str)
+        and re.search(r"\b(?:real|float|double)\b", column["type"], re.IGNORECASE)
+        for column in columns
+    )
+
+
+def repeatability_fingerprints(samples: list[dict]) -> dict:
+    """Summarize repeated outcomes without copying potentially large results."""
+    fingerprints = [
+        hashlib.sha256(canonical_json(sample).encode("utf-8")).hexdigest()
+        for sample in samples
+    ]
+    return {
+        "runs": len(fingerprints),
+        "stable": len(set(fingerprints)) <= 1,
+        "sha256": fingerprints,
+    }
+
+
 def run_query(origin, sql: str, *, catalog: str, schema: str, token: str | None,
               ordered: bool, capture_query_diagnostics: bool = False,
               defer_query_diagnostics: bool = False,
@@ -455,6 +481,9 @@ def execute(args) -> dict:
     if trino_task_concurrency < 1:
         raise ValueError("Trino task_concurrency must be a positive integer.")
     reference_session_properties = {"task_concurrency": str(trino_task_concurrency)}
+    # Keep the Engine comparison independent of coordinator result-cache hits;
+    # Trino has a separate cache configuration and is not sent this property.
+    kaveon_session_properties = {"result_cache": "false"}
     cases = load_queries(args.queries, require_all=args.queries.resolve() == QUERY_FILE.resolve())
     explain_queries = set(getattr(args, "explain", None) or ())
     unknown_explanations = explain_queries - {case["name"] for case in cases}
@@ -484,6 +513,7 @@ def execute(args) -> dict:
                     capture_query_diagnostics=True,
                     defer_query_diagnostics=True,
                     request_timeout=request_timeout,
+                    session_properties=kaveon_session_properties,
                 )
             return result, (time.perf_counter_ns() - started) / 1_000_000
 
@@ -519,9 +549,57 @@ def execute(args) -> dict:
                    "client_wall_ms": {"trino": trino_wall_ms, "kaveon": kaveon_wall_ms},
                    "timing_order": "kaveon_then_trino" if kaveon_first else "trino_then_kaveon"}
         outcomes.append(outcome)
-        if not exact or case["name"] in explain_queries:
-            diagnostic_cases.append((case, outcome))
         print(f"{'PASS' if exact else 'FAIL'} {case['name']}")
+    # Approximate numeric aggregates can vary in the reference engine because
+    # IEEE-754 addition depends on execution order. Re-run successful DOUBLE / REAL
+    # results after all timed samples so repeatability checks do not warm a later
+    # query. A one-shot match is not counted as exact when either engine changes
+    # its result across fresh executions.
+    for case, outcome in zip(cases, outcomes):
+        if not result_has_approximate_numeric(outcome["reference"]):
+            outcome["repeatability"] = {"checked": False, "reason": "no approximate numeric output"}
+            outcome["qualified_exact"] = outcome["outcome"] == "exact"
+            continue
+        ordered = outcome["order_sensitive"]
+        trino_samples = [outcome["reference"]]
+        kaveon_samples = [outcome["kaveon"]]
+        for _ in range(2):
+            trino_samples.append(run_query(
+                args.trino, case["sql"], catalog=args.trino_catalog,
+                schema=args.trino_schema, token=None, ordered=ordered,
+                request_timeout=request_timeout,
+                session_properties=reference_session_properties,
+            ))
+            kaveon_samples.append(run_query(
+                args.kaveon, case["sql"], catalog=args.kaveon_catalog,
+                schema=args.kaveon_schema, token=token, ordered=ordered,
+                request_timeout=request_timeout,
+                session_properties=kaveon_session_properties,
+            ))
+        trino_repeatability = repeatability_fingerprints(trino_samples)
+        kaveon_repeatability = repeatability_fingerprints(kaveon_samples)
+        repeatable = trino_repeatability["stable"] and kaveon_repeatability["stable"]
+        outcome["repeatability"] = {
+            "checked": True,
+            "samples_per_engine": 3,
+            "scope": "same coordinator process",
+            "trino": trino_repeatability,
+            "kaveon": kaveon_repeatability,
+        }
+        baseline_exact = outcome["outcome"] == "exact"
+        if not trino_repeatability["stable"] and not kaveon_repeatability["stable"]:
+            outcome["outcome"] = "both_unstable"
+        elif not trino_repeatability["stable"]:
+            outcome["outcome"] = "reference_unstable"
+        elif not kaveon_repeatability["stable"]:
+            outcome["outcome"] = "engine_unstable"
+        outcome["qualified_exact"] = baseline_exact and repeatable
+        print(f"{'PASS' if repeatable else 'FAIL'} {case['name']} repeatability")
+    diagnostic_cases = [
+        (case, outcome)
+        for case, outcome in zip(cases, outcomes)
+        if outcome["outcome"] != "exact" or case["name"] in explain_queries
+    ]
     # Plan capture runs after the timed corpus so diagnostic work cannot warm
     # storage or result caches for a later query's measurement.
     for case, outcome in diagnostic_cases:
@@ -537,12 +615,14 @@ def execute(args) -> dict:
                 args.kaveon, explain_sql, catalog=args.kaveon_catalog,
                 schema=args.kaveon_schema, token=token, ordered=True,
                 request_timeout=request_timeout,
+                session_properties=kaveon_session_properties,
             ),
         }
     passed = sum(case["outcome"] == "exact" for case in outcomes)
     return {
         "schema_version": 1,
-        "qualification": "local Trino TPC-H exact SQL result/schema differential with per-query client wall-clock measurements; reference task_concurrency is pinned for reproducible aggregate results; one pass is not cold/warm or performance qualification",
+        "qualification": "local Trino TPC-H exact SQL result/schema differential with per-query client wall-clock measurements; approximate numeric outputs receive three same-process runs per engine; task_concurrency is pinned but does not guarantee cross-process bitwise stability",
+        "repeatability_scope": "For successful REAL/FLOAT/DOUBLE outputs, the timed result plus two additional executions are fingerprinted per engine in the same coordinator process. Kaveon result caching is explicitly bypassed. This does not establish cross-process or cross-version stability.",
         "timing_scope": "Client wall time from connection creation through full result fetch; excludes service startup and includes client, transport, execution, and serialization time. Engine order alternates over the canonical corpus; one pass per query with uncontrolled cache and filesystem temperature is not cold/warm qualification.",
         "reference": {"engine": "Trino", "version": version},
         "reference_session_properties": reference_session_properties,
@@ -568,7 +648,7 @@ def main(argv=None) -> int:
     parser.add_argument("--trino-catalog", default="lake")
     parser.add_argument("--trino-schema", default="tpch")
     parser.add_argument("--trino-task-concurrency", type=int, default=1,
-                        help="Pin Trino's task_concurrency for deterministic exact-result comparison (default: 1).")
+                        help="Pin Trino's task_concurrency for a consistent comparison configuration (default: 1). This does not guarantee floating-point bitwise stability.")
     parser.add_argument("--kaveon-first", action="store_true",
                         help="Measure Kaveon before Trino; use the opposite order for paired repeats.")
     parser.add_argument("--queries", type=Path, default=QUERY_FILE)

@@ -160,8 +160,10 @@ class TpchLocalDiagnosticsTests(unittest.TestCase):
                 catalog="kaveon", schema="default", token=None, ordered=True,
                 capture_query_diagnostics=True,
                 request_timeout=7,
+                session_properties={"result_cache": "false"},
             )
         self.assertEqual(connect.call_args.kwargs["request_timeout"], 7)
+        self.assertEqual(connect.call_args.kwargs["session_properties"], {"result_cache": "false"})
         self.assertEqual(outcome["client_error"]["name"], "RuntimeError")
         self.assertEqual(outcome["query_diagnostics"]["query_id"], "q2-query-id")
         self.assertEqual(

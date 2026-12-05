@@ -14,6 +14,31 @@ import tpch_local_differential as local
 
 
 class TpchTrinoParityTests(unittest.TestCase):
+    def test_approximate_result_detection_uses_output_sql_types(self):
+        self.assertTrue(parity.result_has_approximate_numeric({
+            "columns": [{"name": "total", "type": "double"}], "rows": [[1.0]],
+        }))
+        self.assertTrue(parity.result_has_approximate_numeric({
+            "columns": [{"name": "ratio", "type": "real"}], "rows": [[1.0]],
+        }))
+        self.assertFalse(parity.result_has_approximate_numeric({
+            "columns": [{"name": "total", "type": "decimal(38, 2)"}], "rows": [[1]],
+        }))
+        self.assertFalse(parity.result_has_approximate_numeric({"error": {"name": "error"}}))
+
+    def test_repeatability_fingerprints_detect_value_drift_without_storing_rows(self):
+        stable = parity.repeatability_fingerprints([
+            {"columns": [{"type": "double"}], "rows": [[2.0]]},
+            {"columns": [{"type": "double"}], "rows": [[2.0]]},
+        ])
+        unstable = parity.repeatability_fingerprints([
+            {"columns": [{"type": "double"}], "rows": [[2.0]]},
+            {"columns": [{"type": "double"}], "rows": [[2.0000000000000004]]},
+        ])
+        self.assertTrue(stable["stable"])
+        self.assertEqual(len(stable["sha256"]), 2)
+        self.assertFalse(unstable["stable"])
+
     def test_canonical_file_loads_all_22_read_only_queries_in_order(self):
         cases = parity.load_queries()
         self.assertEqual([case["name"] for case in cases], [f"Q{i}" for i in range(1, 23)])
