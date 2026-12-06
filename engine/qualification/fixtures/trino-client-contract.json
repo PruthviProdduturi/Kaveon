@@ -40,6 +40,30 @@
     "sql": "SELECT 1 AS narrow, 2147483648 AS wide"
   },
   {
+    "name": "BIGINT extrema",
+    "sql": "SELECT CAST(-9223372036854775808 AS BIGINT) AS min_value, CAST(9223372036854775807 AS BIGINT) AS max_value"
+  },
+  {
+    "name": "CHAR result width and padding",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS padded, CAST('xy  ' AS CHAR(4)) AS spaces"
+  },
+  {
+    "name": "CHAR UNION preserves width and ordered values",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS c UNION ALL SELECT CAST('b' AS CHAR(4)) ORDER BY c"
+  },
+  {
+    "name": "CHAR UNION widens and pads to common width",
+    "sql": "SELECT CAST('a' AS CHAR(2)) AS c UNION ALL SELECT CAST('b' AS CHAR(4)) ORDER BY c"
+  },
+  {
+    "name": "CHAR and VARCHAR UNION resolves variable-width type",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS c UNION ALL SELECT CAST('b' AS VARCHAR) ORDER BY c"
+  },
+  {
+    "name": "VARCHAR and CHAR UNION resolves variable-width type",
+    "sql": "SELECT CAST('b' AS VARCHAR) AS c UNION ALL SELECT CAST('a' AS CHAR(4)) ORDER BY c"
+  },
+  {
     "name": "array and null element",
     "sql": "SELECT ARRAY[1, 2, NULL] AS ids"
   },
@@ -54,6 +78,30 @@
   {
     "name": "row and bounded text field",
     "sql": "SELECT ROW(1, 'ready') AS state"
+  },
+  {
+    "name": "array of fixed-width CHAR values",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('xy' AS CHAR(4))] AS chars"
+  },
+  {
+    "name": "array coerces CHAR and VARCHAR elements",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR)] AS chars"
+  },
+  {
+    "name": "array coerces CHAR and bounded VARCHAR elements",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR(2))] AS chars"
+  },
+  {
+    "name": "array retains CHAR type when paired with NULL",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), NULL] AS chars"
+  },
+  {
+    "name": "row with fixed-width CHAR field",
+    "sql": "SELECT ROW(CAST('a' AS CHAR(4))) AS state"
+  },
+  {
+    "name": "map with fixed-width CHAR value",
+    "sql": "SELECT MAP(ARRAY['key'], ARRAY[CAST('a' AS CHAR(4))]) AS values_by_key"
   },
   {
     "name": "JSON value type",
