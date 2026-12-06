@@ -270,7 +270,7 @@ impl Binder<'_> {
                     .into_iter()
                     .flat_map(|column| match column {
                         Expr::Star => self
-                            .using_wildcard_columns(&input.plan)
+                            .wildcard_columns(&input.plan)
                             .unwrap_or_else(|| vec![Expr::Star]),
                         Expr::Column(name) if name.ends_with(".*") => self
                             .qualified_wildcard_columns(&input.plan, name.trim_end_matches(".*"))
@@ -928,6 +928,27 @@ impl Binder<'_> {
                 .map(|column| Expr::Column(column.physical)),
         );
         Some(columns)
+    }
+
+    /// Expand `*` from the plan's visible SQL scope. Window operators add
+    /// implementation fields used by predicates (for example, FETCH WITH
+    /// TIES ranks); `scope_of` intentionally excludes those fields.
+    fn wildcard_columns(&self, plan: &LogicalPlan) -> Option<Vec<Expr>> {
+        self.using_wildcard_columns(plan).or_else(|| {
+            let scope = self.scope_of(plan);
+            // An ON join may expose duplicate names. Keep its wildcard intact
+            // until the binder can preserve both positional outputs without
+            // resolving an ambiguous bare name.
+            if scope.joined {
+                return None;
+            }
+            let columns = scope
+                .columns
+                .into_iter()
+                .map(|column| Expr::Column(column.name))
+                .collect::<Vec<_>>();
+            (!columns.is_empty()).then_some(columns)
+        })
     }
 
     fn qualified_wildcard_columns(&self, plan: &LogicalPlan, qualifier: &str) -> Option<Vec<Expr>> {
@@ -2827,6 +2848,19 @@ mod tests {
             panic!("USING metadata should survive binding");
         };
         assert_eq!(columns, vec!["c_custkey"]);
+    }
+
+    #[test]
+    fn wildcard_after_window_excludes_internal_fields() {
+        let plan = bound("SELECT * FROM orders ORDER BY o_orderkey FETCH FIRST 3 ROWS WITH TIES");
+        let LogicalPlan::Project { columns, .. } = plan else {
+            panic!("FETCH WITH TIES wildcard should have a visible projection");
+        };
+        assert!(!columns.is_empty());
+        assert!(columns.iter().all(|column| match column {
+            Expr::Column(name) => !name.starts_with("__kaveon_window_"),
+            _ => false,
+        }));
     }
 
     #[test]

@@ -899,8 +899,33 @@ fn query_to_plan(query: &ast::Query, parent: &Lowering) -> Result<LogicalPlan> {
         ast::SetExpr::Select(select) => select_to_plan_with_bindings(select, ctes)?,
         body => (set_expr_to_plan(body, ctes)?, Vec::new()),
     };
+    // Preserve the SELECT list before ORDER BY may append hidden sort keys.
+    // FETCH/TOP WITH TIES adds an internal rank field later, so its final
+    // projection must name the user's original outputs explicitly.
+    let ties_visible = match &plan {
+        LogicalPlan::Project { columns, .. } => Some(
+            columns
+                .iter()
+                .enumerate()
+                .map(|(position, column)| match column {
+                    Expr::Alias { expr, name }
+                        if matches!(expr.as_ref(), Expr::Column(column)
+                            if name.rsplit_once('.').is_some_and(|(_, suffix)|
+                                suffix == column.rsplit('.').next().unwrap_or(column))) =>
+                    {
+                        Expr::Column(name.rsplit('.').next().unwrap_or(name).to_owned())
+                    }
+                    Expr::Alias { name, .. } => Expr::Column(name.clone()),
+                    Expr::Column(name) => Expr::Column(name.clone()),
+                    Expr::Star => Expr::Star,
+                    _ => Expr::Column(format!("expr_{position}")),
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _ => Some(vec![Expr::Star]),
+    };
 
-    let (plan, visible) = match &query.order_by {
+    let (plan, mut visible) = match &query.order_by {
         Some(ob) => build_order_by(plan, &ob.exprs, &bindings)?,
         None => (plan, None),
     };
@@ -913,6 +938,7 @@ fn query_to_plan(query: &ast::Query, parent: &Lowering) -> Result<LogicalPlan> {
     let top_percent = select_top_percent(&query.body)?;
     let top_percent_with_ties = select_top_percent_with_ties(&query.body);
     let top_ties = select_top_with_ties(&query.body)?;
+    let has_top_ties = top_ties.is_some();
     if (top_percent.is_some() || top_ties.is_some())
         && (query.limit.is_some() || query.fetch.is_some())
     {
@@ -952,6 +978,14 @@ fn query_to_plan(query: &ast::Query, parent: &Lowering) -> Result<LogicalPlan> {
             top_percent_with_ties,
         )?,
     };
+    // FETCH/TOP WITH TIES adds a rank window solely to retain peers at the
+    // boundary. Keep that implementation column out of the SQL result.
+    let has_fetch_ties = has_top_ties
+        || top_percent_with_ties
+        || query.fetch.as_ref().is_some_and(|fetch| fetch.with_ties);
+    if has_fetch_ties && visible.is_none() {
+        visible = ties_visible;
+    }
     // ORDER BY on a column the query does not select: the column rode
     // along through the sort and limit and is dropped here.
     let plan = match visible {
@@ -10553,11 +10587,27 @@ mod tests {
             "SELECT id, score FROM t ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES",
         )
         .expect("FETCH WITH TIES should lower through rank");
+        let LogicalPlan::Project { columns, .. } = &plan else {
+            panic!("FETCH WITH TIES must restore the visible result projection: {plan:?}");
+        };
+        assert_eq!(
+            columns,
+            &vec![Expr::Column("id".into()), Expr::Column("score".into())]
+        );
         let debug = format!("{plan:?}");
         assert!(debug.contains("WindowFunction"), "{debug}");
         assert!(debug.contains("__kaveon_window_"), "{debug}");
         assert!(debug.contains("Filter"), "{debug}");
         assert!(debug.contains("Sort"), "{debug}");
+
+        let wildcard =
+            sql_to_logical_plan("SELECT * FROM t ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES")
+                .expect("wildcard FETCH WITH TIES should preserve its visible result projection");
+        let LogicalPlan::Project { columns, .. } = wildcard else {
+            panic!("wildcard FETCH WITH TIES must restore the visible result projection");
+        };
+        assert_eq!(columns.len(), 1);
+        assert!(matches!(columns[0], Expr::Star));
 
         let offset = sql_to_logical_plan(
             "SELECT id FROM t ORDER BY score OFFSET 3 ROWS FETCH NEXT 2 ROWS WITH TIES",
