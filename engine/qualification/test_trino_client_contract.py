@@ -174,7 +174,7 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertFalse(contract.expected_error_matches(
             {**expected, "code": 9}, expected,
         ))
-        self.assertFalse(contract.expected_error_matches(
+        self.assertTrue(contract.expected_error_matches(
             {**expected, "message_normalized": "divide by zero"}, expected,
         ))
         trino_error = {"error": expected}
@@ -186,6 +186,27 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertFalse(contract.results_match(
             trino_error,
             {"error": {**kaveon_error["error"], "code": 9}},
+        ))
+
+    def test_declared_decimal_error_message_is_captured_and_compared_normalized(self):
+        expected = {
+            "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+            "code": 19,
+            "type": "USER_ERROR",
+            "message_normalized": "Decimal overflow",
+        }
+        reference = {
+            **expected,
+            "message_normalized": contract.normalize_error_message("Decimal overflow"),
+        }
+        actual = {
+            **expected,
+            "message_normalized": contract.normalize_error_message("decimal   overflow."),
+        }
+        self.assertTrue(contract.expected_error_matches(reference, expected))
+        self.assertTrue(contract.expected_error_matches(actual, expected))
+        self.assertFalse(contract.expected_error_matches(
+            {**actual, "message_normalized": "Decimal underflow"}, expected,
         ))
 
     def test_nested_rows_maps_arrays_and_temporal_offsets_compare(self):

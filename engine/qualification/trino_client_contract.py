@@ -235,7 +235,8 @@ def verify_kaveon_ready(origin, verify=True):
     return {"health": health, "ready": ready}
 
 
-def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True,
+         include_error_message=False):
     scheme, host, port = address(origin)
     options = dict(
         host=host, port=port, http_scheme=scheme, user="qualification",
@@ -258,11 +259,11 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
                 rows = cursor.fetchall()
             except TrinoQueryError as exc:
                 error = {"name": exc.error_name, "code": exc.error_code, "type": exc.error_type}
-                if exc.error_name == "DIVISION_BY_ZERO":
-                    # Engines phrase this consistently classified failure
-                    # differently (e.g. "Division by zero" vs Arrow's
-                    # "arrow: Divide by zero error"). Keep the contract
-                    # exact while normalizing only that known wording.
+                if include_error_message:
+                    # Only capture a message when the frozen fixture declares
+                    # an expected normalized message. This validates that
+                    # contract without copying arbitrary server text into the
+                    # report.
                     error["message_normalized"] = normalize_error_message(exc.message)
                 return {"error": error}
             except TrinoDataError as exc:
@@ -291,10 +292,12 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
             ]}
 
 
-def run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
+def run(origin, sql, *, kaveon, token=None, auth=None, verify=True,
+        include_error_message=False):
     """Run one case and contain unexpected stock-client errors to that case."""
     try:
-        return _run(origin, sql, kaveon=kaveon, token=token, auth=auth, verify=verify)
+        return _run(origin, sql, kaveon=kaveon, token=token, auth=auth, verify=verify,
+                    include_error_message=include_error_message)
     except Exception as error:
         cause = error
         while cause is not None:
@@ -387,7 +390,15 @@ def expected_error_matches(actual, expected):
     """Require every declared expected error field; permit extra diagnostics."""
     if not isinstance(actual, dict) or not isinstance(expected, dict):
         return False
-    return all(key in actual and equivalent(actual[key], value) for key, value in expected.items())
+    for key, value in expected.items():
+        if key not in actual:
+            return False
+        if key == "message_normalized":
+            if normalize_error_message(actual[key]) != normalize_error_message(value):
+                return False
+        elif not equivalent(actual[key], value):
+            return False
+    return True
 
 
 def results_match(left, right):
@@ -585,9 +596,14 @@ def main():
     }
     for case in cases:
         print(f"RUNNING  {case['name']}", flush=True)
-        ref = run(args.trino, case["sql"], kaveon=False, auth=trino_auth, verify=trino_verify)
-        actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token, verify=kaveon_verify)
         expected_error = case.get("expected_error")
+        include_error_message = bool(
+            expected_error and "message_normalized" in expected_error
+        )
+        ref = run(args.trino, case["sql"], kaveon=False, auth=trino_auth,
+                  verify=trino_verify, include_error_message=include_error_message)
+        actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token,
+                     verify=kaveon_verify, include_error_message=include_error_message)
         valid = (expected_error_matches(ref.get("error"), expected_error)
                  if expected_error is not None else "error" not in ref)
         exact = valid and results_match(actual, ref)
