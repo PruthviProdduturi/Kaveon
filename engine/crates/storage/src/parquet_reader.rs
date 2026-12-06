@@ -166,7 +166,7 @@ struct CountingReader {
 enum CountingReaderSource {
     Buffered(BufReader<CountingFileRead>),
     #[cfg(target_os = "linux")]
-    Mapped(BufReader<CountingMappedFileRead>),
+    Mapped(CountingMappedFileRead),
 }
 
 struct CountingFileRead {
@@ -397,7 +397,7 @@ impl CountingReaderSource {
         match self {
             Self::Buffered(reader) => Some(reader.capacity()),
             #[cfg(target_os = "linux")]
-            Self::Mapped(reader) => Some(reader.capacity()),
+            Self::Mapped(_) => None,
         }
     }
 }
@@ -431,14 +431,16 @@ impl ChunkReader for CountingFile {
         let reader = {
             #[cfg(target_os = "linux")]
             if let Some(mapped) = &self.mapped {
-                CountingReaderSource::Mapped(BufReader::with_capacity(
-                    self.buffer_capacity,
-                    CountingMappedFileRead {
-                        map: Arc::clone(mapped),
-                        metrics: self.metrics.clone(),
-                        offset: start,
-                    },
-                ))
+                // The mapping is already the read buffer. Wrapping it in a
+                // BufReader copies and accounts prefetched bytes (up to the
+                // whole file for small files), then copies them again into
+                // Parquet's requested page buffer. Read the requested range
+                // directly from mmap instead.
+                CountingReaderSource::Mapped(CountingMappedFileRead {
+                    map: Arc::clone(mapped),
+                    metrics: self.metrics.clone(),
+                    offset: start,
+                })
             } else {
                 CountingReaderSource::Buffered(BufReader::with_capacity(
                     self.buffer_capacity,
