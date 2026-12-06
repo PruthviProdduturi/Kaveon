@@ -530,7 +530,7 @@ fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> 
                 Err(error) => return Err(error),
             }
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(unix))]
