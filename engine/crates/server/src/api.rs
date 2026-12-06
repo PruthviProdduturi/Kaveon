@@ -4697,9 +4697,8 @@ fn trino_output_metadata_with_catalog(
             })
             .collect();
     }
-    let LogicalPlan::Project { columns, .. } = projected else {
-        return Err("DESCRIBE OUTPUT requires a query with a projection".to_owned());
-    };
+    let columns = trino_output_columns(projected)
+        .ok_or_else(|| "DESCRIBE OUTPUT requires a query with a projection".to_owned())?;
     if columns.iter().any(|column| matches!(column, Expr::Star)) {
         return Err("DESCRIBE OUTPUT cannot expand an unbound wildcard".to_owned());
     }
@@ -4707,6 +4706,7 @@ fn trino_output_metadata_with_catalog(
         .iter()
         .enumerate()
         .map(|(index, expression)| {
+            let expression = *expression;
             let (expression, aliased, name) = match expression {
                 Expr::Alias { expr, name } => (expr.as_ref(), true, name.clone()),
                 Expr::Column(column) => (
@@ -4717,14 +4717,60 @@ fn trino_output_metadata_with_catalog(
                 Expr::Function { name, .. } => (expression, false, name.to_lowercase()),
                 _ => (expression, false, format!("_col{index}")),
             };
-            let data_type = varchar_bounds
-                .get(index)
-                .copied()
-                .flatten()
-                .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"));
+            let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
+                varchar_bounds
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"))
+            });
             (name, trino_format_type(&data_type), aliased)
         })
         .collect())
+}
+
+fn trino_output_columns(plan: &LogicalPlan) -> Option<Vec<&Expr>> {
+    match plan {
+        LogicalPlan::Project { columns, .. } => Some(columns.iter().collect()),
+        LogicalPlan::Union { inputs, .. } => inputs.first().and_then(trino_output_columns),
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_output_columns(input),
+        _ => None,
+    }
+}
+
+fn trino_output_expression(plan: &LogicalPlan, index: usize) -> Option<&Expr> {
+    match plan {
+        LogicalPlan::Project { columns, .. } => columns.get(index),
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_output_expression(input, index),
+        _ => None,
+    }
+}
+
+fn trino_union_column_type(plan: &LogicalPlan, index: usize) -> Option<String> {
+    match plan {
+        LogicalPlan::Project { input, .. } => trino_union_column_type(input, index),
+        LogicalPlan::Union { inputs, .. } => {
+            let types = inputs
+                .iter()
+                .map(|input| trino_output_expression(input, index).map(trino_expr_type))
+                .collect::<Option<Vec<_>>>()?;
+            Some(trino_common_type(&types))
+        }
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_union_column_type(input, index),
+        _ => None,
+    }
 }
 
 fn trino_wildcard_scan_table(plan: &LogicalPlan) -> Option<&str> {
@@ -4837,6 +4883,38 @@ fn trino_common_type(types: &[String]) -> String {
     }
     if types.iter().all(|data_type| data_type == &types[0]) {
         return types[0].clone();
+    }
+    if types.iter().all(|data_type| data_type.starts_with("char(")) {
+        let width = types
+            .iter()
+            .filter_map(|data_type| {
+                data_type
+                    .strip_prefix("char(")
+                    .and_then(|value| value.strip_suffix(')'))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .max();
+        return width.map_or_else(|| "unknown".to_owned(), |width| format!("char({width})"));
+    }
+    if types.iter().any(|data_type| data_type.starts_with("char("))
+        && types
+            .iter()
+            .all(|data_type| data_type.starts_with("char(") || data_type.starts_with("varchar"))
+    {
+        // Trino coerces mixed CHAR/VARCHAR common types to VARCHAR. Retain a
+        // bounded width only when every input has a declared width.
+        let width = types
+            .iter()
+            .map(|data_type| {
+                data_type
+                    .strip_prefix("char(")
+                    .or_else(|| data_type.strip_prefix("varchar("))
+                    .and_then(|value| value.strip_suffix(')'))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|widths| widths.into_iter().max());
+        return width.map_or_else(|| "varchar".to_owned(), |width| format!("varchar({width})"));
     }
     let integer_rank = |data_type: &str| match data_type {
         "tinyint" => Some(0),
@@ -4992,6 +5070,29 @@ fn trino_time_literal_precision(expression: Option<&Expr>) -> u8 {
 
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
+        Expr::Alias { expr, .. } => trino_expr_type(expr),
+        Expr::Function { name, .. }
+            if name.to_ascii_uppercase().starts_with("KAVEON_CAST_TEXT_")
+                && name.to_ascii_uppercase().ends_with("_CHAR") =>
+        {
+            name.to_ascii_uppercase()
+                .strip_prefix("KAVEON_CAST_TEXT_")
+                .and_then(|value| value.strip_suffix("_CHAR"))
+                .and_then(|width| width.parse::<usize>().ok())
+                .map(|width| format!("char({width})"))
+                .unwrap_or_else(|| "unknown".to_owned())
+        }
+        Expr::Function { name, .. }
+            if name.to_ascii_uppercase().starts_with("KAVEON_CAST_TEXT_")
+                && name.to_ascii_uppercase().ends_with("_VARCHAR") =>
+        {
+            name.to_ascii_uppercase()
+                .strip_prefix("KAVEON_CAST_TEXT_")
+                .and_then(|value| value.strip_suffix("_VARCHAR"))
+                .and_then(|width| width.parse::<usize>().ok())
+                .map(|width| format!("varchar({width})"))
+                .unwrap_or_else(|| "unknown".to_owned())
+        }
         Expr::Cast { data_type, expr } => match data_type {
             kaveon_core::CastTarget::Boolean => "boolean",
             kaveon_core::CastTarget::Int8 => "tinyint",
@@ -31387,6 +31488,42 @@ mod streamed_root_tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn trino_array_metadata_preserves_widest_bounded_mixed_char_width() {
+        let metadata = trino_output_metadata(
+            "SELECT \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR(2))] AS bounded_mixed, \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR)] AS unbounded_mixed, \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS CHAR(2))] AS char_only",
+        )
+        .expect("array common type metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "bounded_mixed".to_owned(),
+                    "array(varchar(4))".to_owned(),
+                    true
+                ),
+                (
+                    "unbounded_mixed".to_owned(),
+                    "array(varchar)".to_owned(),
+                    true
+                ),
+                ("char_only".to_owned(), "array(char(4))".to_owned(), true,),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_union_metadata_preserves_fixed_char_type_and_widest_width() {
+        let metadata = trino_output_metadata(
+            "SELECT CAST('a' AS CHAR(2)) AS c UNION ALL SELECT CAST('b' AS CHAR(4))",
+        )
+        .expect("CHAR UNION output metadata");
+        assert_eq!(metadata, vec![("c".to_owned(), "char(4)".to_owned(), true)]);
     }
 
     #[test]

@@ -417,7 +417,7 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
             if let Some(result) = eval_function_through_dictionary(name, args, batch)? {
                 return Ok(result);
             }
-            let evaluated_args: Vec<ArrayRef> = args
+            let mut evaluated_args: Vec<ArrayRef> = args
                 .iter()
                 .enumerate()
                 .map(|(index, a)| {
@@ -446,6 +446,25 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
                         .and_then(|array| normalize_large_list(&array))
                 })
                 .collect::<Result<_>>()?;
+            if name.eq_ignore_ascii_case("ARRAY") {
+                let char_arguments = args
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, argument)| {
+                        crate::project::sized_char_cast_width(argument).map(|_| index)
+                    })
+                    .collect::<Vec<_>>();
+                let has_varchar_argument =
+                    evaluated_args.iter().enumerate().any(|(index, value)| {
+                        !char_arguments.contains(&index) && value.data_type() == &DataType::Utf8
+                    });
+                if !char_arguments.is_empty() && has_varchar_argument {
+                    for index in char_arguments {
+                        evaluated_args[index] =
+                            crate::union::trim_char_padding(&evaluated_args[index])?;
+                    }
+                }
+            }
             eval_scalar_function(name, &evaluated_args, batch.num_rows())
         }
         Expr::Alias { expr, .. } => evaluate(expr, batch),

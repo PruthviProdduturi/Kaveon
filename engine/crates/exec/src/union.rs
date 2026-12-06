@@ -1,5 +1,6 @@
+use arrow::array::{Array, LargeStringArray, StringArray};
 use arrow::compute;
-use arrow::datatypes::{DataType, Schema, SchemaRef};
+use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use kaveon_core::{BatchOperator, Result};
 use std::sync::Arc;
@@ -32,15 +33,15 @@ impl BatchOperator for UnionOperator {
                 if batch.schema().as_ref() == self.schema.as_ref() {
                     return Ok(Some(batch));
                 }
-                let can_widen =
-                    batch.num_columns() == self.schema.fields().len()
-                        && batch.columns().iter().zip(self.schema.fields()).all(
-                            |(column, field)| {
-                                column.data_type() == field.data_type()
-                                    || common_type(column.data_type(), field.data_type()).as_ref()
-                                        == Some(field.data_type())
-                            },
-                        );
+                let can_widen = batch.num_columns() == self.schema.fields().len()
+                    && batch
+                        .columns()
+                        .iter()
+                        .zip(batch.schema().fields())
+                        .zip(self.schema.fields())
+                        .all(|((column, source), target)| {
+                            can_coerce_field(column.data_type(), source, target)
+                        });
                 if !can_widen {
                     // Leave unrelated mismatches on their existing path. This
                     // operator owns only the explicit numeric UNION coercions
@@ -50,14 +51,23 @@ impl BatchOperator for UnionOperator {
                 let columns = batch
                     .columns()
                     .iter()
+                    .zip(batch.schema().fields())
                     .zip(self.schema.fields())
-                    .map(|(column, field)| {
-                        if column.data_type() == field.data_type() {
-                            Ok(Arc::clone(column))
-                        } else if common_type(column.data_type(), field.data_type()).as_ref()
-                            == Some(field.data_type())
+                    .map(|((column, source), target)| {
+                        let source_char = declared_char_width(source);
+                        let target_char = declared_char_width(target);
+                        if let (Some(source_width), Some(target_width)) = (source_char, target_char)
+                            && target_width > source_width
                         {
-                            compute::cast(column, field.data_type()).map_err(Into::into)
+                            pad_char_array(column, target_width)
+                        } else if source_char.is_some() && target_char.is_none() {
+                            trim_char_padding(column)
+                        } else if column.data_type() == target.data_type() {
+                            Ok(Arc::clone(column))
+                        } else if common_type(column.data_type(), target.data_type()).as_ref()
+                            == Some(target.data_type())
+                        {
+                            compute::cast(column, target.data_type()).map_err(Into::into)
                         } else {
                             unreachable!("all output columns were validated for UNION coercion")
                         }
@@ -80,22 +90,42 @@ fn union_schema(inputs: &[Box<dyn BatchOperator>]) -> SchemaRef {
         .map(|(index, first_field)| {
             let mut data_type = first_field.data_type().clone();
             let mut nullable = first_field.is_nullable();
+            let mut char_width = declared_char_width(first_field);
             for input in inputs.iter().skip(1) {
                 let Some(field) = input.schema().fields().get(index) else {
                     continue;
                 };
                 nullable |= field.is_nullable();
+                if let (Some(current), Some(next)) = (char_width, declared_char_width(field)) {
+                    char_width = Some(current.max(next));
+                    continue;
+                }
+                if char_width.is_some() || declared_char_width(field).is_some() {
+                    char_width = None;
+                }
                 if let Some(common) = common_type(&data_type, field.data_type()) {
                     data_type = common;
                 }
             }
-            Arc::new(
-                first_field
-                    .as_ref()
-                    .clone()
-                    .with_data_type(data_type)
-                    .with_nullable(nullable),
-            )
+            let mut output = first_field
+                .as_ref()
+                .clone()
+                .with_data_type(data_type)
+                .with_nullable(nullable);
+            if let Some(width) = char_width {
+                let declared = kaveon_core::DeclaredStringType::Char { width: Some(width) };
+                let mut metadata = output.metadata().clone();
+                metadata.insert(
+                    kaveon_core::DeclaredStringType::ARROW_METADATA_KEY.to_owned(),
+                    declared.arrow_metadata_value(),
+                );
+                output = output.with_metadata(metadata);
+            } else if declared_char_width(first_field).is_some() {
+                let mut metadata = output.metadata().clone();
+                metadata.remove(kaveon_core::DeclaredStringType::ARROW_METADATA_KEY);
+                output = output.with_metadata(metadata);
+            }
+            Arc::new(output)
         })
         .collect::<Vec<_>>();
     Arc::new(Schema::new_with_metadata(fields, first.metadata().clone()))
@@ -147,6 +177,88 @@ fn common_decimal_type(left: &DataType, right: &DataType) -> Option<DataType> {
 
 fn common_type(left: &DataType, right: &DataType) -> Option<DataType> {
     common_integer_type(left, right).or_else(|| common_decimal_type(left, right))
+}
+
+fn declared_char_width(field: &Field) -> Option<u32> {
+    match field
+        .metadata()
+        .get(kaveon_core::DeclaredStringType::ARROW_METADATA_KEY)
+        .and_then(|value| kaveon_core::DeclaredStringType::from_arrow_metadata(value))
+    {
+        Some(kaveon_core::DeclaredStringType::Char { width: Some(width) }) => Some(width),
+        _ => None,
+    }
+}
+
+fn can_coerce_field(data_type: &DataType, source: &Field, target: &Field) -> bool {
+    if data_type != target.data_type() {
+        return common_type(data_type, target.data_type()).as_ref() == Some(target.data_type());
+    }
+    match (declared_char_width(source), declared_char_width(target)) {
+        (Some(source), Some(target)) => target >= source,
+        (Some(_), None) => matches!(target.data_type(), DataType::Utf8 | DataType::LargeUtf8),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn pad_char_array(array: &arrow::array::ArrayRef, width: u32) -> Result<arrow::array::ArrayRef> {
+    let width = usize::try_from(width).map_err(|error| {
+        kaveon_core::KaveonError::Execution(format!("CHAR width is out of range: {error}"))
+    })?;
+    match array.data_type() {
+        DataType::Utf8 => {
+            let values = array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("Utf8 data type has StringArray storage")
+                .iter()
+                .map(|value| value.map(|value| format!("{value:<width$}")))
+                .collect::<Vec<_>>();
+            Ok(Arc::new(StringArray::from(values)))
+        }
+        DataType::LargeUtf8 => {
+            let values = array
+                .as_any()
+                .downcast_ref::<LargeStringArray>()
+                .expect("LargeUtf8 data type has LargeStringArray storage")
+                .iter()
+                .map(|value| value.map(|value| format!("{value:<width$}")))
+                .collect::<Vec<_>>();
+            Ok(Arc::new(LargeStringArray::from(values)))
+        }
+        other => Err(kaveon_core::KaveonError::Execution(format!(
+            "CHAR UNION coercion does not support {other}"
+        ))),
+    }
+}
+
+pub(crate) fn trim_char_padding(array: &arrow::array::ArrayRef) -> Result<arrow::array::ArrayRef> {
+    match array.data_type() {
+        DataType::Utf8 => {
+            let values = array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("Utf8 data type has StringArray storage")
+                .iter()
+                .map(|value| value.map(|value| value.trim_end_matches(' ')))
+                .collect::<Vec<_>>();
+            Ok(Arc::new(StringArray::from(values)))
+        }
+        DataType::LargeUtf8 => {
+            let values = array
+                .as_any()
+                .downcast_ref::<LargeStringArray>()
+                .expect("LargeUtf8 data type has LargeStringArray storage")
+                .iter()
+                .map(|value| value.map(|value| value.trim_end_matches(' ')))
+                .collect::<Vec<_>>();
+            Ok(Arc::new(LargeStringArray::from(values)))
+        }
+        other => Err(kaveon_core::KaveonError::Execution(format!(
+            "CHAR to VARCHAR UNION coercion does not support {other}"
+        ))),
+    }
 }
 
 #[cfg(test)]

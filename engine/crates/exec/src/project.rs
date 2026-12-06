@@ -248,7 +248,18 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
             let data_type = evaluate(expr, &RecordBatch::new_empty(schema.clone()))?
                 .data_type()
                 .clone();
-            Ok((Field::new(output_name, data_type, true), None))
+            let mut field = Field::new(output_name, data_type, true);
+            if let Some(width) = sized_char_cast_width(expr) {
+                let string_type = kaveon_core::DeclaredStringType::Char { width: Some(width) };
+                field = field.with_metadata(
+                    [(
+                        kaveon_core::DeclaredStringType::ARROW_METADATA_KEY.to_owned(),
+                        string_type.arrow_metadata_value(),
+                    )]
+                    .into(),
+                );
+            }
+            Ok((field, None))
         }
         Expr::Star => Err(KaveonError::Execution(
             "star should be expanded before projection".into(),
@@ -275,6 +286,17 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
             None,
         )),
     }
+}
+
+pub(crate) fn sized_char_cast_width(expression: &Expr) -> Option<u32> {
+    let Expr::Function { name, .. } = unaliased(expression) else {
+        return None;
+    };
+    name.to_ascii_uppercase()
+        .strip_prefix("KAVEON_CAST_TEXT_")?
+        .strip_suffix("_CHAR")?
+        .parse()
+        .ok()
 }
 
 fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
