@@ -323,6 +323,18 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertTrue(all(case["sql"].lstrip().upper().startswith(("SELECT", "WITH")) for case in cases))
         names = {case["name"] for case in cases}
         self.assertTrue({
+            "BIGINT extrema",
+            "CHAR result width and padding",
+            "CHAR UNION preserves width and ordered values",
+            "CHAR UNION widens and pads to common width",
+            "CHAR and VARCHAR UNION resolves variable-width type",
+            "VARCHAR and CHAR UNION resolves variable-width type",
+            "array of fixed-width CHAR values",
+            "array coerces CHAR and VARCHAR elements",
+            "array coerces CHAR and bounded VARCHAR elements",
+            "array retains CHAR type when paired with NULL",
+            "row with fixed-width CHAR field",
+            "map with fixed-width CHAR value",
             "BOOLEAN result and NULL",
             "DOUBLE finite and non-finite values",
             "untyped NULL result",
