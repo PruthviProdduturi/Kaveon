@@ -4421,6 +4421,38 @@ fn trino_expr_type(expression: &Expr) -> String {
                 .to_owned();
             format!("map({key_type}, {value_type})")
         }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("MAP_FILTER") && !args.is_empty() =>
+        {
+            // Filtering entries preserves both declared map component types.
+            trino_expr_type(&args[0])
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP_CONCAT") => {
+            if args.len() < 2 {
+                return "unknown".to_owned();
+            }
+            let components = args
+                .iter()
+                .map(trino_expr_type)
+                .map(|data_type| trino_map_component_types(&data_type))
+                .collect::<Option<Vec<_>>>();
+            let Some(components) = components else {
+                return "unknown".to_owned();
+            };
+            let keys = components
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            let values = components
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>();
+            format!(
+                "map({}, {})",
+                trino_common_type(&keys),
+                trino_common_type(&values)
+            )
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ROW") => {
             let fields = args
                 .iter()
@@ -4515,6 +4547,71 @@ fn trino_expr_type(expression: &Expr) -> String {
         | Expr::InList { .. } => "boolean".to_owned(),
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
+    }
+}
+
+fn trino_map_component_types(data_type: &str) -> Option<(String, String)> {
+    let inner = data_type
+        .strip_prefix("map(")
+        .and_then(|value| value.strip_suffix(')'))?;
+    let parts = split_top_level_type_arguments(inner);
+    match parts.as_slice() {
+        [key, value] => Some((key.trim().to_owned(), value.trim().to_owned())),
+        _ => None,
+    }
+}
+
+fn trino_common_type(types: &[String]) -> String {
+    if types.is_empty() {
+        return "unknown".to_owned();
+    }
+    if types
+        .iter()
+        .all(|data_type| data_type.starts_with("varchar"))
+    {
+        if types.iter().any(|data_type| data_type == "varchar") {
+            return "varchar".to_owned();
+        }
+        if types
+            .iter()
+            .all(|data_type| data_type.starts_with("varchar(") && data_type.ends_with(')'))
+        {
+            let width = types
+                .iter()
+                .filter_map(|data_type| {
+                    data_type
+                        .strip_prefix("varchar(")?
+                        .strip_suffix(')')?
+                        .parse::<u32>()
+                        .ok()
+                })
+                .max();
+            if let Some(width) = width {
+                return format!("varchar({width})");
+            }
+        }
+    }
+    let integer_rank = |data_type: &str| match data_type {
+        "tinyint" => Some(0),
+        "smallint" => Some(1),
+        "integer" => Some(2),
+        "bigint" => Some(3),
+        _ => None,
+    };
+    if types
+        .iter()
+        .all(|data_type| integer_rank(data_type).is_some())
+    {
+        return types
+            .iter()
+            .max_by_key(|data_type| integer_rank(data_type).unwrap_or_default())
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_owned());
+    }
+    if types.iter().all(|data_type| data_type == &types[0]) {
+        types[0].clone()
+    } else {
+        "unknown".to_owned()
     }
 }
 
@@ -28128,7 +28225,7 @@ mod streamed_root_tests {
     #[test]
     fn trino_container_literals_preserve_reference_integer_and_varchar_widths() {
         let metadata = trino_output_metadata(
-            "SELECT ARRAY[1, 2, NULL] AS ids, ARRAY[1, 2147483648] AS wide_ids, MAP(ARRAY['a', 'bb'], ARRAY[1, 2]) AS values_by_key, ROW(1, 'ready') AS state",
+            "SELECT ARRAY[1, 2, NULL] AS ids, ARRAY[1, 2147483648] AS wide_ids, MAP(ARRAY['a', 'bb'], ARRAY[1, 2]) AS values_by_key, MAP_FILTER(MAP(ARRAY['a', 'bb', 'c'], ARRAY[1, NULL, 3]), (k, v) -> v IS NOT NULL) AS filtered, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['b'], ARRAY[2])) AS same_width, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['bb'], ARRAY[2])) AS widest, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY[CAST('bb' AS VARCHAR)], ARRAY[2])) AS unbounded, ROW(1, 'ready') AS state",
         )
         .expect("container literal metadata");
         assert_eq!(
@@ -28139,6 +28236,26 @@ mod streamed_root_tests {
                 (
                     "values_by_key".to_owned(),
                     "map(varchar(2), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "filtered".to_owned(),
+                    "map(varchar(2), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "same_width".to_owned(),
+                    "map(varchar(1), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "widest".to_owned(),
+                    "map(varchar(2), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "unbounded".to_owned(),
+                    "map(varchar, integer)".to_owned(),
                     true,
                 ),
                 (
