@@ -4034,11 +4034,10 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
                 Expr::Function { name, .. } => (expression, false, name.to_lowercase()),
                 _ => (expression, false, format!("_col{index}")),
             };
-            let data_type = varchar_bounds
-                .get(index)
-                .copied()
-                .flatten()
-                .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"));
+            let data_type = varchar_bounds.get(index).copied().flatten().map_or_else(
+                || trino_expr_type_with_plan(expression, &plan),
+                |n| format!("varchar({n})"),
+            );
             (name, data_type, aliased)
         })
         .collect())
@@ -4547,6 +4546,100 @@ fn trino_expr_type(expression: &Expr) -> String {
         | Expr::InList { .. } => "boolean".to_owned(),
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
+    }
+}
+
+/// Infer aggregate argument types from the bound plan when metadata expressions
+/// refer to a column. The expression-only inference above deliberately returns
+/// `unknown` for an unbound column; for VALUES/UNNEST plans, the input type is
+/// still available from the plan and must be preserved in the Trino wire schema.
+fn trino_expr_type_with_plan(expression: &Expr, plan: &LogicalPlan) -> String {
+    if let Expr::Function { name, args } = expression
+        && matches!(
+            name.to_ascii_uppercase().as_str(),
+            "SUM" | "AVG" | "MIN" | "MAX"
+        )
+        && let Some(argument) = args.first()
+        && let Some(argument_type) = trino_aggregate_argument_type(plan, name, argument)
+        && argument_type == "real"
+    {
+        return "real".to_owned();
+    }
+    trino_expr_type(expression)
+}
+
+fn trino_aggregate_argument_type(
+    plan: &LogicalPlan,
+    function_name: &str,
+    argument: &Expr,
+) -> Option<String> {
+    if let LogicalPlan::Aggregate {
+        input, aggregates, ..
+    } = plan
+    {
+        for aggregate in aggregates {
+            if aggregate
+                .function_name()
+                .eq_ignore_ascii_case(function_name)
+                && aggregate.argument() == argument
+            {
+                return Some(trino_plan_expr_type(aggregate.argument(), input));
+            }
+        }
+    }
+    plan.inputs()
+        .into_iter()
+        .find_map(|input| trino_aggregate_argument_type(input, function_name, argument))
+}
+
+fn trino_plan_expr_type(expression: &Expr, plan: &LogicalPlan) -> String {
+    match expression {
+        Expr::Alias { expr, .. } => trino_plan_expr_type(expr, plan),
+        Expr::Column(column) => match plan {
+            LogicalPlan::Unnest {
+                expressions,
+                columns,
+                ..
+            } => {
+                let requested = column.rsplit('.').next().unwrap_or(column);
+                columns
+                    .iter()
+                    .position(|name| name == requested)
+                    .and_then(|index| expressions.get(index))
+                    .map(trino_expr_type)
+                    .and_then(|data_type| {
+                        data_type
+                            .strip_prefix("array(")
+                            .and_then(|inner| inner.strip_suffix(')'))
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "unknown".to_owned())
+            }
+            LogicalPlan::Project { input, columns } => {
+                let requested = column.rsplit('.').next().unwrap_or(column);
+                columns
+                    .iter()
+                    .find(|projected| match projected {
+                        Expr::Alias { name, .. } => {
+                            name == column || name.rsplit('.').next() == Some(requested)
+                        }
+                        Expr::Column(name) => {
+                            name == column || name.rsplit('.').next() == Some(requested)
+                        }
+                        _ => false,
+                    })
+                    .map(|projected| trino_plan_expr_type(projected, input))
+                    .unwrap_or_else(|| "unknown".to_owned())
+            }
+            LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input }
+            | LogicalPlan::Window { input, .. } => trino_plan_expr_type(expression, input),
+            _ => "unknown".to_owned(),
+        },
+        _ => trino_expr_type(expression),
     }
 }
 
@@ -6698,6 +6791,7 @@ async fn shape_trino_response(
                 let physical = physical["type"].as_str().unwrap_or_default();
                 let inferred_from_physical = (physical.starts_with("Timestamp(")
                     && inferred.starts_with("timestamp("))
+                    || (physical == "Float64" && inferred == "real")
                     || (matches!(physical, "Utf8" | "LargeUtf8" | "Utf8View")
                         && inferred.starts_with("varchar("))
                     || ((physical.starts_with("Time32(") || physical.starts_with("Time64("))
@@ -6735,8 +6829,9 @@ async fn shape_trino_response(
                     && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
                 let binary = data_type == "varbinary"
                     && matches!(physical_type, "Binary" | "LargeBinary" | "BinaryView");
-                let physical_temporal = (physical_type.starts_with("Timestamp(")
+                let physical_sql_override = (physical_type.starts_with("Timestamp(")
                     && data_type.starts_with("timestamp("))
+                    || (physical_type == "Float64" && data_type == "real")
                     || ((physical_type.starts_with("Time32(")
                         || physical_type.starts_with("Time64("))
                         && data_type.starts_with("time("))
@@ -6750,7 +6845,7 @@ async fn shape_trino_response(
                     && !bounded_text
                     && !typed_text
                     && !binary
-                    && !physical_temporal
+                    && !physical_sql_override
                 {
                     continue;
                 }
@@ -28069,6 +28164,45 @@ mod streamed_root_tests {
                 "varchar(7)"
             ]
         );
+    }
+
+    #[test]
+    fn trino_real_aggregates_preserve_reference_result_type() {
+        let query = "SELECT SUM(value) AS total, AVG(value) AS mean, MIN(value) AS smallest, MAX(value) AS largest FROM (VALUES (CAST(1.25 AS REAL)), (CAST(2.5 AS REAL)), (CAST(NULL AS REAL))) AS t(value)";
+        let metadata = trino_output_metadata(query).expect("REAL aggregate projection metadata");
+        assert_eq!(
+            metadata
+                .iter()
+                .map(|(_, ty, _)| ty.as_str())
+                .collect::<Vec<_>>(),
+            vec!["real", "real", "real", "real"]
+        );
+    }
+
+    #[tokio::test]
+    async fn trino_response_shape_preserves_real_aggregate_types_over_float64() {
+        let query = "SELECT SUM(value) AS total, AVG(value) AS mean, MIN(value) AS smallest, MAX(value) AS largest FROM (VALUES (CAST(1.25 AS REAL)), (CAST(2.5 AS REAL)), (CAST(NULL AS REAL))) AS t(value)";
+        let native = Json(serde_json::json!({
+            "columns": [
+                {"name":"total", "type":"Float64"},
+                {"name":"mean", "type":"Float64"},
+                {"name":"smallest", "type":"Float64"},
+                {"name":"largest", "type":"Float64"}
+            ],
+            "data": [[3.75, 1.875, 1.25, 2.5]]
+        }))
+        .into_response();
+        let response = shape_trino_response(native, None, None, Some(query)).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let columns = page["columns"].as_array().unwrap();
+        assert_eq!(columns.len(), 4);
+        assert!(columns.iter().all(|column| {
+            column["type"] == "real" && column["typeSignature"]["rawType"] == "real"
+        }));
+        assert_eq!(page["data"][0], serde_json::json!([3.75, 1.875, 1.25, 2.5]));
     }
 
     #[test]
