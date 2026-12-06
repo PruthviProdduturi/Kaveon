@@ -28040,6 +28040,15 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_value_window_preserves_input_varchar_bound() {
+        let metadata = trino_output_metadata(
+            "SELECT LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 'a'), (1, 'b'), (2, 'c')) AS t(peer, value)",
+        )
+        .expect("value-window projection metadata");
+        assert_eq!(metadata[0].1, "varchar(1)");
+    }
+
+    #[test]
     fn trino_scalar_functions_preserve_result_types_and_bounded_varchar_widths() {
         let metadata = trino_output_metadata(
             "SELECT MOD(-7, 3) AS remainder, DATE_ADD('month', 1, DATE '2024-01-31') AS next_month, DATE_TRUNC('month', TIMESTAMP '2024-03-31 23:10:11.123') AS month_start, LAST_DAY_OF_MONTH(DATE '2024-02-10') AS month_end, SUBSTRING('café🙂', 2, 3) AS excerpt, REGEXP_EXTRACT_ALL('a1b22', '[0-9]+') AS digits, REGEXP_EXTRACT('café-42', '([0-9]+)', 1) AS digits_text",

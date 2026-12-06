@@ -87,6 +87,16 @@ fn expression(expr: &Expr, input: &[Field]) -> Width {
                 _ => Width::Unknown,
             }
         }
+        Expr::WindowFunction { name, args, .. }
+            if matches!(
+                name.to_ascii_uppercase().as_str(),
+                "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "LEAD" | "LAG"
+            ) =>
+        {
+            args.first()
+                .map(|argument| expression(argument, input))
+                .unwrap_or(Width::Unknown)
+        }
         _ => Width::Unknown,
     }
 }
@@ -200,7 +210,11 @@ fn schema(plan: &LogicalPlan) -> Option<Vec<Field>> {
             window_exprs,
         } => {
             let mut fields = schema(input)?;
-            fields.extend(window_exprs.iter().map(|e| (name(e), Width::Unknown)));
+            let window_fields = window_exprs
+                .iter()
+                .map(|e| (name(e), expression(e, &fields)))
+                .collect::<Vec<_>>();
+            fields.extend(window_fields);
             Some(fields)
         }
         Join { .. } => None,
@@ -251,6 +265,10 @@ mod tests {
             (
                 "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2,'p'),(2,'qr')) b(k,y) ON a.x=b.k",
                 vec![None, Some(2)],
+            ),
+            (
+                "SELECT LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 'a'), (1, 'b'), (2, 'c')) AS t(peer, value)",
+                vec![Some(1)],
             ),
         ] {
             let plan = trino_logical_plan(sql, &[], &Default::default(), false).unwrap();
