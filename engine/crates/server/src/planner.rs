@@ -3029,9 +3029,11 @@ fn plan_query_with_predicate(
                     aggregates,
                     catalog,
                     pins,
-                    direct_filter_predicate,
-                    memory,
-                    local_delta_readers,
+                    DirectDeltaAggregateScanOptions {
+                        predicate: direct_filter_predicate,
+                        memory,
+                        reader_parallelism: local_delta_readers,
+                    },
                 )? {
                     Some((planned, parallel_read)) => {
                         used_parallel_delta_read = parallel_read;
@@ -3629,16 +3631,25 @@ fn local_delta_parallel_readers(memory: Option<&QueryMemoryPool>) -> Result<usiz
     Ok(requested)
 }
 
+struct DirectDeltaAggregateScanOptions<'a> {
+    predicate: Option<&'a kaveon_core::StoragePredicate>,
+    memory: Option<&'a QueryMemoryPool>,
+    reader_parallelism: usize,
+}
+
 fn plan_direct_local_delta_aggregate_scan(
     input: &LogicalPlan,
     group_by: &[Expr],
     aggregates: &[AggregateExpr],
     catalog: &CatalogManager,
     pins: &SourcePins,
-    predicate: Option<&kaveon_core::StoragePredicate>,
-    memory: Option<&QueryMemoryPool>,
-    reader_parallelism: usize,
+    options: DirectDeltaAggregateScanOptions<'_>,
 ) -> Result<Option<(PlannedQuery, bool)>> {
+    let DirectDeltaAggregateScanOptions {
+        predicate,
+        memory,
+        reader_parallelism,
+    } = options;
     let LogicalPlan::Scan {
         table,
         columns,
@@ -3919,10 +3930,19 @@ fn plan_direct_grouped_local_delta_scan(
     catalog: &CatalogManager,
     pins: &SourcePins,
 ) -> Result<Option<PlannedQuery>> {
-    Ok(
-        plan_direct_local_delta_aggregate_scan(input, group_by, &[], catalog, pins, None, None, 1)?
-            .map(|(planned, _)| planned),
-    )
+    Ok(plan_direct_local_delta_aggregate_scan(
+        input,
+        group_by,
+        &[],
+        catalog,
+        pins,
+        DirectDeltaAggregateScanOptions {
+            predicate: None,
+            memory: None,
+            reader_parallelism: 1,
+        },
+    )?
+    .map(|(planned, _)| planned))
 }
 
 fn logical_agg_to_exec(
@@ -5224,9 +5244,11 @@ mod tests {
                 aggregates,
                 &catalog,
                 &SourcePins::default(),
-                None,
-                Some(&pool),
-                2,
+                DirectDeltaAggregateScanOptions {
+                    predicate: None,
+                    memory: Some(&pool),
+                    reader_parallelism: 2,
+                },
             )
             .unwrap()
             .expect("supported direct Delta SUM shape should be accepted");
@@ -5390,9 +5412,11 @@ mod tests {
             aggregates,
             &catalog,
             &SourcePins::default(),
-            Some(&storage_predicate),
-            Some(&pool),
-            2,
+            DirectDeltaAggregateScanOptions {
+                predicate: Some(&storage_predicate),
+                memory: Some(&pool),
+                reader_parallelism: 2,
+            },
         )
         .unwrap()
         .expect("exact-filtered Delta SUM should use the grouped scan");
