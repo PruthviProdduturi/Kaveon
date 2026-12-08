@@ -8436,6 +8436,79 @@ fn bound_plan(statement: &str, manager: &CatalogManager) -> LogicalPlan {
 }
 
 #[test]
+fn independent_catalog_roots_join_exactly_locally_and_across_workers() {
+    let root = std::env::temp_dir().join(format!(
+        "kaveon-multi-catalog-federation-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let events_root = root.join("analytics");
+    let identity_root = root.join("identity");
+    std::fs::create_dir_all(&events_root).unwrap();
+    std::fs::create_dir_all(&identity_root).unwrap();
+
+    let mut events_catalog = MemoryCatalog::new(
+        "analytics",
+        StorageType::Local {
+            base_path: events_root.clone(),
+        },
+    )
+    .with_schema("events");
+    let events_table = write(&events_root, "events.parquet", &batch(&events(), true));
+    events_catalog
+        .register_table("events", events_table)
+        .unwrap();
+
+    let mut identity_catalog = MemoryCatalog::new(
+        "identity",
+        StorageType::Local {
+            base_path: identity_root.clone(),
+        },
+    )
+    .with_schema("events");
+    let users_table = write(&identity_root, "users.parquet", &batch(&users(), false));
+    identity_catalog
+        .register_table("events", users_table)
+        .unwrap();
+
+    let mut manager = CatalogManager::new("analytics", "events");
+    manager.register_catalog(Box::new(events_catalog));
+    manager.register_catalog(Box::new(identity_catalog));
+
+    let statement = "SELECT e.user_id, u.locale FROM analytics.events.events e JOIN identity.events.users u ON e.user_id = u.user_id WHERE e.user_id < 32 ORDER BY e.user_id, u.locale";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("multi-catalog-federation", 128 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    let expected = canonical_rows(&local_batches, true);
+    drop(local);
+    assert_eq!(
+        local_batches[0]
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| field.name().clone())
+            .collect::<Vec<_>>(),
+        vec!["user_id".to_owned(), "locale".to_owned()],
+        "qualified SQL column references expose their unqualified result names"
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0);
+
+    let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+    assert_eq!(
+        distributed.first().map(|batch| batch.schema()),
+        local_batches.first().map(|batch| batch.schema()),
+        "local and distributed result schemas must match across catalog roots"
+    );
+    let actual = canonical_rows(&distributed, true);
+    assert_eq!(actual, expected);
+    assert!(!actual.is_empty());
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn distributed_tsql_isdate_matches_local_and_rejects_numeric_coercion() {
     let directory =
         std::env::temp_dir().join(format!("kaveon-tsql-isdate-{}", uuid::Uuid::new_v4()));
