@@ -30,6 +30,72 @@ use crate::{ScanMetrics, ScanPartition};
 // Larger batches amortize parquet decoder and aggregate dispatch overhead on
 // analytic scans while remaining bounded by the query memory admission.
 const DEFAULT_BATCH_SIZE: usize = 65_536;
+const LOCAL_PARQUET_BUFFER_CAPACITY_ENV: &str = "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY";
+const DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY: usize = 8_192;
+const ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY: usize = 32_768;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalParquetBufferPolicy {
+    Fixed(usize),
+    Adaptive,
+}
+
+fn parse_local_parquet_buffer_policy(
+    value: Option<&str>,
+) -> std::result::Result<LocalParquetBufferPolicy, String> {
+    let Some(value) = value else {
+        return Ok(LocalParquetBufferPolicy::Fixed(
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        ));
+    };
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(LocalParquetBufferPolicy::Adaptive);
+    }
+    match value {
+        "0" => Ok(LocalParquetBufferPolicy::Fixed(0)),
+        "8192" => Ok(LocalParquetBufferPolicy::Fixed(
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        )),
+        "16384" => Ok(LocalParquetBufferPolicy::Fixed(16_384)),
+        "24576" => Ok(LocalParquetBufferPolicy::Fixed(24_576)),
+        "32768" => Ok(LocalParquetBufferPolicy::Fixed(
+            ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY,
+        )),
+        "65536" => Ok(LocalParquetBufferPolicy::Fixed(65_536)),
+        _ => Err(format!(
+            "{LOCAL_PARQUET_BUFFER_CAPACITY_ENV} must be auto, 0, 8192, 16384, 24576, 32768, or 65536 bytes"
+        )),
+    }
+}
+
+fn configured_local_parquet_buffer_policy() -> parquet::errors::Result<LocalParquetBufferPolicy> {
+    match std::env::var(LOCAL_PARQUET_BUFFER_CAPACITY_ENV) {
+        Ok(value) => parse_local_parquet_buffer_policy(Some(&value))
+            .map_err(parquet::errors::ParquetError::General),
+        Err(std::env::VarError::NotPresent) => Ok(LocalParquetBufferPolicy::Fixed(
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        )),
+        Err(std::env::VarError::NotUnicode(_)) => Err(parquet::errors::ParquetError::General(
+            format!("{LOCAL_PARQUET_BUFFER_CAPACITY_ENV} must be valid Unicode"),
+        )),
+    }
+}
+
+fn adaptive_local_parquet_buffer_capacity(
+    has_predicate: bool,
+    projected_columns: Option<&[String]>,
+    physical_columns: usize,
+) -> usize {
+    let narrow_projection = projected_columns.is_some_and(|columns| {
+        !columns.is_empty() && columns.len().saturating_mul(2) < physical_columns
+    });
+    if has_predicate && narrow_projection {
+        DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
+    } else {
+        ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ParquetFileMetadata {
@@ -73,6 +139,7 @@ enum ParquetBatchInner {
 struct CountingFile {
     file: Arc<File>,
     metrics: ScanMetrics,
+    buffer_capacity: usize,
 }
 
 struct CountingReader {
@@ -105,7 +172,7 @@ impl ChunkReader for CountingFile {
         file.seek(SeekFrom::Start(start))
             .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
         Ok(CountingReader {
-            reader: BufReader::new(file),
+            reader: BufReader::with_capacity(self.buffer_capacity, file),
             metrics: self.metrics.clone(),
         })
     }
@@ -774,13 +841,33 @@ impl ParquetReader {
         // a column index but no offset index (a writer with page statistics
         // and the offset index disabled), so the index is loaded only when
         // every column chunk has one.
-        let file = CountingFile {
+        let buffer_policy = configured_local_parquet_buffer_policy().map_err(parquet_error)?;
+        let mut file = CountingFile {
             file: Arc::new(file),
             metrics: self.metrics.clone().unwrap_or_default(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
         };
         let metadata = parquet::file::metadata::ParquetMetaDataReader::new()
             .parse_and_finish(&file)
             .map_err(parquet_error)?;
+        file.buffer_capacity = match buffer_policy {
+            LocalParquetBufferPolicy::Fixed(capacity) => capacity,
+            LocalParquetBufferPolicy::Adaptive => {
+                let physical_columns = metadata
+                    .file_metadata()
+                    .schema_descr()
+                    .columns()
+                    .iter()
+                    .filter_map(|column| column.path().parts().first())
+                    .collect::<HashSet<_>>()
+                    .len();
+                adaptive_local_parquet_buffer_capacity(
+                    self.predicate.is_some(),
+                    self.columns.as_deref(),
+                    physical_columns,
+                )
+            }
+        };
         let metadata = if self.predicate.is_some() && carries_offset_index(&metadata) {
             let mut reader =
                 parquet::file::metadata::ParquetMetaDataReader::new_with_metadata(metadata)
@@ -1731,6 +1818,60 @@ mod tests {
         writer.write(&batch).expect("test batch must be writable");
         writer.close().expect("test writer must close");
         file
+    }
+
+    #[test]
+    fn local_parquet_buffer_policy_is_bounded_and_case_insensitive() {
+        assert_eq!(
+            parse_local_parquet_buffer_policy(None).unwrap(),
+            LocalParquetBufferPolicy::Fixed(DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY)
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_policy(Some(" aUtO ")).unwrap(),
+            LocalParquetBufferPolicy::Adaptive
+        );
+        for capacity in [0, 8_192, 16_384, 24_576, 32_768, 65_536] {
+            assert_eq!(
+                parse_local_parquet_buffer_policy(Some(&capacity.to_string())).unwrap(),
+                LocalParquetBufferPolicy::Fixed(capacity)
+            );
+        }
+        assert!(parse_local_parquet_buffer_policy(Some("32769")).is_err());
+    }
+
+    #[test]
+    fn adaptive_local_buffer_is_small_only_for_filtered_narrow_scans() {
+        let projection = vec!["country".to_owned(), "actions".to_owned()];
+        assert_eq!(
+            adaptive_local_parquet_buffer_capacity(true, Some(&projection), 20),
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            adaptive_local_parquet_buffer_capacity(false, Some(&projection), 20),
+            ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            adaptive_local_parquet_buffer_capacity(true, None, 20),
+            ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            adaptive_local_parquet_buffer_capacity(true, Some(&projection), 4),
+            ADAPTIVE_WIDE_SCAN_BUFFER_CAPACITY
+        );
+    }
+
+    #[test]
+    fn counting_file_uses_its_selected_buffer_capacity() {
+        let fixture = fixture();
+        for capacity in [0, 8_192, 32_768, 65_536] {
+            let counting = CountingFile {
+                file: Arc::new(File::open(&fixture.0).expect("fixture should open")),
+                metrics: ScanMetrics::default(),
+                buffer_capacity: capacity,
+            };
+            let reader = counting.get_read(0).expect("reader should open");
+            assert_eq!(reader.reader.capacity(), capacity);
+        }
     }
 
     fn date64_fixture() -> TestFile {
