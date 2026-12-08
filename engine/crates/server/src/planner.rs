@@ -2983,10 +2983,32 @@ fn plan_query_with_predicate(
             } else {
                 None
             };
+            // A filter that the Parquet reader can evaluate exactly can use
+            // the dictionary-aware direct Delta aggregate scan. Keep partial
+            // and unsupported predicates on the ordinary path, where the
+            // executor retains the residual Filter operator.
+            let exact_filter = if proven_filter_input.is_none()
+                && storage_predicate.is_none()
+                && partition.is_none()
+                && let LogicalPlan::Filter {
+                    input: filter_input,
+                    predicate,
+                } = input.as_ref()
+            {
+                exact_local_delta_filter(filter_input, predicate, catalog)?
+                    .map(|storage_predicate| (filter_input.as_ref(), storage_predicate))
+            } else {
+                None
+            };
+            let direct_filter_input = exact_filter.as_ref().map(|(filter_input, _)| *filter_input);
+            let direct_filter_predicate = exact_filter
+                .as_ref()
+                .map(|(_, storage_predicate)| storage_predicate);
             let narrowed_direct_input = proven_filter_input
-                .map(|proven_filter_input| {
+                .or(direct_filter_input)
+                .map(|direct_scan_input| {
                     direct_delta_aggregate_scan_projection(
-                        proven_filter_input,
+                        direct_scan_input,
                         group_by,
                         aggregates,
                         catalog,
@@ -2997,6 +3019,7 @@ fn plan_query_with_predicate(
             let direct_delta_input = narrowed_direct_input
                 .as_ref()
                 .or(proven_filter_input)
+                .or(direct_filter_input)
                 .unwrap_or(input.as_ref());
             let mut used_parallel_delta_read = false;
             let planned = if storage_predicate.is_none() && partition.is_none() {
@@ -3006,6 +3029,7 @@ fn plan_query_with_predicate(
                     aggregates,
                     catalog,
                     pins,
+                    direct_filter_predicate,
                     memory,
                     local_delta_readers,
                 )? {
@@ -3611,6 +3635,7 @@ fn plan_direct_local_delta_aggregate_scan(
     aggregates: &[AggregateExpr],
     catalog: &CatalogManager,
     pins: &SourcePins,
+    predicate: Option<&kaveon_core::StoragePredicate>,
     memory: Option<&QueryMemoryPool>,
     reader_parallelism: usize,
 ) -> Result<Option<(PlannedQuery, bool)>> {
@@ -3740,6 +3765,9 @@ fn plan_direct_local_delta_aggregate_scan(
                 .with_snapshot(Arc::clone(&snapshot))
                 .with_partition(ScanPartition::new(index, file_count)?)
                 .with_metrics(metrics.clone());
+            if let Some(predicate) = predicate {
+                reader = reader.with_predicate(predicate.clone());
+            }
             if let Some(columns) = columns {
                 reader = reader.with_columns(columns.clone());
             }
@@ -3757,6 +3785,9 @@ fn plan_direct_local_delta_aggregate_scan(
         )?
     } else {
         let mut reader = base_reader.with_metrics(metrics.clone());
+        if let Some(predicate) = predicate {
+            reader = reader.with_predicate(predicate.clone());
+        }
         if let Some(columns) = columns {
             reader = reader.with_columns(columns.clone());
         }
@@ -3799,6 +3830,33 @@ fn delta_filter_is_proven_true(
         reader = reader.with_version(*version);
     }
     Ok(reader.snapshot()?.all_rows_match(&predicate))
+}
+
+fn exact_local_delta_filter(
+    input: &LogicalPlan,
+    predicate: &Expr,
+    catalog: &CatalogManager,
+) -> Result<Option<kaveon_core::StoragePredicate>> {
+    let LogicalPlan::Scan {
+        table, alias: None, ..
+    } = input
+    else {
+        return Ok(None);
+    };
+    let Some(storage_predicate) = to_exact_storage_predicate(predicate) else {
+        return Ok(None);
+    };
+    let resolved = catalog.resolve_table(&TableReference::parse(table))?;
+    if resolved.table.format != DataFormat::Delta
+        || !matches!(resolved.storage, StorageType::Local { .. })
+        || !kaveon_storage::scan_predicate::can_evaluate_exactly(
+            &storage_predicate,
+            &resolved.table.arrow_schema,
+        )
+    {
+        return Ok(None);
+    }
+    Ok(Some(storage_predicate))
 }
 
 fn direct_delta_aggregate_scan_projection(
@@ -3862,7 +3920,7 @@ fn plan_direct_grouped_local_delta_scan(
     pins: &SourcePins,
 ) -> Result<Option<PlannedQuery>> {
     Ok(
-        plan_direct_local_delta_aggregate_scan(input, group_by, &[], catalog, pins, None, 1)?
+        plan_direct_local_delta_aggregate_scan(input, group_by, &[], catalog, pins, None, None, 1)?
             .map(|(planned, _)| planned),
     )
 }
@@ -5166,6 +5224,7 @@ mod tests {
                 aggregates,
                 &catalog,
                 &SourcePins::default(),
+                None,
                 Some(&pool),
                 2,
             )
@@ -5289,6 +5348,117 @@ mod tests {
                 (Some("west"), Some("web"), Some(3_000)),
             ]
         );
+
+        let filtered_grouped = plan_for(
+            "SELECT channel, SUM(value) AS total FROM grouping.default.events WHERE region = 'east' GROUP BY channel",
+        );
+        let (filter_input, group_by) = grouped_input(&filtered_grouped);
+        let LogicalPlan::Filter {
+            input: filter_scan,
+            predicate: filter_expression,
+        } = filter_input
+        else {
+            panic!("expected a direct scan filter below the aggregate");
+        };
+        let storage_predicate = exact_local_delta_filter(filter_scan, filter_expression, &catalog)
+            .unwrap()
+            .expect("reader supports this exact local Delta predicate");
+        let LogicalPlan::Aggregate { aggregates, .. } = (match &filtered_grouped {
+            LogicalPlan::Project { input, .. } => input.as_ref(),
+            plan => plan,
+        }) else {
+            panic!("expected an aggregate over the filtered scan");
+        };
+        let projected =
+            direct_delta_aggregate_scan_projection(filter_scan, group_by, aggregates, &catalog)
+                .unwrap()
+                .expect("predicate and aggregate columns should be projected");
+        let LogicalPlan::Scan {
+            columns: Some(projected_columns),
+            ..
+        } = &projected
+        else {
+            panic!("expected the filter column in the narrowed scan");
+        };
+        assert_eq!(projected_columns, &["channel", "value"]);
+
+        let pool =
+            QueryMemoryPool::new("filtered-local-delta-reader-test", 64 * 1024 * 1024).unwrap();
+        let (filtered_source, parallel_read) = plan_direct_local_delta_aggregate_scan(
+            &projected,
+            group_by,
+            aggregates,
+            &catalog,
+            &SourcePins::default(),
+            Some(&storage_predicate),
+            Some(&pool),
+            2,
+        )
+        .unwrap()
+        .expect("exact-filtered Delta SUM should use the grouped scan");
+        assert!(parallel_read);
+        let filtered_groups = group_by
+            .iter()
+            .map(|expression| match expression {
+                Expr::Column(name) => resolve_column_name(filtered_source.operator.schema(), name),
+                _ => panic!("test groups by a direct column"),
+            })
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let filtered_aggregates = aggregates
+            .iter()
+            .map(|aggregate| logical_agg_to_exec(aggregate, filtered_source.operator.schema()))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let mut optimized = parallel_partial_aggregate(
+            filtered_source.operator,
+            filtered_groups,
+            filtered_aggregates,
+            pool,
+            2,
+        )
+        .unwrap();
+        let optimized_rows = collect_batches(&mut *optimized).unwrap();
+
+        let generic_source = plan_query_with_predicate(
+            filter_scan,
+            &catalog,
+            Some(&storage_predicate),
+            None,
+            None,
+            &SourcePins::default(),
+        )
+        .unwrap();
+        let generic_filter =
+            FilterOperator::new(generic_source.operator, filter_expression.clone());
+        let generic_groups = group_by
+            .iter()
+            .map(|expression| match expression {
+                Expr::Column(name) => resolve_column_name(generic_filter.schema(), name),
+                _ => panic!("test groups by a direct column"),
+            })
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let generic_aggregates = aggregates
+            .iter()
+            .map(|aggregate| logical_agg_to_exec(aggregate, generic_filter.schema()))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let mut generic = kaveon_exec::partitioned::hash_aggregate(
+            Box::new(generic_filter),
+            generic_groups,
+            generic_aggregates,
+            None,
+        )
+        .unwrap();
+        let generic_rows = collect_batches(&mut *generic).unwrap();
+        assert_eq!(
+            canonical_rows(&optimized_rows),
+            canonical_rows(&generic_rows)
+        );
+        let mut planned_filtered = plan_query(&filtered_grouped, &catalog).unwrap();
+        let planned_rows = collect_batches(&mut *planned_filtered.operator).unwrap();
+        assert_eq!(canonical_rows(&planned_rows), canonical_rows(&generic_rows));
 
         let filtered = plan_for(
             "SELECT region, SUM(value) FROM grouping.default.events WHERE value > 0 GROUP BY region",
