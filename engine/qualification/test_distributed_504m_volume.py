@@ -1,6 +1,9 @@
 import unittest
 
-from distributed_504m import compare_volume_file_manifests, validate_volume_table_directory
+try:
+    from .distributed_504m import compare_volume_file_manifests, validate_volume_table_directory
+except ImportError:
+    from distributed_504m import compare_volume_file_manifests, validate_volume_table_directory
 
 
 class Reusable504mVolumeTests(unittest.TestCase):
