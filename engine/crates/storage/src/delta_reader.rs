@@ -5,9 +5,12 @@ use kaveon_core::{BatchSource, KaveonError, Result, ScalarValue, StoragePredicat
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 const DEFAULT_BATCH_SIZE: usize = 8_192;
+const MAX_CONFIGURED_BATCH_SIZE: usize = 65_536;
+const BATCH_SIZE_ENV: &str = "KAVEON_DELTA_BATCH_SIZE";
 #[cfg(test)]
 const DELTA_VERSION_WIDTH: usize = 20;
 
@@ -19,10 +22,12 @@ const DELTA_VERSION_WIDTH: usize = 20;
 pub struct DeltaTableReader {
     path: PathBuf,
     version: Option<u64>,
+    snapshot: Option<Arc<crate::delta_snapshot::DeltaSnapshot>>,
     batch_size: usize,
     columns: Option<Vec<String>>,
     predicate: Option<StoragePredicate>,
     partition: Option<ScanPartition>,
+    partition_file_range: Option<(usize, usize)>,
     metrics: ScanMetrics,
 }
 
@@ -31,16 +36,34 @@ impl DeltaTableReader {
         Self {
             path: path.as_ref().to_path_buf(),
             version: None,
-            batch_size: DEFAULT_BATCH_SIZE,
+            snapshot: None,
+            batch_size: configured_batch_size(std::env::var(BATCH_SIZE_ENV).ok().as_deref()),
             columns: None,
             predicate: None,
             partition: None,
+            partition_file_range: None,
             metrics: ScanMetrics::default(),
         }
     }
 
     pub fn with_version(mut self, version: u64) -> Self {
         self.version = Some(version);
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.version != version)
+        {
+            self.snapshot = None;
+        }
+        self
+    }
+
+    /// Reuse the immutable snapshot already pinned by the query planner.
+    /// This avoids replaying the same Delta transaction log for each split
+    /// reader while keeping snapshot lifetime scoped to the owning query.
+    pub fn with_snapshot(mut self, snapshot: Arc<crate::delta_snapshot::DeltaSnapshot>) -> Self {
+        self.version = Some(snapshot.version);
+        self.snapshot = Some(snapshot);
         self
     }
 
@@ -63,6 +86,17 @@ impl DeltaTableReader {
         self
     }
 
+    /// Restrict this reader to a contiguous range within its assigned files.
+    ///
+    /// Distributed local read-ahead uses contiguous ranges so parallel readers
+    /// can run concurrently while their batches are consumed in the same file
+    /// order as one serial reader. The half-open bounds are checked against the
+    /// files assigned by `with_partition` when the reader is opened.
+    pub fn with_partition_file_range(mut self, start: usize, end: usize) -> Self {
+        self.partition_file_range = Some((start, end));
+        self
+    }
+
     pub fn with_predicate(mut self, predicate: StoragePredicate) -> Self {
         self.predicate = Some(predicate);
         self
@@ -76,11 +110,14 @@ impl DeltaTableReader {
     /// The resolved snapshot: the version, its active files and the
     /// logical schema, from the transaction log alone.
     pub fn snapshot(&self) -> Result<crate::delta_snapshot::DeltaSnapshot> {
-        local_snapshot(&self.path, self.version)
+        match &self.snapshot {
+            Some(snapshot) => Ok(snapshot.as_ref().clone()),
+            None => local_snapshot(&self.path, self.version),
+        }
     }
 
     pub fn metadata(&self) -> Result<ParquetFileMetadata> {
-        let snapshot = local_snapshot(&self.path, self.version)?;
+        let snapshot = self.snapshot()?;
         self.metadata_for_snapshot(snapshot)
     }
 
@@ -151,8 +188,14 @@ impl DeltaTableReader {
         if self.batch_size == 0 {
             return Err(delta_error("batch size must be greater than zero"));
         }
+        if self
+            .partition_file_range
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err(delta_error("Delta partition file range start exceeds end"));
+        }
         let snapshot_started = Instant::now();
-        let snapshot = local_snapshot(&self.path, self.version)?;
+        let snapshot = self.snapshot()?;
         let all_files = snapshot
             .files
             .iter()
@@ -190,27 +233,64 @@ impl DeltaTableReader {
         let metrics = self.metrics.clone();
         metrics.snapshot_time(snapshot_elapsed);
         let mut skipped = 0u64;
-        let files: Vec<_> = all_files
-            .into_iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                self.partition
-                    .is_none_or(|partition| partition.contains(*index))
-            })
-            .filter_map(|(index, path)| {
-                if admitted[index] {
-                    Some(path)
-                } else {
-                    skipped += 1;
-                    None
+        // File-level fan-out leaves workers idle when a Delta snapshot has
+        // fewer active files than workers. Split those files by Parquet row
+        // group instead, assigning every group to exactly one task partition.
+        let split_row_groups = self
+            .partition
+            .filter(|partition| all_files.len() < partition.count);
+        let mut files = Vec::new();
+        let mut partition_ordinal = 0usize;
+        for (index, path) in all_files.into_iter().enumerate() {
+            if split_row_groups.is_none()
+                && self
+                    .partition
+                    .is_some_and(|partition| !partition.contains(index))
+            {
+                continue;
+            }
+            let assigned_ordinal = partition_ordinal;
+            partition_ordinal += 1;
+            if self
+                .partition_file_range
+                .is_some_and(|(start, end)| assigned_ordinal < start || assigned_ordinal >= end)
+            {
+                continue;
+            }
+            if !admitted[index] {
+                skipped += 1;
+                continue;
+            }
+            let row_groups = match split_row_groups {
+                Some(partition) => {
+                    let count = ParquetReader::new(&path).metadata()?.row_group_count;
+                    let groups = (0..count)
+                        .filter(|group| partition.contains(*group))
+                        .collect::<Vec<_>>();
+                    if groups.is_empty() {
+                        continue;
+                    }
+                    Some(groups)
                 }
-            })
-            .collect();
+                None => None,
+            };
+            files.push(DeltaFileSlice { path, row_groups });
+        }
         metrics.files_skipped(skipped);
         // Keep the first file unopened until the first batch. A partitioned
         // join can then push its exact build-side keys into this iterator
         // before any footer/row-group reader is created.
-        let (physical, dictionary_keys) = ParquetReader::new(&schema_file).grouped_schema(keys)?;
+        let mut dictionary_candidates = keys.to_vec();
+        if let Some(predicate) = &self.predicate {
+            dictionary_candidates.extend(crate::scan_predicate::hidden_text_equality_columns(
+                predicate,
+                self.columns.as_deref(),
+            ));
+        }
+        dictionary_candidates.sort_unstable();
+        dictionary_candidates.dedup();
+        let (physical, dictionary_keys) =
+            ParquetReader::new(&schema_file).grouped_schema(&dictionary_candidates)?;
         let logical = if let Some(schema) = snapshot.schema {
             crate::delta_snapshot::validate_physical_schema(&schema, &physical)?;
             schema
@@ -233,6 +313,16 @@ impl DeltaTableReader {
     }
 }
 
+/// The default remains 8K rows. The environment override exists for controlled
+/// qualification and is capped at the Parquet reader's 64K default so a bad
+/// setting cannot create an unbounded batch allocation.
+fn configured_batch_size(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|size| (1..=MAX_CONFIGURED_BATCH_SIZE).contains(size))
+        .unwrap_or(DEFAULT_BATCH_SIZE)
+}
+
 fn projected_schema(schema: SchemaRef, columns: Option<&[String]>) -> Result<SchemaRef> {
     let Some(columns) = columns else {
         return Ok(schema);
@@ -243,7 +333,7 @@ fn projected_schema(schema: SchemaRef, columns: Option<&[String]>) -> Result<Sch
 
 pub struct DeltaBatchIterator {
     dictionary_keys: Vec<String>,
-    files: Vec<PathBuf>,
+    files: Vec<DeltaFileSlice>,
     next_file: usize,
     current: Option<ParquetBatchIterator>,
     schema: SchemaRef,
@@ -251,6 +341,11 @@ pub struct DeltaBatchIterator {
     columns: Option<Vec<String>>,
     predicate: Option<StoragePredicate>,
     metrics: ScanMetrics,
+}
+
+struct DeltaFileSlice {
+    path: PathBuf,
+    row_groups: Option<Vec<usize>>,
 }
 
 impl BatchSource for DeltaBatchIterator {
@@ -269,16 +364,18 @@ impl BatchSource for DeltaBatchIterator {
                     batch.columns().to_vec(),
                 )?));
             }
-            let Some(path) = self.files.get(self.next_file) else {
+            let Some(file) = self.files.get(self.next_file) else {
                 return Ok(None);
             };
+            let path = file.path.clone();
             self.current = Some(
                 configured_reader(
-                    path,
+                    &path,
                     self.batch_size,
                     self.columns.as_ref(),
                     self.predicate.as_ref(),
                     self.metrics.clone(),
+                    file.row_groups.as_deref(),
                 )
                 .with_dictionary_keys(&self.dictionary_keys)
                 .read()?,
@@ -319,12 +416,16 @@ fn configured_reader(
     columns: Option<&Vec<String>>,
     predicate: Option<&StoragePredicate>,
     metrics: ScanMetrics,
+    row_groups: Option<&[usize]>,
 ) -> ParquetReader {
     let mut reader = ParquetReader::new(path)
         .with_batch_size(batch_size)
         .with_metrics(metrics);
     if let Some(predicate) = predicate {
         reader = reader.with_predicate(predicate.clone());
+    }
+    if let Some(row_groups) = row_groups {
+        reader = reader.with_row_groups(row_groups.to_vec());
     }
     match columns {
         Some(columns) => reader.with_columns(columns.clone()),
@@ -375,6 +476,23 @@ mod tests {
 
     static TEST_DIRECTORY_SEQUENCE: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(0);
+
+    #[test]
+    fn delta_batch_size_override_is_bounded_and_defaults_safely() {
+        assert_eq!(configured_batch_size(None), DEFAULT_BATCH_SIZE);
+        assert_eq!(configured_batch_size(Some(" 32768 ")), 32_768);
+        assert_eq!(
+            configured_batch_size(Some("65536")),
+            MAX_CONFIGURED_BATCH_SIZE
+        );
+        for invalid in ["", "0", "65537", "not-a-number", "18446744073709551616"] {
+            assert_eq!(
+                configured_batch_size(Some(invalid)),
+                DEFAULT_BATCH_SIZE,
+                "{invalid:?}"
+            );
+        }
+    }
 
     fn test_table() -> PathBuf {
         let unique = SystemTime::now()
@@ -469,6 +587,206 @@ mod tests {
                 .unwrap()
                 .schema(),
             &schema
+        );
+        fs::remove_dir_all(&table).unwrap();
+    }
+
+    #[test]
+    fn split_readers_reuse_the_query_pinned_snapshot_without_replaying_log() {
+        use arrow::{
+            array::Int64Array,
+            datatypes::{DataType, Field, Schema},
+        };
+        use parquet::arrow::ArrowWriter;
+        let table = test_table();
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        for file in 0..2 {
+            let values = (file * 3..file * 3 + 3).collect::<Vec<i64>>();
+            let batch =
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))])
+                    .unwrap();
+            let mut writer = ArrowWriter::try_new(
+                fs::File::create(table.join(format!("part-{file}.parquet"))).unwrap(),
+                schema.clone(),
+                None,
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        }
+        write_commit(
+            &table,
+            0,
+            "{\"add\":{\"path\":\"part-0.parquet\"}}\n{\"add\":{\"path\":\"part-1.parquet\"}}",
+        );
+
+        let pinned = Arc::new(DeltaTableReader::new(&table).snapshot().unwrap());
+        assert_eq!(pinned.version, 0);
+        assert_eq!(pinned.files.len(), 2);
+        // A reader given the pinned snapshot must not consult a newer or
+        // unavailable transaction log when each split is opened.
+        fs::remove_file(table.join("_delta_log").join(format!(
+            "{version:0width$}.json",
+            version = 0,
+            width = DELTA_VERSION_WIDTH
+        )))
+        .unwrap();
+
+        let mut actual = Vec::new();
+        for split in 0..2 {
+            let reader = DeltaTableReader::new(&table)
+                .with_snapshot(Arc::clone(&pinned))
+                .with_partition(ScanPartition::new(split, 2).unwrap());
+            let mut source = reader.read().unwrap();
+            while let Some(batch) = source.next_batch().unwrap() {
+                actual.extend(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .iter()
+                        .copied(),
+                );
+            }
+        }
+        assert_eq!(actual, vec![0, 1, 2, 3, 4, 5]);
+        fs::remove_dir_all(&table).unwrap();
+    }
+
+    #[test]
+    fn worker_partitions_split_a_single_delta_file_by_row_group() {
+        use arrow::{
+            array::Int64Array,
+            datatypes::{DataType, Field, Schema},
+        };
+        use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
+
+        let table = test_table();
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let values = (0..8).collect::<Vec<i64>>();
+        let batch =
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))]).unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_size(2)
+            .build();
+        let mut writer = ArrowWriter::try_new(
+            fs::File::create(table.join("part-0.parquet")).unwrap(),
+            schema,
+            Some(properties),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        write_commit(&table, 0, r#"{"add":{"path":"part-0.parquet"}}"#);
+
+        let mut by_partition = Vec::new();
+        for partition in 0..2 {
+            let mut source = DeltaTableReader::new(&table)
+                .with_partition(ScanPartition::new(partition, 2).unwrap())
+                .read()
+                .unwrap();
+            let mut rows = Vec::new();
+            while let Some(batch) = source.next_batch().unwrap() {
+                rows.extend(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .iter()
+                        .copied(),
+                );
+            }
+            assert_eq!(source.metrics().snapshot().row_groups_selected, 2);
+            by_partition.push(rows);
+        }
+
+        assert_eq!(by_partition, vec![vec![0, 1, 4, 5], vec![2, 3, 6, 7]]);
+        fs::remove_dir_all(&table).unwrap();
+    }
+
+    #[test]
+    fn contiguous_ranges_preserve_partition_file_order_without_overlap() {
+        use arrow::{
+            array::Int64Array,
+            datatypes::{DataType, Field, Schema},
+        };
+        use parquet::arrow::ArrowWriter;
+
+        let table = test_table();
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let mut actions = Vec::new();
+        for file in 0..4 {
+            let values = vec![i64::from(file * 2), i64::from(file * 2 + 1)];
+            let batch =
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))])
+                    .unwrap();
+            let name = format!("part-{file}.parquet");
+            let mut writer = ArrowWriter::try_new(
+                fs::File::create(table.join(&name)).unwrap(),
+                schema.clone(),
+                None,
+            )
+            .unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+            actions.push(format!(r#"{{"add":{{"path":"{name}"}}}}"#));
+        }
+        write_commit(&table, 0, &actions.join("\n"));
+        let snapshot = Arc::new(DeltaTableReader::new(&table).snapshot().unwrap());
+        let partition = ScanPartition::new(1, 2).unwrap();
+
+        let mut serial = DeltaTableReader::new(&table)
+            .with_snapshot(Arc::clone(&snapshot))
+            .with_partition(partition)
+            .read()
+            .unwrap();
+        let mut expected = Vec::new();
+        while let Some(batch) = serial.next_batch().unwrap() {
+            expected.extend(
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied(),
+            );
+        }
+
+        let mut actual = Vec::new();
+        for (start, end) in [(0, 1), (1, 2)] {
+            let mut source = DeltaTableReader::new(&table)
+                .with_snapshot(Arc::clone(&snapshot))
+                .with_partition(partition)
+                .with_partition_file_range(start, end)
+                .read()
+                .unwrap();
+            while let Some(batch) = source.next_batch().unwrap() {
+                actual.extend(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .iter()
+                        .copied(),
+                );
+            }
+        }
+
+        assert_eq!(expected, vec![2, 3, 6, 7]);
+        assert_eq!(actual, expected);
+        assert!(
+            DeltaTableReader::new(&table)
+                .with_partition_file_range(2, 1)
+                .read()
+                .is_err()
         );
         fs::remove_dir_all(&table).unwrap();
     }

@@ -206,8 +206,6 @@ pub async fn worker_heartbeat_loop(state: Arc<AppState>) {
                         if info.catalog_snapshot_id.as_deref()
                             != Some(reply.required_catalog_snapshot_id.as_str()) =>
                     {
-                        state.cluster.write().await.required_catalog_snapshot_id =
-                            Some(reply.required_catalog_snapshot_id.clone());
                         if let Err(error) = synchronize_catalog(
                             &client,
                             &state,
@@ -237,11 +235,12 @@ pub async fn worker_heartbeat_loop(state: Arc<AppState>) {
     }
 }
 
-async fn synchronize_catalog(
+pub(crate) async fn synchronize_catalog(
     client: &reqwest::Client,
     state: &AppState,
     required_identity: &str,
 ) -> Result<(), String> {
+    let _sync_guard = state.catalog_sync_lock.lock().await;
     let token = state
         .config
         .exchange_token
@@ -285,6 +284,9 @@ async fn synchronize_catalog(
     crate::api::refresh_catalog_snapshot(state)
         .await
         .map_err(|_| "cannot publish installed catalog snapshot".to_owned())?;
+    let mut cluster = state.cluster.write().await;
+    cluster.required_catalog_snapshot_id = Some(required_identity.to_owned());
+    cluster.this_node.catalog_snapshot_id = Some(required_identity.to_owned());
     Ok(())
 }
 

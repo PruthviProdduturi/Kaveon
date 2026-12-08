@@ -66,6 +66,9 @@ pub struct AppState {
     pub audit: audit::AuditLedger,
     pub config: ServerConfig,
     pub cluster: RwLock<ClusterState>,
+    /// Serializes heartbeat- and query-triggered catalog replica installs so
+    /// an older snapshot fetch cannot overwrite a newer one.
+    pub catalog_sync_lock: tokio::sync::Mutex<()>,
     /// Published catalog view. Queries clone the `Arc` once and retain that
     /// immutable manager while a newer view may be published here.
     pub catalog: RwLock<Arc<PublishedCatalog>>,
@@ -176,17 +179,19 @@ async fn main() {
             .with_queue_limit(config.memory_admission_queue);
     if let Some(process) = config.process_memory() {
         println!(
-            "Memory:      process limit {} MiB, {} MiB kept free; admission {} MiB; per query {} MiB",
+            "Memory:      process limit {} MiB, {} MiB kept free; admission {} MiB; query default {} MiB, ceiling {} MiB",
             process.limit_bytes() >> 20,
             process.headroom_bytes() >> 20,
             config.memory_admission_limit_bytes >> 20,
+            config.default_query_memory_limit_bytes >> 20,
             config.query_memory_limit_bytes >> 20,
         );
         memory_admission = memory_admission.with_process_memory(process);
     } else {
         println!(
-            "Memory:      no process limit; admission {} MiB; per query {} MiB",
+            "Memory:      no process limit; admission {} MiB; query default {} MiB, ceiling {} MiB",
             config.memory_admission_limit_bytes >> 20,
+            config.default_query_memory_limit_bytes >> 20,
             config.query_memory_limit_bytes >> 20,
         );
     }
@@ -325,6 +330,7 @@ async fn main() {
         audit,
         config,
         cluster: RwLock::new(cluster),
+        catalog_sync_lock: tokio::sync::Mutex::new(()),
         catalog: RwLock::new(Arc::new(PublishedCatalog {
             manager: catalog,
             snapshot_id: catalog_snapshot_id,

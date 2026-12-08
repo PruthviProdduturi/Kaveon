@@ -31,6 +31,12 @@ def evaluate(report):
             and report.get("kaveon_runtime_limits") == report.get("trino_runtime_limits"),
         "single_node_topology_matched": report.get("workers") == 0
             and report.get("trino_active_nodes") == 1 and report.get("local_parallelism") == 4,
+        "publication_workload": report.get("publication_workload_gate") is True
+            and report.get("rows", 0) >= 5_000_000
+            and report.get("customers", 0) >= 100_000
+            and report.get("workers") == 0
+            and report.get("warmups_per_query", 0) >= 5
+            and repetitions >= 30 and trino_repetitions >= 30,
         "warm_cache_primary": cache.get("primary") == "warm" and report.get("warmups_per_query", 0) >= 5,
         "cold_cache_policy_declared": isinstance(cache.get("cold_cache"), str) and bool(cache.get("reason")),
         "latency_samples": repetitions >= 30 and trino_repetitions >= 30,

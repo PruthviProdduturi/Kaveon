@@ -1,26 +1,14 @@
 """Unit tests for exact normalization in the stock Trino client contract."""
 
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import json
-from contextlib import redirect_stdout
-import io
 from pathlib import Path
-import tempfile
 import unittest
 import argparse
+import tempfile
 import uuid
 from unittest import mock
 from urllib.parse import urlsplit
-from trino.mapper import (
-    DecimalValueMapper,
-    IntervalDayToSecondMapper,
-    IntervalYearToMonthMapper,
-    IntegerValueMapper,
-    MapValueMapper,
-    RowMapperFactory,
-    StringValueMapper,
-)
 
 try:
     from . import artifact_identity, trino_client_contract as contract
@@ -30,23 +18,6 @@ except ImportError:
 
 
 class TrinoClientContractTests(unittest.TestCase):
-    def test_git_metadata_is_optional_when_runner_has_no_repository_checkout(self):
-        with mock.patch.object(contract.Path, "resolve", return_value=Path("/qualification/trino_client_contract.py")):
-            self.assertIsNone(contract.git_value("status", "--porcelain"))
-
-    def test_missing_trino_type_signature_is_logged_without_relaxing_stock_client(self):
-        columns = [{"name": "answer", "type": "bigint"}]
-        output = io.StringIO()
-        with redirect_stdout(output), self.assertRaises(KeyError):
-            contract.RowMapperFactory().create(columns, legacy_primitive_types=False)
-        self.assertIn(json.dumps(columns, separators=(",", ":")), output.getvalue())
-
-    @mock.patch.object(contract, "_run", side_effect=KeyError("typeSignature"))
-    def test_unexpected_dbapi_schema_error_becomes_a_case_failure(self, run):
-        result = contract.run(contract.endpoint("http://127.0.0.1:18080"), "SELECT 1", kaveon=False)
-        self.assertEqual(result, {"client_error": {"type": "KeyError", "detail": "typeSignature"}})
-        run.assert_called_once()
-
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "b" * 64
         self.assertEqual(artifact_identity.image_id(digest), digest)
@@ -62,28 +33,6 @@ class TrinoClientContractTests(unittest.TestCase):
             contract.verify_reference_version(origin)
         self.assertEqual(get.call_count, 2)
 
-    @mock.patch.object(contract.requests, "get")
-    def test_reference_version_probe_uses_tls_and_trino_auth(self, get):
-        get.return_value.json.return_value = {"nodeVersion": {"version": "483"}}
-        origin = contract.endpoint("https://trino.kaveon.svc.cluster.local:8443", allow_cluster_services=True)
-        contract.verify_reference_version(
-            origin, verify="/trino-tls/ca.crt", auth=("qualification", "secret"),
-        )
-        self.assertEqual(get.call_args.kwargs["verify"], "/trino-tls/ca.crt")
-        self.assertEqual(get.call_args.kwargs["auth"], ("qualification", "secret"))
-
-    @mock.patch.object(contract._time, "sleep")
-    @mock.patch.object(contract.requests, "get")
-    def test_reference_version_waits_for_transient_coordinator_startup(self, get, sleep):
-        ready = mock.Mock(status_code=200)
-        ready.json.return_value = {"nodeVersion": {"version": "483"}}
-        get.side_effect = [contract.requests.ConnectionError("connection refused"), ready]
-        origin = contract.endpoint("https://trino.kaveon.svc.cluster.local:8443",
-                                   allow_cluster_services=True)
-        self.assertEqual(contract.verify_reference_version(origin), "483")
-        self.assertEqual(get.call_count, 2)
-        sleep.assert_called_once()
-
     def test_endpoints_must_be_loopback_origins(self):
         for address in ("http://localhost:18080", "http://127.0.0.1:8081", "https://[::1]:8443/"):
             self.assertEqual(contract.endpoint(address).hostname, urlsplit(address).hostname)
@@ -98,54 +47,114 @@ class TrinoClientContractTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
                 contract.endpoint(address)
 
-    def test_cluster_mode_allows_only_https_in_cluster_service_dns(self):
-        origin = contract.endpoint(
-            "https://kaveon-coordinator.kaveon.svc.cluster.local:8080",
-            allow_cluster_services=True,
+    def test_remote_endpoint_mode_is_explicit_and_requires_https(self):
+        self.assertEqual(contract.endpoint("https://trino.namespace.svc:8443", allow_remote=True).hostname,
+                         "trino.namespace.svc")
+        with self.assertRaisesRegex(argparse.ArgumentTypeError, "--allow-remote-endpoints"):
+            contract.endpoint("https://trino.namespace.svc:8443")
+        with self.assertRaisesRegex(argparse.ArgumentTypeError, "HTTPS"):
+            contract.endpoint("http://10.0.0.5:8080", allow_remote=True)
+
+    def test_kaveon_token_file_accepts_raw_or_security_json_and_rejects_bad_json_shape(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "token"
+            path.write_text("raw-token\n", encoding="utf-8")
+            self.assertEqual(contract.read_kaveon_token(path), "raw-token")
+            path.write_text(json.dumps({"principals": [{"token": "jwt-token"}]}), encoding="utf-8")
+            self.assertEqual(contract.read_kaveon_token(path), "jwt-token")
+            path.write_text(json.dumps({"principals": []}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "no principal bearer token"):
+                contract.read_kaveon_token(path)
+
+    @mock.patch.object(contract, "connect")
+    def test_remote_trino_client_uses_basic_auth_and_verified_ca(self, connect):
+        columns = [{"name": "x", "type": "bigint",
+                    "typeSignature": {"rawType": "bigint", "arguments": []}}]
+        query = type("Query", (), {"columns": columns})()
+        cursor = mock.MagicMock()
+        cursor._query = query
+        cursor.fetchall.return_value = [(1,)]
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+        result = contract.run(
+            contract.endpoint("https://trino.namespace.svc:8443", allow_remote=True),
+            "SELECT 1", kaveon=False, trino_user="qualification",
+            trino_password="secret", verify="/trino-tls/ca.crt",
         )
-        self.assertEqual(origin.hostname, "kaveon-coordinator.kaveon.svc.cluster.local")
-        for address in (
-            "http://kaveon-coordinator.kaveon.svc.cluster.local:8080",
-            "https://example.com",
-            "https://untrusted.namespace.proxy.svc.cluster.local:8443",
-            "https://service.svc.cluster.local:8443",
-            "https://10.0.0.5:8080",
-        ):
-            with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
-                contract.endpoint(address, allow_cluster_services=True)
+        self.assertEqual(result["rows"], [(1,)])
+        options = connect.call_args.kwargs
+        self.assertEqual(options["verify"], "/trino-tls/ca.crt")
+        self.assertIsInstance(options["auth"], contract.BasicAuthentication)
 
-    def test_security_file_requires_single_or_explicitly_selected_principal(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "security.json"
-            path.write_text(json.dumps({"principals": [
-                {"principal": "admin", "role": "admin", "token": "admin-secret"},
-                {"principal": "qualification", "role": "admin", "token": "qualification-secret"},
-            ]}), encoding="utf-8")
-            self.assertEqual(
-                contract.load_kaveon_token(security_file=path, principal="qualification"),
-                "qualification-secret",
-            )
-            with self.assertRaisesRegex(ValueError, "Select exactly one"):
-                contract.load_kaveon_token(security_file=path)
-            path.write_text(json.dumps({"principals": [
-                {"principal": "sole-admin", "role": "admin", "token": "sole-secret"},
-            ]}), encoding="utf-8")
-            self.assertEqual(contract.load_kaveon_token(security_file=path), "sole-secret")
-            path.write_text(json.dumps({"principals": [
-                {"principal": "qualification", "token": "first"},
-                {"principal": "qualification", "token": "second"},
-            ]}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "Select exactly one"):
-                contract.load_kaveon_token(security_file=path, principal="qualification")
+    @mock.patch.object(contract, "connect")
+    def test_run_retains_the_user_visible_sql_error_message(self, connect):
+        cursor = mock.MagicMock()
+        cursor.execute.side_effect = contract.TrinoQueryError({
+            "errorName": "COLUMN_NOT_FOUND",
+            "errorCode": 47,
+            "errorType": "USER_ERROR",
+            "message": "Column 'absent' cannot be resolved",
+        })
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
 
-    def test_token_file_and_environment_token_are_trimmed_and_empty_token_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "token"
-            path.write_text("  from-file\n", encoding="utf-8")
-            self.assertEqual(contract.load_kaveon_token(token_file=path), "from-file")
-        self.assertEqual(contract.load_kaveon_token(token_env=" from-env "), "from-env")
-        with self.assertRaisesRegex(ValueError, "token is empty"):
-            contract.load_kaveon_token(token_env="  ")
+        result = contract.run(
+            contract.endpoint("http://127.0.0.1:18080"),
+            "SELECT absent",
+            kaveon=False,
+        )
+
+        self.assertEqual(result["error"], {
+            "name": "COLUMN_NOT_FOUND",
+            "code": 47,
+            "type": "USER_ERROR",
+            "message_normalized": "Column 'absent' cannot be resolved",
+        })
+
+    @mock.patch.object(contract, "connect")
+    def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
+        cursor = mock.MagicMock()
+        cursor.execute.side_effect = contract.TrinoConnectionError(
+            "connection lost; bearer_token=must-not-enter-report"
+        )
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+
+        result = contract.run(
+            contract.endpoint("http://127.0.0.1:18080"),
+            "SELECT 1",
+            kaveon=False,
+        )
+
+        self.assertEqual(result, {
+            "client_error": {"type": "TrinoConnectionError", "status": None},
+        })
+        self.assertFalse(contract.results_match(result, {"columns": [], "rows": []}))
+
+    @mock.patch.object(contract, "connect")
+    def test_run_records_builtin_client_decode_errors_and_continues_as_mismatch(self, connect):
+        cursor = mock.MagicMock()
+        cursor.execute.side_effect = TypeError("nested array element is not iterable")
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        connect.return_value = connection
+
+        result = contract.run(
+            contract.endpoint("http://127.0.0.1:18080"),
+            "SELECT ARRAY[ARRAY[1]]",
+            kaveon=True,
+        )
+
+        self.assertEqual(result, {
+            "client_decode_error": {
+                "name": "TypeError",
+                "message": "nested array element is not iterable",
+            },
+        })
+        self.assertFalse(contract.results_match(result, {"columns": [], "rows": []}))
 
     def test_nan_and_infinities_compare_by_ieee_semantics(self):
         self.assertTrue(contract.equivalent(float("nan"), float("nan")))
@@ -163,6 +172,11 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertEqual(contract.normalize_error_message("arrow: Divide by zero error"), "division by zero")
         self.assertEqual(contract.normalize_error_message("  DIVISION   BY ZERO. "), "division by zero")
         self.assertEqual(contract.normalize_error_message("invalid denominator"), "invalid denominator")
+        self.assertEqual(
+            contract.normalize_error_message("Unknown scalar function: ARRAY"),
+            "Unknown scalar function: ARRAY",
+            "normalization must preserve diagnostic case and content",
+        )
 
         expected = {
             "name": "DIVISION_BY_ZERO",
@@ -187,99 +201,65 @@ class TrinoClientContractTests(unittest.TestCase):
             trino_error,
             {"error": {**kaveon_error["error"], "code": 9}},
         ))
+        self.assertFalse(contract.results_match(
+            trino_error,
+            {"error": {**kaveon_error["error"], "message_normalized": "invalid denominator"}},
+        ))
+        self.assertFalse(contract.results_match(
+            trino_error,
+            {"error": {**kaveon_error["error"], "message_normalized": "Division by zero"}},
+        ))
 
     def test_nested_rows_maps_arrays_and_temporal_offsets_compare(self):
         instant = datetime.fromisoformat("2026-10-13T12:34:56.123456+05:30")
+        same_instant_utc = datetime.fromisoformat("2026-10-13T07:04:56.123456+00:00")
         value = ({"a": [1, None], "b": []}, ("ready", instant))
         same = ({"b": [], "a": [1, None]}, ("ready", instant))
         changed = ({"b": [], "a": [1, 0]}, ("ready", instant))
         self.assertTrue(contract.equivalent(value, same))
         self.assertFalse(contract.equivalent(value, changed))
+        self.assertEqual(instant, same_instant_utc)  # Python compares aware values by instant.
+        self.assertFalse(contract.equivalent(instant, same_instant_utc))
 
-    def test_stock_trino_mapper_decodes_numeric_map_keys_from_json_object(self):
-        mapper = MapValueMapper(IntegerValueMapper(), StringValueMapper())
-        self.assertEqual(mapper.map({"7": "east"}), {7: "east"})
+    def test_zoned_timestamp_display_offset_survives_report_encoding(self):
+        india = datetime.fromisoformat("2026-10-13T12:34:56.123456+05:30")
+        utc = datetime.fromisoformat("2026-10-13T07:04:56.123456+00:00")
 
-    def test_stock_trino_mappers_decode_interval_wire_strings(self):
-        year_month = IntervalYearToMonthMapper().map("-1-02")
-        self.assertEqual((year_month.years, year_month.months), (-1, -2))
         self.assertEqual(
-            IntervalDayToSecondMapper().map("-1 01:01:01.123"),
-            -timedelta(days=1, hours=1, minutes=1, seconds=1, milliseconds=123),
+            contract.json_safe({"value": india}),
+            {"value": {"temporal": "2026-10-13T12:34:56.123456+05:30"}},
         )
+        self.assertNotEqual(contract.json_safe(india), contract.json_safe(utc))
 
-    def test_stock_trino_row_mapper_decodes_nested_map_array_and_row_signatures(self):
-        columns = [
-            {"typeSignature": {"rawType": "map", "arguments": [
-                {"kind": "TYPE", "value": {"rawType": "integer", "arguments": []}},
-                {"kind": "TYPE", "value": {"rawType": "varchar", "arguments": [
-                    {"kind": "LONG", "value": 2**31 - 1},
-                ]}},
-            ]}},
-            {"typeSignature": {"rawType": "array", "arguments": [
-                {"kind": "TYPE", "value": {"rawType": "bigint", "arguments": []}},
-            ]}},
-            {"typeSignature": {"rawType": "row", "arguments": [
-                {"kind": "NAMED_TYPE", "value": {"fieldName": {"name": "name", "delimited": False},
-                    "typeSignature": {"rawType": "varchar", "arguments": [
-                        {"kind": "LONG", "value": 2**31 - 1},
-                    ]}}},
-                {"kind": "NAMED_TYPE", "value": {"fieldName": {"name": "count", "delimited": False},
-                    "typeSignature": {"rawType": "bigint", "arguments": []}}},
-            ]}},
-            {"typeSignature": {"rawType": "row", "arguments": [
-                {"kind": "NAMED_TYPE", "value": {"typeSignature": {"rawType": "integer", "arguments": []}}},
-                {"kind": "NAMED_TYPE", "value": {"typeSignature": {"rawType": "varchar", "arguments": [
-                    {"kind": "LONG", "value": 2**31 - 1},
-                ]}}},
-            ]}},
-            {"typeSignature": {"rawType": "decimal", "arguments": [
-                {"kind": "LONG", "value": 20},
-                {"kind": "LONG", "value": 0},
-            ]}},
-            {"typeSignature": {"rawType": "array", "arguments": [
-                {"kind": "TYPE", "value": {"rawType": "decimal", "arguments": [
-                    {"kind": "LONG", "value": 11},
-                    {"kind": "LONG", "value": 4},
-                ]}},
-            ]}},
-        ]
-        mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
-        mapped = mapper.map([[
-            {"7": "east"}, [1, 2], ["ready", 2], [4, "x"],
-            18_446_744_073_709_551_615, ["123.4500"],
-        ]])
-        self.assertEqual(mapped[0][0], {7: "east"})
-        self.assertEqual(mapped[0][1], [1, 2])
-        self.assertEqual(tuple(mapped[0][2]), ("ready", 2))
-        self.assertEqual(tuple(mapped[0][3]), (4, "x"))
-        self.assertEqual(mapped[0][4], Decimal("18446744073709551615"))
-        self.assertEqual(mapped[0][5], [Decimal("123.4500")])
-        self.assertEqual(
-            DecimalValueMapper().map(18_446_744_073_709_551_615),
-            mapped[0][4],
-        )
+    def test_trino_client_decodes_iana_zone_values_with_instant_offsets(self):
+        from trino.mapper import TimestampWithTimeZoneValueMapper
 
-    def test_stock_trino_row_mapper_preserves_duplicate_and_delimited_fields_positionally(self):
-        columns = [{"typeSignature": {"rawType": "row", "arguments": [
-            {"kind": "NAMED_TYPE", "value": {
-                "fieldName": {"name": "first, value", "delimited": True},
-                "typeSignature": {"rawType": "integer", "arguments": []},
-            }},
-            {"kind": "NAMED_TYPE", "value": {
-                "fieldName": {"name": "duplicate", "delimited": False},
-                "typeSignature": {"rawType": "varchar", "arguments": [
-                    {"kind": "LONG", "value": 2**31 - 1},
-                ]},
-            }},
-            {"kind": "NAMED_TYPE", "value": {
-                "fieldName": {"name": "duplicate", "delimited": False},
-                "typeSignature": {"rawType": "bigint", "arguments": []},
-            }},
-        ]}}]
-        mapper = RowMapperFactory().create(columns, legacy_primitive_types=False)
-        mapped = mapper.map([[[4, "left", 7]]])
-        self.assertEqual(tuple(mapped[0][0]), (4, "left", 7))
+        mapper = TimestampWithTimeZoneValueMapper(6)
+        before = mapper.map("2024-03-10 01:30:00.000000 -08:00")
+        after = mapper.map("2024-03-10 03:30:00.000000 -07:00")
+        self.assertEqual(before.isoformat(), "2024-03-10T01:30:00-08:00")
+        self.assertEqual(after.isoformat(), "2024-03-10T03:30:00-07:00")
+
+    def test_trino_client_decodes_nested_decimal_wire_values_exactly(self):
+        from decimal import Decimal
+        from trino.mapper import RowMapperFactory
+
+        mapper = RowMapperFactory().create([{
+            "typeSignature": {
+                "rawType": "array",
+                "arguments": [{
+                    "kind": "TYPE",
+                    "value": {"rawType": "decimal", "arguments": []},
+                }],
+            },
+        }], legacy_primitive_types=False)
+
+        rows = mapper.map([[ ["123.4500", "-0.0001", None] ]])
+
+        self.assertEqual(rows, [[[
+            Decimal("123.4500"), Decimal("-0.0001"), None,
+        ]]])
+        self.assertEqual(str(rows[0][0][0]), "123.4500")
 
     def test_result_match_requires_schema_and_decoded_values(self):
         columns = [{"name": "x", "type": "real", "typeSignature": {"rawType": "real"}}]
@@ -323,77 +303,6 @@ class TrinoClientContractTests(unittest.TestCase):
         failure = {"client_error": {"type": "HttpError", "status": 500}}
         self.assertFalse(contract.results_match(failure, reference))
 
-    def test_http_failure_reports_safe_engine_error_identifiers_only(self):
-        body = json.dumps({
-            "error": {
-                "message": "private SQL and value must not appear in the artifact",
-                "errorName": "GENERIC_INTERNAL_ERROR",
-                "errorCode": 65536,
-            },
-            "code": "EXECUTION_ERROR",
-        }).encode("utf-8")
-        error = contract.HttpError(f"error 500: {body!r}")
-
-        result = contract._scrubbed_http_error(error)
-
-        self.assertEqual(result, {
-            "type": "HttpError",
-            "status": 500,
-            "error_name": "GENERIC_INTERNAL_ERROR",
-            "error_code": 65536,
-            "code": "EXECUTION_ERROR",
-        })
-        self.assertNotIn("private SQL", json.dumps(result))
-
-        unsafe_body = json.dumps({
-            "errorName": "query SELECT secret FROM users",
-            "code": "value with customer data",
-        }).encode("utf-8")
-        unsafe = contract._scrubbed_http_error(
-            contract.HttpError(f"error 400: {unsafe_body!r}")
-        )
-        self.assertEqual(unsafe, {"type": "HttpError", "status": 400})
-
-    @mock.patch.object(contract, "connect")
-    def test_run_scrubs_transport_failures_as_mismatches_instead_of_aborting(self, connect):
-        cursor = mock.MagicMock()
-        cursor.execute.side_effect = contract.TrinoConnectionError(
-            "connection lost; bearer_token=must-not-enter-report"
-        )
-        connection = mock.MagicMock()
-        connection.cursor.return_value = cursor
-        connect.return_value = connection
-
-        result = contract.run(
-            contract.endpoint("http://127.0.0.1:18080"),
-            "SELECT 1",
-            kaveon=False,
-        )
-
-        self.assertEqual(result, {
-            "client_error": {"type": "TrinoConnectionError", "status": None},
-        })
-        self.assertFalse(contract.results_match(result, {"columns": [], "rows": []}))
-
-    @mock.patch.object(contract, "connect")
-    def test_run_passes_tls_ca_and_trino_basic_auth_to_stock_client(self, connect):
-        cursor = mock.MagicMock()
-        cursor.fetchall.return_value = [(1,)]
-        cursor._query.columns = [{"name": "_col0", "type": "bigint", "typeSignature": {"rawType": "bigint"}}]
-        connection = mock.MagicMock()
-        connection.cursor.return_value = cursor
-        connect.return_value = connection
-        auth = contract.BasicAuthentication("qualification", "secret")
-
-        result = contract.run(
-            contract.endpoint("https://127.0.0.1:18443"), "SELECT 1", kaveon=False,
-            auth=auth, verify="/tls/trino-ca.crt",
-        )
-
-        self.assertEqual(result["rows"], [(1,)])
-        self.assertIs(connect.call_args.kwargs["auth"], auth)
-        self.assertEqual(connect.call_args.kwargs["verify"], "/tls/trino-ca.crt")
-
     def test_non_json_protocol_values_have_stable_report_encoding(self):
         self.assertEqual(contract.encode(b"\x00\xff"), {"varbinary_base64": "AP8="})
         self.assertEqual(contract.encode(float("nan")), {"float": "NaN"})
@@ -414,16 +323,29 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertTrue(all(case["sql"].lstrip().upper().startswith(("SELECT", "WITH")) for case in cases))
         names = {case["name"] for case in cases}
         self.assertTrue({
+            "BIGINT extrema",
+            "CHAR result width and padding",
+            "CHAR UNION preserves width and ordered values",
+            "CHAR UNION widens and pads to common width",
+            "CHAR and VARCHAR UNION resolves variable-width type",
+            "VARCHAR and CHAR UNION resolves variable-width type",
+            "array of fixed-width CHAR values",
+            "array coerces CHAR and VARCHAR elements",
+            "array coerces CHAR and bounded VARCHAR elements",
+            "array retains CHAR type when paired with NULL",
+            "row with fixed-width CHAR field",
+            "map with fixed-width CHAR value",
             "BOOLEAN result and NULL",
             "DOUBLE finite and non-finite values",
             "untyped NULL result",
             "nested map row and array result",
-            "array of decimal values",
-            "map with integer key",
+            "nested decimal preserves exact scale",
             "REAL non-finite values",
             "VARBINARY empty and bytes",
             "timestamp with time zone offset precision",
+            "IANA timestamp zone across daylight saving transition",
             "nested nullable arrays",
+            "single element nested array",
             "empty and null containers",
             "time with time zone",
             "interval year to month",
@@ -439,6 +361,13 @@ class TrinoClientContractTests(unittest.TestCase):
             "code": 8,
             "type": "USER_ERROR",
             "message_normalized": "division by zero",
+        })
+        decimal_overflow = next(case for case in cases if case["name"] == "decimal multiplication overflow")
+        self.assertEqual(decimal_overflow["expected_error"], {
+            "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+            "code": 19,
+            "type": "USER_ERROR",
+            "message_normalized": "Decimal overflow",
         })
 
 

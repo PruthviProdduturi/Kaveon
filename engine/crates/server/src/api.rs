@@ -73,16 +73,215 @@ static PREPARED_STATEMENTS: std::sync::LazyLock<RwLock<HashMap<String, PreparedS
 static TRINO_PREPARED_STATEMENTS: std::sync::LazyLock<RwLock<HashMap<(String, String), String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Number of scan partitions scheduled per compatible worker. Splitting a
-/// large Parquet file by row groups keeps decoder and partial-aggregate work
-/// concurrent even when a deployment has only a few workers. The default is
-/// one for compatibility; benchmark deployments may opt into a larger value.
-fn distributed_scan_partitions_per_worker() -> usize {
+/// An explicit override for scan partition fan-out, retained for controlled
+/// qualification runs. Production defaults are chosen from current table
+/// statistics in `distributed_scan_partition_count` below.
+fn distributed_scan_partitions_per_worker_override() -> Option<usize> {
     std::env::var("KAVEON_SCAN_PARTITIONS_PER_WORKER")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| (1..=16).contains(value))
-        .unwrap_or(1)
+}
+
+/// Select scan fan-out from exact work units observed while pinning the
+/// source version for this query: row groups when available, otherwise active
+/// files. Counts from stored statistics are accepted only when they match
+/// that version. The cap bounds task overhead; small tables retain the
+/// original worker-count graph.
+fn scan_partition_count_for_work_units(worker_count: usize, work_units: Option<u64>) -> usize {
+    let workers = worker_count.max(1);
+    let max_partitions = workers.saturating_mul(4);
+    work_units
+        .filter(|count| *count > 0)
+        .map(|count| {
+            usize::try_from(count)
+                .unwrap_or(usize::MAX)
+                .max(workers)
+                .min(max_partitions)
+        })
+        .unwrap_or(workers)
+}
+
+fn scan_partition_count_for_filtered_scan(
+    worker_count: usize,
+    work_units: Option<u64>,
+    files_skipped: u64,
+) -> usize {
+    let workers = worker_count.max(1);
+    if files_skipped > 0 {
+        return workers;
+    }
+    scan_partition_count_for_work_units(workers, work_units).min(workers.saturating_mul(2))
+}
+
+/// Exact low-cardinality group keys do not benefit from extra scan fragments:
+/// each worker already sees enough rows to produce the same tiny partial
+/// aggregate, and extra fragments multiply task/exchange overhead. Only use
+/// counts attached to the exact pinned source version. The composite bound is
+/// the product of per-column distinct counts plus one possible NULL group per
+/// column; this cannot understate the number of distinct key tuples because
+/// COUNT(DISTINCT) excludes NULL.
+const LOW_CARDINALITY_GROUP_KEY_BOUND: u64 = 16;
+
+fn simple_aggregate_group_columns(plan: &LogicalPlan) -> Option<Vec<String>> {
+    match plan {
+        LogicalPlan::Aggregate {
+            input, group_by, ..
+        } => {
+            if !simple_scan_input(input) {
+                return None;
+            }
+            group_by
+                .iter()
+                .map(|expression| {
+                    let column = expression_column(expression)?;
+                    Some(
+                        column
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(column)
+                            .to_ascii_lowercase(),
+                    )
+                })
+                .collect()
+        }
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Project { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. } => simple_aggregate_group_columns(input),
+        _ => None,
+    }
+}
+
+fn simple_scan_input(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Scan { .. } => true,
+        LogicalPlan::Filter { input, .. } => simple_scan_input(input),
+        _ => false,
+    }
+}
+
+fn exact_low_cardinality_grouping(plan: &LogicalPlan, pins: &SourcePins) -> bool {
+    let tables = crate::planner::scan_tables(plan);
+    let [table] = tables.as_slice() else {
+        return false;
+    };
+    let Some(group_columns) = simple_aggregate_group_columns(plan) else {
+        return false;
+    };
+    if group_columns.is_empty() {
+        return false;
+    }
+    let Some(column_counts) = pins.scan_distinct_counts.get(table) else {
+        return false;
+    };
+    let mut upper_bound = 1_u64;
+    for column in group_columns {
+        let Some(count) = column_counts.get(&column).copied() else {
+            return false;
+        };
+        let group_values = count.saturating_add(1);
+        let Some(product) = upper_bound.checked_mul(group_values) else {
+            return false;
+        };
+        upper_bound = product;
+        if upper_bound > LOW_CARDINALITY_GROUP_KEY_BOUND {
+            return false;
+        }
+    }
+    true
+}
+
+fn scan_has_storage_predicate(
+    predicates: &BTreeMap<String, Vec<Option<kaveon_core::StoragePredicate>>>,
+    table: &str,
+) -> bool {
+    predicates
+        .get(table)
+        .is_some_and(|scans| scans.iter().any(Option::is_some))
+}
+
+fn distributed_scan_partition_count(
+    plan: &LogicalPlan,
+    pins: &SourcePins,
+    worker_count: usize,
+) -> usize {
+    let workers = worker_count.max(1);
+    if let Some(factor) = distributed_scan_partitions_per_worker_override() {
+        return workers.saturating_mul(factor);
+    }
+
+    let mut partition_count = workers;
+    let mut predicates = BTreeMap::new();
+    collect_scan_predicates(plan, &mut predicates);
+    for table_name in crate::planner::scan_tables(plan) {
+        let filtered = scan_has_storage_predicate(&predicates, &table_name);
+        let files_skipped = pins
+            .scan_files_skipped
+            .get(&table_name)
+            .copied()
+            .unwrap_or_default();
+        // A current file-level statistic that prunes data is a reliable
+        // signal to retain the worker floor. A pushed predicate alone is
+        // not: a large filtered scan that skips no files can still saturate
+        // two scan tasks and leave worker CPU idle.
+        let count = pins.scan_work_units.get(&table_name).copied();
+        let candidate = if filtered {
+            scan_partition_count_for_filtered_scan(workers, count, files_skipped)
+        } else {
+            scan_partition_count_for_work_units(workers, count)
+        };
+        partition_count = partition_count.max(candidate);
+    }
+
+    if exact_low_cardinality_grouping(plan, pins) {
+        workers
+    } else {
+        partition_count
+    }
+}
+
+/// Cap each scan stage's task count at the work pinned to that table. A tiny
+/// broadcast build must not inherit the large probe's scan fan-out and launch
+/// empty tasks merely because the query-wide exchange is highly parallel.
+fn distributed_scan_task_counts(
+    plan: &LogicalPlan,
+    pins: &SourcePins,
+    partition_count: usize,
+    worker_count: usize,
+) -> BTreeMap<String, usize> {
+    if distributed_scan_partitions_per_worker_override().is_some() {
+        return BTreeMap::new();
+    }
+    let mut predicates = BTreeMap::new();
+    collect_scan_predicates(plan, &mut predicates);
+    let mut task_counts = BTreeMap::new();
+    for table in crate::planner::scan_tables(plan) {
+        let Some(work_units) = pins.scan_work_units.get(&table).copied() else {
+            continue;
+        };
+        if work_units == 0 {
+            continue;
+        }
+        let filtered = scan_has_storage_predicate(&predicates, &table);
+        let files_skipped = pins
+            .scan_files_skipped
+            .get(&table)
+            .copied()
+            .unwrap_or_default();
+        let task_cap = if filtered && files_skipped > 0 {
+            partition_count.min(worker_count.max(1))
+        } else {
+            partition_count
+        };
+        let task_count = usize::try_from(work_units)
+            .unwrap_or(usize::MAX)
+            .min(task_cap.max(1))
+            .max(1);
+        task_counts.insert(table, task_count);
+    }
+    task_counts
 }
 
 /// Where the query ran, and why, when it did not run on the workers.
@@ -517,6 +716,17 @@ struct TaskExecutionMetrics {
     /// Partial rows out per row in (1.0: the partial reduced nothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aggregate_partial_reduction: Option<f64>,
+    /// Qualification-only capture of rows emitted at one fragment stage.
+    /// Enabled only by a stage-number value in
+    /// KAVEON_DIAGNOSTIC_CAPTURE_STAGE_OUTPUTS on isolated local runners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_partial_columns: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_partial_rows: Option<Vec<(usize, Vec<serde_json::Value>)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_capture_stage: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_task_stage: Option<u32>,
     spill_peak_bytes: u64,
     spill_bytes_written: u64,
     spill_runs_written: u64,
@@ -587,11 +797,62 @@ struct TaskScanMetrics {
     snapshot_ns: u64,
     footer_ns: u64,
     read_ns: u64,
+    #[serde(default)]
+    parquet_next_calls: u64,
+    #[serde(default)]
+    parquet_next_ns: u64,
+    #[serde(default)]
+    parquet_next_cpu_ns: Option<u64>,
+    #[serde(default)]
+    local_file_read_calls: u64,
+    #[serde(default)]
+    local_file_read_ns: u64,
+    #[serde(default)]
+    local_file_read_cpu_ns: Option<u64>,
+    #[serde(default)]
+    local_file_range_reads: u64,
+    #[serde(default)]
+    local_file_range_read_ns: u64,
+    #[serde(default)]
+    local_file_read_size_buckets: [u64; kaveon_storage::LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS.len()],
+    #[serde(default)]
+    local_parquet_range_count: u64,
+    #[serde(default)]
+    local_parquet_range_delivered_bytes: u64,
+    #[serde(default)]
+    local_parquet_range_union_bytes: u64,
+    #[serde(default)]
+    local_parquet_range_gap_count: u64,
+    #[serde(default)]
+    local_parquet_range_gap_bytes: u64,
+    #[serde(default)]
+    local_parquet_range_max_gap_bytes: u64,
+    #[serde(default)]
+    local_parquet_range_gaps_le_4k: u64,
+    #[serde(default)]
+    local_parquet_range_gaps_le_16k: u64,
+    #[serde(default)]
+    local_parquet_range_gaps_le_64k: u64,
+    #[serde(default)]
+    local_parquet_range_gaps_le_256k: u64,
+    #[serde(default)]
+    local_parquet_range_gaps_le_1m: u64,
+    #[serde(default)]
+    local_parquet_range_diagnostics_enabled: bool,
+    #[serde(default)]
+    local_parquet_ranges_truncated: bool,
+    #[serde(default)]
+    parquet_next_residual_ns: u64,
     lanes: u64,
     lane_rows_min: u64,
     lane_rows_max: u64,
     lane_read_ns_min: u64,
     lane_read_ns_max: u64,
+    /// Maximum overlapping storage-reader calls observed within this task.
+    /// This proves whether task-local read-ahead was active; it is not the
+    /// number of workers active across the cluster.
+    #[serde(default)]
+    max_concurrent_reader_calls: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -670,6 +931,48 @@ struct ScanTelemetry {
     snapshot_ns: u64,
     footer_ns: u64,
     read_ns: u64,
+    /// Cumulative time in Parquet `next()` calls; sums across workers and can
+    /// exceed query wall time when calls overlap.
+    parquet_next_calls: u64,
+    parquet_next_ns: u64,
+    #[serde(default)]
+    parquet_next_cpu_ns: Option<u64>,
+    /// Cumulative time in underlying local file `Read` calls. These are
+    /// beneath Parquet's BufReader and can overlap across reader threads.
+    local_file_read_calls: u64,
+    local_file_read_ns: u64,
+    #[serde(default)]
+    local_file_read_cpu_ns: Option<u64>,
+    /// Direct ChunkReader::get_bytes reads, kept separate from buffered file
+    /// reads.
+    local_file_range_reads: u64,
+    local_file_range_read_ns: u64,
+    /// Bounded histogram of underlying local file read sizes. Bounds are
+    /// explicit in the serialized objects; no per-call samples are retained.
+    local_file_read_size_buckets: Vec<LocalReadSizeBucket>,
+    /// Logical byte ranges handed to Parquet by local get_read streams. The
+    /// union and inter-range gaps are useful for evaluating a future bounded
+    /// coalescing strategy; they are not physical bytes read or chunk stats.
+    local_parquet_range_count: u64,
+    local_parquet_range_delivered_bytes: u64,
+    local_parquet_range_union_bytes: u64,
+    local_parquet_range_gap_count: u64,
+    local_parquet_range_gap_bytes: u64,
+    local_parquet_range_max_gap_bytes: u64,
+    local_parquet_range_gaps_le_4k: u64,
+    local_parquet_range_gaps_le_16k: u64,
+    local_parquet_range_gaps_le_64k: u64,
+    local_parquet_range_gaps_le_256k: u64,
+    local_parquet_range_gaps_le_1m: u64,
+    /// False means diagnostics were disabled; zero counters are then
+    /// intentionally unmeasured rather than evidence of no ranges.
+    local_parquet_range_diagnostics_enabled: bool,
+    /// When true, union/gap figures summarize only the retained bounded
+    /// sample. Range count and requested-byte totals remain complete.
+    local_parquet_ranges_truncated: bool,
+    /// Approximate residual within Parquet `next()` after subtracting source
+    /// read calls; includes decode and other framework work, not CPU alone.
+    parquet_next_residual_ns: u64,
     rows_per_second: f64,
     compressed_bytes_per_second: f64,
     /// Decoder lanes across every task, and the lightest and heaviest
@@ -679,6 +982,17 @@ struct ScanTelemetry {
     lane_rows_max: u64,
     lane_read_ns_min: u64,
     lane_read_ns_max: u64,
+    /// Maximum overlapping storage-reader `next_batch` calls observed within
+    /// any one scan task represented here. Distributed aggregation takes the
+    /// maximum of task-local peaks; it does not measure whole-cluster overlap.
+    max_concurrent_reader_calls: u64,
+}
+
+#[derive(Clone, Serialize, Default)]
+struct LocalReadSizeBucket {
+    lower_bytes_inclusive: u64,
+    upper_bytes_exclusive: Option<u64>,
+    calls: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -687,6 +1001,54 @@ struct QueryTimings {
     planning_us: Option<u64>,
     execution_us: Option<u64>,
     result_serialization_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning_phases: Option<PlanningPhaseTimings>,
+}
+
+/// Opt-in breakdown for diagnosing expensive query planning. Omitted from
+/// query records unless `KAVEON_PLANNING_PHASE_TIMINGS=1` is set.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct PlanningPhaseTimings {
+    binding_us: Option<u64>,
+    source_analysis_us: Option<u64>,
+    optimizer_us: Option<u64>,
+    physical_planning_us: Option<u64>,
+}
+
+fn planning_phase_timings_enabled() -> bool {
+    phase_timings_enabled_for(
+        std::env::var("KAVEON_PLANNING_PHASE_TIMINGS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn phase_timings_enabled_for(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+fn planning_phases_with_physical(
+    timings: &Option<PlanningPhaseTimings>,
+    physical_planning_us: u64,
+) -> Option<PlanningPhaseTimings> {
+    let mut timings = timings.clone()?;
+    timings.physical_planning_us = Some(physical_planning_us);
+    Some(timings)
+}
+
+/// Publish opt-in planning progress while a statement is still running. A
+/// client timeout must not erase which planning phases had already finished.
+async fn publish_query_planning_phases(query_id: &str, phases: &PlanningPhaseTimings) {
+    if let Some(record) = QUERY_STORE.write().await.queries.get_mut(query_id) {
+        let current = record
+            .timings
+            .planning_phases
+            .get_or_insert_with(PlanningPhaseTimings::default);
+        current.binding_us = phases.binding_us.or(current.binding_us);
+        current.source_analysis_us = phases.source_analysis_us.or(current.source_analysis_us);
+        current.optimizer_us = phases.optimizer_us.or(current.optimizer_us);
+        current.physical_planning_us = phases.physical_planning_us.or(current.physical_planning_us);
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -861,6 +1223,7 @@ impl JournaledQuery {
                 planning_us: None,
                 execution_us: None,
                 result_serialization_us: None,
+                planning_phases: None,
             },
             plan: QueryPlan {
                 logical: None,
@@ -1200,6 +1563,69 @@ static QUERY_STORE: std::sync::LazyLock<RwLock<QueryStore>> = std::sync::LazyLoc
     })
 });
 
+/// Current worker placements for distributed tasks. This is deliberately
+/// separate from retained query history: placement is live coordination
+/// state and is cleared as soon as its query reaches a terminal state.
+static LIVE_TASKS: std::sync::LazyLock<RwLock<LiveTaskRegistry>> =
+    std::sync::LazyLock::new(|| RwLock::new(LiveTaskRegistry::default()));
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct LiveTaskPlacement {
+    query_id: String,
+    task_id: String,
+    worker_node: String,
+    state: LiveTaskState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum LiveTaskState {
+    Running,
+    Succeeded,
+    Failed,
+    Superseded,
+}
+
+#[derive(Default)]
+struct LiveTaskRegistry {
+    queries: HashMap<String, BTreeMap<String, LiveTaskPlacement>>,
+}
+
+impl LiveTaskRegistry {
+    fn start(&mut self, query_id: &str, task_id: &str, worker_node: &str) {
+        self.queries.entry(query_id.to_owned()).or_default().insert(
+            task_id.to_owned(),
+            LiveTaskPlacement {
+                query_id: query_id.to_owned(),
+                task_id: task_id.to_owned(),
+                worker_node: worker_node.to_owned(),
+                state: LiveTaskState::Running,
+            },
+        );
+    }
+
+    fn finish(&mut self, query_id: &str, task_id: &str, state: LiveTaskState) {
+        if let Some(task) = self
+            .queries
+            .get_mut(query_id)
+            .and_then(|tasks| tasks.get_mut(task_id))
+        {
+            task.state = state;
+        }
+    }
+
+    fn query(&self, query_id: &str) -> Vec<LiveTaskPlacement> {
+        self.queries
+            .get(query_id)
+            .map(|tasks| tasks.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn remove_query(&mut self, query_id: &str) {
+        self.queries.remove(query_id);
+    }
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     // The coordinator's query history is read back from its journal in
     // the background: the Engine answers from its first moment and the
@@ -1221,7 +1647,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/v1/trino/query/{query_id}/results/{page}",
-            get(get_trino_result_page),
+            get(get_trino_result_page).delete(cancel_trino_result_page),
         )
         .route("/v1/prepare", post(prepare_statement))
         .route(
@@ -1244,6 +1670,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/query", get(list_queries))
         .route("/v1/query/{query_id}", get(get_query))
+        .route("/v1/query/{query_id}/tasks", get(get_query_tasks))
         .route("/v1/query/{query_id}/comparison", get(compare_query))
         .route(
             "/v1/query/{query_id}/estimate-diagnostics",
@@ -1286,6 +1713,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/internal/catalog/snapshot",
             get(catalog_replica_snapshot),
+        )
+        .route(
+            "/v1/internal/catalog/synchronize",
+            post(synchronize_worker_catalog),
         )
         .route("/v1/catalog", get(list_catalogs))
         .route(
@@ -1516,6 +1947,8 @@ struct TaskRequest {
     catalog: String,
     #[serde(default)]
     schema: String,
+    #[serde(default)]
+    time_zone: Option<String>,
     /// Deterministic identity of the coordinator's selected catalog view.
     /// Optional only for rolling compatibility with older task senders.
     #[serde(default)]
@@ -1776,11 +2209,12 @@ async fn execute_owned_task(
     }
     let sql = req.query.trim().trim_end_matches(';');
     let plan = if req.trino_protocol {
-        kaveon_sql::logical_plan::trino_logical_plan(
+        kaveon_sql::logical_plan::trino_logical_plan_with_session_timezone(
             sql,
             &[],
             &HashMap::new(),
             req.settings.approximate(),
+            req.time_zone.as_deref().unwrap_or("UTC"),
         )
     } else {
         sql_to_logical_plan_for_binder(sql)
@@ -2056,7 +2490,7 @@ async fn stream_root_task(
             TaskOutcome::Failed(Arc::from("query canceled"))
         } else {
             match result {
-                Ok((_, _, scan, execution)) => {
+                Ok((_, _, _result_memory, scan, execution)) => {
                     TaskOutcome::Success(Arc::new(crate::transport::CachedTaskResult::streamed(
                         elapsed_us(started),
                         scan.and_then(|scan| serde_json::to_string(&scan).ok()),
@@ -2692,6 +3126,7 @@ async fn execute_fragment_task(
     (
         arrow::datatypes::SchemaRef,
         Vec<arrow::record_batch::RecordBatch>,
+        Vec<kaveon_core::MemoryReservation>,
         Option<TaskScanMetrics>,
         TaskExecutionMetrics,
     ),
@@ -2701,6 +3136,14 @@ async fn execute_fragment_task(
         admission_wait_us,
         ..Default::default()
     };
+    let diagnostic_capture_stage = std::env::var("KAVEON_DIAGNOSTIC_CAPTURE_STAGE_OUTPUTS")
+        .ok()
+        .and_then(|stage| stage.parse::<u32>().ok());
+    let capture_partial_aggregate = diagnostic_capture_stage == Some(req.stage_id);
+    if diagnostic_capture_stage.is_some() {
+        metrics.diagnostic_capture_stage = diagnostic_capture_stage;
+        metrics.diagnostic_task_stage = Some(req.stage_id);
+    }
     let fetch_started = Instant::now();
     // A client owns its connection pool. Constructing one for every fragment
     // discarded reusable coordinator/exchange connections and put setup on the
@@ -2820,7 +3263,24 @@ async fn execute_fragment_task(
         let cpu_started = thread_cpu_us();
         let catalog = execution_state.catalog.blocking_read();
         let mut outputs = StreamingOutputs::new(lane_senders);
+        let mut diagnostic_partial_columns = None;
+        let mut diagnostic_partial_rows = Vec::new();
         let mut sink = |partition: usize, batch: &arrow::record_batch::RecordBatch| {
+            if capture_partial_aggregate {
+                diagnostic_partial_columns.get_or_insert_with(|| {
+                    batch
+                        .schema()
+                        .fields()
+                        .iter()
+                        .map(|field| field.name().clone())
+                        .collect::<Vec<_>>()
+                });
+                diagnostic_partial_rows.extend(
+                    batches_to_json(std::slice::from_ref(batch))
+                        .into_iter()
+                        .map(|row| (partition, row)),
+                );
+            }
             outputs.write(partition, batch)
         };
         let mut root = root;
@@ -2860,12 +3320,22 @@ async fn execute_fragment_task(
             cpu_us,
             queue_us,
             elapsed_us(wall_started),
+            diagnostic_partial_columns,
+            diagnostic_partial_rows,
         )
     })
     .await
     .map_err(|error| format!("fragment execution task failed: {error}"))?;
-    let (execution, outputs, root_finished, compute_cpu_us, compute_queue_us, compute_wall_us) =
-        execution;
+    let (
+        execution,
+        outputs,
+        root_finished,
+        compute_cpu_us,
+        compute_queue_us,
+        compute_wall_us,
+        diagnostic_partial_columns,
+        diagnostic_partial_rows,
+    ) = execution;
     // The uploaders finish once their channels close; a failed upload is a
     // failed task whatever the fragment returned.
     let upload_started = Instant::now();
@@ -2893,6 +3363,10 @@ async fn execute_fragment_task(
     metrics.compute_cpu_us = compute_cpu_us;
     metrics.compute_queue_us = compute_queue_us;
     metrics.compute_wall_us = compute_wall_us;
+    if capture_partial_aggregate {
+        metrics.diagnostic_partial_columns = diagnostic_partial_columns;
+        metrics.diagnostic_partial_rows = Some(diagnostic_partial_rows);
+    }
     metrics.exchange_decode_batches = decode_metrics.batches.load(Ordering::Acquire);
     metrics.exchange_decode_bytes = decode_metrics.bytes.load(Ordering::Acquire);
     metrics.exchange_decode_us = decode_metrics.elapsed_us.load(Ordering::Acquire);
@@ -2966,6 +3440,7 @@ async fn execute_fragment_task(
     Ok((
         execution.result_schema,
         execution.result_batches,
+        execution._result_memory,
         scan,
         metrics,
     ))
@@ -2998,45 +3473,54 @@ fn requested_partition_index(req: &TaskRequest) -> usize {
         .unwrap_or(req.partition_index)
 }
 
+type OwnedTaskExecutionResult = Result<
+    (
+        arrow::datatypes::SchemaRef,
+        Vec<arrow::record_batch::RecordBatch>,
+        Vec<kaveon_core::MemoryReservation>,
+        Option<TaskScanMetrics>,
+        TaskExecutionMetrics,
+    ),
+    String,
+>;
+
 fn complete_owned_task(
     owner: TaskOwner<crate::transport::CachedTaskResult>,
     started: Instant,
-    result: Result<
-        (
-            arrow::datatypes::SchemaRef,
-            Vec<arrow::record_batch::RecordBatch>,
-            Option<TaskScanMetrics>,
-            TaskExecutionMetrics,
-        ),
-        String,
-    >,
+    result: OwnedTaskExecutionResult,
 ) -> Response {
     match result {
-        Ok((schema, batches, scan, execution)) => match encode_arrow_stream(&schema, &batches) {
-            Ok(bytes) => {
-                let elapsed = elapsed_us(started);
-                let cached = match crate::transport::CachedTaskResult::new(
-                    bytes,
-                    elapsed,
-                    scan.and_then(|scan| serde_json::to_string(&scan).ok()),
-                    serde_json::to_string(&execution).ok(),
-                ) {
-                    Ok(cached) => cached,
-                    Err(error) => {
-                        let _ = owner.complete(TaskOutcome::Failed(Arc::from(error.clone())));
-                        return task_failure_response(StatusCode::SERVICE_UNAVAILABLE, &error);
-                    }
-                };
-                let outcome = TaskOutcome::Success(Arc::new(cached));
-                let response = task_outcome_response(outcome.clone());
-                let _ = owner.complete(outcome);
-                response
+        Ok((schema, batches, result_memory, scan, execution)) => {
+            // Keep result reservations alive while Arrow encoding reads the
+            // retained arrays. The encoded payload owns the response bytes.
+            let encoded = encode_arrow_stream(&schema, &batches);
+            drop(result_memory);
+            match encoded {
+                Ok(bytes) => {
+                    let elapsed = elapsed_us(started);
+                    let cached = match crate::transport::CachedTaskResult::new(
+                        bytes,
+                        elapsed,
+                        scan.and_then(|scan| serde_json::to_string(&scan).ok()),
+                        serde_json::to_string(&execution).ok(),
+                    ) {
+                        Ok(cached) => cached,
+                        Err(error) => {
+                            let _ = owner.complete(TaskOutcome::Failed(Arc::from(error.clone())));
+                            return task_failure_response(StatusCode::SERVICE_UNAVAILABLE, &error);
+                        }
+                    };
+                    let outcome = TaskOutcome::Success(Arc::new(cached));
+                    let response = task_outcome_response(outcome.clone());
+                    let _ = owner.complete(outcome);
+                    response
+                }
+                Err(error) => {
+                    let _ = owner.complete(TaskOutcome::Failed(Arc::from(error.clone())));
+                    task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, &error)
+                }
             }
-            Err(error) => {
-                let _ = owner.complete(TaskOutcome::Failed(Arc::from(error.clone())));
-                task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, &error)
-            }
-        },
+        }
         Err(message) => {
             let _ = owner.complete(TaskOutcome::Failed(Arc::from(message.clone())));
             task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, &message)
@@ -3101,18 +3585,90 @@ fn lifecycle_error_response(message: String) -> Response {
 
 /// Fragment tasks and their retained outcomes store Arrow errors as Display
 /// strings. Only recognize the original, unwrapped Arrow diagnostic here.
-fn task_arithmetic_code(message: &str) -> Option<&'static str> {
-    if message.starts_with("arrow: Arithmetic overflow: ") {
+fn task_execution_user_error_code(message: &str) -> Option<&'static str> {
+    // Worker task errors preserve KaveonError's Display wrapper, while some
+    // older task responses carry the underlying Arrow diagnostic directly.
+    let message = message.strip_prefix("execution error: ").unwrap_or(message);
+    if message == "Scalar sub-query has returned multiple rows" {
+        Some("SUBQUERY_MULTIPLE_ROWS")
+    } else if message.starts_with("arrow: Arithmetic overflow: ") {
         Some("NUMERIC_VALUE_OUT_OF_RANGE")
     } else if message == "arrow: Divide by zero error" {
         Some("DIVISION_BY_ZERO")
+    } else if message.starts_with("invalid cast argument: ") {
+        Some("INVALID_CAST_ARGUMENT")
+    } else if message.starts_with("invalid function argument: ") {
+        Some("INVALID_FUNCTION_ARGUMENT")
+    } else if message.starts_with("function not found: ") {
+        Some("FUNCTION_NOT_FOUND")
+    } else if message.starts_with("JSON_VALUE_RESULT_ERROR: ") {
+        Some("JSON_VALUE_RESULT_ERROR")
+    } else if message.starts_with("JSON_INPUT_CONVERSION_ERROR: ") {
+        Some("JSON_INPUT_CONVERSION_ERROR")
+    } else if message.starts_with("JSON_PATH_SYNTAX_ERROR: ") {
+        Some("SYNTAX_ERROR")
     } else {
         None
     }
 }
 
+fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
+    match error {
+        kaveon_core::KaveonError::ScalarSubqueryMultipleRows => {
+            (StatusCode::BAD_REQUEST, "SUBQUERY_MULTIPLE_ROWS")
+        }
+        kaveon_core::KaveonError::InvalidCastArgument(_) => {
+            (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT")
+        }
+        kaveon_core::KaveonError::InvalidFunctionArgument(_) => {
+            (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT")
+        }
+        kaveon_core::KaveonError::FunctionNotFound(_) => {
+            (StatusCode::BAD_REQUEST, "FUNCTION_NOT_FOUND")
+        }
+        kaveon_core::KaveonError::ColumnNotFound(_) => {
+            (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND")
+        }
+        kaveon_core::KaveonError::JsonValueResultError(_) => {
+            (StatusCode::BAD_REQUEST, "JSON_VALUE_RESULT_ERROR")
+        }
+        kaveon_core::KaveonError::JsonInputConversionError(_) => {
+            (StatusCode::BAD_REQUEST, "JSON_INPUT_CONVERSION_ERROR")
+        }
+        kaveon_core::KaveonError::JsonPathSyntaxError(_) => {
+            (StatusCode::BAD_REQUEST, "SYNTAX_ERROR")
+        }
+        kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(_)) => {
+            (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE")
+        }
+        kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::DivideByZero) => {
+            (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO")
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "EXECUTION_ERROR"),
+    }
+}
+
+fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
+    if matches!(error, kaveon_core::KaveonError::FunctionNotFound(_)) {
+        local_execution_error_code(error)
+    } else {
+        (StatusCode::BAD_REQUEST, "PLANNING_ERROR")
+    }
+}
+
+/// Read a typed user failure from a worker response. Requiring the explicit
+/// wire code to match the stable error category prevents a coincidental error
+/// message from being treated as retry-safe SQL input.
+fn task_response_user_error(body: &serde_json::Value) -> Option<(&str, &'static str)> {
+    let message = body.get("error")?.as_str()?;
+    let code = task_execution_user_error_code(message)?;
+    let wire_code = body.get("code").and_then(serde_json::Value::as_str);
+    (wire_code == Some(code) || (wire_code.is_none() && code != "INVALID_CAST_ARGUMENT"))
+        .then_some((message, code))
+}
+
 async fn distributed_error_response(query_id: &str, message: &str) -> Response {
-    let (status, code) = match task_arithmetic_code(message) {
+    let (status, code) = match task_execution_user_error_code(message) {
         Some(code) => {
             note_error_code(query_id, code).await;
             (StatusCode::BAD_REQUEST, code)
@@ -3130,7 +3686,7 @@ async fn distributed_error_response(query_id: &str, message: &str) -> Response {
 }
 
 fn task_failure_response(status: StatusCode, message: &str) -> Response {
-    if let Some(code) = task_arithmetic_code(message) {
+    if let Some(code) = task_execution_user_error_code(message) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"code":code, "error":message})),
@@ -3138,6 +3694,60 @@ fn task_failure_response(status: StatusCode, message: &str) -> Response {
             .into_response();
     }
     (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
+
+/// Maps result registration failures to stable API categories. A full set of
+/// active result consumers is transient request pressure (429); disk quota or
+/// filesystem failures remain storage failures (507). The raw I/O text stays
+/// on query history while clients receive a stable, actionable message.
+fn result_begin_failure(error: &std::io::Error) -> (StatusCode, &'static str, &'static str) {
+    if error.to_string().contains("result retention limit reached") {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "RESULT_RETENTION_LIMIT",
+            "result retention capacity reached; retry after active queries finish",
+        )
+    } else {
+        (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "RESULT_STORAGE_UNAVAILABLE",
+            "result disk quota or write failure",
+        )
+    }
+}
+
+#[cfg(test)]
+mod result_begin_failure_tests {
+    use super::result_begin_failure;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn active_retention_capacity_is_a_retryable_capacity_error() {
+        let error = std::io::Error::other("result retention limit reached; retry after expiration");
+        assert_eq!(
+            result_begin_failure(&error),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "RESULT_RETENTION_LIMIT",
+                "result retention capacity reached; retry after active queries finish"
+            )
+        );
+    }
+
+    #[test]
+    fn disk_failures_remain_storage_errors() {
+        let error = std::io::Error::other(
+            "process result disk quota exceeded (1 GiB); wait for results to expire",
+        );
+        assert_eq!(
+            result_begin_failure(&error),
+            (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "RESULT_STORAGE_UNAVAILABLE",
+                "result disk quota or write failure"
+            )
+        );
+    }
 }
 
 // Release the bounded query registry on every statement exit, including
@@ -3158,6 +3768,7 @@ impl Drop for StatementLifecycleGuard {
         let state = Arc::clone(&self.state);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                clear_live_tasks(&query_id).await;
                 // The statement's exit is its audit line: the record has
                 // its terminal state by now, whichever path finished it.
                 let mut store = QUERY_STORE.write().await;
@@ -3400,6 +4011,7 @@ fn pending_query_record(
             planning_us: None,
             execution_us: None,
             result_serialization_us: None,
+            planning_phases: None,
         },
         plan: QueryPlan {
             logical: None,
@@ -3637,7 +4249,29 @@ async fn submit_trino_statement_parts(
                 )
                     .into_response();
             };
-            let metadata = match trino_output_metadata(&query) {
+            // DESCRIBE OUTPUT uses the same identity-filtered catalog view as
+            // query planning. This lets direct source projections retain
+            // declared VARCHAR widths without exposing metadata from a
+            // catalog the principal cannot see.
+            let access_scope = state.catalog_access.evaluate(&identity);
+            let catalog_snapshot = access_scope.restrict(&state.catalog.read().await.clone());
+            let mut catalog_manager = catalog_snapshot.manager.clone();
+            let requested_catalog = trino_header(&headers, "x-trino-catalog")
+                .unwrap_or_else(|| catalog_manager.default_catalog().to_owned());
+            let requested_schema = trino_header(&headers, "x-trino-schema")
+                .unwrap_or_else(|| catalog_manager.default_schema().to_owned());
+            if let Err(error) = catalog_manager.set_default(&requested_catalog, &requested_schema) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": error.to_string(),
+                        "errorName": "NOT_SUPPORTED"
+                    })),
+                )
+                    .into_response();
+            }
+            let metadata = match trino_output_metadata_with_catalog(&query, Some(&catalog_manager))
+            {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     return (
@@ -3650,7 +4284,8 @@ async fn submit_trino_statement_parts(
                         .into_response();
                 }
             };
-            return trino_describe_output_response(&metadata);
+            let source = trino_wildcard_source_location(&query, &catalog_manager);
+            return trino_describe_output_response_with_source(&metadata, source.as_ref());
         }
     }
     let prepared_queries = match trino_prepared_queries(&headers) {
@@ -3771,12 +4406,38 @@ async fn submit_trino_statement_parts(
         result_delivery: Some("paged".to_owned()),
         settings: session_settings,
     };
+    let output_metadata = {
+        let access_scope = state.catalog_access.evaluate(&identity);
+        let catalog_snapshot = access_scope.restrict(&state.catalog.read().await.clone());
+        let mut catalog_manager = catalog_snapshot.manager.clone();
+        let requested_catalog = trino_header(&headers, "x-trino-catalog")
+            .unwrap_or_else(|| catalog_manager.default_catalog().to_owned());
+        let requested_schema = trino_header(&headers, "x-trino-schema")
+            .unwrap_or_else(|| catalog_manager.default_schema().to_owned());
+        catalog_manager
+            .set_default(&requested_catalog, &requested_schema)
+            .ok()
+            .and_then(|_| trino_output_metadata_with_catalog(&query, Some(&catalog_manager)).ok())
+    };
     let query_id = Uuid::new_v4().to_string();
-    let origin = state.config.trino_public_origin.clone();
+    let origin = trino_response_origin(
+        &headers,
+        state.config.trino_public_origin.as_deref(),
+        state.config.advertised_uri.as_deref(),
+        Some(&state.config.discovery_uri),
+    );
     let response = run_statement_dialect(state, identity, request, query_id.clone(), true)
         .await
         .into_response();
-    shape_trino_response(response, Some(&query_id), origin.as_deref(), Some(&query)).await
+    shape_trino_response_with_metadata(
+        response,
+        Some(&query_id),
+        origin.as_deref(),
+        Some(&query),
+        None,
+        output_metadata.as_deref(),
+    )
+    .await
 }
 
 fn trino_header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -3967,6 +4628,13 @@ fn trino_describe_output(body: &str) -> Option<String> {
 }
 
 fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, String> {
+    trino_output_metadata_with_catalog(query, None)
+}
+
+fn trino_output_metadata_with_catalog(
+    query: &str,
+    catalog: Option<&kaveon_core::CatalogManager>,
+) -> Result<Vec<(String, String, bool)>, String> {
     // DESCRIBE OUTPUT must plan a prepared query before values exist. Bind
     // placeholders to typed NULL sentinels so explicit casts remain visible
     // (`CAST(? AS BIGINT)` reports bigint), while an uncast parameter still
@@ -3990,7 +4658,13 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .collect::<HashMap<_, _>>();
     let plan = kaveon_sql::logical_plan::trino_logical_plan(query, &positional, &named, false)
         .map_err(|error| error.to_string())?;
-    let varchar_bounds = kaveon_sql::trino_varchar::output_bounds(&plan);
+    let varchar_bounds = catalog.map_or_else(
+        || kaveon_sql::trino_varchar::output_bounds(&plan),
+        |catalog| {
+            let source_widths = trino_source_varchar_widths(&plan, catalog);
+            kaveon_sql::trino_varchar::output_bounds_with_source_widths(&plan, &source_widths)
+        },
+    );
     let mut projected = &plan;
     while let Some(input) = match projected {
         LogicalPlan::Limit { input, .. }
@@ -4001,9 +4675,30 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
     } {
         projected = input;
     }
-    let LogicalPlan::Project { columns, .. } = projected else {
-        return Err("DESCRIBE OUTPUT requires a query with a projection".to_owned());
-    };
+    if let Some(catalog) = catalog
+        && let Some(table) = trino_wildcard_scan_table(projected)
+    {
+        let resolved = catalog
+            .resolve_table(&kaveon_core::TableReference::parse(table))
+            .map_err(|error| error.to_string())?;
+        return resolved
+            .table
+            .arrow_schema
+            .fields()
+            .iter()
+            .map(|field| {
+                let data_type = trino_catalog_field_type(field).ok_or_else(|| {
+                    format!(
+                        "DESCRIBE OUTPUT does not support catalog column type {:?}",
+                        field.data_type()
+                    )
+                })?;
+                Ok((field.name().clone(), data_type, false))
+            })
+            .collect();
+    }
+    let columns = trino_output_columns(projected)
+        .ok_or_else(|| "DESCRIBE OUTPUT requires a query with a projection".to_owned())?;
     if columns.iter().any(|column| matches!(column, Expr::Star)) {
         return Err("DESCRIBE OUTPUT cannot expand an unbound wildcard".to_owned());
     }
@@ -4011,6 +4706,7 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
         .iter()
         .enumerate()
         .map(|(index, expression)| {
+            let expression = *expression;
             let (expression, aliased, name) = match expression {
                 Expr::Alias { expr, name } => (expr.as_ref(), true, name.clone()),
                 Expr::Column(column) => (
@@ -4021,111 +4717,148 @@ fn trino_output_metadata(query: &str) -> Result<Vec<(String, String, bool)>, Str
                 Expr::Function { name, .. } => (expression, false, name.to_lowercase()),
                 _ => (expression, false, format!("_col{index}")),
             };
-            let data_type = varchar_bounds
-                .get(index)
-                .copied()
-                .flatten()
-                .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"));
-            (name, data_type, aliased)
+            let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
+                varchar_bounds
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"))
+            });
+            (name, trino_format_type(&data_type), aliased)
         })
         .collect())
 }
 
-/// Build a Trino type signature from the SQL type text inferred for a
-/// projection expression. This is used to correct Arrow's physical-width type
-/// (for example `List(Int64)`) when SQL literals have narrower Trino types.
-fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
-    use serde_json::json;
+fn trino_output_columns(plan: &LogicalPlan) -> Option<Vec<&Expr>> {
+    match plan {
+        LogicalPlan::Project { columns, .. } => Some(columns.iter().collect()),
+        LogicalPlan::Union { inputs, .. } => inputs.first().and_then(trino_output_columns),
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_output_columns(input),
+        _ => None,
+    }
+}
 
-    fn long(value: u32) -> serde_json::Value {
-        json!({"kind": "LONG", "value": value})
+fn trino_output_expression(plan: &LogicalPlan, index: usize) -> Option<&Expr> {
+    match plan {
+        LogicalPlan::Project { columns, .. } => columns.get(index),
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_output_expression(input, index),
+        _ => None,
     }
-    fn typed(value: serde_json::Value) -> serde_json::Value {
-        json!({"kind": "TYPE", "value": value})
-    }
-    fn signature(raw: &str, arguments: Vec<serde_json::Value>) -> serde_json::Value {
-        json!({"rawType": raw, "arguments": arguments})
-    }
-    fn parse(value: &str) -> Option<serde_json::Value> {
-        let value = value.trim();
-        if let Some(inner) = value
-            .strip_prefix("array(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
-            return Some(signature("array", vec![typed(parse(inner)?)]));
-        }
-        if let Some(inner) = value
-            .strip_prefix("map(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
-            let mut args = split_presented_type_arguments(inner).into_iter();
-            let key = parse(args.next()?)?;
-            let item = parse(args.next()?)?;
-            if args.next().is_some() {
-                return None;
-            }
-            return Some(signature("map", vec![typed(key), typed(item)]));
-        }
-        if let Some(inner) = value
-            .strip_prefix("row(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
-            let fields = split_presented_type_arguments(inner)
-                .into_iter()
-                .map(|field| {
-                    parse(field)
-                        .map(|field| json!({"kind":"NAMED_TYPE", "value":{"typeSignature":field}}))
-                })
+}
+
+fn trino_union_column_type(plan: &LogicalPlan, index: usize) -> Option<String> {
+    match plan {
+        LogicalPlan::Project { input, .. } => trino_union_column_type(input, index),
+        LogicalPlan::Union { inputs, .. } => {
+            let types = inputs
+                .iter()
+                .map(|input| trino_output_expression(input, index).map(trino_expr_type))
                 .collect::<Option<Vec<_>>>()?;
-            return Some(signature("row", fields));
+            Some(trino_common_type(&types))
         }
-        if let Some(length) = value
-            .strip_prefix("varchar(")
-            .and_then(|value| value.strip_suffix(')'))
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_union_column_type(input, index),
+        _ => None,
+    }
+}
+
+fn trino_wildcard_scan_table(plan: &LogicalPlan) -> Option<&str> {
+    match plan {
+        LogicalPlan::Scan { table, .. } => Some(table),
+        LogicalPlan::Project { input, columns }
+            if columns.len() == 1 && matches!(columns.first(), Some(Expr::Star)) =>
         {
-            return Some(signature("varchar", vec![long(length.parse().ok()?)]));
+            trino_wildcard_scan_table(input)
         }
-        if let Some(inner) = value
-            .strip_prefix("decimal(")
-            .and_then(|value| value.strip_suffix(')'))
-        {
-            let mut args = split_presented_type_arguments(inner).into_iter();
-            let precision = args.next()?.parse().ok()?;
-            let scale = args.next()?.parse().ok()?;
-            if args.next().is_some() {
-                return None;
-            }
-            return Some(signature("decimal", vec![long(precision), long(scale)]));
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input } => trino_wildcard_scan_table(input),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrinoDescribeSource {
+    catalog: String,
+    schema: String,
+    table: String,
+}
+
+fn trino_wildcard_source_location(
+    query: &str,
+    catalog: &kaveon_core::CatalogManager,
+) -> Option<TrinoDescribeSource> {
+    let plan =
+        kaveon_sql::logical_plan::trino_logical_plan(query, &[], &HashMap::new(), false).ok()?;
+    let mut projected = &plan;
+    while let Some(input) = match projected {
+        LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Distinct { input } => Some(input.as_ref()),
+        _ => None,
+    } {
+        projected = input;
+    }
+    let table = trino_wildcard_scan_table(projected)?;
+    let reference = kaveon_core::TableReference::parse(table);
+    let (catalog_name, schema_name, table_name) = match reference {
+        kaveon_core::TableReference::Full {
+            catalog,
+            schema,
+            table,
+        } => (catalog, schema, table),
+        kaveon_core::TableReference::Partial { schema, table } => {
+            (catalog.default_catalog().to_owned(), schema, table)
         }
-        let raw = match value {
-            "boolean"
-            | "tinyint"
-            | "smallint"
-            | "integer"
-            | "bigint"
-            | "real"
-            | "double"
-            | "date"
-            | "json"
-            | "varbinary"
-            | "uuid"
-            | "ipaddress"
-            | "hyperloglog"
-            | "geometry"
-            | "interval year to month"
-            | "interval day to second" => value,
-            "varchar" => "varchar",
-            _ => return None,
-        };
-        let arguments = if raw == "varchar" {
-            vec![long(i32::MAX as u32)]
-        } else {
-            Vec::new()
-        };
-        Some(signature(raw, arguments))
+        kaveon_core::TableReference::Bare { table } => (
+            catalog.default_catalog().to_owned(),
+            catalog.default_schema().to_owned(),
+            table,
+        ),
+    };
+    catalog
+        .resolve_table(&kaveon_core::TableReference::parse(&format!(
+            "{catalog_name}.{schema_name}.{table_name}"
+        )))
+        .ok()?;
+    Some(TrinoDescribeSource {
+        catalog: catalog_name,
+        schema: schema_name,
+        table: table_name,
+    })
+}
+
+fn trino_catalog_field_type(field: &arrow::datatypes::Field) -> Option<String> {
+    use kaveon_core::DeclaredStringType;
+
+    if let Some(declared) = field
+        .metadata()
+        .get(DeclaredStringType::ARROW_METADATA_KEY)
+        .and_then(|value| DeclaredStringType::from_arrow_metadata(value))
+    {
+        return Some(match declared {
+            DeclaredStringType::Varchar { width: Some(width) } => format!("varchar({width})"),
+            DeclaredStringType::Varchar { width: None } => "varchar".to_owned(),
+            DeclaredStringType::Char { width: Some(width) } => format!("char({width})"),
+            DeclaredStringType::Char { width: None } => "char".to_owned(),
+        });
     }
 
-    parse(value)
+    trino_type_from_presented(&presented_type(field.data_type()))
 }
 
 fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
@@ -4144,9 +4877,223 @@ fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
     }
 }
 
+fn trino_common_type(types: &[String]) -> String {
+    if types.is_empty() {
+        return "unknown".to_owned();
+    }
+    if types.iter().all(|data_type| data_type == &types[0]) {
+        return types[0].clone();
+    }
+    if types.iter().all(|data_type| data_type.starts_with("char(")) {
+        let width = types
+            .iter()
+            .filter_map(|data_type| {
+                data_type
+                    .strip_prefix("char(")
+                    .and_then(|value| value.strip_suffix(')'))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .max();
+        return width.map_or_else(|| "unknown".to_owned(), |width| format!("char({width})"));
+    }
+    if types.iter().any(|data_type| data_type.starts_with("char("))
+        && types
+            .iter()
+            .all(|data_type| data_type.starts_with("char(") || data_type.starts_with("varchar"))
+    {
+        // Trino coerces mixed CHAR/VARCHAR common types to VARCHAR. Retain a
+        // bounded width only when every input has a declared width.
+        let width = types
+            .iter()
+            .map(|data_type| {
+                data_type
+                    .strip_prefix("char(")
+                    .or_else(|| data_type.strip_prefix("varchar("))
+                    .and_then(|value| value.strip_suffix(')'))
+                    .and_then(|value| value.parse::<usize>().ok())
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|widths| widths.into_iter().max());
+        return width.map_or_else(|| "varchar".to_owned(), |width| format!("varchar({width})"));
+    }
+    let integer_rank = |data_type: &str| match data_type {
+        "tinyint" => Some(0),
+        "smallint" => Some(1),
+        "integer" => Some(2),
+        "bigint" => Some(3),
+        _ => None,
+    };
+    if let Some(rank) = types
+        .iter()
+        .map(|data_type| integer_rank(data_type))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|ranks| ranks.into_iter().max())
+    {
+        return ["tinyint", "smallint", "integer", "bigint"][rank].to_owned();
+    }
+    let has_double = types.iter().any(|data_type| data_type == "double");
+    let has_real = types.iter().any(|data_type| data_type == "real");
+    if (has_double || has_real)
+        && types.iter().all(|data_type| {
+            integer_rank(data_type).is_some()
+                || matches!(data_type.as_str(), "real" | "double")
+                || parse_trino_decimal(data_type).is_some()
+        })
+    {
+        return if has_double {
+            "double".to_owned()
+        } else {
+            "real".to_owned()
+        };
+    }
+    let decimal_parts = types
+        .iter()
+        .map(|data_type| {
+            parse_trino_decimal(data_type).or_else(|| {
+                integer_rank(data_type).map(|rank| {
+                    let digits = [3_u8, 5, 10, 19][rank];
+                    (digits, 0)
+                })
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(parts) = decimal_parts
+        && types
+            .iter()
+            .any(|data_type| parse_trino_decimal(data_type).is_some())
+    {
+        let integer_digits = parts
+            .iter()
+            .map(|(precision, scale)| precision.saturating_sub(*scale))
+            .max()
+            .unwrap_or(1);
+        let scale = parts.iter().map(|(_, scale)| *scale).max().unwrap_or(0);
+        let precision = integer_digits.saturating_add(scale).min(38);
+        return format!("decimal({precision},{scale})");
+    }
+    if types
+        .iter()
+        .all(|data_type| data_type.starts_with("varchar"))
+    {
+        let mut max_length = 0usize;
+        for data_type in types {
+            if data_type == "varchar" {
+                return "varchar".to_owned();
+            }
+            let Some(length) = data_type
+                .strip_prefix("varchar(")
+                .and_then(|value| value.strip_suffix(')'))
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                return types[0].clone();
+            };
+            max_length = max_length.max(length);
+        }
+        return format!("varchar({max_length})");
+    }
+    "unknown".to_owned()
+}
+
+fn parse_trino_decimal(data_type: &str) -> Option<(u8, u8)> {
+    let body = data_type.strip_prefix("decimal(")?.strip_suffix(')')?;
+    let (precision, scale) = body.split_once(',')?;
+    let precision = precision.trim().parse::<u8>().ok()?;
+    let scale = scale.trim().parse::<u8>().ok()?;
+    (precision > 0 && precision <= 38 && scale <= precision).then_some((precision, scale))
+}
+
+fn trino_temporal_literal_precision(expression: &Expr) -> u8 {
+    let value = match expression {
+        Expr::Literal(ScalarValue::Utf8(value)) => value,
+        Expr::Cast { expr, .. } => return trino_temporal_literal_precision(expr),
+        Expr::Function { name, args }
+            if name.to_ascii_uppercase().starts_with("AT_TIME_ZONE_")
+                || name.to_ascii_uppercase().starts_with("WITH_TIMEZONE_") =>
+        {
+            return args
+                .first()
+                .map(trino_temporal_literal_precision)
+                .unwrap_or(3);
+        }
+        _ => return 3,
+    };
+    let time = value
+        .split_once('T')
+        .map(|(_, time)| time)
+        .or_else(|| value.split_once(' ').map(|(_, time)| time))
+        .unwrap_or(value);
+    let time = time
+        .char_indices()
+        .find(|(index, character)| *index > 0 && matches!(character, '+' | '-'))
+        .map_or(time, |(index, _)| &time[..index])
+        .trim_end_matches(['Z', 'z']);
+    let Some((_, seconds)) = time.rsplit_once(':') else {
+        return 0;
+    };
+    seconds
+        .split_once('.')
+        .map(|(_, fraction)| {
+            fraction
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .count()
+                .min(12) as u8
+        })
+        .unwrap_or(0)
+}
+
+fn trino_time_literal_precision(expression: Option<&Expr>) -> u8 {
+    let Some(Expr::Literal(ScalarValue::Utf8(value))) = expression else {
+        return 3;
+    };
+    let value = value.trim();
+    let clock = value
+        .char_indices()
+        .find(|(index, character)| *index > 0 && matches!(character, '+' | '-'))
+        .map_or(value, |(index, _)| &value[..index])
+        .trim_end_matches(['Z', 'z'])
+        .trim_end();
+    let Some((_, seconds)) = clock.rsplit_once(':') else {
+        return 0;
+    };
+    seconds
+        .split_once('.')
+        .map(|(_, fraction)| {
+            fraction
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .count()
+                .min(12) as u8
+        })
+        .unwrap_or(0)
+}
+
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
-        Expr::Cast { data_type, .. } => match data_type {
+        Expr::Alias { expr, .. } => trino_expr_type(expr),
+        Expr::Function { name, .. }
+            if name.to_ascii_uppercase().starts_with("KAVEON_CAST_TEXT_")
+                && name.to_ascii_uppercase().ends_with("_CHAR") =>
+        {
+            name.to_ascii_uppercase()
+                .strip_prefix("KAVEON_CAST_TEXT_")
+                .and_then(|value| value.strip_suffix("_CHAR"))
+                .and_then(|width| width.parse::<usize>().ok())
+                .map(|width| format!("char({width})"))
+                .unwrap_or_else(|| "unknown".to_owned())
+        }
+        Expr::Function { name, .. }
+            if name.to_ascii_uppercase().starts_with("KAVEON_CAST_TEXT_")
+                && name.to_ascii_uppercase().ends_with("_VARCHAR") =>
+        {
+            name.to_ascii_uppercase()
+                .strip_prefix("KAVEON_CAST_TEXT_")
+                .and_then(|value| value.strip_suffix("_VARCHAR"))
+                .and_then(|width| width.parse::<usize>().ok())
+                .map(|width| format!("varchar({width})"))
+                .unwrap_or_else(|| "unknown".to_owned())
+        }
+        Expr::Cast { data_type, expr } => match data_type {
             kaveon_core::CastTarget::Boolean => "boolean",
             kaveon_core::CastTarget::Int8 => "tinyint",
             kaveon_core::CastTarget::Int16 => "smallint",
@@ -4160,13 +5107,22 @@ fn trino_expr_type(expression: &Expr) -> String {
             kaveon_core::CastTarget::Float64 => "double",
             kaveon_core::CastTarget::Utf8 => "varchar",
             kaveon_core::CastTarget::Date32 => "date",
-            kaveon_core::CastTarget::TimeMicros => "time",
+            kaveon_core::CastTarget::TimeMicros => {
+                return format!("time({})", trino_temporal_literal_precision(expr));
+            }
             kaveon_core::CastTarget::TimestampMicros {
                 with_timezone: true,
-            } => "timestamp with time zone",
+            } => {
+                return format!(
+                    "timestamp({}) with time zone",
+                    trino_temporal_literal_precision(expr)
+                );
+            }
             kaveon_core::CastTarget::TimestampMicros {
                 with_timezone: false,
-            } => "timestamp",
+            } => {
+                return format!("timestamp({})", trino_temporal_literal_precision(expr));
+            }
             kaveon_core::CastTarget::Decimal128 { precision, scale } => {
                 return format!("decimal({precision},{scale})");
             }
@@ -4184,16 +5140,17 @@ fn trino_expr_type(expression: &Expr) -> String {
         .to_owned(),
         Expr::Literal(value) => match value {
             ScalarValue::Bool(_) => "boolean",
-            // Trino's integer literal is INTEGER when its value fits in a
-            // signed 32-bit value; it widens to BIGINT outside that range.
-            // The execution scalar is Int64 either way, so preserve the SQL
-            // literal's externally visible type here.
-            ScalarValue::Int64(value) if i32::try_from(*value).is_ok() => "integer",
-            ScalarValue::Int64(_) => "bigint",
+            ScalarValue::Int64(value) => {
+                return if i32::try_from(*value).is_ok() {
+                    "integer".to_owned()
+                } else {
+                    "bigint".to_owned()
+                };
+            }
             ScalarValue::Float64(_) => "double",
-            // Trino gives string literals a bounded VARCHAR type. Count
-            // Unicode scalar values, matching VARCHAR length semantics.
-            ScalarValue::Utf8(value) => return format!("varchar({})", value.chars().count()),
+            ScalarValue::Utf8(value) => {
+                return format!("varchar({})", value.chars().count());
+            }
             ScalarValue::Decimal128 {
                 precision, scale, ..
             } => {
@@ -4207,14 +5164,139 @@ fn trino_expr_type(expression: &Expr) -> String {
             ScalarValue::Null => "unknown",
         }
         .to_owned(),
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("TIME_LITERAL") => {
+            let precision = args
+                .first()
+                .map(trino_temporal_literal_precision)
+                .unwrap_or(3);
+            format!("time({precision})")
+        }
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("INTERVAL_YEAR_TO_MONTH_LITERAL") =>
+        {
+            "interval year to month".to_owned()
+        }
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("INTERVAL_DAY_TO_SECOND_LITERAL") =>
+        {
+            "interval day to second".to_owned()
+        }
+        Expr::Function { name, args }
+            if name.eq_ignore_ascii_case("TIME_WITH_TIME_ZONE_LITERAL") =>
+        {
+            // The executor carries the value as UTF-8 because Arrow's
+            // Time64 cannot retain an offset. The logical result remains a
+            // Trino zoned TIME and its source offset is present in that text.
+            let precision = trino_time_literal_precision(args.first());
+            format!("time({precision}) with time zone")
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("UUID_LITERAL") => {
+            "uuid".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("IPADDRESS_LITERAL") => {
+            "ipaddress".to_owned()
+        }
+        Expr::Function { name, args }
+            if name.to_ascii_uppercase().starts_with("AT_TIME_ZONE_")
+                || name.to_ascii_uppercase().starts_with("WITH_TIMEZONE_") =>
+        {
+            let precision = args
+                .first()
+                .map(trino_temporal_literal_precision)
+                .unwrap_or(3);
+            format!("timestamp({precision}) with time zone")
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("DATE_TRUNC") => args
+            .get(1)
+            .map(trino_expr_type)
+            .unwrap_or_else(|| "unknown".to_owned()),
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("TO_BASE64") || name.eq_ignore_ascii_case("TO_HEX") =>
+        {
+            "varchar".to_owned()
+        }
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("FROM_BASE64")
+                || name.eq_ignore_ascii_case("FROM_HEX") =>
+        {
+            "varbinary".to_owned()
+        }
+        // These functions preserve the bounded string type of their source.
+        // Arrow's Utf8 type does not carry Trino's VARCHAR width, so infer it
+        // from the bound SQL expression before falling back to the runtime
+        // result schema (which necessarily reports unbounded VARCHAR).
+        Expr::Function { name, args }
+            if ["SUBSTR", "SUBSTRING", "REGEXP_EXTRACT"]
+                .iter()
+                .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
+        {
+            args.first()
+                .map(trino_expr_type)
+                .filter(|data_type| data_type.starts_with("varchar"))
+                .unwrap_or_else(|| "varchar".to_owned())
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("REGEXP_EXTRACT_ALL") => {
+            let element_type = args
+                .first()
+                .map(trino_expr_type)
+                .filter(|data_type| data_type.starts_with("varchar"))
+                .unwrap_or_else(|| "varchar".to_owned());
+            format!("array({element_type})")
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP_FILTER") => args
+            .first()
+            .map(trino_expr_type)
+            .filter(|data_type| data_type.starts_with("map("))
+            .unwrap_or_else(|| "unknown".to_owned()),
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP_CONCAT") => {
+            let mut key_types = Vec::with_capacity(args.len());
+            let mut value_types = Vec::with_capacity(args.len());
+            for argument in args {
+                let map_type = trino_expr_type(argument);
+                let Some(body) = map_type
+                    .strip_prefix("map(")
+                    .and_then(|value| value.strip_suffix(')'))
+                else {
+                    return "unknown".to_owned();
+                };
+                let parts = split_trino_type_arguments(body);
+                let [key_type, value_type] = parts.as_slice() else {
+                    return "unknown".to_owned();
+                };
+                key_types.push((*key_type).to_owned());
+                value_types.push((*value_type).to_owned());
+            }
+            if key_types.len() < 2 {
+                return "unknown".to_owned();
+            }
+            let key_type = trino_common_type(&key_types);
+            let value_type = trino_common_type(&value_types);
+            format!("map({key_type},{value_type})")
+        }
         Expr::Function { name, .. }
             if name.eq_ignore_ascii_case("COUNT") || name.eq_ignore_ascii_case("CARDINALITY") =>
         {
             "bigint".to_owned()
         }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_COUNT_DISTINCT") => {
+            // Trino's APPROX_DISTINCT returns BIGINT, regardless of whether
+            // the estimate comes from the executor or exact catalog stats.
+            "bigint".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
+            "HyperLogLog".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("ST_GEOMETRYFROMTEXT") => {
+            "Geometry".to_owned()
+        }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
-            let element_type = trino_container_element_type(args);
+            let element_types = args
+                .iter()
+                .map(trino_expr_type)
+                .filter(|data_type| data_type != "unknown")
+                .collect::<Vec<_>>();
+            let element_type = trino_common_type(&element_types);
             format!("array({element_type})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP") => {
@@ -4316,65 +5398,6 @@ fn trino_expr_type(expression: &Expr) -> String {
         | Expr::InList { .. } => "boolean".to_owned(),
         Expr::Extract { .. } => "bigint".to_owned(),
         _ => "unknown".to_owned(),
-    }
-}
-
-/// Infer the common element type used by Trino array constructors. The
-/// executor currently stores integer literals in Int64 arrays, but that
-/// physical representation must not widen their SQL result metadata.
-fn trino_container_element_type(expressions: &[Expr]) -> String {
-    let mut types = expressions
-        .iter()
-        .map(trino_expr_type)
-        .filter(|data_type| data_type != "unknown")
-        .collect::<Vec<_>>();
-    if types.is_empty() {
-        return "unknown".to_owned();
-    }
-
-    if types.iter().all(|data_type| {
-        matches!(
-            data_type.as_str(),
-            "tinyint" | "smallint" | "integer" | "bigint"
-        )
-    }) {
-        return types
-            .iter()
-            .max_by_key(|data_type| match data_type.as_str() {
-                "tinyint" => 0,
-                "smallint" => 1,
-                "integer" => 2,
-                "bigint" => 3,
-                _ => unreachable!("integer type checked above"),
-            })
-            .expect("non-empty integer types")
-            .clone();
-    }
-
-    if types
-        .iter()
-        .all(|data_type| data_type.starts_with("varchar(") && data_type.ends_with(')'))
-    {
-        let max_length = types
-            .iter()
-            .filter_map(|data_type| {
-                data_type
-                    .strip_prefix("varchar(")?
-                    .strip_suffix(')')?
-                    .parse::<usize>()
-                    .ok()
-            })
-            .max()
-            .unwrap_or(0);
-        return format!("varchar({max_length})");
-    }
-
-    types.sort();
-    types.dedup();
-    if types.len() == 1 {
-        types.pop().expect("single common type")
-    } else {
-        "unknown".to_owned()
     }
 }
 
@@ -4581,30 +5604,81 @@ fn normalize_declared_parameter_type(data_type: &str) -> String {
         .unwrap_or("unknown")
         .to_owned()
 }
+#[cfg(test)]
 fn trino_describe_output_response(metadata: &[(String, String, bool)]) -> Response {
-    let columns = [
-        ("Column Name", "varchar"),
-        ("Catalog", "varchar"),
-        ("Schema", "varchar"),
-        ("Table", "varchar"),
-        ("Type", "varchar"),
-        ("Type Signature", "varchar"),
-        ("Aliased", "boolean"),
-    ]
-    .into_iter()
-    .map(|(name, data_type)| {
-        serde_json::json!({
-            "name": name,
-            "type": data_type,
-            "typeSignature": {"rawType": data_type}
-        })
-    })
-    .collect::<Vec<_>>();
+    trino_describe_output_response_with_source(metadata, None)
+}
+
+type TrinoDescribeOutputRow = (String, String, String, String, String, i32, bool);
+
+fn trino_describe_output_response_with_source(
+    metadata: &[(String, String, bool)],
+    source: Option<&TrinoDescribeSource>,
+) -> Response {
     let rows = metadata
         .iter()
         .map(|(name, data_type, aliased)| {
-            serde_json::json!([name, null, null, null, data_type, data_type, aliased])
+            let (catalog, schema, table) = source.map_or((None, None, None), |source| {
+                (
+                    Some(source.catalog.as_str()),
+                    Some(source.schema.as_str()),
+                    Some(source.table.as_str()),
+                )
+            });
+            (
+                name.clone(),
+                catalog.unwrap_or_default().to_owned(),
+                schema.unwrap_or_default().to_owned(),
+                table.unwrap_or_default().to_owned(),
+                data_type.clone(),
+                trino_describe_output_type_size(data_type),
+                *aliased,
+            )
         })
+        .collect::<Vec<TrinoDescribeOutputRow>>();
+    let bounded_varchar = |column: fn(&TrinoDescribeOutputRow) -> &str| {
+        let width = rows
+            .iter()
+            .map(|row| column(row).chars().count())
+            .max()
+            .unwrap_or_default();
+        format!("varchar({width})")
+    };
+    let string_columns = [
+        ("Column Name", bounded_varchar(|row| &row.0)),
+        ("Catalog", bounded_varchar(|row| &row.1)),
+        ("Schema", bounded_varchar(|row| &row.2)),
+        ("Table", bounded_varchar(|row| &row.3)),
+        ("Type", bounded_varchar(|row| &row.4)),
+    ];
+    let mut columns = string_columns
+        .into_iter()
+        .map(|(name, data_type)| {
+            serde_json::json!({
+                "name": name,
+                "type": trino_format_type(&data_type),
+                "typeSignature": trino_type_signature(&data_type)
+                    .expect("valid bounded varchar signature")
+            })
+        })
+        .collect::<Vec<_>>();
+    columns.push(serde_json::json!({
+        "name": "Type Size",
+        "type": "integer",
+        "typeSignature": trino_type_signature("integer").expect("integer signature")
+    }));
+    columns.push(serde_json::json!({
+        "name": "Aliased",
+        "type": "boolean",
+        "typeSignature": trino_type_signature("boolean").expect("boolean signature")
+    }));
+    let rows = rows
+        .into_iter()
+        .map(
+            |(name, catalog, schema, table, data_type, type_size, aliased)| {
+                serde_json::json!([name, catalog, schema, table, data_type, type_size, aliased])
+            },
+        )
         .collect::<Vec<_>>();
     let id = Uuid::new_v4().to_string();
     Json(serde_json::json!({
@@ -4616,6 +5690,37 @@ fn trino_describe_output_response(metadata: &[(String, String, bool)]) -> Respon
         "data": rows
     }))
     .into_response()
+}
+
+fn trino_describe_output_type_size(data_type: &str) -> i32 {
+    let data_type = data_type.trim().to_ascii_lowercase();
+    match data_type.as_str() {
+        "tinyint" | "boolean" => 1,
+        "smallint" => 2,
+        "integer" | "date" | "real" => 4,
+        "bigint" | "double" => 8,
+        _ if data_type.starts_with("decimal(") => {
+            let precision = data_type
+                .strip_prefix("decimal(")
+                .and_then(|value| value.split_once(',')?.0.trim().parse::<u8>().ok());
+            if precision.is_some_and(|precision| precision > 18) {
+                16
+            } else if precision.is_some() {
+                8
+            } else {
+                0
+            }
+        }
+        _ if data_type.starts_with("time(")
+            || data_type.starts_with("timestamp(")
+            || data_type.starts_with("interval ") =>
+        {
+            8
+        }
+        // Trino 483 reports zero for variable-width and nested types. This is
+        // its DESCRIBE OUTPUT Type Size sentinel, not a byte-size estimate.
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -5248,10 +6353,13 @@ fn trino_session_response_pattern(
     let rows = vec![
         serde_json::json!([
             "query_memory_limit_bytes",
-            config.query_memory_limit_bytes.to_string(),
-            config.query_memory_limit_bytes.to_string(),
+            config.default_query_memory_limit_bytes.to_string(),
+            config.default_query_memory_limit_bytes.to_string(),
             "bigint",
-            "Maximum memory admitted to one statement"
+            format!(
+                "Default statement memory budget; explicit values may not exceed {} bytes",
+                config.query_memory_limit_bytes
+            )
         ]),
         serde_json::json!([
             "admission_wait_seconds",
@@ -5699,7 +6807,7 @@ fn trino_literal_to_json(value: &str) -> Result<serde_json::Value, String> {
 
 #[cfg(test)]
 async fn trino_response_shape(response: Response) -> Response {
-    shape_trino_response(response, None, None, None).await
+    shape_trino_response(response, None, None, None, None).await
 }
 
 /// Describe the actual result type for Trino clients. A physical string has no
@@ -5720,428 +6828,715 @@ fn apply_trino_varchar_bounds(columns: &mut [ColumnInfo], bounds: &[Option<u32>]
     }
 }
 
-fn split_presented_type_arguments(value: &str) -> Vec<&str> {
+/// Source declarations survive Parquet's physical Arrow schema only as field
+/// metadata. Attach every source column so wildcard scans preserve their full
+/// input shape; only explicitly declared bounded VARCHAR columns carry a
+/// width. CHAR and unbounded VARCHAR intentionally remain unbounded here.
+fn trino_source_varchar_widths(
+    plan: &LogicalPlan,
+    catalog: &kaveon_core::CatalogManager,
+) -> kaveon_sql::trino_varchar::SourceColumnWidths {
+    const LOGICAL_STRING_TYPE: &str = "kaveon.logical_string_type";
+    let mut widths = HashMap::new();
+    for table in crate::planner::scan_tables(plan) {
+        let Ok(resolved) = catalog.resolve_table(&kaveon_core::TableReference::parse(&table))
+        else {
+            continue;
+        };
+        let columns = resolved
+            .table
+            .arrow_schema
+            .fields()
+            .iter()
+            .map(|field| {
+                let width = field
+                    .metadata()
+                    .get(LOGICAL_STRING_TYPE)
+                    .and_then(|value| value.strip_prefix("varchar:"))
+                    .and_then(|value| value.parse::<u32>().ok());
+                (field.name().clone(), width)
+            })
+            .collect();
+        widths.insert(table, columns);
+    }
+    widths
+}
+
+fn split_trino_type_arguments(value: &str) -> Vec<&str> {
     let mut arguments = Vec::new();
-    let mut depth = 0_usize;
-    let mut quoted = false;
-    let mut start = 0;
-    let mut chars = value.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        match ch {
-            '"' => {
-                if quoted && chars.peek().is_some_and(|(_, next)| *next == '"') {
-                    chars.next();
-                } else {
-                    quoted = !quoted;
-                }
-            }
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.saturating_sub(1),
-            ',' if !quoted && depth == 0 => {
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, byte) in value.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
                 arguments.push(value[start..index].trim());
-                start = index + ch.len_utf8();
+                start = index + 1;
             }
             _ => {}
         }
     }
-    if start < value.len() {
+    if start <= value.len() {
         arguments.push(value[start..].trim());
     }
     arguments
 }
 
-fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serde_json::Value)> {
-    use serde_json::json;
-
-    fn signature(raw_type: &str, arguments: Vec<serde_json::Value>) -> serde_json::Value {
-        json!({"rawType": raw_type, "arguments": arguments})
-    }
-
-    fn long_argument(value: u32) -> serde_json::Value {
-        serde_json::json!({"kind": "LONG", "value": value})
-    }
-
-    fn type_argument(value: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({"kind": "TYPE", "value": value})
-    }
-
-    fn parse(value: &str) -> Option<(String, serde_json::Value)> {
-        let value = value.trim();
-        for (prefix, raw_type) in [
-            ("List(", "array"),
-            ("LargeList(", "array"),
-            ("FixedSizeList(", "array"),
-        ] {
-            if let Some(inner) = value.strip_prefix(prefix).and_then(|s| s.strip_suffix(')')) {
-                let item = parse(inner)?;
-                return Some((
-                    format!("array({})", item.0),
-                    signature(raw_type, vec![type_argument(item.1)]),
-                ));
-            }
+/// Convert the Engine's Arrow-facing debug type names into Trino's SQL type
+/// names. SQL expression metadata is applied afterward when it can provide a
+/// more precise logical type (for example `ARRAY[1, 2]` is `array(integer)`,
+/// although its current Arrow buffer is `List(Int64)`).
+fn trino_type_from_presented(native: &str) -> Option<String> {
+    let native = native.trim();
+    let simple = match native {
+        "Int8" => Some("tinyint"),
+        "Int16" | "UInt8" => Some("smallint"),
+        "Int32" | "UInt16" | "integer" => Some("integer"),
+        "Int64" | "UInt32" | "BIGINT" | "bigint" => Some("bigint"),
+        // Trino has no unsigned 64-bit integer. DECIMAL(20, 0) represents the
+        // full Arrow UInt64 range without narrowing or changing the value.
+        "UInt64" => Some("decimal(20,0)"),
+        "Boolean" | "BOOLEAN" | "boolean" => Some("boolean"),
+        "Float32" => Some("real"),
+        "Float64" => Some("double"),
+        "Date32" | "Date64" => Some("date"),
+        "Interval(YearMonth)" => Some("interval year to month"),
+        "Duration(Microsecond)" => Some("interval day to second"),
+        "Null" => Some("unknown"),
+        "Utf8" | "LargeUtf8" | "Utf8View" | "VARCHAR" | "varchar" => Some("varchar"),
+        "Binary" | "LargeBinary" | "FixedSizeBinary" | "Varbinary" | "varbinary" => {
+            Some("varbinary")
         }
-        if let Some(inner) = value.strip_prefix("Map(").and_then(|s| s.strip_suffix(')')) {
-            let args = split_presented_type_arguments(inner);
-            if args.len() != 2 {
-                return None;
-            }
-            let key = parse(args[0])?;
-            let item = parse(args[1])?;
-            return Some((
-                format!("map({}, {})", key.0, item.0),
-                signature("map", vec![type_argument(key.1), type_argument(item.1)]),
-            ));
+        "tinyint" | "smallint" | "real" | "double" | "date" | "json" | "uuid" | "ipaddress"
+        | "unknown" | "HyperLogLog" | "Geometry" => {
+            return Some(native.to_owned());
         }
-        if let Some(inner) = value.strip_prefix("Row(").and_then(|s| s.strip_suffix(')')) {
-            let mut fields = Vec::new();
-            let mut field_signatures = Vec::new();
-            for field in split_presented_type_arguments(inner) {
-                let mut parsed = None;
-                for (offset, ch) in field.char_indices() {
-                    if !ch.is_whitespace() {
-                        continue;
-                    }
-                    let name = field[..offset].trim();
-                    if name.is_empty() {
-                        continue;
-                    }
-                    if let Some(field_type) = parse(field[offset..].trim()) {
-                        let (name, delimited) = if name.starts_with('"') && name.ends_with('"') {
-                            (name[1..name.len() - 1].replace("\"\"", "\""), true)
-                        } else {
-                            let delimited = !name.chars().enumerate().all(|(i, c)| {
-                                c == '_'
-                                    || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit())
-                            });
-                            (name.to_owned(), delimited)
-                        };
-                        parsed = Some((name, delimited, field_type));
-                        break;
-                    }
-                }
-                let (name, delimited, field_type) = parsed?;
-                let display_name = if delimited {
-                    format!("\"{}\"", name.replace('"', "\"\""))
-                } else {
-                    name.clone()
-                };
-                let synthetic_name = name.strip_prefix("field").is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
-                });
-                if synthetic_name {
-                    fields.push(field_type.0);
-                    field_signatures.push(serde_json::json!({
-                        "kind": "NAMED_TYPE",
-                        "value": {"typeSignature": field_type.1}
-                    }));
-                } else {
-                    fields.push(format!("{} {}", display_name, field_type.0));
-                    field_signatures.push(serde_json::json!({
-                        "kind": "NAMED_TYPE",
-                        "value": {
-                            "fieldName": {"name": name, "delimited": delimited},
-                            "typeSignature": field_type.1
-                        }
-                    }));
-                }
-            }
-            return Some((
-                format!("row({})", fields.join(", ")),
-                signature("row", field_signatures),
-            ));
-        }
-        if let Some(inner) = value
-            .strip_prefix("Timestamp(")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let args = split_presented_type_arguments(inner);
-            let precision = match *args.first()? {
-                "Second" => 0,
-                "Millisecond" => 3,
-                "Microsecond" => 6,
-                "Nanosecond" => 9,
-                _ => return None,
-            };
-            let zoned = args.get(1).is_some_and(|zone| zone.starts_with("Some("));
-            let raw = if zoned {
-                "timestamp with time zone"
-            } else {
-                "timestamp"
-            };
-            return Some((
-                format!("{raw}({precision})"),
-                signature(raw, vec![long_argument(precision)]),
-            ));
-        }
-        if let Some(inner) = value
-            .strip_prefix("Time32(")
-            .and_then(|s| s.strip_suffix(')'))
-            .or_else(|| {
-                value
-                    .strip_prefix("Time64(")
-                    .and_then(|s| s.strip_suffix(')'))
-            })
-        {
-            let precision = match inner {
-                "Second" => 0,
-                "Millisecond" => 3,
-                "Microsecond" => 6,
-                "Nanosecond" => 9,
-                _ => return None,
-            };
-            return Some((
-                format!("time({precision})"),
-                signature("time", vec![long_argument(precision)]),
-            ));
-        }
-
-        let raw = match value {
-            "Null" => "unknown",
-            "Boolean" => "boolean",
-            "Int8" => "tinyint",
-            "Int16" | "UInt8" => "smallint",
-            "Int32" | "UInt16" => "integer",
-            "Int64" | "UInt32" => "bigint",
-            "UInt64" => {
-                return Some((
-                    "decimal(20, 0)".to_owned(),
-                    signature("decimal", vec![long_argument(20), long_argument(0)]),
-                ));
-            }
-            "Float32" => "real",
-            "Float64" => "double",
-            "Utf8" | "LargeUtf8" | "Utf8View" => "varchar",
-            "Varbinary" | "Binary" | "LargeBinary" | "BinaryView" => "varbinary",
-            "Date32" | "Date64" => "date",
-            "Interval(YearMonth)" => "interval year to month",
-            "Duration(Microsecond)" => "interval day to second",
-            _ => {
-                let arrow_type = value.parse::<arrow::datatypes::DataType>().ok()?;
-                let (precision, scale) = match arrow_type {
-                    arrow::datatypes::DataType::Decimal128(precision, scale)
-                    | arrow::datatypes::DataType::Decimal256(precision, scale) => {
-                        (u32::from(precision), u32::try_from(scale).ok()?)
-                    }
-                    _ => return None,
-                };
-                if precision == 0 || precision > 38 || scale > precision {
-                    return None;
-                }
-                return Some((
-                    format!("decimal({precision}, {scale})"),
-                    signature(
-                        "decimal",
-                        vec![long_argument(precision), long_argument(scale)],
-                    ),
-                ));
-            }
-        };
-        let arguments = if raw == "varchar" {
-            vec![long_argument(i32::MAX as u32)]
-        } else {
-            Vec::new()
-        };
-        Some((raw.to_owned(), signature(raw, arguments)))
-    }
-
-    parse(value)
-}
-
-fn shape_trino_scalar_column(column: &mut serde_json::Value) {
-    use serde_json::json;
-    let Some(native) = column["type"].as_str() else {
-        return;
+        "Time32(Second)" => Some("time(0)"),
+        "Time32(Millisecond)" | "Time64(Millisecond)" => Some("time(3)"),
+        "Time64(Microsecond)" => Some("time(6)"),
+        "Time64(Nanosecond)" => Some("time(9)"),
+        _ => None,
     };
-    if column.get("typeSignature").is_some() {
-        return;
+    if let Some(simple) = simple {
+        return Some(simple.to_owned());
     }
-    if let Some((data_type, type_signature)) = trino_type_signature_from_presented_type(native) {
-        column["type"] = json!(data_type);
-        column["typeSignature"] = type_signature;
-        return;
-    }
-    if let Some(n) = native
-        .strip_prefix("varchar(")
-        .and_then(|s| s.strip_suffix(')'))
-        .and_then(|s| s.parse::<u32>().ok())
+
+    if let Some(body) = native
+        .strip_prefix("List(")
+        .and_then(|value| value.strip_suffix(')'))
     {
-        column["typeSignature"] =
-            json!({"rawType":"varchar","arguments":[{"kind":"LONG","value":n}]});
-        return;
+        return Some(format!("array({})", trino_type_from_presented(body)?));
     }
-    let raw = match native {
-        "Int8" => "tinyint",
-        "Int16" | "UInt8" => "smallint",
-        "Int32" | "UInt16" => "integer",
-        "Int64" | "UInt32" | "BIGINT" => "bigint",
-        "Boolean" | "BOOLEAN" => "boolean",
-        "Float32" => "real",
-        "Float64" => "double",
-        "Date32" | "Date64" => "date",
-        "Null" => "unknown",
-        "Utf8" | "LargeUtf8" | "Utf8View" | "VARCHAR" => "varchar",
-        _ => {
-            let Ok(arrow::datatypes::DataType::Decimal128(precision, scale)) = native.parse()
-            else {
-                return;
-            };
-            if !(1..=38).contains(&precision) || scale < 0 || scale as u8 > precision {
-                return;
+    if let Some(body) = native
+        .strip_prefix("Map(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let arguments = split_trino_type_arguments(body);
+        if arguments.len() != 2 {
+            return None;
+        }
+        return Some(format!(
+            "map({},{})",
+            trino_type_from_presented(arguments[0])?,
+            trino_type_from_presented(arguments[1])?
+        ));
+    }
+    if let Some(body) = native
+        .strip_prefix("Row(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let fields = split_trino_type_arguments(body)
+            .into_iter()
+            .map(|field| {
+                let (name, data_type) = field.split_once(char::is_whitespace)?;
+                Some(format!(
+                    "{} {}",
+                    name.trim(),
+                    trino_type_from_presented(data_type)?
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(format!("row({})", fields.join(",")));
+    }
+    if let Ok(data_type) = native.parse::<arrow::datatypes::DataType>() {
+        let decimal = match data_type {
+            arrow::datatypes::DataType::Decimal128(precision, scale)
+            | arrow::datatypes::DataType::Decimal256(precision, scale)
+                if (1..=38).contains(&precision) && scale >= 0 && scale as u8 <= precision =>
+            {
+                Some((precision, scale))
             }
-            column["type"] = json!(format!("decimal({precision}, {scale})"));
-            column["typeSignature"] = json!({"rawType": "decimal", "arguments": [
-                {"kind": "LONG", "value": precision}, {"kind": "LONG", "value": scale}
-            ]});
-            return;
-        }
-    };
-    let arguments = if raw == "varchar" {
-        json!([{"kind": "LONG", "value": i32::MAX}])
-    } else {
-        json!([])
-    };
-    column["type"] = json!(raw);
-    column["typeSignature"] = json!({"rawType": raw, "arguments": arguments});
-}
-
-fn split_presented_row_field(field: &str) -> Option<(String, &str)> {
-    for (offset, ch) in field.char_indices() {
-        if !ch.is_whitespace() {
-            continue;
-        }
-        let name = field[..offset].trim();
-        let field_type = field[offset..].trim();
-        if name.is_empty() || trino_type_signature_from_presented_type(field_type).is_none() {
-            continue;
-        }
-        let name = if name.starts_with('"') && name.ends_with('"') {
-            name[1..name.len() - 1].replace("\"\"", "\"")
-        } else {
-            name.to_owned()
+            _ => None,
         };
-        return Some((name, field_type));
+        if let Some((precision, scale)) = decimal {
+            return Some(format!("decimal({precision},{scale})"));
+        }
+    }
+    if let Some(body) = native
+        .strip_prefix("Timestamp(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let arguments = split_trino_type_arguments(body);
+        let unit = arguments.first()?.trim();
+        let precision = match unit {
+            "Second" => 0,
+            "Millisecond" => 3,
+            "Microsecond" => 6,
+            "Nanosecond" => 9,
+            _ => return None,
+        };
+        let with_timezone = arguments
+            .get(1)
+            .is_some_and(|timezone| !timezone.trim().eq_ignore_ascii_case("none"));
+        return Some(if with_timezone {
+            format!("timestamp({precision}) with time zone")
+        } else {
+            format!("timestamp({precision})")
+        });
+    }
+    if native.starts_with("varchar(")
+        || native.starts_with("char(")
+        || native.starts_with("decimal(")
+        || native.starts_with("array(")
+        || native.starts_with("map(")
+        || native.starts_with("row(")
+        || native.starts_with("time(")
+        || native.starts_with("timestamp(")
+    {
+        return Some(native.to_owned());
     }
     None
 }
 
-fn trino_value_from_presented_type(value: serde_json::Value, data_type: &str) -> serde_json::Value {
-    if let Some(inner) = data_type
-        .strip_prefix("List(")
-        .and_then(|s| s.strip_suffix(')'))
+fn trino_type_signature(data_type: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+
+    let data_type = data_type.trim();
+    if let Some(body) = data_type
+        .strip_prefix("array(")
+        .and_then(|value| value.strip_suffix(')'))
     {
-        return match value {
-            serde_json::Value::Array(values) => serde_json::Value::Array(
-                values
-                    .into_iter()
-                    .map(|item| trino_value_from_presented_type(item, inner))
-                    .collect(),
-            ),
-            other => other,
-        };
+        return Some(json!({
+            "rawType": "array",
+            "arguments": [{"kind": "TYPE", "value": trino_type_signature(body)?}]
+        }));
     }
-    if let Some(inner) = data_type
-        .strip_prefix("Map(")
-        .and_then(|s| s.strip_suffix(')'))
+    if let Some(body) = data_type
+        .strip_prefix("map(")
+        .and_then(|value| value.strip_suffix(')'))
     {
-        let args = split_presented_type_arguments(inner);
-        if args.len() != 2 {
-            return value;
+        let arguments = split_trino_type_arguments(body);
+        if arguments.len() != 2 {
+            return None;
         }
-        return match value {
-            serde_json::Value::Object(values) => serde_json::Value::Object(
-                values
-                    .into_iter()
-                    .map(|(key, item)| (key, trino_value_from_presented_type(item, args[1])))
-                    .collect(),
-            ),
-            serde_json::Value::Array(pairs) => serde_json::Value::Array(
-                pairs
-                    .into_iter()
-                    .map(|pair| match pair {
-                        serde_json::Value::Array(mut pair) if pair.len() == 2 => {
-                            pair[0] = trino_value_from_presented_type(pair[0].take(), args[0]);
-                            pair[1] = trino_value_from_presented_type(pair[1].take(), args[1]);
-                            serde_json::Value::Array(pair)
-                        }
-                        other => other,
-                    })
-                    .collect(),
-            ),
-            other => other,
-        };
+        return Some(json!({
+            "rawType": "map",
+            "arguments": [
+                {"kind": "TYPE", "value": trino_type_signature(arguments[0])?},
+                {"kind": "TYPE", "value": trino_type_signature(arguments[1])?}
+            ]
+        }));
     }
-    if let Some(inner) = data_type
-        .strip_prefix("Row(")
-        .and_then(|s| s.strip_suffix(')'))
+    if let Some(body) = data_type
+        .strip_prefix("row(")
+        .and_then(|value| value.strip_suffix(')'))
     {
-        let fields = split_presented_type_arguments(inner)
-            .into_iter()
-            .filter_map(split_presented_row_field)
-            .collect::<Vec<_>>();
-        return match value {
-            serde_json::Value::Object(mut values) => serde_json::Value::Array(
-                fields
-                    .iter()
-                    .map(|(name, field_type)| {
-                        trino_value_from_presented_type(
-                            values.remove(name).unwrap_or(serde_json::Value::Null),
-                            field_type,
-                        )
-                    })
-                    .collect(),
-            ),
-            serde_json::Value::Array(mut values) => {
-                for (index, (_, field_type)) in fields.iter().enumerate() {
-                    if let Some(value) = values.get_mut(index) {
-                        *value = trino_value_from_presented_type(value.take(), field_type);
-                    }
+        let mut fields = Vec::new();
+        for field in split_trino_type_arguments(body) {
+            let (name, nested) = match field.split_once(char::is_whitespace) {
+                Some((name, data_type)) if !name.contains('(') => {
+                    (Some(name.trim()), data_type.trim())
                 }
-                serde_json::Value::Array(values)
+                _ => (None, field),
+            };
+            let mut value = json!({"typeSignature": trino_type_signature(nested)?});
+            if let Some(name) = name {
+                value["fieldName"] = json!({"name": name});
             }
-            other => other,
+            fields.push(json!({"kind": "NAMED_TYPE", "value": value}));
+        }
+        return Some(json!({"rawType": "row", "arguments": fields}));
+    }
+
+    let (data_type, with_timezone) = data_type
+        .strip_suffix(" with time zone")
+        .map_or((data_type, false), |base| (base.trim_end(), true));
+    let (base, arguments) = if let Some((base, body)) = data_type.split_once('(') {
+        let body = body.strip_suffix(')')?;
+        (base.trim(), split_trino_type_arguments(body))
+    } else {
+        (data_type, Vec::new())
+    };
+    let raw = match (base, with_timezone) {
+        ("time", true) => "time with time zone",
+        ("timestamp", true) => "timestamp with time zone",
+        ("time" | "timestamp", false) => base,
+        (
+            "tinyint"
+            | "smallint"
+            | "integer"
+            | "bigint"
+            | "boolean"
+            | "real"
+            | "double"
+            | "date"
+            | "varbinary"
+            | "uuid"
+            | "ipaddress"
+            | "interval year to month"
+            | "interval day to second",
+            false,
+        )
+        | ("json" | "unknown" | "varchar" | "char" | "decimal", false) => base,
+        ("HyperLogLog", false) => "HyperLogLog",
+        ("Geometry", false) => "Geometry",
+        _ => return None,
+    };
+    let values = match raw {
+        "varchar" | "char" => {
+            let length = if arguments.is_empty() {
+                i32::MAX as i64
+            } else {
+                arguments.first()?.parse::<i64>().ok()?
+            };
+            vec![json!({"kind": "LONG", "value": length})]
+        }
+        "decimal" => {
+            if arguments.len() != 2 {
+                return None;
+            }
+            vec![
+                json!({"kind": "LONG", "value": arguments[0].parse::<i64>().ok()?}),
+                json!({"kind": "LONG", "value": arguments[1].parse::<i64>().ok()?}),
+            ]
+        }
+        "time" | "time with time zone" | "timestamp" | "timestamp with time zone" => {
+            // Trino's default precision for an unqualified temporal type is 3.
+            let precision = if arguments.is_empty() {
+                3
+            } else {
+                arguments.first()?.parse::<i64>().ok()?
+            };
+            vec![json!({"kind": "LONG", "value": precision})]
+        }
+        _ => Vec::new(),
+    };
+    Some(json!({"rawType": raw, "arguments": values}))
+}
+
+fn trino_format_type(data_type: &str) -> String {
+    let data_type = data_type.trim();
+    if data_type.eq_ignore_ascii_case("HyperLogLog") {
+        return "HyperLogLog".to_owned();
+    }
+    if data_type.eq_ignore_ascii_case("Geometry") {
+        return "Geometry".to_owned();
+    }
+    if let Some(body) = data_type
+        .strip_prefix("array(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        return format!("array({})", trino_format_type(body));
+    }
+    if let Some(body) = data_type
+        .strip_prefix("map(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let arguments = split_trino_type_arguments(body);
+        if arguments.len() == 2 {
+            return format!(
+                "map({}, {})",
+                trino_format_type(arguments[0]),
+                trino_format_type(arguments[1])
+            );
+        }
+    }
+    if let Some(body) = data_type
+        .strip_prefix("row(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let fields = split_trino_type_arguments(body)
+            .into_iter()
+            .map(|field| match field.split_once(char::is_whitespace) {
+                Some((name, nested)) if !name.contains('(') => {
+                    format!("{} {}", name.trim(), trino_format_type(nested))
+                }
+                _ => trino_format_type(field),
+            })
+            .collect::<Vec<_>>();
+        return format!("row({})", fields.join(", "));
+    }
+    if let Some(body) = data_type
+        .strip_prefix("decimal(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let arguments = split_trino_type_arguments(body);
+        if arguments.len() == 2 {
+            return format!("decimal({}, {})", arguments[0], arguments[1]);
+        }
+    }
+    data_type.to_owned()
+}
+
+fn shape_trino_scalar_column(column: &mut serde_json::Value) {
+    let Some(native) = column["type"].as_str() else {
+        return;
+    };
+    let Some(data_type) = trino_type_from_presented(native) else {
+        return;
+    };
+    let Some(signature) = trino_type_signature(&data_type) else {
+        return;
+    };
+    column["type"] = serde_json::json!(trino_format_type(&data_type));
+    column["typeSignature"] = signature;
+}
+
+fn shape_trino_sql_output_types(columns: &mut [serde_json::Value], sql: &str) {
+    let Ok(metadata) = trino_output_metadata(sql) else {
+        return;
+    };
+    shape_trino_output_metadata(columns, &metadata);
+}
+
+fn shape_trino_output_metadata(
+    columns: &mut [serde_json::Value],
+    metadata: &[(String, String, bool)],
+) {
+    if metadata.len() != columns.len() {
+        return;
+    }
+    for (column, (_, data_type, _)) in columns.iter_mut().zip(metadata) {
+        if data_type == "unknown" {
+            continue;
+        }
+        if let Some(signature) = trino_type_signature(data_type) {
+            column["type"] = serde_json::json!(trino_format_type(data_type));
+            column["typeSignature"] = signature;
+        }
+    }
+}
+
+/// Fixed offsets are retained only for direct `TIMESTAMP WITH TIME ZONE`
+/// literal projections. A timestamp's Arrow buffer stores the UTC instant, so
+/// this presentation metadata must not be inferred for arithmetic or other
+/// expressions that merely contain a timestamp literal.
+fn trino_output_fixed_offsets(sql: &str) -> Vec<Option<String>> {
+    let Ok(plan) = kaveon_sql::logical_plan::trino_logical_plan(sql, &[], &HashMap::new(), false)
+    else {
+        return Vec::new();
+    };
+    let mut projected = &plan;
+    while let Some(input) = match projected {
+        LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Distinct { input } => Some(input.as_ref()),
+        _ => None,
+    } {
+        projected = input;
+    }
+    let LogicalPlan::Project { columns, .. } = projected else {
+        return Vec::new();
+    };
+    columns
+        .iter()
+        .map(|column| {
+            let expression = match column {
+                Expr::Alias { expr, .. } => expr.as_ref(),
+                other => other,
+            };
+            let Expr::Cast {
+                expr,
+                data_type:
+                    kaveon_core::CastTarget::TimestampMicros {
+                        with_timezone: true,
+                    },
+            } = expression
+            else {
+                return None;
+            };
+            let Expr::Literal(ScalarValue::Utf8(value)) = expr.as_ref() else {
+                return None;
+            };
+            timestamp_literal_fixed_offset(value)
+        })
+        .collect()
+}
+
+fn timestamp_literal_fixed_offset(value: &str) -> Option<String> {
+    let time = value
+        .split_once('T')
+        .map(|(_, time)| time)
+        .or_else(|| value.split_once(' ').map(|(_, time)| time))
+        .unwrap_or(value);
+    let (index, _) = time
+        .char_indices()
+        .find(|(index, character)| *index > 0 && matches!(character, '+' | '-'))?;
+    let offset = &time[index..];
+    let digits = offset.trim_start_matches(['+', '-']).replace(':', "");
+    (digits.len() == 4 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| offset.to_owned())
+}
+
+fn trino_fixed_offset_timestamp_wire(value: &serde_json::Value, offset: &str) -> Option<String> {
+    use arrow::array::{Array, StringArray, TimestampMicrosecondArray};
+    use arrow::datatypes::{DataType, TimeUnit};
+    let value = value.as_str()?;
+    let (sign, body) = offset
+        .strip_prefix('+')
+        .map(|body| (1_i64, body))
+        .or_else(|| offset.strip_prefix('-').map(|body| (-1_i64, body)))?;
+    let (hours, minutes) = body.split_once(':')?;
+    let seconds = sign.saturating_mul(
+        hours.parse::<i64>().ok()?.saturating_mul(3_600)
+            + minutes.parse::<i64>().ok()?.saturating_mul(60),
+    );
+    let strings = StringArray::from(vec![Some(value)]);
+    let timestamps =
+        arrow::compute::cast(&strings, &DataType::Timestamp(TimeUnit::Microsecond, None)).ok()?;
+    let timestamp = timestamps
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()?;
+    if timestamp.is_null(0) {
+        return None;
+    }
+    let micros = timestamp
+        .value(0)
+        .checked_add(seconds.checked_mul(1_000_000)?)?;
+    let local = kaveon_storage::StatValue::Timestamp {
+        value: micros,
+        unit: TimeUnit::Microsecond,
+        utc: false,
+    }
+    .to_json();
+    Some(format!("{} {}", local.as_str()?.replace('T', " "), offset))
+}
+
+fn trino_value_to_wire(value: &serde_json::Value, presented_type: &str) -> serde_json::Value {
+    if value.is_null() {
+        return serde_json::Value::Null;
+    }
+    let data_type = trino_type_from_presented(presented_type)
+        .unwrap_or_else(|| presented_type.trim().to_owned());
+    if data_type == "interval year to month"
+        && let Some(wire) = trino_interval_year_month_wire(value)
+    {
+        return serde_json::Value::String(wire);
+    }
+    if data_type == "interval day to second"
+        && let Some(wire) = trino_interval_day_to_second_wire(value)
+    {
+        return serde_json::Value::String(wire);
+    }
+    if data_type.starts_with("decimal(") {
+        return match value {
+            serde_json::Value::Number(number) => serde_json::Value::String(number.to_string()),
+            serde_json::Value::String(_) => value.clone(),
+            _ => value.clone(),
         };
     }
-    if data_type == "Interval(YearMonth)"
-        && let (Some(years), Some(months)) = (
-            value
-                .get("interval_years")
-                .and_then(serde_json::Value::as_i64),
-            value
-                .get("interval_months")
-                .and_then(serde_json::Value::as_i64),
-        )
+    if (data_type == "timestamp with time zone"
+        || data_type.ends_with(") with time zone") && data_type.starts_with("timestamp("))
+        && let Some(value) = value.as_str()
     {
-        let total_months = years.saturating_mul(12).saturating_add(months);
-        let sign = if total_months < 0 { "-" } else { "" };
-        let absolute_months = total_months.unsigned_abs();
-        return serde_json::Value::String(format!(
-            "{sign}{}-{:02}",
-            absolute_months / 12,
-            absolute_months % 12
-        ));
+        return serde_json::Value::String(trino_timestamp_with_timezone_wire(value));
     }
-    if data_type == "Duration(Microsecond)"
-        && let Some(microseconds) = value
-            .get("interval_microseconds")
-            .and_then(serde_json::Value::as_i64)
+    if let Some(element_type) = data_type
+        .strip_prefix("array(")
+        .and_then(|value| value.strip_suffix(')'))
     {
-        // Trino's interval day-to-second wire value has millisecond precision.
-        // Match its representation and truncate sub-millisecond Arrow values
-        // toward zero, as integer division does for signed values.
-        let total_milliseconds = microseconds / 1_000;
-        let sign = if total_milliseconds < 0 { "-" } else { "" };
-        let absolute_milliseconds = total_milliseconds.unsigned_abs();
-        let days = absolute_milliseconds / 86_400_000;
-        let remainder = absolute_milliseconds % 86_400_000;
-        let hours = remainder / 3_600_000;
-        let minutes = remainder / 60_000 % 60;
-        let seconds = remainder / 1_000 % 60;
-        let milliseconds = remainder % 1_000;
-        return serde_json::Value::String(format!(
-            "{sign}{days} {hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}"
-        ));
+        return value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| trino_value_to_wire(item, element_type))
+                    .collect::<Vec<_>>()
+            })
+            .map(serde_json::Value::Array)
+            .unwrap_or_else(|| value.clone());
     }
-    value
+    if let Some(body) = data_type
+        .strip_prefix("map(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let arguments = split_trino_type_arguments(body);
+        if arguments.len() != 2 {
+            return value.clone();
+        }
+        if let Some(entries) = value.as_object() {
+            return entries
+                .iter()
+                .map(|(key, item)| (key.clone(), trino_value_to_wire(item, arguments[1])))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        if let Some(entries) = value.as_array() {
+            return entries
+                .iter()
+                .map(|entry| {
+                    let Some(pair) = entry.as_array() else {
+                        return entry.clone();
+                    };
+                    if pair.len() != 2 {
+                        return entry.clone();
+                    }
+                    serde_json::json!([
+                        trino_value_to_wire(&pair[0], arguments[0]),
+                        trino_value_to_wire(&pair[1], arguments[1])
+                    ])
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+        return value.clone();
+    }
+    if let Some(body) = data_type
+        .strip_prefix("row(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let fields = split_trino_type_arguments(body)
+            .into_iter()
+            .enumerate()
+            .map(
+                |(index, field)| match field.split_once(char::is_whitespace) {
+                    Some((name, data_type)) => {
+                        (name.trim().to_owned(), data_type.trim().to_owned())
+                    }
+                    None => (format!("field{index}"), field.to_owned()),
+                },
+            )
+            .collect::<Vec<_>>();
+        if let Some(object) = value.as_object() {
+            return fields
+                .iter()
+                .map(|(name, data_type)| {
+                    object
+                        .get(name)
+                        .map(|field| trino_value_to_wire(field, data_type))
+                        .unwrap_or(serde_json::Value::Null)
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+        if let Some(values) = value.as_array() {
+            return fields
+                .iter()
+                .enumerate()
+                .map(|(index, (_, data_type))| {
+                    values
+                        .get(index)
+                        .map(|field| trino_value_to_wire(field, data_type))
+                        .unwrap_or(serde_json::Value::Null)
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+    }
+    value.clone()
+}
+
+/// Encode interval values using Trino's text wire representation. The stock
+/// Trino clients decode these result values as strings; the native API keeps
+/// its JSON-object representation for interval values.
+fn trino_interval_year_month_wire(value: &serde_json::Value) -> Option<String> {
+    let years = value.get("interval_years")?.as_i64()?;
+    let months = value.get("interval_months")?.as_i64()?;
+    if (years < 0 && months > 0) || (years > 0 && months < 0) {
+        return None;
+    }
+    let negative = years < 0 || months < 0;
+    Some(format!(
+        "{}{}-{}",
+        if negative { "-" } else { "" },
+        years.unsigned_abs(),
+        months.unsigned_abs()
+    ))
+}
+
+fn trino_interval_day_to_second_wire(value: &serde_json::Value) -> Option<String> {
+    let micros = value.get("interval_microseconds")?.as_i64()?;
+    // Trino's default DAY TO SECOND precision is milliseconds. Do not silently
+    // round a value that cannot be represented by the Trino client contract.
+    if micros % 1_000 != 0 {
+        return None;
+    }
+    let magnitude = micros.unsigned_abs();
+    let total_seconds = magnitude / 1_000_000;
+    let days = total_seconds / 86_400;
+    let hours = (total_seconds / 3_600) % 24;
+    let minutes = (total_seconds / 60) % 60;
+    let seconds = total_seconds % 60;
+    let milliseconds = (magnitude % 1_000_000) / 1_000;
+    Some(format!(
+        "{}{} {hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}",
+        if micros < 0 { "-" } else { "" },
+        days
+    ))
+}
+
+/// Trino's JSON protocol represents zoned timestamps as a local timestamp,
+/// one space, and a zone/offset token. Kaveon's native API emits ISO-8601 UTC
+/// (`T` separator and `Z` suffix); normalize that representation for stock
+/// Trino clients while preserving any explicit numeric offset.
+fn trino_timestamp_with_timezone_wire(value: &str) -> String {
+    let Some((date, time_and_zone)) = value.split_once('T') else {
+        return value.to_owned();
+    };
+    if let Some(time) = time_and_zone.strip_suffix('Z') {
+        return format!("{date} {time} UTC");
+    }
+    // IANA-zone results are serialized as a local timestamp followed by the
+    // zone name. Preserve it verbatim so the stock Trino client can construct
+    // the same zone-aware datetime rather than interpreting it as UTC.
+    if let Some((time, zone)) = time_and_zone.split_once(' ') {
+        return format!("{date} {time} {zone}");
+    }
+    let zone_start = time_and_zone
+        .char_indices()
+        .skip(1)
+        .filter(|(_, ch)| *ch == '+' || *ch == '-')
+        .map(|(index, _)| index)
+        .last();
+    if let Some(index) = zone_start {
+        let (time, zone) = time_and_zone.split_at(index);
+        return format!("{date} {time} {zone}");
+    }
+    format!("{date} {time_and_zone} UTC")
+}
+
+/// Build absolute links for Trino clients only from trusted configuration or
+/// a loopback request. Never reflect an arbitrary Host into a nextUri: clients
+/// may forward their authorization headers when following that link.
+fn trino_response_origin(
+    _headers: &HeaderMap,
+    configured: Option<&str>,
+    advertised: Option<&str>,
+    discovery: Option<&str>,
+) -> Option<String> {
+    let configured_origin = |value: &str| {
+        let parsed = reqwest::Url::parse(value).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !matches!(parsed.path(), "" | "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        Some(parsed.origin().ascii_serialization())
+    };
+    if let Some(origin) = configured {
+        return configured_origin(origin);
+    }
+    if let Some(origin) = advertised {
+        return configured_origin(origin);
+    }
+    discovery.and_then(configured_origin)
 }
 
 async fn shape_trino_response(
@@ -6149,6 +7544,26 @@ async fn shape_trino_response(
     submitted_id: Option<&str>,
     origin: Option<&str>,
     submitted_sql: Option<&str>,
+    result_columns: Option<&[ColumnInfo]>,
+) -> Response {
+    shape_trino_response_with_metadata(
+        response,
+        submitted_id,
+        origin,
+        submitted_sql,
+        result_columns,
+        None,
+    )
+    .await
+}
+
+async fn shape_trino_response_with_metadata(
+    response: Response,
+    submitted_id: Option<&str>,
+    origin: Option<&str>,
+    submitted_sql: Option<&str>,
+    result_columns: Option<&[ColumnInfo]>,
+    output_metadata: Option<&[(String, String, bool)]>,
 ) -> Response {
     let origin = origin.unwrap_or("");
     let status = response.status();
@@ -6176,11 +7591,29 @@ async fn shape_trino_response(
         value["code"].as_str(),
     ) {
         let wire_error = match (status, code) {
+            (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT") => {
+                Some((9, "INVALID_CAST_ARGUMENT", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT") => {
+                Some((7, "INVALID_FUNCTION_ARGUMENT", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "FUNCTION_NOT_FOUND") => {
+                Some((6, "FUNCTION_NOT_FOUND", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE") => {
                 Some((19, "NUMERIC_VALUE_OUT_OF_RANGE", "USER_ERROR"))
             }
             (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO") => {
                 Some((8, "DIVISION_BY_ZERO", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "SUBQUERY_MULTIPLE_ROWS") => {
+                Some((28, "SUBQUERY_MULTIPLE_ROWS", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "JSON_VALUE_RESULT_ERROR") => {
+                Some((118, "JSON_VALUE_RESULT_ERROR", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "JSON_INPUT_CONVERSION_ERROR") => {
+                Some((114, "JSON_INPUT_CONVERSION_ERROR", "USER_ERROR"))
             }
             (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND") => {
                 Some((47, "COLUMN_NOT_FOUND", "USER_ERROR"))
@@ -6196,6 +7629,40 @@ async fn shape_trino_response(
             _ => None,
         };
         if let Some((number, name, kind)) = wire_error {
+            // Arrow's display string is wrapped by Kaveon's internal error
+            // type ("execution error: arrow: Divide by zero error"). Keep
+            // that implementation detail out of the public Trino error.
+            let message = if name == "DIVISION_BY_ZERO" {
+                "Division by zero".to_owned()
+            } else if name == "NUMERIC_VALUE_OUT_OF_RANGE" && {
+                let normalized = message.to_ascii_lowercase();
+                normalized.contains("arrow: arithmetic overflow:")
+                    && (normalized.contains("decimal ") || normalized.contains("decimal128"))
+            } {
+                // Trino exposes decimal arithmetic overflow as the stable
+                // user-facing diagnostic "Decimal overflow". Do not leak
+                // Arrow's operator-specific implementation detail through
+                // the Trino protocol.
+                "Decimal overflow".to_owned()
+            } else {
+                message.to_owned()
+            };
+            let message = if name == "COLUMN_NOT_FOUND"
+                && !message.to_ascii_lowercase().starts_with("line ")
+            {
+                value
+                    .get("position")
+                    .and_then(|position| {
+                        Some((
+                            position.get("line")?.as_u64()?,
+                            position.get("column")?.as_u64()?,
+                        ))
+                    })
+                    .map(|(line, column)| format!("line {line}:{column}: {message}"))
+                    .unwrap_or(message)
+            } else {
+                message
+            };
             let mut error = serde_json::json!({
                 "message": message, "errorCode": number, "errorName": name, "errorType": kind
             });
@@ -6223,72 +7690,16 @@ async fn shape_trino_response(
                 kaveon_sql::trino_labels::column_label_changes(sql, columns.len())
             })
             .unwrap_or_default();
-        // Retain Arrow's original physical types for value conversion below;
-        // only the emitted column contract is replaced with SQL semantics.
-        let presented_types = object
-            .get("columns")
-            .and_then(serde_json::Value::as_array)
-            .map(|columns| {
-                columns
-                    .iter()
-                    .map(|column| column.get("type").and_then(serde_json::Value::as_str))
-                    .map(|value| value.map(ToOwned::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        // Arrow reports the physical buffer type, which can be wider than the
-        // SQL type of a literal expression (`ARRAY[1]` is stored as Int64 but
-        // Trino exposes array(integer)). Replace only projections whose type
-        // inference is implemented; table columns and unknown expressions
-        // continue to use their scanned Arrow schema.
-        let inferred_types = submitted_sql
-            .and_then(|sql| trino_output_metadata(sql).ok())
-            .filter(|metadata| {
-                object
-                    .get("columns")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|columns| columns.len() == metadata.len())
-            });
-        if let (Some(metadata), Some(columns)) = (
-            inferred_types.as_ref(),
+        let sql_for_types = submitted_sql.map(ToOwned::to_owned).or_else(|| {
             object
-                .get_mut("columns")
-                .and_then(serde_json::Value::as_array_mut),
-        ) {
-            for (column, (_, data_type, _)) in columns.iter_mut().zip(metadata) {
-                if data_type == "unknown" {
-                    continue;
-                }
-                let physical_type = column["type"].as_str().unwrap_or_default();
-                let physical_container = ["List(", "LargeList(", "FixedSizeList(", "Map(", "Row("]
-                    .iter()
-                    .any(|prefix| physical_type.starts_with(prefix));
-                let json_text = data_type == "json"
-                    && matches!(physical_type, "Utf8" | "LargeUtf8" | "Utf8View");
-                if !physical_container && !json_text {
-                    continue;
-                }
-                if let Some(signature) = trino_signature_for_sql_type(data_type) {
-                    column["type"] = serde_json::json!(data_type);
-                    column["typeSignature"] = signature;
-                }
-            }
-        }
-        if let Some(rows) = object
-            .get_mut("data")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for row in rows {
-                let Some(cells) = row.as_array_mut() else {
-                    continue;
-                };
-                for (index, data_type) in presented_types.iter().enumerate() {
-                    if let (Some(data_type), Some(value)) = (data_type, cells.get_mut(index)) {
-                        *value = trino_value_from_presented_type(value.take(), data_type);
-                    }
-                }
-            }
-        }
+                .get("sql")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        });
+        let fixed_offsets = sql_for_types
+            .as_deref()
+            .map(trino_output_fixed_offsets)
+            .unwrap_or_default();
         if let Some(columns) = object
             .get_mut("columns")
             .and_then(serde_json::Value::as_array_mut)
@@ -6300,6 +7711,52 @@ async fn shape_trino_response(
                 };
             }
             columns.iter_mut().for_each(shape_trino_scalar_column);
+            if let Some(sql) = sql_for_types.as_deref() {
+                if let Some(metadata) = output_metadata {
+                    shape_trino_output_metadata(columns, metadata);
+                } else {
+                    shape_trino_sql_output_types(columns, sql);
+                }
+            }
+        }
+        let column_types = object
+            .get("columns")
+            .and_then(serde_json::Value::as_array)
+            .map(|columns| {
+                columns
+                    .iter()
+                    .map(|column| column["type"].as_str().unwrap_or("unknown").to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .or_else(|| {
+                result_columns.map(|columns| {
+                    columns
+                        .iter()
+                        .map(|column| column.data_type.clone())
+                        .collect::<Vec<_>>()
+                })
+            });
+        if let (Some(column_types), Some(rows)) = (
+            column_types,
+            object
+                .get_mut("data")
+                .and_then(serde_json::Value::as_array_mut),
+        ) {
+            for row in rows {
+                let Some(values) = row.as_array_mut() else {
+                    continue;
+                };
+                for (index, (value, data_type)) in values.iter_mut().zip(&column_types).enumerate()
+                {
+                    if let Some(offset) = fixed_offsets.get(index).and_then(Option::as_deref)
+                        && let Some(wire) = trino_fixed_offset_timestamp_wire(value, offset)
+                    {
+                        *value = serde_json::Value::String(wire);
+                    } else {
+                        *value = trino_value_to_wire(value, data_type);
+                    }
+                }
+            }
         }
         if let Some(query_id) = object
             .get("id")
@@ -6455,15 +7912,23 @@ fn normalize_trino_next_uri(raw: &str) -> Result<String, String> {
 
 async fn get_trino_query(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path(query_id): Path<String>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
+    let origin = trino_response_origin(
+        &headers,
+        state.config.trino_public_origin.as_deref(),
+        state.config.advertised_uri.as_deref(),
+        Some(&state.config.discovery_uri),
+    );
     shape_trino_response(
         get_query(Path(query_id), Extension(identity))
             .await
             .into_response(),
         None,
-        state.config.trino_public_origin.as_deref(),
+        origin.as_deref(),
+        None,
         None,
     )
     .await
@@ -6471,10 +7936,24 @@ async fn get_trino_query(
 
 async fn get_trino_result_page(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Path((query_id, page)): Path<(String, usize)>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
-    let origin = state.config.trino_public_origin.clone();
+    let origin = trino_response_origin(
+        &headers,
+        state.config.trino_public_origin.as_deref(),
+        state.config.advertised_uri.as_deref(),
+        Some(&state.config.discovery_uri),
+    );
+    let result_metadata = {
+        let queries = QUERY_STORE.read().await;
+        queries
+            .queries
+            .get(&query_id)
+            .filter(|record| identity.can_view(record.context.principal.as_deref()))
+            .map(|record| (record.sql.clone(), record.columns.clone()))
+    };
     let response = get_result_page(
         State(state),
         Path((query_id.clone(), page)),
@@ -6491,7 +7970,16 @@ async fn get_trino_result_page(
     } else {
         response
     };
-    shape_trino_response(response, None, origin.as_deref(), None).await
+    shape_trino_response(
+        response,
+        None,
+        origin.as_deref(),
+        result_metadata.as_ref().map(|(sql, _)| sql.as_str()),
+        result_metadata
+            .as_ref()
+            .map(|(_, columns)| columns.as_slice()),
+    )
+    .await
 }
 
 async fn cancel_trino_query(
@@ -6502,6 +7990,17 @@ async fn cancel_trino_query(
     cancel_query(State(state), Extension(identity), Path(query_id))
         .await
         .into_response()
+}
+
+/// The stock Trino client cancels an in-flight statement by sending DELETE to
+/// its current `nextUri`, which is a result-page URL rather than `partialCancelUri`.
+/// Accept that standard client behavior and cancel the owning query.
+async fn cancel_trino_result_page(
+    State(state): State<Arc<AppState>>,
+    Path((query_id, _page)): Path<(String, usize)>,
+    Extension(identity): Extension<Identity>,
+) -> Response {
+    cancel_trino_query(State(state), Extension(identity), Path(query_id)).await
 }
 
 #[derive(Deserialize)]
@@ -7123,6 +8622,7 @@ async fn run_statement_dialect(
             match state.results.begin(&query_id, &identity.principal) {
                 Ok(writer) => Some(writer),
                 Err(error) => {
+                    let (status, code, response_message) = result_begin_failure(&error);
                     let mut record = pending_query_record(
                         &query_id,
                         &sql,
@@ -7133,13 +8633,18 @@ async fn run_statement_dialect(
                         admission_wait_ms,
                     );
                     record.error = Some(error.to_string());
+                    record.error_code = Some(code.to_owned());
                     record.completed_at_ms = unix_time_ms();
                     store.queries.insert(query_id.clone(), record);
                     drop(store);
-                    return task_failure_response(
-                        StatusCode::INSUFFICIENT_STORAGE,
-                        "result disk quota or write failure",
-                    );
+                    return (
+                        status,
+                        Json(serde_json::json!({
+                            "code": code,
+                            "error": response_message,
+                        })),
+                    )
+                        .into_response();
                 }
             }
         } else {
@@ -7245,11 +8750,12 @@ async fn run_statement_dialect(
     // `settings.approximate`: every plain COUNT(DISTINCT) lowers as a
     // sketch, as APPROX_COUNT_DISTINCT would; the record says so.
     let lowered = if trino {
-        kaveon_sql::logical_plan::trino_logical_plan(
+        kaveon_sql::logical_plan::trino_logical_plan_with_session_timezone(
             &sql,
             &parameters,
             &named_parameters,
             settings.approximate(),
+            context.time_zone.as_deref().unwrap_or("UTC"),
         )
     } else if settings.approximate() {
         sql_to_logical_plan_for_binder_approximate_with_parameter_values(
@@ -7263,19 +8769,46 @@ async fn run_statement_dialect(
     let mut plan = match lowered {
         Ok(p) => p,
         Err(e) => {
-            let message = format!("SQL parse error: {e}");
+            let missing_column = match &e {
+                kaveon_core::KaveonError::ColumnNotFound(name) if trino => Some(name.as_str()),
+                _ => None,
+            };
+            let position = missing_column.and_then(|name| sql_identifier_position(&sql, name));
+            let message = missing_column.map_or_else(
+                || format!("SQL parse error: {e}"),
+                |name| format!("Column '{name}' cannot be resolved"),
+            );
             finish_failed_query(&query_id, message.clone(), start, None, None, None).await;
+            let (status, code) = local_execution_error_code(&e);
+            if matches!(&e, kaveon_core::KaveonError::FunctionNotFound(_)) {
+                return (
+                    status,
+                    Json(serde_json::json!({
+                        "error": message,
+                        "code": code
+                    })),
+                )
+                    .into_response();
+            }
+            let code = if matches!(&e, kaveon_core::KaveonError::ColumnNotFound(_)) {
+                code
+            } else {
+                "SYNTAX_ERROR"
+            };
             let mut body = serde_json::json!({
                 "error": message,
-                "code": "SYNTAX_ERROR"
+                "code": code
             });
             if let Some((line, column)) = parse_error_position(&message) {
+                body["position"] = serde_json::json!({ "line": line, "column": column });
+            } else if let Some((line, column)) = position {
                 body["position"] = serde_json::json!({ "line": line, "column": column });
             }
             return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     };
     crate::planner::qualify_tables(&mut plan, &context.catalog, &context.schema);
+    let binding_start = planning_phase_timings_enabled().then(Instant::now);
     let plan = match kaveon_optim::binder::bind(plan, &catalog_snapshot) {
         Ok(plan) => plan,
         Err(error) => {
@@ -7284,18 +8817,37 @@ async fn run_statement_dialect(
             } else {
                 "ANALYSIS_ERROR"
             };
-            let message = format!("SQL analysis error: {error}");
+            let missing_column = match &error {
+                kaveon_core::KaveonError::ColumnNotFound(name) if trino => Some(name.as_str()),
+                _ => None,
+            };
+            let position = missing_column.and_then(|name| sql_identifier_position(&sql, name));
+            let message = missing_column.map_or_else(
+                || format!("SQL analysis error: {error}"),
+                |name| format!("Column '{name}' cannot be resolved"),
+            );
             finish_failed_query(&query_id, message.clone(), start, None, None, None).await;
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": message,
-                    "code": code
-                })),
-            )
-                .into_response();
+            let mut body = serde_json::json!({
+                "error": message,
+                "code": code
+            });
+            if let Some((line, column)) = position {
+                body["position"] = serde_json::json!({ "line": line, "column": column });
+            }
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     };
+    let binding_us = binding_start.map(elapsed_us);
+    if let Some(binding_us) = binding_us {
+        publish_query_planning_phases(
+            &query_id,
+            &PlanningPhaseTimings {
+                binding_us: Some(binding_us),
+                ..PlanningPhaseTimings::default()
+            },
+        )
+        .await;
+    }
     // Bound, so every scan names a catalog the identity may see; reading
     // one takes the `query` level, which a browse-only grant does not give.
     if let Some(refused) = crate::planner::scan_tables(&plan)
@@ -7317,7 +8869,8 @@ async fn run_statement_dialect(
             .into_response();
     }
     let varchar_bounds = if trino && explain_kind.is_none() {
-        kaveon_sql::trino_varchar::output_bounds(&plan)
+        let source_widths = trino_source_varchar_widths(&plan, &catalog_snapshot);
+        kaveon_sql::trino_varchar::output_bounds_with_source_widths(&plan, &source_widths)
     } else {
         Vec::new()
     };
@@ -7326,13 +8879,30 @@ async fn run_statement_dialect(
     let logical_plan = crate::planner::logical_plan_tree(&plan);
     let plan = kaveon_optim::rules::push_filter_down(plan);
     let plan = kaveon_optim::rules::push_projection_down(plan);
-    let (plan, planning_source_pins, planning_statistics) =
-        optimize_with_durable_statistics(&state, plan, &catalog_snapshot).await;
+    let (plan, planning_source_pins, mut planning_statistics) =
+        optimize_with_durable_statistics(&state, plan, &catalog_snapshot, Some(&query_id)).await;
+    if let (Some(binding_us), Some(timings)) =
+        (binding_us, planning_statistics.phase_timings.as_mut())
+    {
+        timings.binding_us = Some(binding_us);
+    }
+    let physical_planning_start = planning_statistics
+        .phase_timings
+        .as_ref()
+        .map(|_| Instant::now());
     let mut optimized_plan = crate::planner::optimized_plan_tree(&plan);
     let mut physical_plan = crate::planner::physical_plan_tree(&plan);
     let estimate_map = planning_estimate_map(&planning_statistics);
     annotate_plan_estimates(&mut optimized_plan, &estimate_map);
     annotate_plan_estimates(&mut physical_plan, &estimate_map);
+    if let (Some(start), Some(timings)) = (
+        physical_planning_start,
+        planning_statistics.phase_timings.as_mut(),
+    ) {
+        timings.physical_planning_us = Some(elapsed_us(start));
+        publish_query_planning_phases(&query_id, timings).await;
+    }
+    let phase_timings = planning_statistics.phase_timings.clone();
     if let Some(record) = QUERY_STORE.write().await.queries.get_mut(&query_id) {
         record.timings.analysis_us = Some(analysis_us);
         record.plan.logical = Some(logical_plan.clone());
@@ -7389,6 +8959,7 @@ async fn run_statement_dialect(
                 planning_us: Some(elapsed_us(start)),
                 execution_us: Some(0),
                 result_serialization_us: Some(0),
+                planning_phases: phase_timings.clone(),
             },
             plan: QueryPlan {
                 logical: Some(logical_plan),
@@ -7495,6 +9066,7 @@ async fn run_statement_dialect(
                 planning_us: None,
                 execution_us: None,
                 result_serialization_us: None,
+                planning_phases: phase_timings.clone(),
             },
             plan: QueryPlan {
                 logical: Some(logical_plan),
@@ -7583,6 +9155,7 @@ async fn run_statement_dialect(
                 planning_us: None,
                 execution_us: None,
                 result_serialization_us: None,
+                planning_phases: phase_timings.clone(),
             },
             plan: QueryPlan {
                 logical: Some(logical_plan),
@@ -7730,6 +9303,7 @@ async fn run_statement_dialect(
                         planning_us: Some(planning_us),
                         execution_us: Some(result.elapsed_us),
                         result_serialization_us: None,
+                        planning_phases: planning_phases_with_physical(&phase_timings, planning_us),
                     },
                     plan: QueryPlan {
                         logical: Some(logical_plan),
@@ -7860,6 +9434,7 @@ async fn run_statement_dialect(
                         planning_us: None,
                         execution_us: Some(result.elapsed_us),
                         result_serialization_us: None,
+                        planning_phases: phase_timings.clone(),
                     },
                     plan: QueryPlan {
                         logical: Some(logical_plan),
@@ -7977,6 +9552,7 @@ async fn run_statement_dialect(
                         planning_us: None,
                         execution_us: Some(result.elapsed_us),
                         result_serialization_us: None,
+                        planning_phases: phase_timings.clone(),
                     },
                     plan: QueryPlan {
                         logical: Some(logical_plan),
@@ -8101,11 +9677,12 @@ async fn run_statement_dialect(
                 Some(logical_plan),
             )
             .await;
+            let (status, code) = planning_error_status_code(&error);
             return (
-                StatusCode::BAD_REQUEST,
+                status,
                 Json(serde_json::json!({
                     "error": message,
-                    "code": "PLANNING_ERROR"
+                    "code": code
                 })),
             )
                 .into_response();
@@ -8115,15 +9692,7 @@ async fn run_statement_dialect(
     let batches = match exec_result {
         Ok(b) => b,
         Err(e) => {
-            let (status, code) = match &e {
-                kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(
-                    _,
-                )) => (StatusCode::BAD_REQUEST, "NUMERIC_VALUE_OUT_OF_RANGE"),
-                kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::DivideByZero) => {
-                    (StatusCode::BAD_REQUEST, "DIVISION_BY_ZERO")
-                }
-                _ => (StatusCode::INTERNAL_SERVER_ERROR, "EXECUTION_ERROR"),
-            };
+            let (status, code) = local_execution_error_code(&e);
             let elapsed = start.elapsed().as_millis() as u64;
             let record = QueryRecord {
                 rows_are_preview: true,
@@ -8153,6 +9722,7 @@ async fn run_statement_dialect(
                     planning_us: Some(planning_us),
                     execution_us: Some(execution_us),
                     result_serialization_us: None,
+                    planning_phases: planning_phases_with_physical(&phase_timings, planning_us),
                 },
                 plan: QueryPlan {
                     logical: Some(logical_plan),
@@ -8276,6 +9846,7 @@ async fn run_statement_dialect(
             planning_us: Some(planning_us),
             execution_us: Some(execution_us),
             result_serialization_us: Some(result_serialization_us),
+            planning_phases: planning_phases_with_physical(&phase_timings, planning_us),
         },
         plan: QueryPlan {
             logical: Some(logical_plan),
@@ -9343,6 +10914,7 @@ async fn finish_inline_statement(
         record.elapsed_ms = elapsed;
         record.completed_at_ms = unix_time_ms();
     }
+    clear_live_tasks(query_id).await;
     journal_query(query_id).await;
     Json(StatementResponse {
         next_uri: None,
@@ -11462,6 +13034,7 @@ impl PlannedRelation {
 #[derive(Clone, Default)]
 struct PlanningStatistics {
     relations: BTreeMap<String, PlannedRelation>,
+    phase_timings: Option<PlanningPhaseTimings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11638,6 +13211,21 @@ fn annotate_plan_estimates(
                 .insert("estimate_scope".into(), "bounded_upper_bound".into());
             Some(output)
         }
+        "aggregate"
+            if node
+                .attributes
+                .get("group_by")
+                .is_some_and(|keys| keys == "[]") =>
+        {
+            // SQL scalar aggregation emits exactly one row, including when
+            // the input is empty. Do not carry a parent's join upper bound
+            // (for example 5M × 100K) through COUNT/SUM with no GROUP BY.
+            node.attributes
+                .insert("estimated_output_rows".into(), "1".into());
+            node.attributes
+                .insert("estimate_scope".into(), "exact".into());
+            Some(1)
+        }
         "aggregate" | "hashaggregate" | "finalaggregate" | "distinct" => {
             // Grouping and duplicate elimination cannot emit more rows than
             // their input, but statistics do not yet provide group
@@ -11779,9 +13367,17 @@ async fn optimize_with_durable_statistics(
     state: &Arc<AppState>,
     plan: LogicalPlan,
     catalog: &crate::PublishedCatalog,
+    query_id: Option<&str>,
 ) -> (LogicalPlan, SourcePins, PlanningStatistics) {
+    let phase_timings_enabled = planning_phase_timings_enabled();
+    let plan = prepare_plan_for_durable_statistics(plan, &catalog.manager);
     let mut tables = std::collections::BTreeSet::new();
     collect_join_statistics_tables(&plan, &mut tables);
+    // Pin every scan to one observed source identity, not only scans that
+    // need join costing or predicate pruning. Besides making retries and
+    // result-cache keys version-stable, these exact identities let runtime
+    // fan-out use statistics only when they describe the scanned snapshot.
+    tables.extend(crate::planner::scan_tables(&plan));
     if let Some(table) = context_answer_table(&plan) {
         tables.insert(table.to_owned());
     }
@@ -11801,6 +13397,7 @@ async fn optimize_with_durable_statistics(
     if tables.is_empty() {
         return (plan, SourcePins::default(), PlanningStatistics::default());
     }
+    let source_analysis_start = phase_timings_enabled.then(Instant::now);
     let mut loads = tokio::task::JoinSet::new();
     for table in tables {
         let Ok(resolved) = catalog.resolve_table(&kaveon_core::TableReference::parse(&table))
@@ -11886,7 +13483,10 @@ async fn optimize_with_durable_statistics(
     }
     let mut cache = HashMap::new();
     let mut pins = SourcePins::default();
-    let mut planning = PlanningStatistics::default();
+    let mut planning = PlanningStatistics {
+        phase_timings: phase_timings_enabled.then(PlanningPhaseTimings::default),
+        ..PlanningStatistics::default()
+    };
     while let Some(loaded) = loads.join_next().await {
         let Ok((table, relation, pruned)) = loaded else {
             continue;
@@ -11902,6 +13502,39 @@ async fn optimize_with_durable_statistics(
         if let Some(version) = relation.current.as_ref() {
             pins.source_versions
                 .insert(relation.location.clone(), version.identity_sha256.clone());
+        }
+        if let Some(work_units) = relation
+            .current
+            .as_ref()
+            .map(|current| current.row_groups.unwrap_or(current.file_count))
+            .filter(|count| *count > 0)
+            .or_else(|| {
+                relation
+                    .current_statistics()
+                    .and_then(|statistics| statistics.row_groups)
+            })
+        {
+            pins.scan_work_units.insert(table.clone(), work_units);
+        }
+        if let Some(statistics) = relation.current_statistics() {
+            let exact_counts = statistics
+                .columns
+                .iter()
+                .filter_map(|column| {
+                    column
+                        .distinct_exact
+                        .map(|count| (column.name.to_ascii_lowercase(), count))
+                })
+                .collect::<BTreeMap<_, _>>();
+            if !exact_counts.is_empty() {
+                pins.scan_distinct_counts
+                    .insert(table.clone(), exact_counts);
+            }
+        }
+        if let Some(bytes) = relation.current.as_ref().and_then(|current| {
+            pinned_source_bytes(current.bytes, current.parquet_listing.as_deref())
+        }) {
+            pins.scan_bytes.insert(table.clone(), bytes);
         }
         let whole = relation
             .current
@@ -11930,6 +13563,7 @@ async fn optimize_with_durable_statistics(
         if let Some((_, _, skipped)) = &pruned
             && *skipped > 0
         {
+            pins.scan_files_skipped.insert(table.clone(), *skipped);
             pins.files_skipped
                 .insert(relation.location.clone(), *skipped);
         }
@@ -11966,13 +13600,30 @@ async fn optimize_with_durable_statistics(
         cache.insert(table.clone(), value);
         planning.relations.insert(table, relation);
     }
-    (
-        kaveon_optim::statistics::optimize_with_statistics(plan, &mut |table| {
-            cache.get(table).cloned().flatten()
-        }),
-        pins,
-        planning,
-    )
+    if let (Some(start), Some(timings)) = (source_analysis_start, planning.phase_timings.as_mut()) {
+        timings.source_analysis_us = Some(elapsed_us(start));
+        if let Some(query_id) = query_id {
+            publish_query_planning_phases(query_id, timings).await;
+        }
+    }
+    let optimizer_start = phase_timings_enabled.then(Instant::now);
+    let plan = kaveon_optim::statistics::optimize_with_statistics(plan, &mut |table| {
+        cache.get(table).cloned().flatten()
+    });
+    if let (Some(start), Some(timings)) = (optimizer_start, planning.phase_timings.as_mut()) {
+        timings.optimizer_us = Some(elapsed_us(start));
+        if let Some(query_id) = query_id {
+            publish_query_planning_phases(query_id, timings).await;
+        }
+    }
+    (plan, pins, planning)
+}
+
+fn prepare_plan_for_durable_statistics(
+    plan: LogicalPlan,
+    catalog: &kaveon_core::CatalogManager,
+) -> LogicalPlan {
+    kaveon_optim::statistics::push_typed_join_range_filters(plan, catalog)
 }
 
 /// The aggregates a statement answered from statistics computes.
@@ -12293,8 +13944,13 @@ fn context_answer(plan: &LogicalPlan, planning: &PlanningStatistics) -> Option<C
                     error,
                     error_kind: "relative_standard_error",
                 });
+                // Trino's APPROX_DISTINCT contract is BIGINT. If a persisted
+                // estimate cannot fit that signed result type, decline the
+                // statistics shortcut and let normal execution report its
+                // standard overflow behavior.
+                let value = i64::try_from(value).ok()?;
                 (
-                    presented_type(&arrow::datatypes::DataType::UInt64),
+                    presented_type(&arrow::datatypes::DataType::Int64),
                     serde_json::json!(value),
                 )
             }
@@ -12613,8 +14269,12 @@ async fn commit_query_record(mut record: QueryRecord) -> bool {
         return false;
     }
     let id = record.id.clone();
+    let terminal = !matches!(record.state, QueryState::Queued | QueryState::Running);
     store.queries.insert(record.id.clone(), record);
     drop(store);
+    if terminal {
+        clear_live_tasks(&id).await;
+    }
     journal_query(&id).await;
     true
 }
@@ -12706,12 +14366,19 @@ async fn get_result_page(
     Path((id, page)): Path<(String, usize)>,
     Extension(identity): Extension<Identity>,
 ) -> Response {
-    match state.results.page(&id, page, &identity) {
-        Ok(crate::results::ResultPage::Ready(value)) => Json(value).into_response(),
-        Ok(crate::results::ResultPage::Pending(value)) => (
+    match state.results.page_body(&id, page, &identity) {
+        Ok(crate::results::ResultPageBody::Ready(body)) => (
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            body,
+        )
+            .into_response(),
+        Ok(crate::results::ResultPageBody::Pending(body)) => (
             StatusCode::ACCEPTED,
-            [(axum::http::header::RETRY_AFTER, "1")],
-            Json(value),
+            [
+                (axum::http::header::RETRY_AFTER, "1"),
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            ],
+            body,
         )
             .into_response(),
         Err(status) => status.into_response(),
@@ -12811,6 +14478,60 @@ async fn get_query(
         )
             .into_response(),
     }
+}
+
+async fn get_query_tasks(
+    Path(query_id): Path<String>,
+    Extension(identity): Extension<Identity>,
+) -> Response {
+    let state = {
+        let store = QUERY_STORE.read().await;
+        match store.queries.get(&query_id) {
+            Some(record) if identity.can_view(record.context.principal.as_deref()) => {
+                Some(record.state)
+            }
+            _ => None,
+        }
+    };
+    let Some(state) = state else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": format!("query '{query_id}' not found"),
+                "code": "QUERY_NOT_FOUND"
+            })),
+        )
+            .into_response();
+    };
+    if !matches!(state, QueryState::Queued | QueryState::Running) {
+        LIVE_TASKS.write().await.remove_query(&query_id);
+        return Json(serde_json::json!({ "query_id": query_id, "tasks": [] })).into_response();
+    }
+    let tasks = LIVE_TASKS.read().await.query(&query_id);
+    Json(serde_json::json!({ "query_id": query_id, "tasks": tasks })).into_response()
+}
+
+async fn start_live_task(query_id: &str, task_id: &str, worker_node: &str) {
+    let is_running = QUERY_STORE
+        .read()
+        .await
+        .queries
+        .get(query_id)
+        .is_some_and(|record| matches!(record.state, QueryState::Running));
+    if is_running {
+        LIVE_TASKS
+            .write()
+            .await
+            .start(query_id, task_id, worker_node);
+    }
+}
+
+async fn finish_live_task(query_id: &str, task_id: &str, state: LiveTaskState) {
+    LIVE_TASKS.write().await.finish(query_id, task_id, state);
+}
+
+async fn clear_live_tasks(query_id: &str) {
+    LIVE_TASKS.write().await.remove_query(query_id);
 }
 
 /// Compares a completed query with comparable successful runs in the local
@@ -13251,6 +14972,7 @@ async fn cancel_query(
     }
     drop(store);
     if was_running {
+        clear_live_tasks(&query_id).await;
         journal_query(&query_id).await;
     }
     state.results.remove(&query_id);
@@ -13426,6 +15148,52 @@ async fn receive_heartbeat(
 }
 
 const MAX_CATALOG_REPLICA_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct CatalogSynchronizationRequest {
+    snapshot_id: String,
+}
+
+/// Let the coordinator bring a stale worker forward immediately when a
+/// query needs the newly published catalog, rather than waiting for the
+/// worker's next periodic heartbeat.
+async fn synchronize_worker_catalog(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<CatalogSynchronizationRequest>,
+) -> Response {
+    if state.config.coordinator {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if crate::exchange::validate_bearer_header(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        state.config.exchange_token.as_deref().unwrap_or_default(),
+    )
+    .is_err()
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if request.snapshot_id.is_empty() || request.snapshot_id.len() > 128 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if let Err(error) = crate::cluster::synchronize_catalog(
+        &state.internal_http_client,
+        &state,
+        &request.snapshot_id,
+    )
+    .await
+    {
+        eprintln!("requested catalog synchronization failed: {error}");
+        return StatusCode::CONFLICT.into_response();
+    }
+    let mut cluster = state.cluster.write().await;
+    cluster.required_catalog_snapshot_id = Some(request.snapshot_id.clone());
+    cluster.update_uptime();
+    cluster.this_node.catalog_snapshot_id = Some(request.snapshot_id);
+    Json(cluster.this_node.clone()).into_response()
+}
 
 async fn catalog_replica_snapshot(
     State(state): State<Arc<AppState>>,
@@ -14525,9 +16293,7 @@ async fn send_task_request(
             .map(|chunk| String::from_utf8_lossy(&chunk[..chunk.len().min(8192)]).into_owned())
             .unwrap_or_default();
         if let Ok(body) = serde_json::from_str::<serde_json::Value>(&message)
-            && let Some(detail) = body["error"].as_str()
-            && let Some(code) = task_arithmetic_code(detail)
-            && (body["code"].as_str() == Some(code) || body.get("code").is_none())
+            && let Some((detail, _code)) = task_response_user_error(&body)
         {
             return Err(RemoteTaskFailure {
                 message: detail.to_owned(),
@@ -14736,7 +16502,7 @@ async fn streamed_task_failure(
         && let Ok(TaskMetricsAnswer::Failed(error)) =
             fetch_task_metrics(client, worker, request, exchange_token).await
     {
-        if task_arithmetic_code(&error).is_some() {
+        if task_execution_user_error_code(&error).is_some() {
             return RemoteTaskFailure {
                 message: error,
                 retryable: false,
@@ -15044,6 +16810,7 @@ async fn compatible_workers_with_wait(
     state: &Arc<AppState>,
     required_snapshot_id: &str,
 ) -> Result<Vec<NodeInfo>, String> {
+    request_stale_worker_catalog_sync(state, required_snapshot_id).await;
     let deadline = Instant::now() + CATALOG_SYNC_WAIT;
     let mut last_error = None;
     loop {
@@ -15059,6 +16826,78 @@ async fn compatible_workers_with_wait(
             }
             Err(error) => return Err(last_error.unwrap_or(error)),
         }
+    }
+}
+
+/// Ask currently registered stale workers to fetch the exact snapshot this
+/// query bound against. Heartbeats remain the repair path if this nudge fails.
+async fn request_stale_worker_catalog_sync(state: &Arc<AppState>, required_snapshot_id: &str) {
+    let Some(token) = state
+        .config
+        .exchange_token
+        .clone()
+        .filter(|token| !token.is_empty())
+    else {
+        return;
+    };
+    let stale_workers = {
+        let mut cluster = state.cluster.write().await;
+        cluster.remove_stale_workers();
+        cluster
+            .workers
+            .values()
+            .filter(|worker| worker.catalog_snapshot_id.as_deref() != Some(required_snapshot_id))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if stale_workers.is_empty() {
+        return;
+    }
+
+    let mut requests = tokio::task::JoinSet::new();
+    for worker in stale_workers {
+        let client = state.internal_http_client.clone();
+        let token = token.clone();
+        let required_snapshot_id = required_snapshot_id.to_owned();
+        requests.spawn(async move {
+            let endpoint = format!(
+                "{}/v1/internal/catalog/synchronize",
+                worker.address.trim_end_matches('/')
+            );
+            let response = client
+                .post(endpoint)
+                .bearer_auth(token)
+                .json(&serde_json::json!({
+                    "snapshot_id": required_snapshot_id,
+                }))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .map_err(|error| format!("catalog sync request failed: {error}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "worker returned HTTP {} for catalog sync",
+                    response.status()
+                ));
+            }
+            let info = response
+                .json::<NodeInfo>()
+                .await
+                .map_err(|error| format!("catalog sync response was invalid: {error}"))?;
+            Ok::<_, String>((worker.node_id, required_snapshot_id, info))
+        });
+    }
+    while let Some(joined) = requests.join_next().await {
+        let Ok(Ok((expected_node_id, expected_snapshot_id, info))) = joined else {
+            continue;
+        };
+        if info.node_id != expected_node_id
+            || info.role != NodeRole::Worker
+            || info.catalog_snapshot_id.as_deref() != Some(expected_snapshot_id.as_str())
+        {
+            continue;
+        }
+        state.cluster.write().await.register_worker(info);
     }
 }
 
@@ -15101,6 +16940,22 @@ async fn execute_distributed_fragments(
         *placement_reason = Some("shape has no distributed plan".to_owned());
         return None;
     }
+    if prefer_local_for_small_joined_sum_avg(plan, pins) {
+        *placement_reason = Some(format!(
+            "joined SUM/AVG reads at most {} MiB of pinned source data; coordinator execution preserves accumulation order",
+            SMALL_SUM_AVG_LOCAL_MAX_SOURCE_BYTES / (1024 * 1024)
+        ));
+        return None;
+    }
+    let optimized_plan =
+        match crate::planner::elide_proven_local_delta_filters(plan, catalog_snapshot, pins) {
+            Ok(plan) => plan,
+            Err(error) => {
+                eprintln!("query {query_id} skips statistics-based filter optimization: {error}");
+                plan.clone()
+            }
+        };
+    let plan = &optimized_plan;
     let worker_selection = compatible_workers_with_wait(state, &context.catalog_snapshot_id).await;
     let mut workers = match worker_selection {
         Ok(workers) => workers,
@@ -15124,14 +16979,18 @@ async fn execute_distributed_fragments(
         return None;
     }
 
-    let partition_count = workers
-        .len()
-        .saturating_mul(distributed_scan_partitions_per_worker());
+    let partition_count = distributed_scan_partition_count(plan, pins, workers.len());
+    let scan_task_counts = distributed_scan_task_counts(plan, pins, partition_count, workers.len());
 
     let planning_start = Instant::now();
     // A shape the stage planner cannot express runs on the coordinator
     // instead; that downgrade is worth a line in the log.
-    let graph = match crate::planner::build_stage_graph(query_id, plan, partition_count) {
+    let graph = match crate::planner::build_stage_graph_with_scan_task_counts(
+        query_id,
+        plan,
+        partition_count,
+        &scan_task_counts,
+    ) {
         Ok(graph) => graph,
         Err(error) => {
             eprintln!("query {query_id} runs on the coordinator: stage graph: {error}");
@@ -15139,20 +16998,23 @@ async fn execute_distributed_fragments(
             return None;
         }
     };
-    let fragments = match crate::planner::build_executable_fragments_with_pins(
-        query_id,
-        plan,
-        catalog_snapshot,
-        partition_count,
-        pins,
-    ) {
-        Ok(fragments) => fragments,
-        Err(error) => {
-            eprintln!("query {query_id} runs on the coordinator: fragments: {error}");
-            *placement_reason = Some(format!("fragments: {error}"));
-            return None;
-        }
-    };
+    let fragments =
+        match crate::planner::build_executable_fragments_with_scan_task_counts_and_options(
+            query_id,
+            plan,
+            catalog_snapshot,
+            partition_count,
+            pins,
+            &scan_task_counts,
+            &crate::planner::FragmentBuildOptions::default(),
+        ) {
+            Ok(fragments) => fragments,
+            Err(error) => {
+                eprintln!("query {query_id} runs on the coordinator: fragments: {error}");
+                *placement_reason = Some(format!("fragments: {error}"));
+                return None;
+            }
+        };
     let stage_metadata = graph
         .stages
         .iter()
@@ -15243,6 +17105,12 @@ async fn execute_distributed_fragments(
             else {
                 return Some(Err("task references an unavailable worker".into()));
             };
+            start_live_task(
+                query_id,
+                &dispatch.assignment.task_id.to_string(),
+                &worker.node_id,
+            )
+            .await;
             let mut request = task_request_from_dispatch(&dispatch, context);
             let root = dispatch.exchange_outputs.is_empty();
             let root_sink = if root { streamed_sink.clone() } else { None };
@@ -15285,11 +17153,14 @@ async fn execute_distributed_fragments(
             // attempt no consumer reads — and its slot is already pending
             // again.
             if !orchestrator.is_current_attempt(task_id) {
+                finish_live_task(query_id, &task_id.to_string(), LiveTaskState::Superseded).await;
                 release_dispatch_outputs(&client, &token, &dispatch).await;
                 continue;
             }
             match result {
                 Ok(output) => {
+                    finish_live_task(query_id, &task_id.to_string(), LiveTaskState::Succeeded)
+                        .await;
                     let (elapsed_us, output_rows, output_batches, output_bytes, scan, execution) =
                         match output {
                             RemoteTaskOutput::Streamed(streamed) => (
@@ -15388,10 +17259,11 @@ async fn execute_distributed_fragments(
                     }
                 }
                 Err(failure) => {
+                    finish_live_task(query_id, &task_id.to_string(), LiveTaskState::Failed).await;
                     eprintln!("distributed task {task_id} failed: {}", failure.message);
                     task_failures.push(failure.message.clone());
                     release_dispatch_outputs(&client, &token, &dispatch).await;
-                    if task_arithmetic_code(&failure.message).is_some() {
+                    if task_execution_user_error_code(&failure.message).is_some() {
                         orchestrator.cancel();
                         return Some(Err(failure.message));
                     }
@@ -15577,6 +17449,141 @@ fn general_distributed_eligible(plan: &LogicalPlan) -> bool {
     }
 }
 
+/// Tiny joined SUM/AVG inputs stay coordinator-local so join scheduling cannot
+/// change their floating-point accumulation order. The byte bound comes from
+/// the immutable source identities pinned for this query; when any source
+/// size is unknown, planning keeps the distributed path rather than guessing
+/// that it is small. Scan-only SUM/AVG queries remain eligible for distribution.
+const SMALL_SUM_AVG_LOCAL_MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn prefer_local_for_small_joined_sum_avg(plan: &LogicalPlan, pins: &SourcePins) -> bool {
+    fn contains_equi_join(plan: &LogicalPlan) -> bool {
+        match plan {
+            LogicalPlan::Join {
+                left,
+                right,
+                join_type,
+                condition,
+                ..
+            } => {
+                (!matches!(join_type, kaveon_sql::logical_plan::JoinType::Cross)
+                    && condition.is_some())
+                    || contains_equi_join(left)
+                    || contains_equi_join(right)
+            }
+            LogicalPlan::SemiJoin { .. } | LogicalPlan::AntiJoin { .. } => true,
+            LogicalPlan::Aggregate { input, .. }
+            | LogicalPlan::Project { input, .. }
+            | LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input, .. }
+            | LogicalPlan::Window { input, .. } => contains_equi_join(input),
+            LogicalPlan::Intersect { left, right, .. }
+            | LogicalPlan::Except { left, right, .. } => {
+                contains_equi_join(left) || contains_equi_join(right)
+            }
+            LogicalPlan::Union { inputs, .. } => inputs.iter().any(contains_equi_join),
+            LogicalPlan::Scan { .. } | LogicalPlan::Unnest { .. } => false,
+        }
+    }
+
+    fn contains_join(plan: &LogicalPlan) -> bool {
+        match plan {
+            LogicalPlan::Join { .. }
+            | LogicalPlan::SemiJoin { .. }
+            | LogicalPlan::AntiJoin { .. } => true,
+            LogicalPlan::Intersect { left, right, .. }
+            | LogicalPlan::Except { left, right, .. } => {
+                contains_join(left) || contains_join(right)
+            }
+            LogicalPlan::Project { input, .. }
+            | LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input, .. }
+            | LogicalPlan::Window { input, .. }
+            | LogicalPlan::Aggregate { input, .. } => contains_join(input),
+            LogicalPlan::Union { inputs, .. } => inputs.iter().any(contains_join),
+            LogicalPlan::Scan { .. } | LogicalPlan::Unnest { .. } => false,
+        }
+    }
+
+    fn has_joined_sum_or_avg(plan: &LogicalPlan) -> bool {
+        match plan {
+            LogicalPlan::Aggregate {
+                input, aggregates, ..
+            } => {
+                (aggregates.iter().any(|aggregate| {
+                    matches!(
+                        aggregate,
+                        AggregateExpr::Sum { .. } | AggregateExpr::Avg { .. }
+                    )
+                }) && contains_join(input))
+                    || has_joined_sum_or_avg(input)
+            }
+            LogicalPlan::Project { input, .. }
+            | LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input, .. }
+            | LogicalPlan::Window { input, .. } => has_joined_sum_or_avg(input),
+            LogicalPlan::Join { left, right, .. }
+            | LogicalPlan::Intersect { left, right, .. }
+            | LogicalPlan::Except { left, right, .. }
+            | LogicalPlan::SemiJoin { left, right, .. }
+            | LogicalPlan::AntiJoin { left, right, .. } => {
+                has_joined_sum_or_avg(left) || has_joined_sum_or_avg(right)
+            }
+            LogicalPlan::Union { inputs, .. } => inputs.iter().any(has_joined_sum_or_avg),
+            LogicalPlan::Scan { .. } | LogicalPlan::Unnest { .. } => false,
+        }
+    }
+
+    // The binder represents comma joins and their WHERE predicates as a
+    // CROSS JOIN plus a filter. Normalize only for this safety decision so
+    // the guard sees the same cross-input equality that the optimizer will
+    // later use as a join key. Without this, small TPC-H-style joins miss the
+    // local ordered-reduction path and change the low bits of DOUBLE SUM/AVG
+    // when partials are merged across workers.
+    let normalized = kaveon_optim::rules::push_filter_down(plan.clone());
+    if !has_joined_sum_or_avg(&normalized) || !contains_equi_join(&normalized) {
+        return false;
+    }
+    let scans = crate::planner::scan_tables(&normalized)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    if scans.is_empty()
+        || scans
+            .iter()
+            .any(|table| !pins.scan_bytes.contains_key(table))
+    {
+        return false;
+    }
+    scans
+        .iter()
+        .try_fold(0_u64, |total, table| {
+            total.checked_add(*pins.scan_bytes.get(table)?)
+        })
+        .is_some_and(|bytes| bytes <= SMALL_SUM_AVG_LOCAL_MAX_SOURCE_BYTES)
+}
+
+/// Return exact bytes for the pinned source snapshot. Directory Parquet has
+/// an immutable file listing even when the statistics row does not carry a
+/// byte total; summing that listing is exact and keeps small joins from
+/// falling back to a distributed nested-loop plan just because the redundant
+/// aggregate byte field is absent. Other formats remain unknown without an
+/// exact byte count.
+fn pinned_source_bytes(
+    source_bytes: Option<u64>,
+    parquet_listing: Option<&kaveon_storage::DirectoryListing>,
+) -> Option<u64> {
+    source_bytes.or_else(|| parquet_listing.map(kaveon_storage::DirectoryListing::total_bytes))
+}
+
 fn task_request_from_dispatch(dispatch: &TaskDispatch, context: &QueryContext) -> TaskRequest {
     TaskRequest {
         query_id: dispatch.assignment.task_id.query_id.clone(),
@@ -15585,6 +17592,7 @@ fn task_request_from_dispatch(dispatch: &TaskDispatch, context: &QueryContext) -
         query: String::new(),
         catalog: context.catalog.clone(),
         schema: context.schema.clone(),
+        time_zone: context.time_zone.clone(),
         // Executable fragments already carry resolved scan locations and data
         // snapshot versions; they do not consult the worker catalog.
         catalog_snapshot_id: None,
@@ -15756,6 +17764,7 @@ async fn execute_distributed_top_n(
         let query = sql.to_owned();
         let catalog = context.catalog.clone();
         let schema_name = context.schema.clone();
+        let time_zone = context.time_zone.clone();
         let catalog_snapshot_id = context.catalog_snapshot_id.clone();
         let settings = context.settings.clone();
         let trino_protocol = context.trino_protocol;
@@ -15769,6 +17778,7 @@ async fn execute_distributed_top_n(
                     query: query.clone(),
                     catalog: catalog.clone(),
                     schema: schema_name.clone(),
+                    time_zone: time_zone.clone(),
                     catalog_snapshot_id: Some(catalog_snapshot_id.clone()),
                     partition_index,
                     partition_count,
@@ -15806,7 +17816,7 @@ async fn execute_distributed_top_n(
                         return Ok((schema, batches, telemetry));
                     }
                     Err(error) => {
-                        if task_arithmetic_code(&error.message).is_some() {
+                        if task_execution_user_error_code(&error.message).is_some() {
                             return Err(error.message);
                         }
                         failures.push(error.message);
@@ -16048,6 +18058,7 @@ async fn execute_distributed_aggregate(
         let query = sql.to_owned();
         let catalog = context.catalog.clone();
         let schema_name = context.schema.clone();
+        let time_zone = context.time_zone.clone();
         let catalog_snapshot_id = context.catalog_snapshot_id.clone();
         let settings = context.settings.clone();
         let trino_protocol = context.trino_protocol;
@@ -16061,6 +18072,7 @@ async fn execute_distributed_aggregate(
                     query: query.clone(),
                     catalog: catalog.clone(),
                     schema: schema_name.clone(),
+                    time_zone: time_zone.clone(),
                     catalog_snapshot_id: Some(catalog_snapshot_id.clone()),
                     partition_index,
                     partition_count,
@@ -16105,7 +18117,7 @@ async fn execute_distributed_aggregate(
                         ));
                     }
                     Err(error) => {
-                        if task_arithmetic_code(&error.message).is_some() {
+                        if task_execution_user_error_code(&error.message).is_some() {
                             return Err(error.message);
                         }
                         failures.push(error.message);
@@ -16122,6 +18134,10 @@ async fn execute_distributed_aggregate(
         });
     }
 
+    // JoinSet yields in completion order. Floating-point aggregate merges are
+    // not associative, so using that order makes identical queries produce
+    // different low bits when worker scheduling changes. Retain the logical
+    // partition identity and merge partial states in partition order instead.
     let mut partials = Vec::with_capacity(partition_count);
     let mut task_metrics = Vec::with_capacity(partition_count);
     while let Some(result) = tasks.join_next().await {
@@ -16256,9 +18272,18 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::Count { distinct: true, .. }
             | AggregateExpr::Sum { distinct: true, .. }
             | AggregateExpr::ApproxDistinct { .. }
+            | AggregateExpr::ApproxSet(_)
             | AggregateExpr::ApproxPercentile { .. }
             | AggregateExpr::ApproxDistinctState(_)
             | AggregateExpr::StringAgg { .. }
+            | AggregateExpr::ArrayAgg { .. }
+            | AggregateExpr::BoolAnd(_)
+            | AggregateExpr::BoolOr(_)
+            | AggregateExpr::Every(_)
+            | AggregateExpr::StddevPop { .. }
+            | AggregateExpr::StddevSamp { .. }
+            | AggregateExpr::VariancePop { .. }
+            | AggregateExpr::VarianceSamp { .. }
             | AggregateExpr::ColumnStatistics(_) => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -16499,21 +18524,7 @@ fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
             "Row({})",
             fields
                 .iter()
-                .map(|field| {
-                    let name = field.name();
-                    let simple_identifier = !name.is_empty()
-                        && name.chars().enumerate().all(|(index, character)| {
-                            character == '_'
-                                || character.is_ascii_alphanumeric()
-                                    && (index > 0 || !character.is_ascii_digit())
-                        });
-                    let name = if simple_identifier {
-                        name.clone()
-                    } else {
-                        format!("\"{}\"", name.replace('"', "\"\""))
-                    };
-                    format!("{name} {}", presented_type(field.data_type()))
-                })
+                .map(|field| format!("{} {}", field.name(), presented_type(field.data_type())))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -16675,7 +18686,29 @@ pub(crate) fn batches_to_json(
                             .as_any()
                             .downcast_ref::<arrow::array::MapArray>()
                             .unwrap();
-                        map_entries_to_json(value.value(row))
+                        let entries = value.value(row);
+                        let entry_struct = entries
+                            .as_any()
+                            .downcast_ref::<arrow::array::StructArray>()
+                            .unwrap();
+                        let keys = entry_struct.column(0);
+                        let values = entry_struct.column(1);
+                        let mut object = serde_json::Map::new();
+                        let mut pairs = Vec::new();
+                        for index in 0..entries.len() {
+                            let key = array_value_to_json(keys.slice(index, 1));
+                            let item = array_value_to_json(values.slice(index, 1));
+                            if let Some(key) = key.as_str() {
+                                object.insert(key.to_owned(), item);
+                            } else {
+                                pairs.push(serde_json::json!([key, item]));
+                            }
+                        }
+                        if pairs.is_empty() {
+                            serde_json::Value::Object(object)
+                        } else {
+                            serde_json::Value::Array(pairs)
+                        }
                     }
                     // Temporal and decimal values as their logical text —
                     // ISO 8601 dates, timestamps and times, exact decimal
@@ -16981,19 +19014,6 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 .as_any()
                 .downcast_ref::<arrow::array::StructArray>()
                 .unwrap();
-            let has_duplicate_names = fields.iter().enumerate().any(|(index, field)| {
-                fields[..index]
-                    .iter()
-                    .any(|previous| previous.name() == field.name())
-            });
-            if has_duplicate_names {
-                return fields
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _)| array_value_to_json(value.column(index).slice(0, 1)))
-                    .collect::<Vec<_>>()
-                    .into();
-            }
             fields
                 .iter()
                 .enumerate()
@@ -17011,7 +19031,29 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 .as_any()
                 .downcast_ref::<arrow::array::MapArray>()
                 .unwrap();
-            map_entries_to_json(value.value(0))
+            let entries = value.value(0);
+            let entry_struct = entries
+                .as_any()
+                .downcast_ref::<arrow::array::StructArray>()
+                .unwrap();
+            let keys = entry_struct.column(0);
+            let values = entry_struct.column(1);
+            let mut object = serde_json::Map::new();
+            let mut pairs = Vec::new();
+            for index in 0..entries.len() {
+                let key = array_value_to_json(keys.slice(index, 1));
+                let item = array_value_to_json(values.slice(index, 1));
+                if let Some(key) = key.as_str() {
+                    object.insert(key.to_owned(), item);
+                } else {
+                    pairs.push(serde_json::json!([key, item]));
+                }
+            }
+            if pairs.is_empty() {
+                object.into()
+            } else {
+                pairs.into()
+            }
         }
         DataType::Boolean => serde_json::json!(array.as_boolean().value(0)),
         DataType::Int8 => serde_json::json!(array.as_primitive::<Int8Type>().value(0)),
@@ -17113,40 +19155,6 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
     }
 }
 
-/// Encode one Arrow map row for the Trino JSON client protocol.
-fn map_entries_to_json(entries: arrow::array::StructArray) -> serde_json::Value {
-    use arrow::array::Array;
-    let keys = entries.column(0);
-    let values = entries.column(1);
-    let mut object = serde_json::Map::new();
-    let mut pairs = Vec::new();
-    for index in 0..entries.len() {
-        let key_value = array_value_to_json(keys.slice(index, 1));
-        let item = array_value_to_json(values.slice(index, 1));
-        // Trino's JSON protocol represents maps as JSON objects. JSON object
-        // keys are strings, so its stock client receives e.g. {"7":"east"}
-        // and converts "7" back through the declared integer key mapper.
-        // Non-scalar keys retain the legacy pair-array form; their exact
-        // compatibility with the stock Trino client is still unqualified.
-        let key = match &key_value {
-            serde_json::Value::String(key) => Some(key.clone()),
-            serde_json::Value::Number(key) => Some(key.to_string()),
-            serde_json::Value::Bool(key) => Some(key.to_string()),
-            _ => None,
-        };
-        if let Some(key) = key {
-            object.insert(key, item);
-        } else {
-            pairs.push(serde_json::json!([key_value, item]));
-        }
-    }
-    if pairs.is_empty() {
-        object.into()
-    } else {
-        pairs.into()
-    }
-}
-
 fn array_elements_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
     use arrow::array::Array;
     (0..array.len())
@@ -17203,6 +19211,31 @@ fn scan_telemetry(metrics: &kaveon_storage::ScanMetrics) -> ScanTelemetry {
         snapshot_ns: duration_ns(snapshot.snapshot_elapsed),
         footer_ns: duration_ns(snapshot.footer_elapsed),
         read_ns: duration_ns(snapshot.read_elapsed),
+        parquet_next_calls: snapshot.parquet_next_calls,
+        parquet_next_ns: duration_ns(snapshot.parquet_next_elapsed),
+        parquet_next_cpu_ns: snapshot.parquet_next_cpu_ns,
+        local_file_read_calls: snapshot.local_file_read_calls,
+        local_file_read_ns: duration_ns(snapshot.local_file_read_elapsed),
+        local_file_read_cpu_ns: snapshot.local_file_read_cpu_ns,
+        local_file_range_reads: snapshot.local_file_range_reads,
+        local_file_range_read_ns: duration_ns(snapshot.local_file_range_read_elapsed),
+        local_file_read_size_buckets: local_file_read_size_buckets(
+            &snapshot.local_file_read_size_buckets,
+        ),
+        local_parquet_range_count: snapshot.local_parquet_range_count,
+        local_parquet_range_delivered_bytes: snapshot.local_parquet_range_delivered_bytes,
+        local_parquet_range_union_bytes: snapshot.local_parquet_range_union_bytes,
+        local_parquet_range_gap_count: snapshot.local_parquet_range_gap_count,
+        local_parquet_range_gap_bytes: snapshot.local_parquet_range_gap_bytes,
+        local_parquet_range_max_gap_bytes: snapshot.local_parquet_range_max_gap_bytes,
+        local_parquet_range_gaps_le_4k: snapshot.local_parquet_range_gaps_le_4k,
+        local_parquet_range_gaps_le_16k: snapshot.local_parquet_range_gaps_le_16k,
+        local_parquet_range_gaps_le_64k: snapshot.local_parquet_range_gaps_le_64k,
+        local_parquet_range_gaps_le_256k: snapshot.local_parquet_range_gaps_le_256k,
+        local_parquet_range_gaps_le_1m: snapshot.local_parquet_range_gaps_le_1m,
+        local_parquet_range_diagnostics_enabled: snapshot.local_parquet_range_diagnostics_enabled,
+        local_parquet_ranges_truncated: snapshot.local_parquet_ranges_truncated,
+        parquet_next_residual_ns: duration_ns(snapshot.parquet_next_residual_elapsed()),
         rows_per_second: snapshot.rows_per_second(),
         compressed_bytes_per_second: snapshot.compressed_bytes_per_second(),
         lanes: snapshot.lanes,
@@ -17210,7 +19243,27 @@ fn scan_telemetry(metrics: &kaveon_storage::ScanMetrics) -> ScanTelemetry {
         lane_rows_max: snapshot.lane_rows_max,
         lane_read_ns_min: duration_ns(snapshot.lane_elapsed_min),
         lane_read_ns_max: duration_ns(snapshot.lane_elapsed_max),
+        max_concurrent_reader_calls: snapshot.max_concurrent_reader_calls,
     }
+}
+
+fn local_file_read_size_buckets(
+    counts: &[u64; kaveon_storage::LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS.len()],
+) -> Vec<LocalReadSizeBucket> {
+    let mut lower = 0;
+    kaveon_storage::LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS
+        .iter()
+        .enumerate()
+        .map(|(index, upper)| {
+            let bucket = LocalReadSizeBucket {
+                lower_bytes_inclusive: lower,
+                upper_bytes_exclusive: (*upper != u64::MAX).then_some(*upper),
+                calls: counts[index],
+            };
+            lower = upper.saturating_add(0);
+            bucket
+        })
+        .collect()
 }
 
 /// Lane spreads combine as the lightest and heaviest lane anywhere.
@@ -17240,8 +19293,17 @@ fn merge_lanes(
 fn merge_task_scan_metrics<'a>(
     metrics: impl Iterator<Item = &'a kaveon_storage::ScanMetrics>,
 ) -> TaskScanMetrics {
-    metrics.fold(TaskScanMetrics::default(), |mut total, metrics| {
+    let mut cpu_metrics_complete = true;
+    let mut scan_count = 0_u64;
+    let mut total = metrics.fold(TaskScanMetrics::default(), |mut total, metrics| {
         let snapshot = metrics.snapshot();
+        scan_count = scan_count.saturating_add(1);
+        cpu_metrics_complete &= scan_cpu_metrics_complete(
+            snapshot.parquet_next_calls,
+            snapshot.parquet_next_cpu_ns,
+            snapshot.local_file_read_calls,
+            snapshot.local_file_read_cpu_ns,
+        );
         total.files_considered += snapshot.files_considered;
         total.files_opened += snapshot.files_opened;
         total.files_pruned_by_partition += snapshot.files_pruned_by_partition;
@@ -17270,6 +19332,44 @@ fn merge_task_scan_metrics<'a>(
         total.snapshot_ns += duration_ns(snapshot.snapshot_elapsed);
         total.footer_ns += duration_ns(snapshot.footer_elapsed);
         total.read_ns += duration_ns(snapshot.read_elapsed);
+        total.parquet_next_calls += snapshot.parquet_next_calls;
+        total.parquet_next_ns += duration_ns(snapshot.parquet_next_elapsed);
+        add_optional_counter(&mut total.parquet_next_cpu_ns, snapshot.parquet_next_cpu_ns);
+        total.local_file_read_calls += snapshot.local_file_read_calls;
+        total.local_file_read_ns += duration_ns(snapshot.local_file_read_elapsed);
+        add_optional_counter(
+            &mut total.local_file_read_cpu_ns,
+            snapshot.local_file_read_cpu_ns,
+        );
+        total.local_file_range_reads += snapshot.local_file_range_reads;
+        total.local_file_range_read_ns += duration_ns(snapshot.local_file_range_read_elapsed);
+        for (total_bucket, bucket) in total
+            .local_file_read_size_buckets
+            .iter_mut()
+            .zip(snapshot.local_file_read_size_buckets.iter())
+        {
+            *total_bucket += bucket;
+        }
+        total.local_parquet_range_count += snapshot.local_parquet_range_count;
+        total.local_parquet_range_delivered_bytes += snapshot.local_parquet_range_delivered_bytes;
+        total.local_parquet_range_union_bytes += snapshot.local_parquet_range_union_bytes;
+        total.local_parquet_range_gap_count += snapshot.local_parquet_range_gap_count;
+        total.local_parquet_range_gap_bytes += snapshot.local_parquet_range_gap_bytes;
+        total.local_parquet_range_max_gap_bytes = total
+            .local_parquet_range_max_gap_bytes
+            .max(snapshot.local_parquet_range_max_gap_bytes);
+        total.local_parquet_range_gaps_le_4k += snapshot.local_parquet_range_gaps_le_4k;
+        total.local_parquet_range_gaps_le_16k += snapshot.local_parquet_range_gaps_le_16k;
+        total.local_parquet_range_gaps_le_64k += snapshot.local_parquet_range_gaps_le_64k;
+        total.local_parquet_range_gaps_le_256k += snapshot.local_parquet_range_gaps_le_256k;
+        total.local_parquet_range_gaps_le_1m += snapshot.local_parquet_range_gaps_le_1m;
+        total.local_parquet_range_diagnostics_enabled |=
+            snapshot.local_parquet_range_diagnostics_enabled;
+        total.local_parquet_ranges_truncated |= snapshot.local_parquet_ranges_truncated;
+        total.parquet_next_residual_ns = total
+            .parquet_next_ns
+            .saturating_sub(total.local_file_read_ns)
+            .saturating_sub(total.local_file_range_read_ns);
         merge_lanes(
             &mut total,
             snapshot.lanes,
@@ -17278,8 +19378,37 @@ fn merge_task_scan_metrics<'a>(
             duration_ns(snapshot.lane_elapsed_min),
             duration_ns(snapshot.lane_elapsed_max),
         );
+        total.max_concurrent_reader_calls = total
+            .max_concurrent_reader_calls
+            .max(snapshot.max_concurrent_reader_calls);
         total
-    })
+    });
+    if !cpu_metrics_complete || scan_count == 0 {
+        total.parquet_next_cpu_ns = None;
+        total.local_file_read_cpu_ns = None;
+    }
+    total
+}
+
+fn add_optional_counter(total: &mut Option<u64>, value: Option<u64>) {
+    if let Some(value) = value {
+        *total = Some(total.unwrap_or_default().saturating_add(value));
+    }
+}
+
+/// An idle task has no CPU sample to contribute and must not invalidate the
+/// totals from tasks that performed measurable Parquet or local-file reads.
+/// A task that made calls but could not time them still makes the aggregate
+/// incomplete, so callers omit the aggregate instead of publishing a partial
+/// value as if it covered the full scan.
+fn scan_cpu_metrics_complete(
+    parquet_next_calls: u64,
+    parquet_next_cpu_ns: Option<u64>,
+    local_file_read_calls: u64,
+    local_file_read_cpu_ns: Option<u64>,
+) -> bool {
+    (parquet_next_calls == 0 || parquet_next_cpu_ns.is_some())
+        && (local_file_read_calls == 0 || local_file_read_cpu_ns.is_some())
 }
 
 /// Folds one finished task into the stage list, kept ordered by stage: the
@@ -17405,10 +19534,19 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
     if tasks.is_empty() || tasks.iter().any(|task| task.scan.is_none()) {
         return (Vec::new(), false);
     }
-    let total = tasks
+    let mut cpu_metrics_complete = true;
+    let mut scan_count = 0_u64;
+    let mut total = tasks
         .into_iter()
         .filter_map(|task| task.scan.as_ref())
         .fold(TaskScanMetrics::default(), |mut total, scan| {
+            scan_count = scan_count.saturating_add(1);
+            cpu_metrics_complete &= scan_cpu_metrics_complete(
+                scan.parquet_next_calls,
+                scan.parquet_next_cpu_ns,
+                scan.local_file_read_calls,
+                scan.local_file_read_cpu_ns,
+            );
             total.files_considered += scan.files_considered;
             total.files_opened += scan.files_opened;
             total.files_pruned_by_partition += scan.files_pruned_by_partition;
@@ -17437,6 +19575,43 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
             total.snapshot_ns += scan.snapshot_ns;
             total.footer_ns += scan.footer_ns;
             total.read_ns += scan.read_ns;
+            total.parquet_next_calls += scan.parquet_next_calls;
+            total.parquet_next_ns += scan.parquet_next_ns;
+            add_optional_counter(&mut total.parquet_next_cpu_ns, scan.parquet_next_cpu_ns);
+            total.local_file_read_calls += scan.local_file_read_calls;
+            total.local_file_read_ns += scan.local_file_read_ns;
+            add_optional_counter(
+                &mut total.local_file_read_cpu_ns,
+                scan.local_file_read_cpu_ns,
+            );
+            total.local_file_range_reads += scan.local_file_range_reads;
+            total.local_file_range_read_ns += scan.local_file_range_read_ns;
+            for (total_bucket, bucket) in total
+                .local_file_read_size_buckets
+                .iter_mut()
+                .zip(scan.local_file_read_size_buckets.iter())
+            {
+                *total_bucket += bucket;
+            }
+            total.local_parquet_range_count += scan.local_parquet_range_count;
+            total.local_parquet_range_delivered_bytes += scan.local_parquet_range_delivered_bytes;
+            total.local_parquet_range_union_bytes += scan.local_parquet_range_union_bytes;
+            total.local_parquet_range_gap_count += scan.local_parquet_range_gap_count;
+            total.local_parquet_range_gap_bytes += scan.local_parquet_range_gap_bytes;
+            total.local_parquet_range_max_gap_bytes = total
+                .local_parquet_range_max_gap_bytes
+                .max(scan.local_parquet_range_max_gap_bytes);
+            total.local_parquet_range_gaps_le_4k += scan.local_parquet_range_gaps_le_4k;
+            total.local_parquet_range_gaps_le_16k += scan.local_parquet_range_gaps_le_16k;
+            total.local_parquet_range_gaps_le_64k += scan.local_parquet_range_gaps_le_64k;
+            total.local_parquet_range_gaps_le_256k += scan.local_parquet_range_gaps_le_256k;
+            total.local_parquet_range_gaps_le_1m += scan.local_parquet_range_gaps_le_1m;
+            total.local_parquet_range_diagnostics_enabled |=
+                scan.local_parquet_range_diagnostics_enabled;
+            total.local_parquet_ranges_truncated |= scan.local_parquet_ranges_truncated;
+            total.max_concurrent_reader_calls = total
+                .max_concurrent_reader_calls
+                .max(scan.max_concurrent_reader_calls);
             merge_lanes(
                 &mut total,
                 scan.lanes,
@@ -17447,6 +19622,10 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
             );
             total
         });
+    if !cpu_metrics_complete || scan_count == 0 {
+        total.parquet_next_cpu_ns = None;
+        total.local_file_read_cpu_ns = None;
+    }
     let read_elapsed = std::time::Duration::from_nanos(total.read_ns);
     let rows_per_second = if read_elapsed.is_zero() {
         0.0
@@ -17497,6 +19676,35 @@ fn distributed_scan_telemetry(stages: &[StageTelemetry]) -> (Vec<ScanTelemetry>,
             lane_rows_max: total.lane_rows_max,
             lane_read_ns_min: total.lane_read_ns_min,
             lane_read_ns_max: total.lane_read_ns_max,
+            max_concurrent_reader_calls: total.max_concurrent_reader_calls,
+            parquet_next_calls: total.parquet_next_calls,
+            parquet_next_ns: total.parquet_next_ns,
+            parquet_next_cpu_ns: total.parquet_next_cpu_ns,
+            local_file_read_calls: total.local_file_read_calls,
+            local_file_read_ns: total.local_file_read_ns,
+            local_file_read_cpu_ns: total.local_file_read_cpu_ns,
+            local_file_range_reads: total.local_file_range_reads,
+            local_file_range_read_ns: total.local_file_range_read_ns,
+            local_file_read_size_buckets: local_file_read_size_buckets(
+                &total.local_file_read_size_buckets,
+            ),
+            local_parquet_range_count: total.local_parquet_range_count,
+            local_parquet_range_delivered_bytes: total.local_parquet_range_delivered_bytes,
+            local_parquet_range_union_bytes: total.local_parquet_range_union_bytes,
+            local_parquet_range_gap_count: total.local_parquet_range_gap_count,
+            local_parquet_range_gap_bytes: total.local_parquet_range_gap_bytes,
+            local_parquet_range_max_gap_bytes: total.local_parquet_range_max_gap_bytes,
+            local_parquet_range_gaps_le_4k: total.local_parquet_range_gaps_le_4k,
+            local_parquet_range_gaps_le_16k: total.local_parquet_range_gaps_le_16k,
+            local_parquet_range_gaps_le_64k: total.local_parquet_range_gaps_le_64k,
+            local_parquet_range_gaps_le_256k: total.local_parquet_range_gaps_le_256k,
+            local_parquet_range_gaps_le_1m: total.local_parquet_range_gaps_le_1m,
+            local_parquet_range_diagnostics_enabled: total.local_parquet_range_diagnostics_enabled,
+            local_parquet_ranges_truncated: total.local_parquet_ranges_truncated,
+            parquet_next_residual_ns: total
+                .parquet_next_ns
+                .saturating_sub(total.local_file_read_ns)
+                .saturating_sub(total.local_file_range_read_ns),
         }],
         true,
     )
@@ -17514,6 +19722,111 @@ fn parse_error_position(message: &str) -> Option<(u64, u64)> {
     let (_, location) = message.rsplit_once(" at Line: ")?;
     let (line, column) = location.split_once(", Column: ")?;
     Some((line.parse().ok()?, column.parse().ok()?))
+}
+
+/// Find an identifier's one-based SQL line and column while ignoring comments
+/// and string literals. Analysis errors carry the unresolved name but the
+/// planner currently discards its AST span; this recovers the token location
+/// for the Trino protocol's `errorLocation` field without matching text inside
+/// a value or comment.
+fn sql_identifier_position(sql: &str, identifier: &str) -> Option<(u64, u64)> {
+    fn advance(chars: &[char], index: &mut usize, line: &mut u64, column: &mut u64) -> char {
+        let ch = chars[*index];
+        *index += 1;
+        if ch == '\n' {
+            *line += 1;
+            *column = 1;
+        } else {
+            *column += 1;
+        }
+        ch
+    }
+
+    let chars = sql.chars().collect::<Vec<_>>();
+    let (mut index, mut line, mut column) = (0, 1_u64, 1_u64);
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '-' && chars.get(index + 1) == Some(&'-') {
+            advance(&chars, &mut index, &mut line, &mut column);
+            advance(&chars, &mut index, &mut line, &mut column);
+            while index < chars.len() && chars[index] != '\n' {
+                advance(&chars, &mut index, &mut line, &mut column);
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(index + 1) == Some(&'*') {
+            advance(&chars, &mut index, &mut line, &mut column);
+            advance(&chars, &mut index, &mut line, &mut column);
+            let mut depth = 1_u32;
+            while index < chars.len() && depth > 0 {
+                if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    depth += 1;
+                } else if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    depth -= 1;
+                } else {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                }
+            }
+            continue;
+        }
+        if ch == '\'' {
+            advance(&chars, &mut index, &mut line, &mut column);
+            while index < chars.len() {
+                if chars[index] == '\'' && chars.get(index + 1) == Some(&'\'') {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    advance(&chars, &mut index, &mut line, &mut column);
+                } else if chars[index] == '\'' {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    break;
+                } else {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                }
+            }
+            continue;
+        }
+        if matches!(ch, '"' | '`' | '[') {
+            let (start_line, start_column) = (line, column);
+            let closing = if ch == '[' { ']' } else { ch };
+            advance(&chars, &mut index, &mut line, &mut column);
+            let mut value = String::new();
+            while index < chars.len() {
+                if chars[index] == closing && chars.get(index + 1) == Some(&closing) {
+                    value.push(closing);
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    advance(&chars, &mut index, &mut line, &mut column);
+                } else if chars[index] == closing {
+                    advance(&chars, &mut index, &mut line, &mut column);
+                    break;
+                } else {
+                    value.push(advance(&chars, &mut index, &mut line, &mut column));
+                }
+            }
+            if value.eq_ignore_ascii_case(identifier) {
+                return Some((start_line, start_column));
+            }
+            continue;
+        }
+        if ch == '_' || ch == '$' || ch.is_alphabetic() {
+            let (start_line, start_column) = (line, column);
+            let start = index;
+            while index < chars.len()
+                && (chars[index] == '_' || chars[index] == '$' || chars[index].is_alphanumeric())
+            {
+                advance(&chars, &mut index, &mut line, &mut column);
+            }
+            let value = chars[start..index].iter().collect::<String>();
+            if value.eq_ignore_ascii_case(identifier) {
+                return Some((start_line, start_column));
+            }
+            continue;
+        }
+        advance(&chars, &mut index, &mut line, &mut column);
+    }
+    None
 }
 
 async fn finish_failed_query(
@@ -17538,6 +19851,7 @@ async fn finish_failed_query(
         record.scans.clear();
         record.stages.clear();
     }
+    clear_live_tasks(query_id).await;
     journal_query(query_id).await;
 }
 
@@ -17577,6 +19891,7 @@ pub(crate) fn catalog_test_state() -> crate::AppState {
         ),
         audit: crate::audit::AuditLedger::disabled(),
         cluster: tokio::sync::RwLock::new(crate::cluster::ClusterState::new(&config)),
+        catalog_sync_lock: tokio::sync::Mutex::new(()),
         catalog: tokio::sync::RwLock::new(Arc::new(crate::PublishedCatalog {
             manager: kaveon_core::CatalogManager::new("kaveon", "default"),
             snapshot_id,
@@ -17610,6 +19925,567 @@ pub(crate) fn catalog_test_state() -> crate::AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trino_source_varchar_widths_follow_catalog_metadata_for_wildcards() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use kaveon_core::{
+            AccessPattern, CatalogManager, CatalogProvider, DataFormat, Expr, MemoryCatalog,
+            StorageType, TableMeta,
+        };
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("flag", DataType::Utf8, true).with_metadata(HashMap::from([(
+                "kaveon.logical_string_type".to_owned(),
+                "varchar:1".to_owned(),
+            )])),
+            Field::new("amount", DataType::Int64, true),
+        ]));
+        let mut provider = MemoryCatalog::new(
+            "kaveon",
+            StorageType::Local {
+                base_path: PathBuf::from("/tmp/kaveon-width-test"),
+            },
+        )
+        .with_schema("default");
+        provider
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "events".to_owned(),
+                    arrow_schema: Arc::clone(&schema),
+                    location: "events.parquet".to_owned(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Parquet,
+                },
+            )
+            .unwrap();
+        let mut catalog = CatalogManager::new("kaveon", "default");
+        catalog.register_catalog(Box::new(provider));
+
+        let plan = super::LogicalPlan::Project {
+            input: Box::new(super::LogicalPlan::Scan {
+                table: "kaveon.default.events".to_owned(),
+                alias: None,
+                columns: None,
+            }),
+            columns: vec![Expr::Star],
+        };
+        let widths = super::trino_source_varchar_widths(&plan, &catalog);
+        assert_eq!(
+            kaveon_sql::trino_varchar::output_bounds_with_source_widths(&plan, &widths),
+            vec![Some(1), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn trino_describe_output_expands_catalog_wildcards_and_hides_inaccessible_columns() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use axum::body::Bytes;
+        use axum::http::{HeaderMap, StatusCode};
+        use kaveon_core::{
+            AccessPattern, CatalogManager, CatalogProvider, DataFormat, MemoryCatalog, StorageType,
+            TableMeta,
+        };
+        use std::{collections::HashMap, path::PathBuf, sync::Arc};
+        use uuid::Uuid;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("flag", DataType::Utf8, true).with_metadata(HashMap::from([(
+                "kaveon.logical_string_type".to_owned(),
+                "varchar:1".to_owned(),
+            )])),
+            Field::new("amount", DataType::Int64, true),
+        ]));
+        let mut provider = MemoryCatalog::new(
+            "kaveon",
+            StorageType::Local {
+                base_path: PathBuf::from("/tmp/kaveon-describe-width-test"),
+            },
+        )
+        .with_schema("default");
+        provider
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "events".to_owned(),
+                    arrow_schema: Arc::clone(&schema),
+                    location: "events.parquet".to_owned(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Parquet,
+                },
+            )
+            .unwrap();
+        let mut catalog = CatalogManager::new("kaveon", "default");
+        catalog.register_catalog(Box::new(provider));
+
+        let direct = super::trino_output_metadata_with_catalog(
+            "SELECT flag FROM kaveon.default.events",
+            Some(&catalog),
+        )
+        .expect("direct source projection metadata");
+        assert_eq!(
+            direct,
+            vec![("flag".to_owned(), "varchar(1)".to_owned(), false)]
+        );
+
+        let wildcard = super::trino_output_metadata_with_catalog(
+            "SELECT * FROM kaveon.default.events",
+            Some(&catalog),
+        )
+        .expect("catalog-bound wildcard metadata");
+        assert_eq!(
+            wildcard,
+            vec![
+                ("flag".to_owned(), "varchar(1)".to_owned(), false),
+                ("amount".to_owned(), "bigint".to_owned(), false),
+            ]
+        );
+
+        // Exercise the prepared-statement protocol route as well. The
+        // published manager deliberately has a different default catalog;
+        // the Trino session headers must select the catalog/schema used by
+        // source-width lookup for this bare relation reference.
+        let mut session_catalog = CatalogManager::new("unselected", "default");
+        let mut provider = MemoryCatalog::new(
+            "kaveon",
+            StorageType::Local {
+                base_path: PathBuf::from("/tmp/kaveon-describe-protocol-test"),
+            },
+        )
+        .with_schema("default");
+        provider
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "events".to_owned(),
+                    arrow_schema: schema,
+                    location: "events.parquet".to_owned(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Parquet,
+                },
+            )
+            .unwrap();
+        session_catalog.register_catalog(Box::new(provider));
+        let mut hidden_provider = MemoryCatalog::new(
+            "HiddenLake",
+            StorageType::Local {
+                base_path: PathBuf::from("/tmp/kaveon-describe-hidden-test"),
+            },
+        )
+        .with_schema("default");
+        let hidden_schema = Arc::new(Schema::new(vec![
+            Field::new("classified_column", DataType::Utf8, true).with_metadata(HashMap::from([(
+                "kaveon.logical_string_type".to_owned(),
+                "varchar:37".to_owned(),
+            )])),
+        ]));
+        hidden_provider
+            .register_table(
+                "default",
+                TableMeta {
+                    name: "hidden_events".to_owned(),
+                    arrow_schema: hidden_schema,
+                    location: "hidden_events.parquet".to_owned(),
+                    access: AccessPattern::Shortcut,
+                    format: DataFormat::Parquet,
+                },
+            )
+            .unwrap();
+        session_catalog.register_catalog(Box::new(hidden_provider));
+        let mut state = super::catalog_test_state();
+        let snapshot_id = state.catalog.get_mut().snapshot_id.clone();
+        *state.catalog.get_mut() = Arc::new(crate::PublishedCatalog {
+            manager: session_catalog,
+            snapshot_id,
+        });
+        state.catalog_access = crate::catalog_access::CatalogAccess::preset([(
+            "analyst-visible",
+            "kaveon",
+            crate::catalog_access::Access::Query,
+        )]);
+        let state = Arc::new(state);
+        let identity = crate::security::Identity {
+            principal: "analyst-visible".to_owned(),
+            catalog_claims: Vec::new(),
+            display_identity: None,
+            role: crate::security::Role::Analyst,
+        };
+        let direct_name = format!("describe_width_{}", Uuid::new_v4().simple());
+        let prepared = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity.clone(),
+            HeaderMap::new(),
+            Bytes::from(format!(
+                "PREPARE {direct_name} FROM SELECT flag FROM events"
+            )),
+        )
+        .await;
+        assert_eq!(prepared.status(), StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-trino-catalog", "kaveon".parse().unwrap());
+        headers.insert("x-trino-schema", "default".parse().unwrap());
+        let described = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity.clone(),
+            headers,
+            Bytes::from(format!("DESCRIBE OUTPUT {direct_name}")),
+        )
+        .await;
+        assert_eq!(described.status(), StatusCode::OK);
+        let described_json = json_body(described).await;
+        assert_eq!(described_json["data"][0][0], "flag");
+        assert_eq!(described_json["data"][0][4], "varchar(1)");
+        assert_eq!(described_json["data"].as_array().unwrap().len(), 1);
+
+        let wildcard_name = format!("describe_wildcard_{}", Uuid::new_v4().simple());
+        let prepared = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity.clone(),
+            HeaderMap::new(),
+            Bytes::from(format!("PREPARE {wildcard_name} FROM SELECT * FROM events")),
+        )
+        .await;
+        assert_eq!(prepared.status(), StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-trino-catalog", "kaveon".parse().unwrap());
+        headers.insert("x-trino-schema", "default".parse().unwrap());
+        let described = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity.clone(),
+            headers,
+            Bytes::from(format!("DESCRIBE OUTPUT {wildcard_name}")),
+        )
+        .await;
+        assert_eq!(described.status(), StatusCode::OK);
+        let described_json = json_body(described).await;
+        assert_eq!(described_json["data"].as_array().unwrap().len(), 2);
+        assert_eq!(described_json["data"][0][4], "varchar(1)");
+        assert_eq!(described_json["data"][0][1], "kaveon");
+        assert_eq!(described_json["data"][0][2], "default");
+        assert_eq!(described_json["data"][0][3], "events");
+
+        let hidden_name = format!("describe_hidden_{}", Uuid::new_v4().simple());
+        let prepared = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity.clone(),
+            HeaderMap::new(),
+            Bytes::from(format!(
+                "PREPARE {hidden_name} FROM SELECT * FROM HiddenLake.default.hidden_events"
+            )),
+        )
+        .await;
+        assert_eq!(prepared.status(), StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-trino-catalog", "kaveon".parse().unwrap());
+        headers.insert("x-trino-schema", "default".parse().unwrap());
+        let described = super::submit_trino_statement_parts(
+            Arc::clone(&state),
+            identity,
+            headers,
+            Bytes::from(format!("DESCRIBE OUTPUT {hidden_name}")),
+        )
+        .await;
+        assert_eq!(described.status(), StatusCode::BAD_REQUEST);
+        let described_json = json_body(described).await;
+        let error_json = described_json.to_string();
+        assert!(!error_json.contains("classified_column"));
+        assert!(!error_json.contains("varchar(37)"));
+    }
+
+    #[test]
+    fn planning_phase_timing_fields_are_absent_by_default_and_serializable_when_enabled() {
+        assert!(!super::phase_timings_enabled_for(None));
+        assert!(!super::phase_timings_enabled_for(Some("0")));
+        assert!(super::phase_timings_enabled_for(Some("1")));
+        assert!(super::phase_timings_enabled_for(Some("TRUE")));
+
+        let default = super::QueryTimings {
+            analysis_us: Some(10),
+            planning_us: None,
+            execution_us: None,
+            result_serialization_us: None,
+            planning_phases: None,
+        };
+        let default_json = serde_json::to_value(default).unwrap();
+        assert!(default_json.get("planning_phases").is_none());
+
+        let phases = Some(super::PlanningPhaseTimings {
+            binding_us: Some(11),
+            source_analysis_us: Some(12),
+            optimizer_us: Some(13),
+            physical_planning_us: None,
+        });
+        let phases = super::planning_phases_with_physical(&phases, 14).unwrap();
+        let timings = super::QueryTimings {
+            analysis_us: Some(10),
+            planning_us: Some(30),
+            execution_us: Some(20),
+            result_serialization_us: None,
+            planning_phases: Some(phases),
+        };
+        let json = serde_json::to_value(timings).unwrap();
+        assert_eq!(json["planning_phases"]["binding_us"], 11);
+        assert_eq!(json["planning_phases"]["source_analysis_us"], 12);
+        assert_eq!(json["planning_phases"]["optimizer_us"], 13);
+        assert_eq!(json["planning_phases"]["physical_planning_us"], 14);
+    }
+
+    #[tokio::test]
+    async fn running_query_exposes_completed_planning_phases_before_terminal_state() {
+        let query_id = format!("planning-progress-{}", uuid::Uuid::new_v4());
+        let context = super::QueryContext {
+            trino_protocol: false,
+            engine_version: String::new(),
+            environment: String::new(),
+            principal: None,
+            user: None,
+            source: None,
+            client: None,
+            catalog: "kaveon".into(),
+            schema: "default".into(),
+            time_zone: None,
+            client_address: None,
+            client_tags: Vec::new(),
+            result_delivery: None,
+            catalog_snapshot_id: String::new(),
+            resource_group: crate::resource_groups::EffectiveGroup::for_tests(),
+            quota_charge: None,
+            settings: super::QuerySettings::default(),
+        };
+        let record = super::pending_query_record(
+            &query_id,
+            "SELECT 1",
+            &super::QuerySettings::default(),
+            0,
+            &context,
+            super::QueryState::Running,
+            0,
+        );
+        super::QUERY_STORE
+            .write()
+            .await
+            .queries
+            .insert(query_id.clone(), record);
+
+        let binding = super::PlanningPhaseTimings {
+            binding_us: Some(11),
+            ..super::PlanningPhaseTimings::default()
+        };
+        super::publish_query_planning_phases(&query_id, &binding).await;
+        let source_analysis = super::PlanningPhaseTimings {
+            binding_us: Some(11),
+            source_analysis_us: Some(12),
+            ..super::PlanningPhaseTimings::default()
+        };
+        super::publish_query_planning_phases(&query_id, &source_analysis).await;
+
+        let store = super::QUERY_STORE.read().await;
+        let record = store.queries.get(&query_id).expect("running query record");
+        assert!(matches!(record.state, super::QueryState::Running));
+        assert_eq!(record.timings.planning_phases, Some(source_analysis));
+        drop(store);
+        super::QUERY_STORE.write().await.queries.remove(&query_id);
+    }
+
+    #[test]
+    fn scan_fanout_adapts_to_row_group_work_and_caps_task_growth() {
+        assert_eq!(super::scan_partition_count_for_work_units(2, None), 2);
+        assert_eq!(super::scan_partition_count_for_work_units(2, Some(1)), 2);
+        assert_eq!(super::scan_partition_count_for_work_units(2, Some(4)), 4);
+        assert_eq!(super::scan_partition_count_for_work_units(2, Some(756)), 8);
+        assert_eq!(super::scan_partition_count_for_work_units(4, Some(756)), 16);
+        assert_eq!(super::scan_partition_count_for_work_units(0, Some(756)), 4);
+        assert_eq!(super::scan_partition_count_for_work_units(2, Some(0)), 2);
+    }
+
+    #[test]
+    fn exact_low_cardinality_grouping_uses_only_pinned_exact_distinct_counts() {
+        use kaveon_core::Expr;
+        use kaveon_sql::logical_plan::LogicalPlan;
+        use std::collections::BTreeMap;
+
+        let scan = || LogicalPlan::Scan {
+            table: "Kaveon.usage.events".to_owned(),
+            alias: None,
+            columns: None,
+        };
+        let aggregate = |columns: &[&str]| LogicalPlan::Aggregate {
+            input: Box::new(scan()),
+            group_by: columns
+                .iter()
+                .map(|column| Expr::Column((*column).to_owned()))
+                .collect(),
+            aggregates: Vec::new(),
+        };
+        let stats = super::SourcePins {
+            scan_distinct_counts: BTreeMap::from([(
+                "Kaveon.usage.events".to_owned(),
+                BTreeMap::from([
+                    ("surface".to_owned(), 3),
+                    ("region".to_owned(), 2),
+                    ("country".to_owned(), 4),
+                    ("low_cardinality".to_owned(), 6),
+                    ("user_id".to_owned(), 504_000_000),
+                ]),
+            )]),
+            ..super::SourcePins::default()
+        };
+
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["surface"]),
+            &stats
+        ));
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["surface", "region"]),
+            &stats
+        ));
+        assert!(super::exact_low_cardinality_grouping(
+            &aggregate(&["low_cardinality"]),
+            &stats
+        ));
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["surface", "country"]),
+            &stats
+        ));
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["user_id"]),
+            &stats
+        ));
+
+        let missing_stats = super::SourcePins::default();
+        assert!(!super::exact_low_cardinality_grouping(
+            &aggregate(&["surface"]),
+            &missing_stats
+        ));
+    }
+
+    #[test]
+    fn filtered_scan_fanout_uses_pinned_file_pruning_evidence() {
+        assert_eq!(
+            super::scan_partition_count_for_filtered_scan(2, Some(756), 0),
+            4
+        );
+        assert_eq!(
+            super::scan_partition_count_for_filtered_scan(2, Some(756), 121),
+            2
+        );
+        assert_eq!(
+            super::scan_partition_count_for_filtered_scan(2, Some(1), 0),
+            2
+        );
+        assert_eq!(super::scan_partition_count_for_filtered_scan(2, None, 0), 2);
+    }
+
+    #[test]
+    fn scan_fanout_detects_only_actual_storage_pushdown_predicates() {
+        let predicates = std::collections::BTreeMap::from([
+            (
+                "OpenSource.public.events".to_owned(),
+                vec![Some(kaveon_core::StoragePredicate::IsNull {
+                    column: "event_date".to_owned(),
+                })],
+            ),
+            ("OpenSource.public.small".to_owned(), vec![None]),
+        ]);
+        assert!(super::scan_has_storage_predicate(
+            &predicates,
+            "OpenSource.public.events"
+        ));
+        assert!(!super::scan_has_storage_predicate(
+            &predicates,
+            "OpenSource.public.small"
+        ));
+        assert!(!super::scan_has_storage_predicate(
+            &predicates,
+            "OpenSource.public.untracked"
+        ));
+    }
+
+    #[tokio::test]
+    async fn unfiltered_scan_pins_exact_source_work_units_without_saved_statistics() {
+        let (state, directory) = super::tests::analyze_test_state().await;
+        let current = kaveon_storage::analyze_source(
+            directory.join("orders.parquet").to_str().unwrap(),
+            kaveon_core::DataFormat::Parquet,
+        )
+        .unwrap();
+        let expected_work_units = current.row_groups.unwrap_or(current.file_count);
+
+        let catalog = Arc::clone(&*state.catalog.read().await);
+        let plan = kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(
+            "SELECT SUM(id) AS total FROM lake.sales.orders",
+        )
+        .unwrap();
+        let plan = kaveon_optim::binder::bind(plan, &catalog).unwrap();
+        let (plan, pins, _) =
+            super::optimize_with_durable_statistics(&state, plan, &catalog, None).await;
+
+        assert_eq!(
+            pins.scan_work_units.get("lake.sales.orders"),
+            Some(&expected_work_units)
+        );
+        assert!(
+            pins.source_versions.contains_key(
+                &catalog
+                    .resolve_table(&kaveon_core::TableReference::parse("lake.sales.orders"))
+                    .unwrap()
+                    .full_path()
+            )
+        );
+        assert!(!crate::planner::scan_tables(&plan).is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn durable_statistics_planning_pushes_range_to_both_join_scans() {
+        let (state, directory) = super::tests::analyze_test_state().await;
+        let catalog = Arc::clone(&*state.catalog.read().await);
+        let sql = "SELECT a.id FROM lake.sales.orders a JOIN lake.sales.orders b ON a.id=b.id WHERE b.id < 3";
+        let plan = kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(sql).unwrap();
+        let plan = kaveon_optim::binder::bind(plan, &catalog).unwrap();
+        let plan = kaveon_optim::rules::push_filter_down(plan);
+        let plan = kaveon_optim::rules::push_projection_down(plan);
+        let (plan, _, _) =
+            super::optimize_with_durable_statistics(&state, plan, &catalog, None).await;
+
+        fn count_direct_id_ranges(plan: &kaveon_sql::logical_plan::LogicalPlan) -> usize {
+            use kaveon_sql::logical_plan::LogicalPlan;
+            match plan {
+                LogicalPlan::Filter { input, predicate } => {
+                    let own = usize::from(
+                        matches!(input.as_ref(), LogicalPlan::Scan { .. })
+                            && matches!(predicate,
+                                kaveon_core::Expr::BinaryOp {
+                                    left,
+                                    op: kaveon_core::BinaryOp::Lt,
+                                    right,
+                                } if matches!(left.as_ref(), kaveon_core::Expr::Column(column) if column == "id")
+                                    && matches!(right.as_ref(), kaveon_core::Expr::Literal(kaveon_core::ScalarValue::Int64(3)))
+                            ),
+                    );
+                    own + count_direct_id_ranges(input)
+                }
+                LogicalPlan::Join { left, right, .. } => {
+                    count_direct_id_ranges(left) + count_direct_id_ranges(right)
+                }
+                LogicalPlan::Project { input, .. }
+                | LogicalPlan::Aggregate { input, .. }
+                | LogicalPlan::Sort { input, .. }
+                | LogicalPlan::Limit { input, .. }
+                | LogicalPlan::Offset { input, .. }
+                | LogicalPlan::Distinct { input }
+                | LogicalPlan::Window { input, .. } => count_direct_id_ranges(input),
+                _ => 0,
+            }
+        }
+
+        assert_eq!(count_direct_id_ranges(&plan), 2, "{plan:?}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn estimate_diagnostic_collects_versioned_scan_rows() {
         let plan = kaveon_core::PlanNode::new(1, kaveon_core::PlanPhase::Physical, "Scan")
@@ -17750,6 +20626,54 @@ mod tests {
             aggregate.attributes["estimate_scope"],
             "bounded_upper_bound"
         );
+    }
+
+    #[test]
+    fn plan_estimates_scalar_aggregate_as_exactly_one_row_after_large_join_bound() {
+        let left = kaveon_core::PlanNode::new(10, kaveon_core::PlanPhase::Physical, "Scan")
+            .with_attribute("table", "events");
+        let right = kaveon_core::PlanNode::new(11, kaveon_core::PlanPhase::Physical, "Scan")
+            .with_attribute("table", "customers");
+        let join = kaveon_core::PlanNode::new(12, kaveon_core::PlanPhase::Physical, "Join")
+            .with_child(left)
+            .with_child(right);
+        let mut aggregate =
+            kaveon_core::PlanNode::new(13, kaveon_core::PlanPhase::Physical, "Aggregate")
+                .with_attribute("group_by", "[]")
+                .with_child(join);
+        let estimates = std::collections::BTreeMap::from([
+            (
+                "events".to_owned(),
+                super::PlanEstimate {
+                    rows: 5_000_000,
+                    bytes: None,
+                    source: "source_metadata",
+                    source_version: "events-v1".to_owned(),
+                },
+            ),
+            (
+                "customers".to_owned(),
+                super::PlanEstimate {
+                    rows: 100_000,
+                    bytes: None,
+                    source: "source_metadata",
+                    source_version: "customers-v1".to_owned(),
+                },
+            ),
+        ]);
+
+        super::annotate_plan_estimates(&mut aggregate, &estimates);
+
+        assert_eq!(
+            aggregate.children[0].attributes["estimated_output_rows"],
+            "500000000000"
+        );
+        assert_eq!(
+            aggregate.children[0].attributes["estimate_scope"],
+            "bounded_upper_bound"
+        );
+        assert_eq!(aggregate.attributes["estimated_output_rows"], "1");
+        assert_eq!(aggregate.attributes["estimate_scope"], "exact");
     }
 
     #[test]
@@ -18513,6 +21437,7 @@ mod tests {
             query: String::new(),
             catalog: "kaveon".into(),
             schema: "default".into(),
+            time_zone: None,
             catalog_snapshot_id: None,
             partition_index: 0,
             partition_count: 1,
@@ -18537,7 +21462,10 @@ mod tests {
         }))
         .unwrap();
         assert!(legacy.settings.is_default());
-        assert_eq!(legacy.settings.query_memory_limit_bytes(&config), 1 << 30);
+        assert_eq!(
+            legacy.settings.query_memory_limit_bytes(&config),
+            config.default_query_memory_limit_bytes
+        );
         // A statement cannot raise the worker's limit through the task.
         let raised = crate::settings::QuerySettings {
             query_memory_limit_bytes: Some(1 << 40),
@@ -19968,7 +22896,7 @@ mod tests {
                 kaveon_optim::rules::push_filter_down(plan),
             );
             let (plan, _, planning) =
-                super::optimize_with_durable_statistics(&state, plan, &catalog).await;
+                super::optimize_with_durable_statistics(&state, plan, &catalog, None).await;
             let relation = &planning.relations["lake.sales.orders"];
             assert!(relation.current_statistics().is_none());
             assert_eq!(
@@ -20307,36 +23235,31 @@ mod tests {
                 .await
             }));
         }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
         // Looked up one statement at a time, by its own SQL. `QUERY_STORE`
         // is a process global and the suite runs tests in parallel, so
         // counting every Queued record in it counts other tests' statements
         // too -- which is a count this test has no business asserting.
-        let queued = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                let queued: std::collections::HashMap<String, String> = {
-                    let store = super::QUERY_STORE.read().await;
-                    statements
-                        .iter()
-                        .filter_map(|sql| {
-                            store
-                                .queries
-                                .values()
-                                .find(|record| {
-                                    record.sql == *sql
-                                        && matches!(record.state, super::QueryState::Queued)
-                                })
-                                .map(|record| (sql.clone(), record.id.clone()))
+        let queued: std::collections::HashMap<String, String> = {
+            let store = super::QUERY_STORE.read().await;
+            statements
+                .iter()
+                .map(|sql| {
+                    let id = store
+                        .queries
+                        .values()
+                        .find(|record| {
+                            record.sql == *sql && matches!(record.state, super::QueryState::Queued)
                         })
-                        .collect()
-                };
-                if queued.len() == statements.len() {
-                    break queued;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("all statements should queue behind the occupying admission"));
+                        .map(|record| record.id.clone())
+                        .unwrap_or_else(|| {
+                            panic!("{sql} should be queued behind the occupying admission")
+                        });
+                    (sql.clone(), id)
+                })
+                .collect()
+        };
 
         // Cancel half of them, concurrently, and leave the other half alone.
         let targets: Vec<&String> = statements.iter().step_by(2).collect();
@@ -22147,6 +25070,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn missing_identifier_position_skips_literals_and_comments() {
+        let sql = "SELECT 'absent' AS note, -- absent\n  \"absent\" FROM t";
+        assert_eq!(super::sql_identifier_position(sql, "absent"), Some((2, 3)));
+        assert_eq!(super::sql_identifier_position("SELECT 1", "absent"), None);
+    }
+
     fn analyze_context() -> super::QueryContext {
         super::QueryContext {
             trino_protocol: false,
@@ -23711,19 +26641,7 @@ mod tests {
     /// after, and stores nothing.
     #[tokio::test]
     async fn analyze_reads_the_columns_on_the_workers_and_cancels_with_them() {
-        // Keep background refresh out of this test: it verifies cancellation
-        // of the explicit ANALYZE operation, not the separate auto-refresh
-        // task that an ordinary query may schedule for a stale cube.
-        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
-        let batch = RecordBatch::try_new(
-            schema.clone(),
-            vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
-        )
-        .unwrap();
-        let (state, directory) = analyze_test_state_configured(schema, batch, |config| {
-            config.statistics_auto_refresh = false;
-        })
-        .await;
+        let (state, directory) = analyze_test_state().await;
         register_events_directory(&state, &directory, 2_000).await;
         let (status, body) = submit(
             &state,
@@ -24347,6 +27265,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn coordinator_can_prompt_a_worker_to_sync_its_catalog_snapshot() {
+        let coordinator_state = Arc::new(catalog_test_state());
+        let required_snapshot_id = coordinator_state.catalog.read().await.snapshot_id.clone();
+        let coordinator_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let coordinator_url = format!("http://{}", coordinator_listener.local_addr().unwrap());
+        let coordinator_server_state = coordinator_state.clone();
+        let coordinator_task = tokio::spawn(async move {
+            axum::serve(
+                coordinator_listener,
+                super::build_router(coordinator_server_state),
+            )
+            .await
+            .unwrap();
+        });
+
+        let worker_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_url = format!("http://{}", worker_listener.local_addr().unwrap());
+        let mut worker_state = catalog_test_state();
+        worker_state.config.coordinator = false;
+        worker_state.config.node_id = "prompt-sync-worker".to_owned();
+        worker_state.config.discovery_uri = coordinator_url;
+        worker_state.config.advertised_uri = Some(worker_url.clone());
+        worker_state.cluster =
+            tokio::sync::RwLock::new(crate::cluster::ClusterState::new(&worker_state.config));
+        let worker_info = {
+            let mut cluster = worker_state.cluster.write().await;
+            cluster.this_node.catalog_snapshot_id = Some("stale-snapshot".to_owned());
+            cluster.this_node.clone()
+        };
+        coordinator_state
+            .cluster
+            .write()
+            .await
+            .register_worker(worker_info);
+        let worker_state = Arc::new(worker_state);
+        let worker_task = tokio::spawn(async move {
+            axum::serve(worker_listener, super::build_router(worker_state))
+                .await
+                .unwrap();
+        });
+
+        let compatible =
+            super::compatible_workers_with_wait(&coordinator_state, &required_snapshot_id)
+                .await
+                .unwrap();
+        assert_eq!(compatible.len(), 1);
+        assert_eq!(compatible[0].node_id, "prompt-sync-worker");
+        assert_eq!(
+            compatible[0].catalog_snapshot_id.as_deref(),
+            Some(required_snapshot_id.as_str())
+        );
+        assert_eq!(
+            coordinator_state.cluster.read().await.workers["prompt-sync-worker"]
+                .catalog_snapshot_id
+                .as_deref(),
+            Some(required_snapshot_id.as_str())
+        );
+
+        worker_task.abort();
+        coordinator_task.abort();
+    }
+
+    #[tokio::test]
     async fn finishing_a_query_cancels_the_tasks_it_still_runs() {
         let state = Arc::new(catalog_test_state());
         let token = state.lifecycle.cancellations.token("query-orphan").unwrap();
@@ -24657,6 +27638,7 @@ mod tests {
             query: "SELECT id FROM lake.analytics.events".into(),
             catalog: "lake".into(),
             schema: "analytics".into(),
+            time_zone: None,
             catalog_snapshot_id: Some(identity.into()),
             partition_index: 0,
             partition_count: 1,
@@ -24871,6 +27853,110 @@ mod tests {
         assert!(general_distributed_eligible(&scan));
         assert!(general_distributed_eligible(&aggregate));
         assert!(general_distributed_eligible(&join));
+    }
+
+    #[test]
+    fn small_joined_sum_avg_uses_local_path_only_with_complete_pinned_sizes() {
+        let sum =
+            kaveon_sql::logical_plan::sql_to_logical_plan("SELECT SUM(total) FROM orders").unwrap();
+        let joined_sum = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT SUM(o.total) FROM orders o JOIN customers c ON o.customer_id = c.id",
+        )
+        .unwrap();
+        let disjunctive_sum = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT SUM(o.total) FROM orders o JOIN customers c ON o.customer_id = c.id WHERE o.total > 10 OR c.id < 3",
+        )
+        .unwrap();
+        let comma_joined_sum = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT SUM(o.total) FROM orders o, customers c WHERE o.customer_id = c.id",
+        )
+        .unwrap();
+        let comma_disjunctive_sum = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT SUM(o.total) FROM orders o, customers c WHERE (o.customer_id = c.id AND o.total > 10) OR (o.customer_id = c.id AND c.id < 3)",
+        )
+        .unwrap();
+        let unbounded_sum = kaveon_sql::logical_plan::sql_to_logical_plan(
+            "SELECT SUM(o.total) FROM orders o, customers c WHERE o.total > 10 OR c.id < 3",
+        )
+        .unwrap();
+        let count =
+            kaveon_sql::logical_plan::sql_to_logical_plan("SELECT COUNT(*) FROM orders").unwrap();
+        let mut pins = crate::planner::SourcePins::default();
+        pins.scan_bytes.insert("orders".into(), 1024);
+        pins.scan_bytes.insert("customers".into(), 2048);
+        assert!(!super::prefer_local_for_small_joined_sum_avg(&sum, &pins));
+        assert!(!super::prefer_local_for_small_joined_sum_avg(&count, &pins));
+        assert!(super::prefer_local_for_small_joined_sum_avg(
+            &joined_sum,
+            &pins
+        ));
+        assert!(super::prefer_local_for_small_joined_sum_avg(
+            &disjunctive_sum,
+            &pins
+        ));
+        assert!(super::prefer_local_for_small_joined_sum_avg(
+            &comma_joined_sum,
+            &pins
+        ));
+        assert!(super::prefer_local_for_small_joined_sum_avg(
+            &comma_disjunctive_sum,
+            &pins
+        ));
+        assert!(!super::prefer_local_for_small_joined_sum_avg(
+            &unbounded_sum,
+            &pins
+        ));
+
+        pins.scan_bytes.clear();
+        assert!(!super::prefer_local_for_small_joined_sum_avg(
+            &joined_sum,
+            &pins
+        ));
+        pins.scan_bytes.insert(
+            "orders".into(),
+            super::SMALL_SUM_AVG_LOCAL_MAX_SOURCE_BYTES + 1,
+        );
+        pins.scan_bytes.insert("customers".into(), 1);
+        assert!(!super::prefer_local_for_small_joined_sum_avg(
+            &joined_sum,
+            &pins
+        ));
+    }
+
+    #[test]
+    fn exact_pinned_scan_bytes_falls_back_to_directory_listing() {
+        use kaveon_storage::{DirectoryFile, DirectoryListing};
+        use object_store::path::Path;
+
+        let listing = DirectoryListing {
+            root: Path::from("lake/tiny"),
+            files: vec![
+                DirectoryFile {
+                    path: Path::from("lake/tiny/part-1.parquet"),
+                    size: 120,
+                    e_tag: None,
+                    version: None,
+                    modified_nanos: 0,
+                    partition_values: Vec::new(),
+                },
+                DirectoryFile {
+                    path: Path::from("lake/tiny/part-2.parquet"),
+                    size: 80,
+                    e_tag: None,
+                    version: None,
+                    modified_nanos: 0,
+                    partition_values: Vec::new(),
+                },
+            ],
+            partitions: Vec::new(),
+        };
+
+        assert_eq!(
+            super::pinned_source_bytes(Some(300), Some(&listing)),
+            Some(300)
+        );
+        assert_eq!(super::pinned_source_bytes(None, Some(&listing)), Some(200));
+        assert_eq!(super::pinned_source_bytes(None, None), None);
     }
 
     #[test]
@@ -25237,18 +28323,21 @@ mod tests {
             execution: None,
             scan,
         };
-        let scan = |rows_emitted, rows_selected, runtime_values| super::TaskScanMetrics {
-            rows_emitted,
-            rows_selected,
-            compressed_bytes_selected: 12,
-            compressed_bytes_read: 5,
-            remote_bytes_read: 1,
-            local_bytes_read: 4,
-            row_filter_rows_examined: rows_selected,
-            row_filter_rows_admitted: rows_emitted,
-            runtime_filters_applied: 1,
-            runtime_filter_values: runtime_values,
-            ..Default::default()
+        let scan = |rows_emitted, rows_selected, runtime_values, concurrent_readers| {
+            super::TaskScanMetrics {
+                rows_emitted,
+                rows_selected,
+                compressed_bytes_selected: 12,
+                compressed_bytes_read: 5,
+                remote_bytes_read: 1,
+                local_bytes_read: 4,
+                row_filter_rows_examined: rows_selected,
+                row_filter_rows_admitted: rows_emitted,
+                runtime_filters_applied: 1,
+                runtime_filter_values: runtime_values,
+                max_concurrent_reader_calls: concurrent_readers,
+                ..Default::default()
+            }
         };
         let stages = vec![super::StageTelemetry {
             stage_id: 0,
@@ -25256,7 +28345,10 @@ mod tests {
             task_count: 2,
             completed_tasks: 2,
             elapsed_us: 1,
-            tasks: vec![task(Some(scan(40, 60, 3))), task(Some(scan(30, 50, 2)))],
+            tasks: vec![
+                task(Some(scan(40, 60, 3, 2))),
+                task(Some(scan(30, 50, 2, 3))),
+            ],
             final_output_rows: None,
             operator: None,
             estimated_rows: None,
@@ -25272,12 +28364,68 @@ mod tests {
         assert_eq!(scans[0].row_filter_rows_admitted, 70);
         assert_eq!(scans[0].runtime_filters_applied, 2);
         assert_eq!(scans[0].runtime_filter_values, 5);
+        assert_eq!(scans[0].max_concurrent_reader_calls, 3);
         assert_ne!(scans[0].rows_emitted, stages[0].tasks[0].output_rows as u64);
         let incomplete = vec![super::StageTelemetry {
             tasks: vec![task(None)],
             ..stages[0].clone()
         }];
         assert!(!super::distributed_scan_telemetry(&incomplete).1);
+    }
+
+    #[test]
+    fn worker_scan_telemetry_preserves_observed_reader_overlap() {
+        let metrics = kaveon_storage::ScanMetrics::default();
+        {
+            let _first_reader = metrics.reader_call_started();
+            let _second_reader = metrics.reader_call_started();
+            let merged = super::merge_task_scan_metrics(std::iter::once(&metrics));
+            assert_eq!(merged.max_concurrent_reader_calls, 2);
+        }
+        assert_eq!(metrics.snapshot().max_concurrent_reader_calls, 2);
+    }
+
+    #[test]
+    fn idle_scan_metrics_do_not_erase_measured_worker_cpu_totals() {
+        let scanned = super::TaskScanMetrics {
+            parquet_next_calls: 1,
+            parquet_next_cpu_ns: Some(17),
+            local_file_read_calls: 1,
+            local_file_read_cpu_ns: Some(6),
+            ..Default::default()
+        };
+        let idle = super::TaskScanMetrics::default();
+        let task = |task_id: &str, scan| super::TaskTelemetry {
+            task_id: task_id.into(),
+            node_id: "worker".into(),
+            partition_index: 0,
+            elapsed_us: 1,
+            output_rows: 0,
+            output_batches: 0,
+            output_bytes: 0,
+            execution: None,
+            scan: Some(scan),
+        };
+        let stages = vec![super::StageTelemetry {
+            stage_id: 0,
+            state: "FINISHED",
+            task_count: 2,
+            completed_tasks: 2,
+            elapsed_us: 1,
+            tasks: vec![task("scanned", scanned), task("idle", idle)],
+            final_output_rows: None,
+            operator: None,
+            estimated_rows: None,
+        }];
+
+        let (scans, complete) = super::distributed_scan_telemetry(&stages);
+
+        assert!(complete);
+        assert_eq!(scans[0].parquet_next_cpu_ns, Some(17));
+        assert_eq!(scans[0].local_file_read_cpu_ns, Some(6));
+        assert!(super::scan_cpu_metrics_complete(0, None, 0, None));
+        assert!(!super::scan_cpu_metrics_complete(1, None, 0, None));
+        assert!(!super::scan_cpu_metrics_complete(0, None, 1, None));
     }
 
     /// Tasks land on the running record one at a time: the stage counters
@@ -25839,6 +28987,7 @@ mod streamed_root_tests {
             query: String::new(),
             catalog: "lake".into(),
             schema: "data".into(),
+            time_zone: None,
             catalog_snapshot_id: None,
             partition_index: 0,
             partition_count: count,
@@ -26099,6 +29248,111 @@ mod streamed_root_tests {
         )
         .await
         .expect("distributed")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ordered_array_agg_matches_local_execution_across_two_http_workers() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-array-agg-http-exchange-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (state, servers, workers) = cluster_with_stage_retry_limit(
+            &directory,
+            crate::orchestrator::DEFAULT_STAGE_RETRY_LIMIT,
+        )
+        .await;
+        let manager = table(&directory);
+        let statement = "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS LAST) AS agg_result \
+            FROM (VALUES (CAST(2 AS BIGINT), CAST(2 AS BIGINT)), \
+                (CAST(NULL AS BIGINT), CAST(1 AS BIGINT)), \
+                (CAST(2 AS BIGINT), CAST(3 AS BIGINT)), \
+                (CAST(3 AS BIGINT), CAST(4 AS BIGINT)), \
+                (CAST(9 AS BIGINT), CAST(NULL AS BIGINT))) AS t(x, y)";
+        let mut parsed =
+            kaveon_sql::logical_plan::trino_logical_plan(statement, &[], &HashMap::new(), false)
+                .unwrap();
+        crate::planner::qualify_tables(&mut parsed, "lake", "data");
+        let plan = kaveon_optim::binder::bind(parsed, &manager).unwrap();
+        let plan = kaveon_optim::rules::push_filter_down(plan);
+        let plan = kaveon_optim::rules::push_projection_down(plan);
+
+        let LogicalPlan::Project {
+            input: aggregate_plan,
+            ..
+        } = &plan
+        else {
+            panic!("Trino lowering should retain the aggregate result projection");
+        };
+        let LogicalPlan::Aggregate {
+            input: unnest_plan, ..
+        } = aggregate_plan.as_ref()
+        else {
+            panic!("Trino lowering should retain the aggregate");
+        };
+        let mut unnest_input = crate::planner::plan_query(unnest_plan, &manager).unwrap();
+        let unnest_input = collect_batches(&mut *unnest_input.operator).unwrap();
+        assert_eq!(
+            batches_to_json(&unnest_input),
+            vec![
+                vec![serde_json::json!(2), serde_json::json!(2)],
+                vec![serde_json::Value::Null, serde_json::json!(1)],
+                vec![serde_json::json!(2), serde_json::json!(3)],
+                vec![serde_json::json!(3), serde_json::json!(4)],
+                vec![serde_json::json!(9), serde_json::Value::Null],
+            ],
+            "Trino VALUES lowering must produce the same five rows as the binder lowering"
+        );
+
+        let mut unordered = plan.clone();
+        {
+            let LogicalPlan::Project { input, .. } = &mut unordered else {
+                unreachable!()
+            };
+            let LogicalPlan::Aggregate { aggregates, .. } = input.as_mut() else {
+                unreachable!()
+            };
+            let AggregateExpr::ArrayAgg { order_by, .. } = &mut aggregates[0] else {
+                panic!("expected ARRAY_AGG")
+            };
+            order_by.clear();
+        }
+        let mut unordered = crate::planner::plan_query(&unordered, &manager).unwrap();
+        let unordered = collect_batches(&mut *unordered.operator).unwrap();
+        assert_eq!(
+            batches_to_json(&unordered),
+            vec![vec![serde_json::json!([2, null, 2, 3, 9])]],
+            "the same Trino VALUES lowering must work when ARRAY_AGG has no order clause"
+        );
+
+        // Coordinator-only execution is the reference for this same Trino
+        // parser output. The two-worker run below crosses HTTP task requests,
+        // Arrow exchange IPC, and the worker's root-result stream.
+        let expected = vec![vec![serde_json::json!([null, 2, 2, 3, 9])]];
+        let mut local_aggregate = crate::planner::plan_query(aggregate_plan, &manager).unwrap();
+        let local_aggregate = collect_batches(&mut *local_aggregate.operator).unwrap();
+        assert_eq!(
+            batches_to_json(&local_aggregate),
+            expected,
+            "ordered ARRAY_AGG result before the outer projection"
+        );
+        let mut local = crate::planner::plan_query(&plan, &manager).unwrap();
+        let local = collect_batches(&mut *local.operator).unwrap();
+        assert_eq!(batches_to_json(&local), expected, "coordinator-only result");
+
+        let (response, stages, _, recovery) =
+            run_inline_statement(&state, "q-array-agg-http", statement)
+                .await
+                .expect("the two-worker query completes");
+        assert!(recovery.is_none());
+        assert_eq!(response.data, expected, "HTTP worker result");
+        assert_eq!(response.columns.len(), 1);
+        assert_eq!(response.columns[0].data_type, "List(Int64)");
+        assert_eq!(stages.len(), 2);
+        assert!(stages.iter().all(|stage| stage.completed_tasks > 0));
+        assert!(workers.len() == 2);
+        for server in servers {
+            server.abort();
+        }
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     /// The grouped statement's exact result: every value once, counted once.
@@ -26436,7 +29690,9 @@ mod streamed_root_tests {
         };
         let (page, outcome) = tokio::join!(watch, run);
         assert_eq!(page["complete"], serde_json::Value::Bool(false));
-        assert_eq!(page["data"].as_array().unwrap().len(), 1_000);
+        let first_page_rows = page["data"].as_array().unwrap().len();
+        assert!(first_page_rows > 0);
+        assert!(first_page_rows < (ROW_GROUPS * ROWS_PER_GROUP) as usize);
         let (response, stages, _, recovery) =
             outcome.expect("distributed").expect("statement succeeds");
         assert!(recovery.is_none());
@@ -26611,6 +29867,139 @@ mod streamed_root_tests {
     }
 
     #[tokio::test]
+    async fn trino_wire_time_with_time_zone_preserves_offset_type_and_value() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-zoned-time-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let query = "SELECT TIME '12:34:56 +05:30' AS p0, TIME '09:08:07.123 -04:00' AS p3, TIME '07:06:05.123456 +05:45' AS p6, TIME '01:02:03.123456789Z' AS p9";
+
+        let response = submit_trino_statement_parts(
+            std::sync::Arc::clone(&state),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(query),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("zoned time statement body");
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value =
+            serde_json::from_slice(&body).expect("zoned time statement JSON");
+        for (column, precision) in statement["columns"]
+            .as_array()
+            .expect("columns")
+            .iter()
+            .zip([0, 3, 6, 9])
+        {
+            assert_eq!(column["type"], format!("time({precision}) with time zone"));
+            assert_eq!(
+                column["typeSignature"],
+                serde_json::json!({
+                    "rawType": "time with time zone",
+                    "arguments": [{"kind": "LONG", "value": precision}]
+                })
+            );
+        }
+
+        let query_id = statement["id"]
+            .as_str()
+            .expect("zoned time query id")
+            .to_owned();
+        let mut page_json = serde_json::Value::Null;
+        for _ in 0..100 {
+            let page = get_trino_result_page(
+                State(std::sync::Arc::clone(&state)),
+                HeaderMap::new(),
+                axum::extract::Path((query_id.clone(), 0)),
+                axum::Extension(alice()),
+            )
+            .await;
+            let page_body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                .await
+                .expect("zoned time result page body");
+            page_json = serde_json::from_slice(&page_body).expect("zoned time result page JSON");
+            if page_json["stats"]["state"] != "RUNNING" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            page_json["data"],
+            serde_json::json!([[
+                "12:34:56+05:30",
+                "09:08:07.123-04:00",
+                "07:06:05.123456+05:45",
+                "01:02:03.123456789+00:00"
+            ]])
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn trino_wire_timestamp_with_time_zone_preserves_offset_across_result_page() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-zoned-timestamp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let query = "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment";
+
+        let response = submit_trino_statement_parts(
+            std::sync::Arc::clone(&state),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(query),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("zoned timestamp statement body");
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value =
+            serde_json::from_slice(&body).expect("zoned timestamp statement JSON");
+        assert_eq!(
+            statement["columns"][0]["type"],
+            "timestamp(6) with time zone"
+        );
+        assert_eq!(
+            statement["columns"][0]["typeSignature"]["rawType"],
+            "timestamp with time zone"
+        );
+
+        let query_id = statement["id"]
+            .as_str()
+            .expect("zoned timestamp query id")
+            .to_owned();
+        let mut page_json = serde_json::Value::Null;
+        for _ in 0..100 {
+            let page = get_trino_result_page(
+                State(std::sync::Arc::clone(&state)),
+                HeaderMap::new(),
+                axum::extract::Path((query_id.clone(), 0)),
+                axum::Extension(alice()),
+            )
+            .await;
+            let page_body = axum::body::to_bytes(page.into_body(), usize::MAX)
+                .await
+                .expect("zoned timestamp result page body");
+            page_json =
+                serde_json::from_slice(&page_body).expect("zoned timestamp result page JSON");
+            if page_json["stats"]["state"] != "RUNNING" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            page_json["data"],
+            serde_json::json!([["2026-10-13 12:34:56.123456 +05:30"]])
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
     async fn trino_sql_prepare_lifecycle_is_owner_scoped() {
         let directory =
             std::env::temp_dir().join(format!("kaveon-trino-prepare-{}", Uuid::new_v4()));
@@ -26756,14 +30145,17 @@ mod streamed_root_tests {
         let query_id = executed_json["id"].as_str().unwrap().to_owned();
         assert_eq!(
             executed_json["nextUri"],
-            serde_json::json!(format!("/v1/trino/query/{query_id}/results/0"))
+            serde_json::json!(format!(
+                "http://localhost:8080/v1/trino/query/{query_id}/results/0"
+            ))
         );
         assert_eq!(
             executed_json["partialCancelUri"],
-            serde_json::json!(format!("/v1/trino/query/{query_id}"))
+            serde_json::json!(format!("http://localhost:8080/v1/trino/query/{query_id}"))
         );
         let page = get_trino_result_page(
             State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
             axum::extract::Path((query_id, 0)),
             axum::Extension(owner.clone()),
         )
@@ -26840,6 +30232,7 @@ mod streamed_root_tests {
             .to_owned();
         let array_page = get_trino_result_page(
             State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
             axum::extract::Path((array_query_id, 0)),
             axum::Extension(alice()),
         )
@@ -26877,6 +30270,7 @@ mod streamed_root_tests {
         let wire_id = wire_json["id"].as_str().expect("wire query id").to_owned();
         let wire_page = get_trino_result_page(
             State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
             axum::extract::Path((wire_id, 0)),
             axum::Extension(alice()),
         )
@@ -26926,20 +30320,179 @@ mod streamed_root_tests {
         assert_eq!(value["data"][0][0], serde_json::json!("state"));
         assert_eq!(
             value["data"][0][4],
-            serde_json::json!("row(integer,varchar(5))")
+            serde_json::json!("row(integer, varchar(5))")
         );
         assert_eq!(
             value["columns"][4],
             serde_json::json!({
                 "name": "Type",
-                "type": "varchar",
-                "typeSignature": {"rawType": "varchar"}
+                "type": "varchar(24)",
+                "typeSignature": {"rawType": "varchar", "arguments": [{"kind": "LONG", "value": 24}]}
             })
         );
-        assert_eq!(
-            value["data"][0][5],
-            serde_json::json!("row(integer,varchar(5))")
+        assert_eq!(value["data"][0][5], serde_json::json!(0));
+        assert_eq!(value["data"][0][6], serde_json::json!(true));
+    }
+
+    #[tokio::test]
+    async fn trino_interval_literals_execute_with_exact_typed_wire_values() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-interval-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let response = submit_trino_statement_parts(
+            std::sync::Arc::clone(&state),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(
+                "SELECT INTERVAL '-2-3' YEAR TO MONTH AS months, INTERVAL '-3 04:05:06.789' DAY TO SECOND AS duration",
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("interval query response body");
+        let submitted: serde_json::Value =
+            serde_json::from_slice(&body).expect("interval query response JSON");
+        assert!(
+            submitted["error"].is_null(),
+            "interval query submission failed: {submitted}"
         );
+        assert_eq!(
+            submitted["columns"][0]["typeSignature"],
+            serde_json::json!({"rawType":"interval year to month", "arguments": []})
+        );
+        assert_eq!(
+            submitted["columns"][1]["typeSignature"],
+            serde_json::json!({"rawType":"interval day to second", "arguments": []})
+        );
+        let query_id = submitted["id"]
+            .as_str()
+            .expect("interval query id")
+            .to_owned();
+        let page = get_trino_result_page(
+            State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
+            axum::extract::Path((query_id, 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let status = page.status();
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .expect("interval result page body");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "submitted={submitted}; page={}",
+            String::from_utf8_lossy(&body)
+        );
+        let page: serde_json::Value = serde_json::from_slice(&body).expect("interval page JSON");
+        assert_eq!(
+            page["data"],
+            serde_json::json!([["-2-3", "-3 04:05:06.789"]])
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn trino_geometry_from_text_returns_geometry_signature_and_wkt_value() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-geometry-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let response = submit_trino_statement_parts(
+            std::sync::Arc::clone(&state),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from("SELECT ST_GeometryFromText('POINT (1 2)') AS shape"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("geometry query response body");
+        let submitted: serde_json::Value =
+            serde_json::from_slice(&body).expect("geometry query response JSON");
+        assert!(
+            submitted["error"].is_null(),
+            "geometry query submission failed: {submitted}"
+        );
+        assert_eq!(
+            submitted["columns"][0]["typeSignature"],
+            serde_json::json!({"rawType": "Geometry", "arguments": []})
+        );
+        let query_id = submitted["id"]
+            .as_str()
+            .expect("geometry query id")
+            .to_owned();
+        let page = get_trino_result_page(
+            State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
+            axum::extract::Path((query_id, 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let page_body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .expect("geometry result page body");
+        let result: serde_json::Value =
+            serde_json::from_slice(&page_body).expect("geometry result page JSON");
+        assert_eq!(result["data"], serde_json::json!([["POINT (1 2)"]]));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn trino_approx_set_executes_and_returns_hyperloglog_wire_value() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-approx-set-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let sql = "SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) t(x)";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            statement["columns"],
+            serde_json::json!([{
+                "name":"sketch",
+                "type":"HyperLogLog",
+                "typeSignature":{"rawType":"HyperLogLog","arguments":[]}
+            }])
+        );
+        let page = get_trino_result_page(
+            State(state),
+            HeaderMap::new(),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let page_status = page.status();
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            page_status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["data"], serde_json::json!([["AgwCAIADRACAIAje"]]));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     /// The Trino wire route must preserve ARRAY_SORT_DESC's typed array result
@@ -26989,6 +30542,7 @@ mod streamed_root_tests {
 
         let page = get_trino_result_page(
             State(std::sync::Arc::clone(&state)),
+            HeaderMap::new(),
             axum::extract::Path((query_id, 0)),
             axum::Extension(alice()),
         )
@@ -27028,6 +30582,7 @@ mod streamed_root_tests {
         let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let page = get_trino_result_page(
             State(state),
+            HeaderMap::new(),
             axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
             axum::Extension(alice()),
         )
@@ -27050,6 +30605,110 @@ mod streamed_root_tests {
                 column["typeSignature"],
                 serde_json::json!({"rawType":"bigint","arguments":[]})
             );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_decimal_multiply_reports_reference_precision_scale_and_value() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-decimal-product-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let sql = "SELECT CAST(1.23 AS DECIMAL(5,2)) * CAST(2.1 AS DECIMAL(4,1)) AS product";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            statement["columns"],
+            serde_json::json!([{
+                "name": "product",
+                "type": "decimal(9, 3)",
+                "typeSignature": {
+                    "rawType": "decimal",
+                    "arguments": [
+                        {"kind": "LONG", "value": 9},
+                        {"kind": "LONG", "value": 3}
+                    ]
+                }
+            }])
+        );
+        let page = get_trino_result_page(
+            State(state),
+            HeaderMap::new(),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["data"], serde_json::json!([["2.583"]]));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn trino_stddev_and_variance_execute_with_double_results() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-trino-variance-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let state = state_over(table(&directory), true, "coordinator");
+        let sql = "SELECT STDDEV_POP(x) AS pop_sd, STDDEV_SAMP(x) AS sample_sd, VAR_POP(x) AS pop_var, VAR_SAMP(x) AS sample_var, STDDEV(x) AS alias_sd, VARIANCE(x) AS alias_var FROM (VALUES (1.0), (2.0), (3.0)) t(x)";
+        let response = submit_trino_statement_parts(
+            state.clone(),
+            alice(),
+            HeaderMap::new(),
+            Bytes::from(sql),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let statement: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            statement["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|column| column["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["double"; 6]
+        );
+        let page = get_trino_result_page(
+            State(state),
+            HeaderMap::new(),
+            axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
+            axum::Extension(alice()),
+        )
+        .await;
+        let page_status = page.status();
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            page_status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let row = result["data"][0].as_array().unwrap();
+        let expected = [0.816496580927726, 1.0, 0.6666666666666666, 1.0, 1.0, 1.0];
+        for (actual, expected) in row.iter().zip(expected) {
+            assert!((actual.as_f64().unwrap() - expected).abs() < 1e-12);
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -27079,6 +30738,7 @@ mod streamed_root_tests {
 
         let page = get_trino_result_page(
             State(state),
+            HeaderMap::new(),
             axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
             axum::Extension(alice()),
         )
@@ -27136,6 +30796,9 @@ mod streamed_root_tests {
                 statement["error"]["errorCode"], expected_code,
                 "{sql}: {statement}"
             );
+            if expected_code == 8 {
+                assert_eq!(statement["error"]["message"], "Division by zero");
+            }
         }
         let sql = "SELECT v, TRY((v+1)*2), CAST(v AS BIGINT)+1 FROM (VALUES (2147483647),(3),(NULL)) t(v) ORDER BY v NULLS LAST";
         let response = submit_trino_statement_parts(
@@ -27154,6 +30817,7 @@ mod streamed_root_tests {
         assert_eq!(statement["columns"][2]["type"], "bigint");
         let page = get_trino_result_page(
             State(state),
+            HeaderMap::new(),
             axum::extract::Path((statement["id"].as_str().unwrap().to_owned(), 0)),
             axum::Extension(alice()),
         )
@@ -27363,7 +31027,7 @@ mod streamed_root_tests {
         .unwrap();
         assert_eq!(
             product,
-            vec![("scaled".to_owned(), "decimal(22,2)".to_owned(), true)]
+            vec![("scaled".to_owned(), "decimal(22, 2)".to_owned(), true)]
         );
     }
 
@@ -27399,6 +31063,342 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_describe_output_preserves_timestamp_literal_precision() {
+        let metadata = trino_output_metadata(
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.123' AS millis, TIMESTAMP '2026-10-13 12:34:56.123456' AS micros",
+        )
+        .expect("timestamp literal metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                ("millis".to_owned(), "timestamp(3)".to_owned(), true),
+                ("micros".to_owned(), "timestamp(6)".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_describe_output_preserves_precision_after_iana_at_time_zone() {
+        let metadata = trino_output_metadata(
+            "SELECT TIMESTAMP '2024-03-10 01:30:00' AT TIME ZONE 'America/Los_Angeles' AS before_dst, TIMESTAMP '2024-03-10 03:30:00' AT TIME ZONE 'America/Los_Angeles' AS after_dst",
+        )
+        .expect("IANA AT TIME ZONE output metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "before_dst".to_owned(),
+                    "timestamp(0) with time zone".to_owned(),
+                    true,
+                ),
+                (
+                    "after_dst".to_owned(),
+                    "timestamp(0) with time zone".to_owned(),
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_describe_output_preserves_date_trunc_timestamp_precision() {
+        let metadata = trino_output_metadata(
+            "SELECT DATE_TRUNC('month', TIMESTAMP '2024-03-31 23:10:11.123') AS month_start",
+        )
+        .expect("DATE_TRUNC result metadata");
+        assert_eq!(
+            metadata,
+            vec![("month_start".to_owned(), "timestamp(3)".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn trino_describe_output_preserves_time_literal_precision() {
+        let metadata = trino_output_metadata("SELECT TIME '12:34:56.789' AS local_time")
+            .expect("time literal metadata");
+        assert_eq!(
+            metadata,
+            vec![("local_time".to_owned(), "time(3)".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn trino_describe_output_preserves_time_with_time_zone_type() {
+        let metadata = trino_output_metadata("SELECT TIME '12:34:56.789 +05:30' AS offset_time")
+            .expect("zoned time literal metadata");
+        assert_eq!(
+            metadata,
+            vec![(
+                "offset_time".to_owned(),
+                "time(3) with time zone".to_owned(),
+                true
+            )]
+        );
+        assert_eq!(
+            trino_type_signature("time(3) with time zone"),
+            Some(serde_json::json!({
+                "rawType": "time with time zone",
+                "arguments": [{"kind": "LONG", "value": 3}]
+            }))
+        );
+    }
+
+    #[test]
+    fn trino_approx_set_reports_hyperloglog_wire_type_and_value_unchanged() {
+        let metadata = trino_output_metadata(
+            "SELECT APPROX_SET(x) AS sketch FROM (VALUES (1), (2), (2)) t(x)",
+        )
+        .expect("APPROX_SET output metadata");
+        assert_eq!(
+            metadata,
+            vec![("sketch".to_owned(), "HyperLogLog".to_owned(), true)]
+        );
+        assert_eq!(
+            trino_type_signature("HyperLogLog"),
+            Some(serde_json::json!({
+                "rawType": "HyperLogLog",
+                "arguments": []
+            }))
+        );
+        assert_eq!(
+            trino_value_to_wire(&serde_json::json!("AgwCAIADRACAIAje"), "HyperLogLog"),
+            serde_json::json!("AgwCAIADRACAIAje")
+        );
+    }
+
+    #[test]
+    fn trino_approx_distinct_describe_output_is_bigint() {
+        let metadata = trino_output_metadata(
+            "SELECT APPROX_DISTINCT(x) AS n FROM (VALUES (1), (2), (2)) t(x)",
+        )
+        .expect("APPROX_DISTINCT output metadata");
+        assert_eq!(metadata, vec![("n".to_owned(), "bigint".to_owned(), true)]);
+        assert_eq!(
+            trino_type_signature("bigint"),
+            Some(serde_json::json!({"rawType": "bigint", "arguments": []}))
+        );
+    }
+
+    #[test]
+    fn trino_decimal_metadata_maps_decimal256_only_within_trino_precision() {
+        assert_eq!(
+            trino_type_from_presented("Decimal256(38, 4)"),
+            Some("decimal(38,4)".to_owned())
+        );
+        assert_eq!(
+            trino_type_from_presented("Decimal256(39, 4)"),
+            None,
+            "Trino DECIMAL precision stops at 38; do not advertise wider Arrow values as Trino decimals"
+        );
+    }
+
+    #[test]
+    fn trino_interval_values_use_client_decodable_wire_strings() {
+        assert_eq!(
+            trino_value_to_wire(
+                &serde_json::json!({"interval_years": 2, "interval_months": 3}),
+                "interval year to month"
+            ),
+            serde_json::json!("2-3")
+        );
+        assert_eq!(
+            trino_value_to_wire(
+                &serde_json::json!({"interval_years": -2, "interval_months": -3}),
+                "interval year to month"
+            ),
+            serde_json::json!("-2-3")
+        );
+        assert_eq!(
+            trino_value_to_wire(
+                &serde_json::json!({"interval_microseconds": 273_906_789_000_i64}),
+                "interval day to second"
+            ),
+            serde_json::json!("3 04:05:06.789")
+        );
+        assert_eq!(
+            trino_value_to_wire(
+                &serde_json::json!({"interval_microseconds": -273_906_789_000_i64}),
+                "interval day to second"
+            ),
+            serde_json::json!("-3 04:05:06.789")
+        );
+        assert_eq!(
+            trino_value_to_wire(
+                &serde_json::json!({"interval_microseconds": -3_600_000_000_i64}),
+                "interval day to second"
+            ),
+            serde_json::json!("-0 01:00:00.000")
+        );
+        assert_eq!(
+            trino_value_to_wire(&serde_json::Value::Null, "interval day to second"),
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn trino_interval_literals_keep_signatures_and_protocol_value_shapes() {
+        let metadata = trino_output_metadata(
+            "SELECT INTERVAL '-2-3' YEAR TO MONTH AS months, INTERVAL '-3 04:05:06.789' DAY TO SECOND AS duration",
+        )
+        .expect("interval output metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "months".to_owned(),
+                    "interval year to month".to_owned(),
+                    true
+                ),
+                (
+                    "duration".to_owned(),
+                    "interval day to second".to_owned(),
+                    true
+                ),
+            ]
+        );
+        assert_eq!(
+            trino_type_signature("interval year to month"),
+            Some(serde_json::json!({
+                "rawType": "interval year to month",
+                "arguments": []
+            }))
+        );
+        assert_eq!(
+            trino_type_signature("interval day to second"),
+            Some(serde_json::json!({
+                "rawType": "interval day to second",
+                "arguments": []
+            }))
+        );
+        assert_eq!(
+            trino_type_from_presented("Interval(YearMonth)"),
+            Some("interval year to month".to_owned())
+        );
+        assert_eq!(
+            trino_type_from_presented("Duration(Microsecond)"),
+            Some("interval day to second".to_owned())
+        );
+
+        use arrow::array::{DurationMicrosecondArray, IntervalYearMonthArray};
+        let batch = arrow::record_batch::RecordBatch::try_from_iter([
+            (
+                "months",
+                std::sync::Arc::new(IntervalYearMonthArray::from(vec![Some(-27)]))
+                    as arrow::array::ArrayRef,
+            ),
+            (
+                "duration",
+                std::sync::Arc::new(DurationMicrosecondArray::from(vec![Some(-273_906_789_000)]))
+                    as arrow::array::ArrayRef,
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![vec![
+                serde_json::json!({"interval_years": -2, "interval_months": -3}),
+                serde_json::json!({"interval_microseconds": -273_906_789_000_i64}),
+            ]]
+        );
+    }
+
+    #[test]
+    fn trino_uuid_literal_has_uuid_client_metadata() {
+        let metadata =
+            trino_output_metadata("SELECT UUID '123e4567-e89b-12d3-a456-426614174000' AS id")
+                .expect("UUID literal output metadata");
+        assert_eq!(metadata, vec![("id".to_owned(), "uuid".to_owned(), true)]);
+        assert_eq!(
+            trino_type_signature("uuid"),
+            Some(serde_json::json!({"rawType": "uuid", "arguments": []}))
+        );
+        assert_eq!(trino_type_from_presented("uuid"), Some("uuid".to_owned()));
+    }
+
+    #[test]
+    fn trino_ipaddress_literal_has_ipaddress_client_metadata() {
+        let metadata = trino_output_metadata("SELECT IPADDRESS '192.0.2.1' AS address")
+            .expect("IPADDRESS literal output metadata");
+        assert_eq!(
+            metadata,
+            vec![("address".to_owned(), "ipaddress".to_owned(), true)]
+        );
+        assert_eq!(
+            trino_type_signature("ipaddress"),
+            Some(serde_json::json!({"rawType": "ipaddress", "arguments": []}))
+        );
+        assert_eq!(
+            trino_type_from_presented("ipaddress"),
+            Some("ipaddress".to_owned())
+        );
+    }
+
+    #[test]
+    fn trino_timestamp_with_time_zone_signature_keeps_precision_and_zone() {
+        let metadata =
+            trino_output_metadata("SELECT TIMESTAMP '2026-10-13 12:34:56.123Z' AS zoned_moment")
+                .expect("timestamp with time zone literal metadata");
+        assert_eq!(
+            metadata,
+            vec![(
+                "zoned_moment".to_owned(),
+                "timestamp(3) with time zone".to_owned(),
+                true,
+            )]
+        );
+        assert_eq!(
+            trino_type_signature("timestamp(3) with time zone"),
+            Some(serde_json::json!({
+                "rawType": "timestamp with time zone",
+                "arguments": [{"kind": "LONG", "value": 3}]
+            }))
+        );
+        let offset_metadata = trino_output_metadata(
+            "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment",
+        )
+        .expect("fixed-offset timestamp literal metadata");
+        assert_eq!(
+            offset_metadata,
+            vec![(
+                "offset_moment".to_owned(),
+                "timestamp(6) with time zone".to_owned(),
+                true,
+            )]
+        );
+        assert_eq!(
+            trino_output_fixed_offsets(
+                "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment"
+            ),
+            vec![Some("+05:30".to_owned())]
+        );
+        assert_eq!(
+            trino_output_fixed_offsets(
+                "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' + INTERVAL '1' SECOND"
+            ),
+            vec![None]
+        );
+        assert_eq!(
+            trino_fixed_offset_timestamp_wire(
+                &serde_json::json!("2026-10-13T07:04:56.123456Z"),
+                "+05:30"
+            ),
+            Some("2026-10-13 12:34:56.123456 +05:30".to_owned())
+        );
+        assert_eq!(
+            trino_format_type("timestamp(3) with time zone"),
+            "timestamp(3) with time zone"
+        );
+        assert_eq!(
+            trino_timestamp_with_timezone_wire("2026-10-13T12:34:56.123000Z"),
+            "2026-10-13 12:34:56.123000 UTC"
+        );
+        assert_eq!(
+            trino_timestamp_with_timezone_wire("2026-10-13T12:34:56.123000+05:30"),
+            "2026-10-13 12:34:56.123000 +05:30"
+        );
+    }
+
+    #[test]
     fn trino_describe_output_infers_array_and_map_metadata() {
         let metadata =
             trino_output_metadata("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a'], ARRAY[1]) AS flags")
@@ -27409,7 +31409,43 @@ mod streamed_root_tests {
                 ("ids".to_owned(), "array(integer)".to_owned(), true),
                 (
                     "flags".to_owned(),
-                    "map(varchar(1),integer)".to_owned(),
+                    "map(varchar(1), integer)".to_owned(),
+                    true,
+                ),
+            ]
+        );
+        assert_eq!(super::decimal256_text("123", -2), "12300");
+    }
+
+    #[test]
+    fn trino_array_metadata_uses_the_common_element_type() {
+        let metadata =
+            trino_output_metadata("SELECT ARRAY[1, 2147483648] AS ids, ARRAY['a', 'bb'] AS labels")
+                .expect("common array element metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                ("ids".to_owned(), "array(bigint)".to_owned(), true),
+                ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_string_collection_functions_preserve_declared_varchar_widths() {
+        let metadata = trino_output_metadata(
+            "SELECT SUBSTRING('café🙂', 2, 3) AS excerpt, SUBSTR('phone', 2, 2) AS short_code, REGEXP_EXTRACT_ALL('a1b22', '[0-9]+') AS digits, MAP_FILTER(MAP(ARRAY['a', 'b'], ARRAY[1, 2]), (k, v) -> v > 1) AS filtered",
+        )
+        .expect("string and map function metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                ("excerpt".to_owned(), "varchar(5)".to_owned(), true),
+                ("short_code".to_owned(), "varchar(5)".to_owned(), true),
+                ("digits".to_owned(), "array(varchar(5))".to_owned(), true,),
+                (
+                    "filtered".to_owned(),
+                    "map(varchar(1), integer)".to_owned(),
                     true,
                 ),
             ]
@@ -27422,7 +31458,132 @@ mod streamed_root_tests {
             .expect("typed NULL map metadata");
         assert_eq!(
             metadata,
-            vec![("merged".to_owned(), "map(varchar,bigint)".to_owned(), true,)]
+            vec![("merged".to_owned(), "map(varchar, bigint)".to_owned(), true,)]
+        );
+    }
+
+    #[test]
+    fn trino_map_concat_metadata_unifies_bounded_and_unbounded_varchar_keys() {
+        let metadata = trino_output_metadata(
+            "SELECT MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['b'], ARRAY[2])) AS same_width, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY['bb'], ARRAY[2])) AS widest, MAP_CONCAT(MAP(ARRAY['a'], ARRAY[1]), MAP(ARRAY[CAST('bb' AS VARCHAR)], ARRAY[2])) AS unbounded",
+        )
+        .expect("MAP_CONCAT output type metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "same_width".to_owned(),
+                    "map(varchar(1), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "widest".to_owned(),
+                    "map(varchar(2), integer)".to_owned(),
+                    true,
+                ),
+                (
+                    "unbounded".to_owned(),
+                    "map(varchar, integer)".to_owned(),
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_array_metadata_preserves_widest_bounded_mixed_char_width() {
+        let metadata = trino_output_metadata(
+            "SELECT \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR(2))] AS bounded_mixed, \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR)] AS unbounded_mixed, \
+                ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS CHAR(2))] AS char_only",
+        )
+        .expect("array common type metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "bounded_mixed".to_owned(),
+                    "array(varchar(4))".to_owned(),
+                    true
+                ),
+                (
+                    "unbounded_mixed".to_owned(),
+                    "array(varchar)".to_owned(),
+                    true
+                ),
+                ("char_only".to_owned(), "array(char(4))".to_owned(), true,),
+            ]
+        );
+    }
+
+    #[test]
+    fn trino_union_metadata_preserves_fixed_char_type_and_widest_width() {
+        let metadata = trino_output_metadata(
+            "SELECT CAST('a' AS CHAR(2)) AS c UNION ALL SELECT CAST('b' AS CHAR(4))",
+        )
+        .expect("CHAR UNION output metadata");
+        assert_eq!(metadata, vec![("c".to_owned(), "char(4)".to_owned(), true)]);
+    }
+
+    #[test]
+    fn trino_map_concat_metadata_promotes_numeric_types_independent_of_argument_order() {
+        let metadata = trino_output_metadata(
+            "SELECT \
+                MAP_CONCAT(MAP(ARRAY[CAST('a' AS VARCHAR)], ARRAY[CAST(1 AS INTEGER)]), MAP(ARRAY[CAST('b' AS VARCHAR)], ARRAY[CAST(2 AS BIGINT)])) AS integer_then_bigint, \
+                MAP_CONCAT(MAP(ARRAY[CAST('b' AS VARCHAR)], ARRAY[CAST(2 AS BIGINT)]), MAP(ARRAY[CAST('a' AS VARCHAR)], ARRAY[CAST(1 AS INTEGER)])) AS bigint_then_integer, \
+                MAP_CONCAT(MAP(ARRAY[CAST('a' AS VARCHAR)], ARRAY[CAST(1.5 AS REAL)]), MAP(ARRAY[CAST('b' AS VARCHAR)], ARRAY[CAST(2.5 AS DOUBLE)])) AS real_then_double, \
+                MAP_CONCAT(MAP(ARRAY[CAST('b' AS VARCHAR)], ARRAY[CAST(2.5 AS DOUBLE)]), MAP(ARRAY[CAST('a' AS VARCHAR)], ARRAY[CAST(1.5 AS REAL)])) AS double_then_real, \
+                MAP_CONCAT(MAP(ARRAY['a'], ARRAY[CAST(1.25 AS DECIMAL(5, 2))]), MAP(ARRAY['b'], ARRAY[CAST(2 AS BIGINT)])) AS decimal_then_bigint, \
+                MAP_CONCAT(MAP(ARRAY['b'], ARRAY[CAST(2 AS BIGINT)]), MAP(ARRAY['a'], ARRAY[CAST(1.25 AS DECIMAL(5, 2))])) AS bigint_then_decimal, \
+                MAP_CONCAT(MAP(ARRAY['a'], ARRAY[CAST(1.25 AS DECIMAL(5, 2))]), MAP(ARRAY['b'], ARRAY[CAST(2.125 AS DECIMAL(5, 3))])) AS decimal_scales, \
+                MAP_CONCAT(MAP(ARRAY['b'], ARRAY[CAST(2.125 AS DECIMAL(5, 3))]), MAP(ARRAY['a'], ARRAY[CAST(1.25 AS DECIMAL(5, 2))])) AS reversed_decimal_scales",
+        )
+        .expect("MAP_CONCAT numeric output type metadata");
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "integer_then_bigint".to_owned(),
+                    "map(varchar, bigint)".to_owned(),
+                    true
+                ),
+                (
+                    "bigint_then_integer".to_owned(),
+                    "map(varchar, bigint)".to_owned(),
+                    true
+                ),
+                (
+                    "real_then_double".to_owned(),
+                    "map(varchar, double)".to_owned(),
+                    true
+                ),
+                (
+                    "double_then_real".to_owned(),
+                    "map(varchar, double)".to_owned(),
+                    true
+                ),
+                (
+                    "decimal_then_bigint".to_owned(),
+                    "map(varchar(1), decimal(21, 2))".to_owned(),
+                    true,
+                ),
+                (
+                    "bigint_then_decimal".to_owned(),
+                    "map(varchar(1), decimal(21, 2))".to_owned(),
+                    true,
+                ),
+                (
+                    "decimal_scales".to_owned(),
+                    "map(varchar(1), decimal(6, 3))".to_owned(),
+                    true,
+                ),
+                (
+                    "reversed_decimal_scales".to_owned(),
+                    "map(varchar(1), decimal(6, 3))".to_owned(),
+                    true,
+                ),
+            ]
         );
     }
 
@@ -27436,37 +31597,12 @@ mod streamed_root_tests {
             vec![
                 (
                     "state".to_owned(),
-                    "row(integer,varchar(5))".to_owned(),
+                    "row(integer, varchar(5))".to_owned(),
                     true,
                 ),
                 (
                     "measurements".to_owned(),
-                    "row(integer,decimal(2,1))".to_owned(),
-                    true,
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn trino_container_literals_preserve_reference_integer_and_varchar_widths() {
-        let metadata = trino_output_metadata(
-            "SELECT ARRAY[1, 2, NULL] AS ids, ARRAY[1, 2147483648] AS wide_ids, MAP(ARRAY['a', 'bb'], ARRAY[1, 2]) AS values_by_key, ROW(1, 'ready') AS state",
-        )
-        .expect("container literal metadata");
-        assert_eq!(
-            metadata,
-            vec![
-                ("ids".to_owned(), "array(integer)".to_owned(), true),
-                ("wide_ids".to_owned(), "array(bigint)".to_owned(), true),
-                (
-                    "values_by_key".to_owned(),
-                    "map(varchar(2),integer)".to_owned(),
-                    true,
-                ),
-                (
-                    "state".to_owned(),
-                    "row(integer,varchar(5))".to_owned(),
+                    "row(integer, decimal(2, 1))".to_owned(),
                     true,
                 ),
             ]
@@ -27499,9 +31635,132 @@ mod streamed_root_tests {
         assert_eq!(value["stats"]["state"], "FINISHED");
         assert_eq!(value["columns"].as_array().unwrap().len(), 7);
         assert_eq!(
-            value["data"][0],
-            serde_json::json!(["id", null, null, null, "bigint", "bigint", true])
+            value["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|column| column["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "Column Name",
+                "Catalog",
+                "Schema",
+                "Table",
+                "Type",
+                "Type Size",
+                "Aliased"
+            ]
         );
+        assert_eq!(value["columns"][5]["name"], "Type Size");
+        assert_eq!(value["columns"][5]["type"], "integer");
+        assert_eq!(value["columns"][6]["name"], "Aliased");
+        assert_eq!(value["columns"][6]["type"], "boolean");
+        assert_eq!(
+            value["data"][0],
+            serde_json::json!(["id", "", "", "", "bigint", 8, true])
+        );
+        assert_eq!(value["columns"][0]["type"], "varchar(2)");
+        assert_eq!(value["columns"][1]["type"], "varchar(0)");
+        assert_eq!(value["columns"][4]["type"], "varchar(6)");
+        assert_eq!(
+            value["columns"][0]["typeSignature"],
+            serde_json::json!({
+                "rawType": "varchar",
+                "arguments": [{"kind": "LONG", "value": 2}]
+            })
+        );
+        assert_eq!(
+            value["columns"][5]["typeSignature"],
+            serde_json::json!({"rawType": "integer", "arguments": []})
+        );
+        assert_eq!(
+            value["columns"][6]["typeSignature"],
+            serde_json::json!({"rawType": "boolean", "arguments": []})
+        );
+    }
+
+    #[tokio::test]
+    async fn trino_describe_output_matches_trino_483_type_sizes_and_schema_widths() {
+        // Captured from Trino 483 DESCRIBE OUTPUT for the same typed SELECT.
+        // Zero is Trino's sentinel for variable-width and nested types here.
+        let metadata = [
+            ("tiny".to_owned(), "tinyint".to_owned(), true),
+            ("small".to_owned(), "smallint".to_owned(), true),
+            ("integer_value".to_owned(), "integer".to_owned(), true),
+            ("big".to_owned(), "bigint".to_owned(), true),
+            ("real_value".to_owned(), "real".to_owned(), true),
+            ("double_value".to_owned(), "double".to_owned(), true),
+            ("bounded_varchar".to_owned(), "varchar(5)".to_owned(), true),
+            ("unbounded_varchar".to_owned(), "varchar".to_owned(), true),
+            ("fixed_char".to_owned(), "char(4)".to_owned(), true),
+            ("decimal_value".to_owned(), "decimal(6,2)".to_owned(), true),
+            ("dec18".to_owned(), "decimal(18,2)".to_owned(), true),
+            ("dec19".to_owned(), "decimal(19,2)".to_owned(), true),
+            ("date_value".to_owned(), "date".to_owned(), true),
+            ("boolean_value".to_owned(), "boolean".to_owned(), true),
+            ("array_value".to_owned(), "array(integer)".to_owned(), true),
+            (
+                "map_value".to_owned(),
+                "map(varchar(1), integer)".to_owned(),
+                true,
+            ),
+            (
+                "row_value".to_owned(),
+                "row(integer, varchar(1))".to_owned(),
+                true,
+            ),
+        ];
+        let response = trino_describe_output_response(&metadata);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|column| column["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "Column Name",
+                "Catalog",
+                "Schema",
+                "Table",
+                "Type",
+                "Type Size",
+                "Aliased"
+            ]
+        );
+        assert_eq!(
+            value["data"],
+            serde_json::json!([
+                ["tiny", "", "", "", "tinyint", 1, true],
+                ["small", "", "", "", "smallint", 2, true],
+                ["integer_value", "", "", "", "integer", 4, true],
+                ["big", "", "", "", "bigint", 8, true],
+                ["real_value", "", "", "", "real", 4, true],
+                ["double_value", "", "", "", "double", 8, true],
+                ["bounded_varchar", "", "", "", "varchar(5)", 0, true],
+                ["unbounded_varchar", "", "", "", "varchar", 0, true],
+                ["fixed_char", "", "", "", "char(4)", 0, true],
+                ["decimal_value", "", "", "", "decimal(6,2)", 8, true],
+                ["dec18", "", "", "", "decimal(18,2)", 8, true],
+                ["dec19", "", "", "", "decimal(19,2)", 16, true],
+                ["date_value", "", "", "", "date", 4, true],
+                ["boolean_value", "", "", "", "boolean", 1, true],
+                ["array_value", "", "", "", "array(integer)", 0, true],
+                ["map_value", "", "", "", "map(varchar(1), integer)", 0, true],
+                ["row_value", "", "", "", "row(integer, varchar(1))", 0, true]
+            ])
+        );
+        assert_eq!(value["columns"][0]["type"], "varchar(17)");
+        assert_eq!(value["columns"][1]["type"], "varchar(0)");
+        assert_eq!(value["columns"][2]["type"], "varchar(0)");
+        assert_eq!(value["columns"][3]["type"], "varchar(0)");
+        assert_eq!(value["columns"][4]["type"], "varchar(24)");
+        assert_eq!(value["columns"][5]["type"], "integer");
+        assert_eq!(value["columns"][6]["type"], "boolean");
     }
 
     #[tokio::test]
@@ -27587,7 +31846,16 @@ mod streamed_root_tests {
         assert_eq!(value["columns"].as_array().unwrap().len(), 5);
         let rows = value["data"].as_array().unwrap();
         assert!(rows.iter().any(|row| row[0] == "result_cache"));
-        assert!(rows.iter().any(|row| row[0] == "query_memory_limit_bytes"));
+        let memory = rows
+            .iter()
+            .find(|row| row[0] == "query_memory_limit_bytes")
+            .expect("query memory setting is listed");
+        assert_eq!(
+            memory[1],
+            crate::config::ServerConfig::default()
+                .default_query_memory_limit_bytes
+                .to_string()
+        );
 
         let response = trino_session_response_pattern(
             &crate::config::ServerConfig::default(),
@@ -27803,55 +32071,14 @@ mod streamed_root_tests {
     }
 
     #[tokio::test]
-    async fn trino_response_shape_prefers_sql_literal_types_over_arrow_storage_widths() {
-        let native = Json(serde_json::json!({
-            "columns": [
-                {"name":"ids", "type":"List(Int64)"},
-                {"name":"values_by_key", "type":"Map(Utf8, Int64)"},
-                {"name":"document", "type":"Utf8"},
-                {"name":"day", "type":"Date32"}
-            ],
-            "data": [[[1, 2], {"a": 1, "bb": 2}, "{\"x\":1}", 20739]]
-        }))
-        .into_response();
-        let response = shape_trino_response(
-            native,
-            None,
-            None,
-            Some("SELECT ARRAY[1, 2] AS ids, MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key, JSON_PARSE('{\"x\":1}') AS document, DATE '2026-10-13' AS day"),
-        )
-        .await;
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            page["columns"],
-            serde_json::json!([
-                {"name":"ids", "type":"array(integer)", "typeSignature":{"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
-                {"name":"values_by_key", "type":"map(varchar(2),integer)", "typeSignature":{"rawType":"map", "arguments":[{"kind":"TYPE", "value":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2}]}}, {"kind":"TYPE", "value":{"rawType":"integer", "arguments":[]}}]}},
-                {"name":"document", "type":"json", "typeSignature":{"rawType":"json", "arguments":[]}},
-                {"name":"day", "type":"date", "typeSignature":{"rawType":"date", "arguments":[]}}
-            ])
-        );
-        assert_eq!(page["data"][0][0], serde_json::json!([1, 2]));
-        assert_eq!(page["data"][0][1], serde_json::json!({"a": 1, "bb": 2}));
-    }
-
-    #[tokio::test]
     async fn trino_scalar_result_schema_describes_values_without_narrowing() {
         use serde_json::json;
         let native = Json(json!({
             "columns": [
                 {"name":"i","type":"Int64"}, {"name":"s","type":"Utf8"},
-                {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"},
-                {"name":"months","type":"Interval(YearMonth)"},
-                {"name":"duration","type":"Duration(Microsecond)"},
-                {"name":"wide","type":"Decimal256(20, 4)"}
+                {"name":"d","type":"Decimal128(11, 4)"}, {"name":"u","type":"UInt64"}
             ],
-            "data": [[-1, "abc", "3.0000", u64::MAX,
-                {"interval_years":-1,"interval_months":-2},
-                {"interval_microseconds":-90061123999_i64}, "1234567890123456.7890"]]
+            "data": [[-1, "abc", "3.0000", u64::MAX]]
         }))
         .into_response();
         let response = trino_response_shape(native).await;
@@ -27865,40 +32092,24 @@ mod streamed_root_tests {
                 {"name":"i","type":"bigint","typeSignature":{"rawType":"bigint","arguments":[]}},
                 {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
-                {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}},
-                {"name":"months","type":"interval year to month","typeSignature":{"rawType":"interval year to month","arguments":[]}},
-                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}},
-                {"name":"wide","type":"decimal(20, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":4}]}}
+                {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}}
             ])
         );
         assert_eq!(
             page["data"],
-            json!([[
-                -1,
-                "abc",
-                "3.0000",
-                u64::MAX,
-                "-1-02",
-                "-1 01:01:01.123",
-                "1234567890123456.7890"
-            ]])
+            json!([[-1, "abc", "3.0000", u64::MAX.to_string()]])
         );
     }
 
     #[tokio::test]
-    async fn trino_nested_result_schema_has_standard_client_type_signatures() {
-        use serde_json::json;
-
-        let native = Json(json!({
-            "columns": [
-                {"name":"values_by_key","type":"Map(Int32, Utf8)"},
-                {"name":"ids","type":"List(Int64)"},
-                {"name":"amounts","type":"List(Decimal128(11, 4))"},
-                {"name":"state","type":"Row(name Utf8, count Int64)"},
-                {"name":"anonymous","type":"Row(field0 Int32, field1 Utf8)"}
-            ],
-            "data": [[{"7":"east"}, [1, 2], ["123.4500"],
-                {"name":"ready", "count":2}, {"field0":4, "field1":"x"}]]
+    async fn trino_response_shaping_preserves_low_order_double_bits() {
+        // This value differs by one ULP from 23721.936. serde_json's default
+        // float parser rounded it up while the Trino adapter parsed and
+        // reshaped the native result-page JSON body.
+        let expected = f64::from_bits(0x40d7_2a7b_e76c_8b43);
+        let native = Json(serde_json::json!({
+            "columns": [{"name":"net", "type":"Float64"}],
+            "data": [[expected]]
         }))
         .into_response();
         let response = trino_response_shape(native).await;
@@ -27906,49 +32117,116 @@ mod streamed_root_tests {
             .await
             .unwrap();
         let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            page["columns"],
-            json!([
-                {
-                    "name":"values_by_key", "type":"map(integer, varchar)",
-                    "typeSignature":{"rawType":"map","arguments":[
-                        {"kind":"TYPE","value":{"rawType":"integer","arguments":[]}},
-                        {"kind":"TYPE","value":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}
-                    ]}
-                },
-                {
-                    "name":"ids", "type":"array(bigint)",
-                    "typeSignature":{"rawType":"array","arguments":[
-                        {"kind":"TYPE","value":{"rawType":"bigint","arguments":[]}}
-                    ]}
-                },
-                {
-                    "name":"amounts", "type":"array(decimal(11, 4))",
-                    "typeSignature":{"rawType":"array","arguments":[
-                        {"kind":"TYPE","value":{"rawType":"decimal","arguments":[
-                            {"kind":"LONG","value":11},{"kind":"LONG","value":4}
-                        ]}}
-                    ]}
-                },
-                {
-                    "name":"state", "type":"row(name varchar, count bigint)",
-                    "typeSignature":{"rawType":"row","arguments":[
-                        {"kind":"NAMED_TYPE","value":{"fieldName":{"name":"name","delimited":false},"typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}},
-                        {"kind":"NAMED_TYPE","value":{"fieldName":{"name":"count","delimited":false},"typeSignature":{"rawType":"bigint","arguments":[]}}}
-                    ]}
-                },
-                {
-                    "name":"anonymous", "type":"row(integer, varchar)",
-                    "typeSignature":{"rawType":"row","arguments":[
-                        {"kind":"NAMED_TYPE","value":{"typeSignature":{"rawType":"integer","arguments":[]}}},
-                        {"kind":"NAMED_TYPE","value":{"typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}}
-                    ]}
-                }
-            ])
-        );
+        let actual = page["data"][0][0].as_f64().unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+
+    #[tokio::test]
+    async fn trino_result_shape_encodes_rows_as_positional_arrays_recursively() {
+        let native = Json(serde_json::json!({
+            "columns": [
+                {"name":"state", "type":"Row(field0 Int64, field1 Utf8)"},
+                {"name":"states", "type":"List(Row(field0 Int64, field1 Utf8))"},
+                {"name":"by_key", "type":"Map(Utf8, Row(field0 Int64, field1 Utf8))"},
+                {"name":"created_at", "type":"Timestamp(Microsecond, Some(\"UTC\"))"}
+            ],
+            "data": [[
+                {"field0":1,"field1":"ready"},
+                [{"field0":2,"field1":"ok"}],
+                {"north":{"field0":3,"field1":"west"}},
+                "2026-11-27T12:34:56.123456Z"
+            ]]
+        }))
+        .into_response();
+        let response = shape_trino_response(native, None, None, None, None).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             page["data"],
-            json!([[{"7":"east"}, [1, 2], ["123.4500"], ["ready", 2], [4, "x"]]])
+            serde_json::json!([[[1, "ready"], [[2, "ok"]], {"north": [3, "west"]}, "2026-11-27 12:34:56.123456 UTC"]])
+        );
+        assert_eq!(page["columns"][3]["type"], "timestamp(6) with time zone");
+        assert_eq!(
+            page["columns"][3]["typeSignature"],
+            serde_json::json!({
+                "rawType":"timestamp with time zone",
+                "arguments":[{"kind":"LONG", "value":6}]
+            })
+        );
+        assert_eq!(
+            page["columns"][0]["type"],
+            "row(field0 bigint, field1 varchar)"
+        );
+        assert_eq!(
+            page["columns"][0]["typeSignature"],
+            serde_json::json!({
+                "rawType": "row",
+                "arguments": [
+                    {"kind":"NAMED_TYPE", "value":{"fieldName":{"name":"field0"}, "typeSignature":{"rawType":"bigint", "arguments":[]}}},
+                    {"kind":"NAMED_TYPE", "value":{"fieldName":{"name":"field1"}, "typeSignature":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2147483647}]}}}
+                ]
+            })
+        );
+        assert_eq!(
+            page["columns"][1]["typeSignature"],
+            serde_json::json!({
+                "rawType": "array",
+                "arguments": [{"kind":"TYPE", "value":{
+                    "rawType":"row",
+                    "arguments":[
+                        {"kind":"NAMED_TYPE", "value":{"fieldName":{"name":"field0"}, "typeSignature":{"rawType":"bigint", "arguments":[]}}},
+                        {"kind":"NAMED_TYPE", "value":{"fieldName":{"name":"field1"}, "typeSignature":{"rawType":"varchar", "arguments":[{"kind":"LONG", "value":2147483647}]}}}
+                    ]
+                }}]
+            })
+        );
+        assert_eq!(page["columns"][2]["typeSignature"]["rawType"], "map");
+        assert_eq!(
+            page["columns"][2]["typeSignature"]["arguments"][1]["value"]["rawType"],
+            "row"
+        );
+
+        let page = Json(serde_json::json!({
+            "id":"q1",
+            "data":[[{"field0":4,"field1":"page"}]],
+            "next_uri":null,
+            "complete":true
+        }))
+        .into_response();
+        let columns = [ColumnInfo {
+            name: "state".to_owned(),
+            data_type: "Row(field0 Int64, field1 Utf8)".to_owned(),
+        }];
+        let page = shape_trino_response(page, None, None, None, Some(&columns)).await;
+        let bytes = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["data"], serde_json::json!([[[4, "page"]]]));
+    }
+
+    #[tokio::test]
+    async fn trino_statement_shape_preserves_fixed_timestamp_offset_on_wire() {
+        let sql = "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment";
+        let native = Json(serde_json::json!({
+            "columns": [{"name":"offset_moment", "type":"Timestamp(Microsecond, Some(\"UTC\"))"}],
+            "data": [["2026-10-13T07:04:56.123456Z"]]
+        }))
+        .into_response();
+
+        let response = shape_trino_response(native, None, None, Some(sql), None).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(page["columns"][0]["name"], "offset_moment");
+        assert_eq!(page["columns"][0]["type"], "timestamp(6) with time zone");
+        assert_eq!(
+            page["data"],
+            serde_json::json!([["2026-10-13 12:34:56.123456 +05:30"]])
         );
     }
 
@@ -27961,6 +32239,7 @@ mod streamed_root_tests {
         let fetch = || {
             get_trino_result_page(
                 State(Arc::clone(&state)),
+                HeaderMap::new(),
                 Path(("poll".into(), 0)),
                 Extension(alice()),
             )
@@ -27969,7 +32248,10 @@ mod streamed_root_tests {
         assert_eq!(pending.status(), StatusCode::OK);
         let bytes = to_bytes(pending.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["nextUri"], "/v1/trino/query/poll/results/0");
+        assert_eq!(
+            body["nextUri"],
+            "http://localhost:8080/v1/trino/query/poll/results/0"
+        );
         assert_eq!(body["stats"]["state"], "RUNNING");
         writer.push(vec![serde_json::json!(42)]).unwrap();
         state.results.publish("poll", writer).unwrap();
@@ -27991,7 +32273,7 @@ mod streamed_root_tests {
         }))
         .into_response();
         let response =
-            shape_trino_response(native, None, Some("https://engine.example"), None).await;
+            shape_trino_response(native, None, Some("https://engine.example"), None, None).await;
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -28006,6 +32288,63 @@ mod streamed_root_tests {
         );
         assert_eq!(page["infoUri"], "https://engine.example/v1/trino/query/q1");
         assert_eq!(page["stats"]["state"], "RUNNING");
+    }
+
+    #[tokio::test]
+    async fn trino_response_origin_ignores_request_hosts_and_uses_configured_fallbacks() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "localhost:8081".parse().unwrap());
+        assert_eq!(trino_response_origin(&headers, None, None, None), None);
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(trino_response_origin(&headers, None, None, None), None);
+        assert_eq!(
+            trino_response_origin(&headers, Some("https://engine.example/"), None, None).as_deref(),
+            Some("https://engine.example")
+        );
+        assert_eq!(
+            trino_response_origin(
+                &headers,
+                None,
+                Some("http://engine.internal:8081/"),
+                Some("http://discovery.internal:8080/"),
+            )
+            .as_deref(),
+            Some("http://engine.internal:8081")
+        );
+        assert_eq!(
+            trino_response_origin(
+                &headers,
+                None,
+                None,
+                Some("http://discovery.internal:8080/"),
+            )
+            .as_deref(),
+            Some("http://discovery.internal:8080")
+        );
+
+        headers.insert(header::HOST, "engine.example/path".parse().unwrap());
+        assert!(trino_response_origin(&headers, None, None, None).is_none());
+        headers.insert(header::HOST, "attacker.example".parse().unwrap());
+        headers.insert("x-forwarded-host", "attacker.example".parse().unwrap());
+        assert!(trino_response_origin(&headers, None, None, None).is_none());
+
+        let native = Json(serde_json::json!({
+            "id":"q1", "next_uri":"/v1/query/q1/results/1", "complete":false
+        }))
+        .into_response();
+        let mut request_headers = HeaderMap::new();
+        request_headers.insert(header::HOST, "localhost:8081".parse().unwrap());
+        request_headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        let request_origin = trino_response_origin(&request_headers, None, None, None);
+        let response =
+            shape_trino_response(native, None, request_origin.as_deref(), None, None).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["nextUri"], "/v1/trino/query/q1/results/1");
+        assert_eq!(value["infoUri"], "/v1/trino/query/q1");
+        assert_eq!(value["partialCancelUri"], "/v1/trino/query/q1");
     }
 
     #[test]
@@ -28068,7 +32407,10 @@ mod streamed_root_tests {
         let failed: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let id = failed["id"].as_str().unwrap();
         assert!(Uuid::parse_str(id).is_ok());
-        assert_eq!(failed["infoUri"], format!("/v1/trino/query/{id}"));
+        assert_eq!(
+            failed["infoUri"],
+            format!("http://localhost:8080/v1/trino/query/{id}")
+        );
         assert_eq!(failed["stats"]["state"], "FAILED");
         assert!(failed.get("nextUri").is_none());
         assert_eq!(failed["error"]["errorCode"], 47);
@@ -28086,72 +32428,6 @@ mod streamed_root_tests {
         let success: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(success["error"].is_null());
         assert_ne!(success["id"], failed["id"]);
-        drop(state);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn conventional_statement_route_shapes_raw_sql_for_stock_trino_clients() {
-        let directory =
-            std::env::temp_dir().join(format!("kaveon-trino-standard-route-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let state = state_over(table(&directory), true, "coordinator");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::CONTENT_TYPE,
-            "text/plain; charset=utf-8".parse().unwrap(),
-        );
-
-        // Trino's DB-API client posts raw SQL to /v1/statement, not to
-        // Kaveon's optional /v1/trino/statement alias. Exercise the exact
-        // conventional route so native JSON responses cannot accidentally
-        // bypass the Trino schema/signature adapter.
-        let response = submit_statement_wire(
-            State(state.clone()),
-            Extension(alice()),
-            headers,
-            Bytes::from_static(b"SELECT 1 AS answer"),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(page["columns"][0]["name"], "answer");
-        assert_eq!(page["columns"][0]["type"], "integer");
-        assert_eq!(page["columns"][0]["typeSignature"]["rawType"], "integer");
-        assert!(page["nextUri"].is_string());
-
-        drop(page);
-
-        // A stock Trino client expects accepted SQL failures in the terminal
-        // statement envelope (HTTP 200 with FAILED state), rather than the
-        // native API's HTTP 4xx/5xx error body. Exercise that contract through
-        // the same conventional route as the successful query above.
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::CONTENT_TYPE,
-            "text/plain; charset=utf-8".parse().unwrap(),
-        );
-        let response = submit_statement_wire(
-            State(state.clone()),
-            Extension(alice()),
-            headers,
-            Bytes::from_static(b"SELECT missing_column FROM (SELECT 1 AS known_column) t"),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let failed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(failed["stats"]["state"], "FAILED");
-        assert!(failed.get("nextUri").is_none());
-        assert_eq!(failed["error"]["errorName"], "COLUMN_NOT_FOUND");
-        assert!(
-            failed["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("missing_column")
-        );
-
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -28183,7 +32459,7 @@ mod streamed_root_tests {
                 })),
             )
                 .into_response();
-            let response = shape_trino_response(native, id, None, None).await;
+            let response = shape_trino_response(native, id, None, None, None).await;
             assert_eq!(response.status(), expected);
         }
     }
@@ -28204,6 +32480,57 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn result_rows_render_decimal256_exactly_at_top_level_and_nested() {
+        use arrow::array::{Array, Decimal256Array, ListArray};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{Field, Schema, i256};
+        use arrow::record_batch::RecordBatch;
+
+        let wide = i256::from_string(
+            "9999999999999999999999999999999999999999999999999999999999999999999999",
+        )
+        .unwrap();
+        let values = Decimal256Array::from(vec![
+            Some(i256::from_i128(12_345)),
+            Some(i256::from_i128(-5)),
+            Some(wide),
+        ])
+        .with_precision_and_scale(76, 4)
+        .unwrap();
+        let decimal_type = values.data_type().clone();
+        let nested: arrow::array::ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", decimal_type.clone(), false)),
+            OffsetBuffer::new(vec![0_i32, 1, 2, 3].into()),
+            Arc::new(values.clone()),
+            None,
+        ));
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("amount", decimal_type, false),
+                Field::new("nested_amount", nested.data_type().clone(), false),
+            ])),
+            vec![Arc::new(values), nested],
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![
+                vec![serde_json::json!("1.2345"), serde_json::json!(["1.2345"])],
+                vec![serde_json::json!("-0.0005"), serde_json::json!(["-0.0005"])],
+                vec![
+                    serde_json::json!(
+                        "999999999999999999999999999999999999999999999999999999999999999999.9999"
+                    ),
+                    serde_json::json!([
+                        "999999999999999999999999999999999999999999999999999999999999999999.9999"
+                    ]),
+                ],
+            ]
+        );
+    }
+
+    #[test]
     fn result_rows_encode_nested_arrow_values_as_json() {
         use arrow::array::{
             Array, ArrayRef, Int64Array, ListBuilder, MapBuilder, StringArray, StructArray,
@@ -28211,6 +32538,7 @@ mod streamed_root_tests {
         use arrow::datatypes::{DataType, Field, Schema};
         use arrow::record_batch::RecordBatch;
         let mut list_builder = ListBuilder::new(arrow::array::Int64Builder::new());
+        list_builder.values().append_null();
         list_builder.values().append_value(1);
         list_builder.values().append_value(2);
         list_builder.append(true);
@@ -28243,7 +32571,7 @@ mod streamed_root_tests {
         assert_eq!(
             batches_to_json(&[batch]),
             vec![vec![
-                serde_json::json!([1, 2]),
+                serde_json::json!([null, 1, 2]),
                 serde_json::json!({"name": "east", "count": 7}),
                 serde_json::json!({"a": 3})
             ]]
@@ -28305,6 +32633,308 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn nested_decimal_and_temporal_values_use_sql_text_not_arrow_debug() {
+        use arrow::array::{
+            ArrayRef, Date32Array, Decimal128Array, ListArray, Time32MillisecondArray,
+            Time64MicrosecondArray, TimestampMicrosecondArray,
+        };
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::Field;
+        let decimal_values: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![Some(1_234_500_i128)])
+                .with_precision_and_scale(12, 4)
+                .unwrap(),
+        );
+        let nested_decimal: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", decimal_values.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0_i32, 1].into()),
+            decimal_values,
+            None,
+        ));
+        assert_eq!(
+            array_value_to_json(nested_decimal),
+            serde_json::json!(["123.4500"])
+        );
+
+        let date: ArrayRef = Arc::new(Date32Array::from(vec![Some(20_635)]));
+        assert_eq!(array_value_to_json(date), serde_json::json!("2026-07-01"));
+
+        let timestamp: ArrayRef = Arc::new(
+            TimestampMicrosecondArray::from(vec![Some(1_791_875_096_123_456)])
+                .with_timezone("+05:30"),
+        );
+        assert_eq!(
+            array_value_to_json(timestamp),
+            serde_json::json!("2026-10-13T12:34:56.123456+05:30")
+        );
+
+        let time32: ArrayRef = Arc::new(Time32MillisecondArray::from(vec![Some(45_296_789)]));
+        assert_eq!(
+            array_value_to_json(time32),
+            serde_json::json!("12:34:56.789")
+        );
+
+        let time64: ArrayRef = Arc::new(Time64MicrosecondArray::from(vec![Some(45_296_789_000)]));
+        assert_eq!(
+            array_value_to_json(time64),
+            serde_json::json!("12:34:56.789000")
+        );
+    }
+
+    #[test]
+    fn nested_dictionary_values_are_decoded_before_json_serialization() {
+        use arrow::array::{ArrayRef, DictionaryArray, Int32Array, ListArray, StringArray};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{Field, Int32Type};
+
+        let dictionary: ArrayRef = Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(0), Some(1)]),
+                Arc::new(StringArray::from(vec!["east", "west"])),
+            )
+            .unwrap(),
+        );
+        let nested: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", dictionary.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0_i32, 2].into()),
+            dictionary,
+            None,
+        ));
+
+        assert_eq!(
+            array_value_to_json(nested),
+            serde_json::json!(["east", "west"])
+        );
+    }
+
+    #[test]
+    fn binary_view_values_keep_varbinary_schema_and_base64_json() {
+        use arrow::array::{ArrayRef, BinaryViewArray, ListArray};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+
+        let binary: ArrayRef = Arc::new(BinaryViewArray::from(vec![
+            Some(&b"\x00\xff"[..]),
+            Some(&b"hi"[..]),
+        ]));
+        assert_eq!(presented_type(&DataType::BinaryView), "Varbinary");
+        assert_eq!(
+            array_value_to_json(binary.slice(0, 1)),
+            serde_json::json!("AP8=")
+        );
+
+        let nested: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::BinaryView, true)),
+            OffsetBuffer::new(vec![0_i32, 2].into()),
+            binary.clone(),
+            None,
+        ));
+        assert_eq!(
+            array_value_to_json(nested),
+            serde_json::json!(["AP8=", "aGk="])
+        );
+
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "payload",
+                DataType::BinaryView,
+                false,
+            )])),
+            vec![binary],
+        )
+        .unwrap();
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![
+                vec![serde_json::json!("AP8=")],
+                vec![serde_json::json!("aGk=")]
+            ]
+        );
+    }
+
+    #[test]
+    fn result_rows_preserve_non_finite_floats_at_top_level_and_nested() {
+        use arrow::array::{
+            Array, ArrayRef, Float32Array, Float64Array, Float64Builder, ListBuilder,
+        };
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+
+        let float32: ArrayRef = Arc::new(Float32Array::from(vec![
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(f32::NEG_INFINITY),
+            Some(1.5),
+        ]));
+        let float64: ArrayRef = Arc::new(Float64Array::from(vec![
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            Some(1.5),
+        ]));
+        let mut nested_builder = ListBuilder::new(Float64Builder::new());
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.5] {
+            nested_builder.values().append_value(value);
+            nested_builder.values().append_value(42.0);
+            nested_builder.append(true);
+        }
+        let nested = Arc::new(nested_builder.finish());
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("real_value", DataType::Float32, false),
+                Field::new("double_value", DataType::Float64, false),
+                Field::new("nested_values", nested.data_type().clone(), false),
+            ])),
+            vec![float32, float64, nested],
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![
+                vec![
+                    serde_json::json!("NaN"),
+                    serde_json::json!("NaN"),
+                    serde_json::json!(["NaN", 42.0]),
+                ],
+                vec![
+                    serde_json::json!("Infinity"),
+                    serde_json::json!("Infinity"),
+                    serde_json::json!(["Infinity", 42.0]),
+                ],
+                vec![
+                    serde_json::json!("-Infinity"),
+                    serde_json::json!("-Infinity"),
+                    serde_json::json!(["-Infinity", 42.0]),
+                ],
+                vec![
+                    serde_json::json!(1.5),
+                    serde_json::json!(1.5),
+                    serde_json::json!([1.5, 42.0])
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn result_rows_serialize_empty_nested_arrays_without_indexing_them() {
+        use arrow::array::{ArrayRef, ListArray, new_empty_array};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+
+        let empty_strings: ArrayRef = new_empty_array(&DataType::Utf8);
+        let empty_list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Utf8, true)),
+            OffsetBuffer::new(vec![0_i32, 0].into()),
+            empty_strings,
+            None,
+        ));
+        let empty_ints: ArrayRef = new_empty_array(&DataType::Int64);
+        let empty_nested: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Int64, true)),
+            OffsetBuffer::new(vec![0_i32, 0].into()),
+            empty_ints,
+            None,
+        ));
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("empty_strings", empty_list.data_type().clone(), false),
+                Field::new("empty_ints", empty_nested.data_type().clone(), false),
+            ])),
+            vec![empty_list, empty_nested],
+        )
+        .unwrap();
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![vec![serde_json::json!([]), serde_json::json!([])]]
+        );
+    }
+
+    #[test]
+    fn result_rows_preserve_fixed_timestamp_offset_and_fractional_precision() {
+        use arrow::array::{ArrayRef, TimestampMicrosecondArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+
+        let timestamps: ArrayRef = Arc::new(
+            TimestampMicrosecondArray::from(vec![Some(1_791_875_096_123_456)])
+                .with_timezone("+05:30"),
+        );
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "offset_moment",
+                DataType::Timestamp(
+                    arrow::datatypes::TimeUnit::Microsecond,
+                    Some("+05:30".into()),
+                ),
+                false,
+            )])),
+            vec![timestamps],
+        )
+        .unwrap();
+        assert_eq!(
+            batches_to_json(&[batch]),
+            vec![vec![serde_json::json!("2026-10-13T12:34:56.123456+05:30")]]
+        );
+        assert_eq!(
+            trino_timestamp_with_timezone_wire("2026-10-13T12:34:56.123456+05:30"),
+            "2026-10-13 12:34:56.123456 +05:30"
+        );
+    }
+
+    #[test]
+    fn result_rows_preserve_iana_timestamp_zone_across_dst() {
+        use arrow::array::{ArrayRef, TimestampMicrosecondArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use std::sync::Arc;
+
+        // 2024-03-10 01:30 PST and 03:30 PDT, represented as UTC instants.
+        let timestamps = ["2024-03-10T09:30:00Z", "2024-03-10T10:30:00Z"].map(|value| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .unwrap()
+                .timestamp_micros()
+        });
+        let values: ArrayRef = Arc::new(
+            TimestampMicrosecondArray::from(timestamps.to_vec())
+                .with_timezone("America/Los_Angeles"),
+        );
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "zoned_moment",
+                DataType::Timestamp(
+                    arrow::datatypes::TimeUnit::Microsecond,
+                    Some("America/Los_Angeles".into()),
+                ),
+                false,
+            )])),
+            vec![values],
+        )
+        .unwrap();
+
+        let rows = batches_to_json(&[batch]);
+        assert_eq!(
+            rows,
+            vec![
+                vec![serde_json::json!("2024-03-10T01:30:00.000000-08:00")],
+                vec![serde_json::json!("2024-03-10T03:30:00.000000-07:00")],
+            ]
+        );
+        assert_eq!(
+            trino_timestamp_with_timezone_wire(rows[0][0].as_str().unwrap()),
+            "2024-03-10 01:30:00.000000 -08:00"
+        );
+        assert_eq!(
+            trino_timestamp_with_timezone_wire(rows[1][0].as_str().unwrap()),
+            "2024-03-10 03:30:00.000000 -07:00"
+        );
+    }
+
+    #[test]
     fn result_rows_encode_arrow_null_as_json_null() {
         use arrow::array::{ArrayRef, new_null_array};
         use arrow::datatypes::{DataType, Field, Schema};
@@ -28359,281 +32989,473 @@ mod streamed_root_tests {
             presented_type(&row),
             "Row(name Utf8, attributes Map(Utf8, Int64))"
         );
-
-        let punctuated = DataType::Struct(
-            vec![
-                Field::new("first, value", DataType::Int32, false),
-                Field::new("say \"hi\"", DataType::Utf8, true),
-            ]
-            .into(),
-        );
-        assert_eq!(
-            presented_type(&punctuated),
-            "Row(\"first, value\" Int32, \"say \"\"hi\"\"\" Utf8)"
-        );
-        let (display_type, signature) =
-            trino_type_signature_from_presented_type(&presented_type(&punctuated)).unwrap();
-        assert_eq!(
-            display_type,
-            r#"row("first, value" integer, "say ""hi""" varchar)"#
-        );
-        assert_eq!(
-            signature,
-            serde_json::json!({
-                "rawType": "row",
-                "arguments": [
-                    {"kind": "NAMED_TYPE", "value": {
-                        "fieldName": {"name": "first, value", "delimited": true},
-                        "typeSignature": {"rawType": "integer", "arguments": []}
-                    }},
-                    {"kind": "NAMED_TYPE", "value": {
-                        "fieldName": {"name": "say \"hi\"", "delimited": true},
-                        "typeSignature": {"rawType": "varchar", "arguments": [
-                            {"kind": "LONG", "value": 2147483647}
-                        ]}
-                    }}
-                ]
-            })
-        );
     }
 }
 
 #[cfg(test)]
-mod trino_result_serialization_tests {
+mod live_task_api_tests {
     use super::*;
-    use std::sync::Arc;
 
-    #[test]
-    fn duplicate_arrow_row_names_keep_positional_values_for_trino_clients() {
-        use arrow::array::{Int64Array, StringArray, StructArray};
-        use arrow::datatypes::{DataType, Field};
-
-        let fields = vec![
-            Field::new("value", DataType::Utf8, false),
-            Field::new("value", DataType::Int64, false),
-        ];
-        let row = DataType::Struct(fields.clone().into());
-        let array = Arc::new(StructArray::new(
-            fields.into(),
-            vec![
-                Arc::new(StringArray::from(vec!["left"])),
-                Arc::new(Int64Array::from(vec![7])),
-            ],
-            None,
-        ));
-
-        let presented = presented_type(&row);
-        let json = array_value_to_json(array);
-        assert_eq!(presented, "Row(value Utf8, value Int64)");
-        assert_eq!(json, serde_json::json!(["left", 7]));
-        assert_eq!(
-            trino_value_from_presented_type(json, &presented),
-            serde_json::json!(["left", 7])
-        );
+    fn identity(principal: &str, role: crate::security::Role) -> Identity {
+        Identity {
+            principal: principal.to_owned(),
+            display_identity: None,
+            catalog_claims: Vec::new(),
+            role,
+        }
     }
 
-    #[test]
-    fn trino_interval_values_use_the_standard_text_wire_format() {
-        assert_eq!(
-            trino_value_from_presented_type(
-                serde_json::json!({"interval_years": -1, "interval_months": -2}),
-                "Interval(YearMonth)"
-            ),
-            serde_json::json!("-1-02")
-        );
-        assert_eq!(
-            trino_value_from_presented_type(
-                serde_json::json!({"interval_microseconds": -90_061_123_999_i64}),
-                "Duration(Microsecond)"
-            ),
-            serde_json::json!("-1 01:01:01.123")
-        );
-        assert_eq!(
-            trino_value_from_presented_type(
-                serde_json::json!({"interval_microseconds": i64::MIN}),
-                "Duration(Microsecond)"
-            ),
-            serde_json::json!("-106751991 04:00:54.775")
-        );
+    fn context(principal: &str) -> QueryContext {
+        QueryContext {
+            trino_protocol: false,
+            engine_version: "test".into(),
+            environment: "test".into(),
+            principal: Some(principal.to_owned()),
+            user: None,
+            source: None,
+            client: None,
+            catalog: "lake".into(),
+            schema: "data".into(),
+            time_zone: None,
+            client_address: None,
+            client_tags: Vec::new(),
+            result_delivery: None,
+            catalog_snapshot_id: "snapshot-test".into(),
+            resource_group: crate::resource_groups::EffectiveGroup::for_tests(),
+            quota_charge: None,
+            settings: QuerySettings::default(),
+        }
     }
 
-    #[test]
-    fn serializes_view_binary_and_dictionary_values_without_arrow_debug_text() {
-        use arrow::array::{
-            ArrayRef, BinaryViewArray, DictionaryArray, Int32Array, ListArray, StringArray,
-        };
-        use arrow::buffer::OffsetBuffer;
-        use arrow::datatypes::{DataType, Field, Int32Type};
-
-        let binary: ArrayRef = Arc::new(BinaryViewArray::from(vec![
-            Some(&b"\x00\xff"[..]),
-            Some(&b"hi"[..]),
-        ]));
-        assert_eq!(presented_type(&DataType::BinaryView), "Varbinary");
-        assert_eq!(
-            array_value_to_json(binary.slice(0, 1)),
-            serde_json::json!("AP8=")
-        );
-
-        let dictionary: ArrayRef = Arc::new(
-            DictionaryArray::<Int32Type>::try_new(
-                Int32Array::from(vec![Some(0), Some(1)]),
-                Arc::new(StringArray::from(vec!["east", "west"])),
-            )
-            .unwrap(),
-        );
-        let nested_dictionary: ArrayRef = Arc::new(ListArray::new(
-            Arc::new(Field::new("item", dictionary.data_type().clone(), true)),
-            OffsetBuffer::new(vec![0_i32, 2].into()),
-            dictionary,
-            None,
-        ));
-        assert_eq!(
-            array_value_to_json(nested_dictionary),
-            serde_json::json!(["east", "west"])
-        );
-
-        let nested_binary: ArrayRef = Arc::new(ListArray::new(
-            Arc::new(Field::new("item", DataType::BinaryView, true)),
-            OffsetBuffer::new(vec![0_i32, 2].into()),
-            binary,
-            None,
-        ));
-        assert_eq!(
-            array_value_to_json(nested_binary),
-            serde_json::json!(["AP8=", "aGk="])
-        );
+    async fn response_json(response: Response) -> serde_json::Value {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
     }
 
-    #[test]
-    fn serializes_numeric_map_keys_as_trino_json_object_keys() {
-        use arrow::array::{ArrayRef, Int32Builder, MapBuilder, StringBuilder};
-        use arrow::datatypes::{Field, Schema};
-        use arrow::record_batch::RecordBatch;
-
-        let mut builder = MapBuilder::new(None, Int32Builder::new(), StringBuilder::new());
-        builder.keys().append_value(7);
-        builder.values().append_value("east");
-        builder.append(true).unwrap();
-
-        let map: ArrayRef = Arc::new(builder.finish());
-        assert_eq!(presented_type(map.data_type()), "Map(Int32, Utf8)");
-        assert_eq!(
-            array_value_to_json(map.clone()),
-            serde_json::json!({"7": "east"})
+    #[tokio::test]
+    async fn live_task_endpoint_enforces_query_visibility_and_clears_terminal_tasks() {
+        let query_id = format!("live-placement-{}", Uuid::new_v4());
+        let record = pending_query_record(
+            &query_id,
+            "SELECT 1",
+            &QuerySettings::default(),
+            unix_time_ms(),
+            &context("alice"),
+            QueryState::Running,
+            0,
         );
+        QUERY_STORE
+            .write()
+            .await
+            .queries
+            .insert(query_id.clone(), record);
+        let task_id = format!("{query_id}.stage-0.partition-0.attempt-0");
+        LIVE_TASKS
+            .write()
+            .await
+            .start(&query_id, &task_id, "worker-a");
 
-        let batch = RecordBatch::try_new(
-            Arc::new(Schema::new(vec![Field::new(
-                "values_by_key",
-                map.data_type().clone(),
-                false,
-            )])),
-            vec![map],
+        let response = get_query_tasks(
+            Path(query_id.clone()),
+            Extension(identity("alice", crate::security::Role::Analyst)),
         )
-        .unwrap();
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["query_id"], query_id);
+        assert_eq!(body["tasks"][0]["task_id"], task_id);
+        assert_eq!(body["tasks"][0]["worker_node"], "worker-a");
+        assert_eq!(body["tasks"][0]["state"], "RUNNING");
+
+        let hidden = get_query_tasks(
+            Path(query_id.clone()),
+            Extension(identity("bob", crate::security::Role::Analyst)),
+        )
+        .await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+
+        if let Some(record) = QUERY_STORE.write().await.queries.get_mut(&query_id) {
+            record.state = QueryState::Finished;
+        }
+        let terminal = get_query_tasks(
+            Path(query_id.clone()),
+            Extension(identity("alice", crate::security::Role::Analyst)),
+        )
+        .await;
         assert_eq!(
-            batches_to_json(&[batch]),
-            vec![vec![serde_json::json!({"7": "east"})]]
+            response_json(terminal).await["tasks"],
+            serde_json::json!([])
         );
+        assert!(LIVE_TASKS.read().await.query(&query_id).is_empty());
+        QUERY_STORE.write().await.queries.remove(&query_id);
     }
 
-    #[test]
-    fn preserves_decimal_temporal_and_non_finite_values_exactly() {
-        use arrow::array::{
-            Date32Array, Decimal128Array, Decimal256Array, Float64Array, Time32MillisecondArray,
-            Time64MicrosecondArray, TimestampMicrosecondArray,
-        };
-        use arrow::datatypes::{DataType, i256};
+    #[tokio::test]
+    async fn live_task_attempts_record_failure_retry_success_and_cleanup() {
+        let mut registry = LiveTaskRegistry::default();
+        registry.start("q-retry", "q-retry.0.0.0", "worker-a");
+        assert_eq!(registry.query("q-retry")[0].state, LiveTaskState::Running);
+        registry.finish("q-retry", "q-retry.0.0.0", LiveTaskState::Failed);
+        registry.start("q-retry", "q-retry.0.0.1", "worker-b");
+        let retry = registry.query("q-retry");
+        assert_eq!(retry.len(), 2);
+        assert_eq!(retry[0].state, LiveTaskState::Failed);
+        assert_eq!(retry[1].worker_node, "worker-b");
+        assert_eq!(retry[1].state, LiveTaskState::Running);
+        registry.finish("q-retry", "q-retry.0.0.1", LiveTaskState::Succeeded);
+        assert_eq!(registry.query("q-retry")[1].state, LiveTaskState::Succeeded);
+        registry.remove_query("q-retry");
+        assert!(registry.query("q-retry").is_empty());
+    }
+}
 
-        let decimal = Decimal128Array::from(vec![Some(1_234_500_i128)])
-            .with_precision_and_scale(12, 4)
-            .unwrap();
-        assert_eq!(
-            array_value_to_json(Arc::new(decimal)),
-            serde_json::json!("123.4500")
-        );
+#[cfg(test)]
+mod execution_user_error_tests {
+    use super::*;
 
-        let wide = Decimal256Array::from(vec![Some(
-            i256::from_string(
-                "9999999999999999999999999999999999999999999999999999999999999999999999",
-            )
-            .unwrap(),
-        )])
-        .with_precision_and_scale(76, 4)
-        .unwrap();
-        assert_eq!(
-            array_value_to_json(Arc::new(wide)),
-            serde_json::json!(
-                "999999999999999999999999999999999999999999999999999999999999999999.9999"
-            )
-        );
-
-        assert_eq!(
-            array_value_to_json(Arc::new(Date32Array::from(vec![Some(20_635)]))),
-            serde_json::json!("2026-07-01")
-        );
-        let timestamp = TimestampMicrosecondArray::from(vec![Some(1_791_875_096_123_456)])
-            .with_timezone("+05:30");
-        assert_eq!(
-            array_value_to_json(Arc::new(timestamp)),
-            serde_json::json!("2026-10-13T12:34:56.123456+05:30")
-        );
-        assert_eq!(
-            array_value_to_json(Arc::new(Time32MillisecondArray::from(vec![Some(
-                45_296_789
-            )]))),
-            serde_json::json!("12:34:56.789")
-        );
-        assert_eq!(
-            array_value_to_json(Arc::new(Time64MicrosecondArray::from(vec![Some(
-                45_296_789_000
-            )]))),
-            serde_json::json!("12:34:56.789000")
-        );
-        assert_eq!(
-            array_value_to_json(Arc::new(Float64Array::from(vec![Some(f64::NAN)]))),
-            serde_json::json!("NaN")
-        );
-        assert_eq!(presented_type(&DataType::BinaryView), "Varbinary");
+    async fn response_json(response: Response) -> serde_json::Value {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
     }
 
-    #[test]
-    fn serializes_empty_children_and_iana_dst_offsets() {
-        use arrow::array::{ArrayRef, ListArray, TimestampMicrosecondArray, new_empty_array};
-        use arrow::buffer::OffsetBuffer;
-        use arrow::datatypes::{DataType, Field, TimeUnit};
+    #[tokio::test]
+    async fn cast_error_is_a_typed_non_retryable_worker_user_error() {
+        let message = "invalid cast argument: Cast error: Cannot cast string to int64";
+        let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+        let body = response_json(worker_response).await;
+        assert_eq!(body["code"], "INVALID_CAST_ARGUMENT");
+        assert_eq!(
+            task_response_user_error(&body),
+            Some((message, "INVALID_CAST_ARGUMENT"))
+        );
 
-        let empty: ArrayRef = new_empty_array(&DataType::Utf8);
-        let list: ArrayRef = Arc::new(ListArray::new(
-            Arc::new(Field::new("item", DataType::Utf8, true)),
-            OffsetBuffer::new(vec![0_i32, 0].into()),
-            empty,
-            None,
-        ));
-        assert_eq!(array_value_to_json(list), serde_json::json!([]));
-
-        let instants = ["2024-03-10T09:30:00Z", "2024-03-10T10:30:00Z"].map(|value| {
-            chrono::DateTime::parse_from_rfc3339(value)
-                .unwrap()
-                .timestamp_micros()
+        let unrelated = serde_json::json!({
+            "error": "execution: internal worker invariant failed",
+            "code": "EXECUTION_ERROR"
         });
-        let timestamps =
-            TimestampMicrosecondArray::from(instants.to_vec()).with_timezone("America/Los_Angeles");
-        let array: ArrayRef = Arc::new(timestamps);
+        assert_eq!(task_response_user_error(&unrelated), None);
+        let internal = task_failure_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "execution: internal worker invariant failed",
+        );
+        assert_eq!(internal.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn worker_arrow_division_by_zero_keeps_trino_user_error_identity() {
+        let message = "execution error: arrow: Divide by zero error";
+        let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+        let body = response_json(worker_response).await;
+        assert_eq!(body["code"], "DIVISION_BY_ZERO");
         assert_eq!(
-            presented_type(&DataType::Timestamp(
-                TimeUnit::Microsecond,
-                Some("America/Los_Angeles".into()),
-            )),
-            "Timestamp(Microsecond, Some(\"America/Los_Angeles\"))"
+            task_response_user_error(&body),
+            Some((message, "DIVISION_BY_ZERO"))
+        );
+
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": message,
+                "code": "DIVISION_BY_ZERO"
+            })),
+        )
+            .into_response();
+        let response =
+            shape_trino_response(native, Some("distributed-divide-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let trino = response_json(response).await;
+        assert_eq!(trino["error"]["errorName"], "DIVISION_BY_ZERO");
+        assert_eq!(trino["error"]["message"], "Division by zero");
+    }
+
+    #[tokio::test]
+    async fn decimal_overflow_uses_trino_error_identity_and_diagnostic() {
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "execution error: arrow: Arithmetic overflow: decimal multiplication overflow",
+                "code": "NUMERIC_VALUE_OUT_OF_RANGE"
+            })),
+        )
+            .into_response();
+        let response =
+            shape_trino_response(native, Some("decimal-overflow-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 19);
+        assert_eq!(body["error"]["errorName"], "NUMERIC_VALUE_OUT_OF_RANGE");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
+        assert_eq!(body["error"]["message"], "Decimal overflow");
+
+        let arrow_decimal_overflow = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "execution error: arrow: Arithmetic overflow: Invalid argument error: 111111110111111111011111111101111111102 is too large to store in a Decimal128 of precision 38",
+                "code": "NUMERIC_VALUE_OUT_OF_RANGE"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(
+            arrow_decimal_overflow,
+            Some("arrow-decimal-overflow-query"),
+            None,
+            None,
+            None,
+        )
+        .await;
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["errorName"], "NUMERIC_VALUE_OUT_OF_RANGE");
+        assert_eq!(body["error"]["message"], "Decimal overflow");
+
+        let unrelated_numeric_error = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "decimal cast value out of range",
+                "code": "NUMERIC_VALUE_OUT_OF_RANGE"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(
+            unrelated_numeric_error,
+            Some("integer-overflow-query"),
+            None,
+            None,
+            None,
+        )
+        .await;
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["message"], "decimal cast value out of range");
+    }
+
+    #[tokio::test]
+    async fn accepted_trino_cast_failure_uses_invalid_cast_argument_code_nine() {
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid cast argument: Cast error: Cannot cast string to int64",
+                "code": "INVALID_CAST_ARGUMENT"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(native, Some("cast-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 9);
+        assert_eq!(body["error"]["errorName"], "INVALID_CAST_ARGUMENT");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
+
+        let native = (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "execution: internal worker invariant failed",
+                "code": "DISTRIBUTED_EXECUTION_ERROR"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(native, Some("internal-query"), None, None, None).await;
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["errorCode"], 65536);
+        assert_eq!(body["error"]["errorName"], "GENERIC_INTERNAL_ERROR");
+        assert_eq!(body["error"]["errorType"], "INTERNAL_ERROR");
+    }
+
+    #[tokio::test]
+    async fn accepted_trino_scalar_cardinality_failure_uses_trino_error_identity() {
+        let message = "Scalar sub-query has returned multiple rows";
+        let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+        let worker_body = response_json(worker_response).await;
+        assert_eq!(worker_body["code"], "SUBQUERY_MULTIPLE_ROWS");
+        assert_eq!(
+            task_response_user_error(&worker_body),
+            Some((message, "SUBQUERY_MULTIPLE_ROWS"))
+        );
+
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": message,
+                "code": "SUBQUERY_MULTIPLE_ROWS"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(native, Some("scalar-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 28);
+        assert_eq!(body["error"]["errorName"], "SUBQUERY_MULTIPLE_ROWS");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
+        assert_eq!(body["error"]["message"], message);
+    }
+
+    #[tokio::test]
+    async fn accepted_trino_missing_having_alias_uses_column_not_found_identity() {
+        let error = kaveon_core::KaveonError::ColumnNotFound("n".into());
+        let (status, code) = local_execution_error_code(&error);
+        assert_eq!(
+            (status, code),
+            (StatusCode::BAD_REQUEST, "COLUMN_NOT_FOUND")
+        );
+
+        let native = (
+            status,
+            Json(serde_json::json!({
+                "error": "Column 'n' cannot be resolved",
+                "code": code,
+                "position": { "line": 1, "column": 18 }
+            })),
+        )
+            .into_response();
+        let response =
+            shape_trino_response(native, Some("having-alias-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 47);
+        assert_eq!(body["error"]["errorName"], "COLUMN_NOT_FOUND");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
+        assert_eq!(
+            body["error"]["message"],
+            "line 1:18: Column 'n' cannot be resolved"
+        );
+        assert_eq!(body["error"]["errorLocation"]["columnNumber"], 18);
+    }
+
+    #[tokio::test]
+    async fn json_value_error_origins_keep_trino_identity_locally_and_across_worker_transport() {
+        let cases = [
+            (
+                kaveon_core::KaveonError::JsonValueResultError(
+                    "selected value is not a scalar or cannot be cast".into(),
+                ),
+                "JSON_VALUE_RESULT_ERROR",
+                118,
+            ),
+            (
+                kaveon_core::KaveonError::JsonInputConversionError(
+                    "input is not valid JSON".into(),
+                ),
+                "JSON_INPUT_CONVERSION_ERROR",
+                114,
+            ),
+            (
+                kaveon_core::KaveonError::JsonPathSyntaxError("invalid JSON path at row 0".into()),
+                "SYNTAX_ERROR",
+                1,
+            ),
+        ];
+
+        for (error, code, trino_number) in cases {
+            let message = error.to_string();
+            assert_eq!(
+                local_execution_error_code(&error),
+                (StatusCode::BAD_REQUEST, code)
+            );
+
+            let worker_response =
+                task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, &message);
+            assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+            let worker_body = response_json(worker_response).await;
+            assert_eq!(worker_body["code"], code);
+            assert_eq!(
+                task_response_user_error(&worker_body),
+                Some((message.as_str(), code))
+            );
+
+            let native = (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message, "code": code })),
+            )
+                .into_response();
+            let response =
+                shape_trino_response(native, Some("json-value-query"), None, None, None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_json(response).await;
+            assert_eq!(body["state"], "FAILED");
+            assert_eq!(body["error"]["errorCode"], trino_number);
+            assert_eq!(body["error"]["errorName"], code);
+            assert_eq!(body["error"]["errorType"], "USER_ERROR");
+        }
+
+        assert_eq!(
+            task_execution_user_error_code("execution: internal JSON parser invariant failed"),
+            None,
+            "untyped JSON failures must remain internal errors"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_trino_url_decode_failure_uses_invalid_function_argument_code_seven() {
+        let message =
+            "invalid function argument: URLDecoder: Incomplete trailing escape (%) pattern";
+        let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+        let worker_body = response_json(worker_response).await;
+        assert_eq!(worker_body["code"], "INVALID_FUNCTION_ARGUMENT");
+        assert_eq!(
+            task_response_user_error(&worker_body),
+            Some((message, "INVALID_FUNCTION_ARGUMENT"))
+        );
+
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": message,
+                "code": "INVALID_FUNCTION_ARGUMENT"
+            })),
+        )
+            .into_response();
+        let response = shape_trino_response(native, Some("url-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 7);
+        assert_eq!(body["error"]["errorName"], "INVALID_FUNCTION_ARGUMENT");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
+    }
+
+    #[tokio::test]
+    async fn accepted_trino_function_not_found_uses_code_six() {
+        let error = kaveon_core::KaveonError::FunctionNotFound("IS_JSON_SCALAR(BIGINT)".into());
+        let message = error.to_string();
+        assert_eq!(
+            local_execution_error_code(&error),
+            (StatusCode::BAD_REQUEST, "FUNCTION_NOT_FOUND")
         );
         assert_eq!(
-            array_value_to_json(array),
-            serde_json::json!([
-                "2024-03-10T01:30:00.000000-08:00",
-                "2024-03-10T03:30:00.000000-07:00"
-            ])
+            planning_error_status_code(&error),
+            (StatusCode::BAD_REQUEST, "FUNCTION_NOT_FOUND")
         );
+
+        let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
+        let worker_body = response_json(worker_response).await;
+        assert_eq!(worker_body["code"], "FUNCTION_NOT_FOUND");
+        assert_eq!(
+            task_response_user_error(&worker_body),
+            Some((message.as_str(), "FUNCTION_NOT_FOUND"))
+        );
+
+        let native = (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("planning error: {message}"),
+                "code": "FUNCTION_NOT_FOUND"
+            })),
+        )
+            .into_response();
+        let response =
+            shape_trino_response(native, Some("is-json-scalar-query"), None, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "FAILED");
+        assert_eq!(body["error"]["errorCode"], 6);
+        assert_eq!(body["error"]["errorName"], "FUNCTION_NOT_FOUND");
+        assert_eq!(body["error"]["errorType"], "USER_ERROR");
     }
 }

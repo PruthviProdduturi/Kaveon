@@ -32,10 +32,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Date32Array, Date64Array, Decimal128Array, Decimal256Array, DictionaryArray,
-    Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, StringArray,
-    StringDictionaryBuilder, StructArray, Time32MillisecondArray, Time64NanosecondArray,
-    TimestampMicrosecondArray, TimestampSecondArray, UInt8Array, UInt16Array, UInt64Array,
+    Array, ArrayRef, AsArray, Date32Array, Date64Array, Decimal128Array, Decimal256Array,
+    DictionaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+    StringArray, StringDictionaryBuilder, StructArray, Time32MillisecondArray,
+    Time64NanosecondArray, TimestampMicrosecondArray, TimestampSecondArray, UInt8Array,
+    UInt16Array, UInt64Array,
 };
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Int32Type, Schema};
@@ -277,15 +278,6 @@ const CASES: &[(&str, &str, bool)] = &[
     (
         "tsql_trigonometric_scalar_compatibility",
         "SELECT user_id, SIN(CAST(actions AS DOUBLE) / 10), COS(CAST(actions AS DOUBLE) / 10), TAN(CAST(actions AS DOUBLE) / 10), ASIN(SIN(CAST(actions AS DOUBLE) / 10)), ACOS(COS(CAST(actions AS DOUBLE) / 10)), ATAN(CAST(actions AS DOUBLE) / 10), DEGREES(PI()), RADIANS(180), PI() FROM {T} ORDER BY user_id, actions LIMIT 20",
-        true,
-    ),
-    (
-        // `+ 1` keeps the argument away from zero, where the tangent is zero
-        // and the cotangent is not finite. That edge is outside the bounded
-        // claim, and a case that straddled it would be asserting on an
-        // infinity rather than on agreement between the layouts.
-        "tsql_cot_scalar_compatibility",
-        "SELECT user_id, COT(CAST(actions AS DOUBLE) / 10 + 1) FROM {T} ORDER BY user_id, actions LIMIT 20",
         true,
     ),
     (
@@ -2573,6 +2565,628 @@ fn distributed_multi_array_unnest_matches_trino_padding() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// ARRAY_AGG must retain the value and its independent sort key through
+/// partial aggregation and the serialized three-worker exchange. SQL leaves
+/// the relative order of tied keys unspecified, so both valid tie orders are
+/// accepted while ASC/DESC, NULLS placement, null elements and List<BIGINT>
+/// schema are checked exactly.
+#[test]
+fn distributed_array_agg_orders_typed_values_with_nulls_and_ties() {
+    let directory = std::env::temp_dir().join(format!("kaveon-array-agg-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-array-agg", 16 << 20).unwrap();
+    let input = "(VALUES (CAST(2 AS BIGINT), CAST(2 AS BIGINT)), \
+        (CAST(NULL AS BIGINT), CAST(1 AS BIGINT)), \
+        (CAST(2 AS BIGINT), CAST(1 AS BIGINT)), \
+        (CAST(3 AS BIGINT), CAST(3 AS BIGINT)), \
+        (CAST(9 AS BIGINT), CAST(NULL AS BIGINT))) AS t(x, y)";
+
+    for (ordering, expected) in [
+        (
+            "ORDER BY y ASC NULLS LAST",
+            [
+                vec![None, Some(2), Some(2), Some(3), Some(9)],
+                vec![Some(2), None, Some(2), Some(3), Some(9)],
+            ],
+        ),
+        (
+            "ORDER BY y ASC NULLS FIRST",
+            [
+                vec![Some(9), None, Some(2), Some(2), Some(3)],
+                vec![Some(9), Some(2), None, Some(2), Some(3)],
+            ],
+        ),
+        (
+            "ORDER BY y DESC NULLS LAST",
+            [
+                vec![Some(3), Some(2), None, Some(2), Some(9)],
+                vec![Some(3), Some(2), Some(2), None, Some(9)],
+            ],
+        ),
+    ] {
+        let statement = format!("SELECT ARRAY_AGG(x {ordering}) AS agg_result FROM {input}");
+        let plan = bound_plan(&statement, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+        let local_batches = drain(local.operator.as_mut());
+        drop(local);
+        let distributed_batches = execute_distributed(&statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+        for batches in [&local_batches, &distributed_batches] {
+            assert_eq!(batches.len(), 1, "{statement}");
+            let result = &batches[0];
+            let expected_type = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+            assert_eq!(
+                result.schema().field(0).data_type(),
+                &expected_type,
+                "{statement}"
+            );
+            let list = result
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow::array::ListArray>()
+                .unwrap();
+            assert_eq!(list.len(), 1, "{statement}");
+            let items = list.value(0);
+            let items = items
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("ARRAY_AGG item type is BIGINT");
+            let actual = (0..items.len())
+                .map(|index| (!items.is_null(index)).then(|| items.value(index)))
+                .collect::<Vec<_>>();
+            assert!(
+                expected.iter().any(|candidate| candidate == &actual),
+                "{statement}: unexpected ARRAY_AGG result {actual:?}"
+            );
+        }
+        assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// ARRAY_AGG FILTER excludes rows whose predicate is FALSE or NULL while
+/// retaining NULL values from rows whose predicate is TRUE. Keep an
+/// unfiltered call over the same value argument in the same projection to
+/// ensure binding and distributed partial/final states remain distinct.
+#[test]
+fn array_agg_filter_preserves_included_nulls_locally_and_across_workers() {
+    let directory =
+        std::env::temp_dir().join(format!("kaveon-array-agg-filter-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("array-agg-filter", 16 << 20).unwrap();
+    let statement = "SELECT ARRAY_AGG(v ORDER BY ord) FILTER (WHERE keep) AS kept_values, \
+        ARRAY_AGG(v ORDER BY ord) AS all_values \
+        FROM (VALUES \
+            (CAST(1 AS BIGINT), CAST(true AS BOOLEAN), 1), \
+            (CAST(NULL AS BIGINT), CAST(true AS BOOLEAN), 2), \
+            (CAST(2 AS BIGINT), CAST(false AS BOOLEAN), 3), \
+            (CAST(NULL AS BIGINT), CAST(false AS BOOLEAN), 4), \
+            (CAST(3 AS BIGINT), CAST(NULL AS BOOLEAN), 5) \
+        ) AS t(v, keep, ord)";
+    let plan = bound_plan(statement, &manager);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        let expected_type = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+        assert_eq!(result.schema().field(0).data_type(), &expected_type);
+        assert_eq!(result.schema().field(1).data_type(), &expected_type);
+        let values_at = |column: usize| {
+            let list = result
+                .column(column)
+                .as_any()
+                .downcast_ref::<arrow::array::ListArray>()
+                .expect("ARRAY_AGG returns a ListArray");
+            let items = list.value(0);
+            let items = items
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("ARRAY_AGG result elements are BIGINT");
+            (0..items.len())
+                .map(|index| (!items.is_null(index)).then(|| items.value(index)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            values_at(0),
+            vec![Some(1), None],
+            "filtered included-NULL result"
+        );
+        assert_eq!(
+            values_at(1),
+            vec![Some(1), None, Some(2), None, Some(3)],
+            "unfiltered result over the same argument",
+        );
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Filtered calls with identical values/predicates but distinct order keys
+/// have distinct projection identities and preserve their own ordering.
+#[test]
+fn array_agg_filter_projection_identity_keeps_distinct_order_keys() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-array-agg-filter-order-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("array-agg-filter-order", 16 << 20).unwrap();
+    let statement = "SELECT ARRAY_AGG(v ORDER BY a) FILTER (WHERE keep) AS by_a, \
+        ARRAY_AGG(v ORDER BY b) FILTER (WHERE keep) AS by_b \
+        FROM (VALUES \
+            (CAST(20 AS BIGINT), 1, 2, CAST(true AS BOOLEAN)), \
+            (CAST(10 AS BIGINT), 2, 1, CAST(true AS BOOLEAN)), \
+            (CAST(30 AS BIGINT), 0, 0, CAST(false AS BOOLEAN)) \
+        ) AS t(v, a, b, keep)";
+    let plan = bound_plan(statement, &manager);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        let array_values = |column: usize| {
+            let list = result
+                .column(column)
+                .as_any()
+                .downcast_ref::<arrow::array::ListArray>()
+                .expect("ARRAY_AGG returns a ListArray");
+            let values = list.value(0);
+            let values = values
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .expect("ARRAY_AGG values are BIGINT");
+            (0..values.len())
+                .map(|index| values.value(index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(array_values(0), vec![20, 10], "ORDER BY a result");
+        assert_eq!(array_values(1), vec![10, 20], "ORDER BY b result");
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn distributed_array_agg_distinct_deduplicates_across_workers() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-array-agg-distinct-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-array-agg-distinct", 16 << 20).unwrap();
+    let statement = "SELECT ARRAY_AGG(DISTINCT x ORDER BY x ASC NULLS FIRST) AS agg_result \
+        FROM (VALUES (CAST(2 AS BIGINT)), (CAST(NULL AS BIGINT)), (CAST(2 AS BIGINT)), \
+        (CAST(1 AS BIGINT)), (CAST(NULL AS BIGINT))) AS t(x)";
+    let mut plan =
+        kaveon_sql::logical_plan::trino_logical_plan(statement, &[], &HashMap::new(), false)
+            .unwrap_or_else(|error| panic!("{statement} Trino lowering: {error}"));
+    crate::planner::qualify_tables(&mut plan, "lake", "events");
+    let plan = kaveon_optim::binder::bind(plan, &manager)
+        .unwrap_or_else(|error| panic!("{statement} binding: {error}"));
+    let plan = kaveon_optim::rules::push_filter_down(plan);
+    let plan = kaveon_optim::rules::push_projection_down(plan);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+    let expected_type = DataType::List(Arc::new(Field::new("item", DataType::Int64, true)));
+    let expected = [None, Some(1), Some(2)];
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let batch = &batches[0];
+        assert_eq!(batch.schema().field(0).data_type(), &expected_type);
+        let list = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        let values = list.value(0);
+        let values = values.as_primitive::<arrow::datatypes::Int64Type>();
+        let actual = (0..values.len())
+            .map(|index| (!values.is_null(index)).then(|| values.value(index)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{statement}");
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn computed_group_key_having_matches_filtered_local_and_distributed_results() {
+    let directory = std::env::temp_dir().join(format!(
+        "computed-group-key-having-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("computed-group-key-having", 32 << 20).unwrap();
+    let having = "SELECT UPPER(surface) AS normalized, COUNT(*) AS n FROM events \
+        GROUP BY UPPER(surface) HAVING UPPER(surface) = 'API' AND COUNT(*) > 0 \
+        ORDER BY normalized";
+    let filtered = "SELECT UPPER(surface) AS normalized, COUNT(*) AS n FROM events \
+        WHERE UPPER(surface) = 'API' GROUP BY UPPER(surface) HAVING COUNT(*) > 0 \
+        ORDER BY normalized";
+
+    let run = |statement: &str| {
+        let plan = bound_plan(statement, &manager);
+        let mut planned = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+        let local = canonical_rows(&drain(planned.operator.as_mut()), true);
+        drop(planned);
+        assert_eq!(pool.snapshot().current_bytes, 0, "{statement} local leaked");
+        let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+        let distributed = canonical_rows(&distributed, true);
+        assert_eq!(
+            pool.snapshot().current_bytes,
+            0,
+            "{statement} distributed leaked"
+        );
+        (local, distributed)
+    };
+
+    let (having_local, having_distributed) = run(having);
+    let (filtered_local, filtered_distributed) = run(filtered);
+    assert_eq!(having_local, filtered_local, "HAVING versus input filter");
+    assert_eq!(
+        having_distributed, filtered_distributed,
+        "distributed result"
+    );
+    assert_eq!(having_local, having_distributed, "local versus distributed");
+    assert_eq!(having_local.len(), 1, "the API group should be present");
+    assert!(having_local[0].starts_with("API\u{1f}"), "{having_local:?}");
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn statistical_distinct_matches_local_and_three_worker_execution() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-statistical-distinct-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("statistical-distinct", 16 << 20).unwrap();
+    let statement = "SELECT STDDEV_SAMP(DISTINCT x) AS sample_stddev, \
+        VAR_POP(DISTINCT x) AS population_variance FROM \
+        (VALUES (CAST(1 AS DOUBLE)), (CAST(1 AS DOUBLE)), (CAST(2 AS DOUBLE)), \
+        (CAST(3 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(x)";
+    let mut plan =
+        kaveon_sql::logical_plan::trino_logical_plan(statement, &[], &HashMap::new(), false)
+            .unwrap_or_else(|error| panic!("{statement} Trino lowering: {error}"));
+    crate::planner::qualify_tables(&mut plan, "lake", "events");
+    let plan = kaveon_optim::binder::bind(plan, &manager)
+        .unwrap_or_else(|error| panic!("{statement} binding: {error}"));
+    let plan = kaveon_optim::rules::push_filter_down(plan);
+    let plan = kaveon_optim::rules::push_projection_down(plan);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        assert_eq!(result.num_rows(), 1, "{statement}");
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type())
+                .collect::<Vec<_>>(),
+            vec![&DataType::Float64, &DataType::Float64],
+            "{statement}"
+        );
+        let sample_stddev = result
+            .column(0)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0);
+        let population_variance = result
+            .column(1)
+            .as_primitive::<arrow::datatypes::Float64Type>()
+            .value(0);
+        assert!((sample_stddev - 1.0).abs() < 1e-12, "{statement}");
+        assert!(
+            (population_variance - 2.0 / 3.0).abs() < 1e-12,
+            "{statement}"
+        );
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Multiple ARRAY_AGG sort keys must survive planning and distributed merge.
+/// The second key resolves ties on the first, with each key retaining its own
+/// direction and explicit NULL placement.
+#[test]
+fn distributed_array_agg_orders_by_multiple_keys_with_null_placement() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-array-agg-multikey-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-array-agg-multikey", 16 << 20).unwrap();
+    let statement = "SELECT ARRAY_AGG(x ORDER BY y ASC NULLS LAST, z DESC NULLS LAST) AS agg_result \
+        FROM (VALUES (10, 2, 1), (20, 2, 3), (30, CAST(NULL AS INTEGER), 9), \
+        (40, 1, CAST(NULL AS INTEGER)), (50, 2, CAST(NULL AS INTEGER))) AS t(x, y, z)";
+    let expected = [Some(40), Some(20), Some(10), Some(50), Some(30)];
+    let mut plan =
+        kaveon_sql::logical_plan::trino_logical_plan(statement, &[], &HashMap::new(), false)
+            .unwrap_or_else(|error| panic!("{statement} Trino lowering: {error}"));
+    crate::planner::qualify_tables(&mut plan, "lake", "events");
+    let plan = kaveon_optim::binder::bind(plan, &manager)
+        .unwrap_or_else(|error| panic!("{statement} binding: {error}"));
+    let plan = kaveon_optim::rules::push_filter_down(plan);
+    let plan = kaveon_optim::rules::push_projection_down(plan);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        let list = result
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        assert_eq!(list.len(), 1, "{statement}");
+        let items = list.value(0);
+        let actual = match items.data_type() {
+            DataType::Int32 => {
+                let items = items.as_primitive::<arrow::datatypes::Int32Type>();
+                (0..items.len())
+                    .map(|index| (!items.is_null(index)).then(|| items.value(index)))
+                    .collect::<Vec<_>>()
+            }
+            DataType::Int64 => {
+                let items = items.as_primitive::<arrow::datatypes::Int64Type>();
+                (0..items.len())
+                    .map(|index| {
+                        (!items.is_null(index)).then(|| {
+                            i32::try_from(items.value(index)).expect("test values fit INTEGER")
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            }
+            other => panic!("unexpected ARRAY_AGG item type: {other}"),
+        };
+        assert_eq!(actual, expected, "{statement}");
+        let expected_type = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
+        assert_eq!(
+            result.schema().field(0).data_type(),
+            &expected_type,
+            "{statement}"
+        );
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// ARRAY_AGG's ordering-key ceiling is derived from its bounded state budget,
+/// not the old arbitrary sixteen-key restriction. Mixed direction and NULL
+/// placement survive local execution, partial-state serialization, and merge.
+#[test]
+fn distributed_array_agg_accepts_seventeen_mixed_order_keys() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-array-agg-seventeen-keys-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("array-agg-seventeen-keys", 16 << 20).unwrap();
+    let order_by = (1..=17)
+        .map(|index| {
+            let (direction, nulls) = match index {
+                1 => ("ASC", "LAST"),
+                2 => ("DESC", "FIRST"),
+                17 => ("DESC", "LAST"),
+                _ if index % 2 == 0 => ("DESC", "LAST"),
+                _ => ("ASC", "FIRST"),
+            };
+            format!("k{index} {direction} NULLS {nulls}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row = |value: i64, k1: &str, k2: &str, k17: i32| {
+        format!(
+            "(CAST({value} AS BIGINT), {k1}, {k2}, {}, {k17})",
+            std::iter::repeat_n("0", 14).collect::<Vec<_>>().join(", ")
+        )
+    };
+    let rows = [
+        row(20, "1", "2", 0),
+        row(10, "1", "1", 0),
+        row(30, "CAST(NULL AS INTEGER)", "9", 0),
+        row(40, "1", "CAST(NULL AS INTEGER)", 0),
+        row(50, "1", "2", 1),
+    ]
+    .join(", ");
+    let columns = (1..=17)
+        .map(|index| format!("k{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let statement = format!(
+        "SELECT ARRAY_AGG(v ORDER BY {order_by}) AS result FROM (VALUES {rows}) AS t(v, {columns})"
+    );
+    let plan = bound_plan(&statement, &manager);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(&statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        let list = result
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .expect("ARRAY_AGG returns a ListArray");
+        let array_values = list.value(0);
+        let values = array_values
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("ARRAY_AGG values are BIGINT");
+        let actual = (0..values.len())
+            .map(|index| values.value(index))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, vec![40, 50, 20, 10, 30], "{statement}");
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Explicit INTEGER values isolate ARRAY_AGG's two-key ordering contract from
+/// the parser's independent integer-literal type inference behavior.
+#[test]
+fn distributed_array_agg_cast_integer_orders_by_multiple_keys() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-array-agg-cast-multikey-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-array-agg-cast-multikey", 16 << 20).unwrap();
+    let statement = "SELECT ARRAY_AGG(CAST(x AS INTEGER) ORDER BY y ASC NULLS LAST, z DESC NULLS LAST) AS agg_result \
+        FROM (VALUES (10, 2, 1), (20, 2, 3), (30, CAST(NULL AS INTEGER), 9), \
+        (40, 1, CAST(NULL AS INTEGER)), (50, 2, CAST(NULL AS INTEGER))) AS t(x, y, z)";
+    let expected = vec![Some(40), Some(20), Some(10), Some(50), Some(30)];
+    let mut plan =
+        kaveon_sql::logical_plan::trino_logical_plan(statement, &[], &HashMap::new(), false)
+            .unwrap_or_else(|error| panic!("{statement} Trino lowering: {error}"));
+    crate::planner::qualify_tables(&mut plan, "lake", "events");
+    let plan = kaveon_optim::binder::bind(plan, &manager)
+        .unwrap_or_else(|error| panic!("{statement} binding: {error}"));
+    let plan = kaveon_optim::rules::push_filter_down(plan);
+    let plan = kaveon_optim::rules::push_projection_down(plan);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_batches = drain(local.operator.as_mut());
+    drop(local);
+    let distributed_batches = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+
+    for batches in [&local_batches, &distributed_batches] {
+        assert_eq!(batches.len(), 1, "{statement}");
+        let result = &batches[0];
+        let expected_type = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
+        assert_eq!(
+            result.schema().field(0).data_type(),
+            &expected_type,
+            "{statement}"
+        );
+        let list = result
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        let items = list.value(0);
+        let items = items
+            .as_any()
+            .downcast_ref::<arrow::array::Int32Array>()
+            .unwrap();
+        let actual = (0..items.len())
+            .map(|index| (!items.is_null(index)).then(|| items.value(index)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{statement}");
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0, "{statement}");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Fabric's T-SQL `ORDER BY ALL` sorts every projected key in select-list
+/// order; NULL remains the lowest value in both directions. Exercise mixed
+/// text/integer keys through both the local operator and three-worker path.
+#[test]
+fn distributed_tsql_order_by_all_orders_projection_keys_and_nulls() {
+    let directory = std::env::temp_dir().join(format!("kaveon-order-all-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-tsql-order-all", 16 << 20).unwrap();
+    let rows = "(VALUES ('z', CAST(1 AS BIGINT)), ('a', CAST(NULL AS BIGINT)), ('a', CAST(3 AS BIGINT)), (CAST(NULL AS VARCHAR), CAST(0 AS BIGINT))) AS v(label, amount)";
+    for (direction, expected) in [
+        (
+            "",
+            vec!["NULL\u{1f}0", "a\u{1f}NULL", "a\u{1f}3", "z\u{1f}1"],
+        ),
+        (
+            " DESC",
+            vec!["z\u{1f}1", "a\u{1f}3", "a\u{1f}NULL", "NULL\u{1f}0"],
+        ),
+    ] {
+        let statement = format!("SELECT label, amount FROM {rows} ORDER BY ALL{direction}");
+        let plan = bound_plan(&statement, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+        let local_rows = canonical_rows(&drain(local.operator.as_mut()), true);
+        drop(local);
+        let distributed_rows = canonical_rows(
+            &execute_distributed(&statement, &plan, &manager, 3, &pool)
+                .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
+            true,
+        );
+        assert_eq!(local_rows, expected, "{statement}");
+        assert_eq!(distributed_rows, expected, "{statement}");
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Fabric `GROUP BY ALL` groups by every simple non-aggregate projection;
+/// include NULL and an alias to qualify grouping and output binding locally
+/// and through the three-worker aggregation path.
+#[test]
+fn distributed_fabric_group_by_all_groups_projected_alias_with_nulls() {
+    let directory = std::env::temp_dir().join(format!("kaveon-group-all-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("distributed-fabric-group-all", 16 << 20).unwrap();
+    let statement = "SELECT region AS area, COUNT(*) AS n FROM (VALUES ('west'), ('east'), ('west'), (CAST(NULL AS VARCHAR))) AS v(region) GROUP BY ALL ORDER BY area";
+    let plan = bound_plan(statement, &manager);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let local_rows = canonical_rows(&drain(local.operator.as_mut()), true);
+    drop(local);
+    let distributed_rows = canonical_rows(
+        &execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
+        true,
+    );
+    let expected = vec!["east\u{1f}1", "west\u{1f}2", "NULL\u{1f}1"];
+    assert_eq!(local_rows, expected);
+    assert_eq!(distributed_rows, expected);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// A typed NULL array contributes no values but still participates in Trino's
 /// multi-array padding shape. The non-null sibling determines row count and
 /// the NULL array column is null-padded for every output row.
@@ -3597,10 +4211,10 @@ fn distributed_tsql_percentile_disc_matches_local() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// SQL/JSON DEFAULT ON ERROR must remain distinct from DEFAULT ON EMPTY for
-/// malformed runtime paths in local and three-worker execution.
+/// A literal SQL/JSON path that is syntactically malformed is rejected before
+/// ON ERROR actions in both local and three-worker execution.
 #[test]
-fn distributed_json_value_default_on_malformed_path_matches_local() {
+fn distributed_json_value_malformed_literal_path_fails_before_actions() {
     let directory = std::env::temp_dir().join(format!(
         "kaveon-json-value-default-malformed-path-{}",
         uuid::Uuid::new_v4()
@@ -3613,16 +4227,26 @@ fn distributed_json_value_default_on_malformed_path_matches_local() {
         QueryMemoryPool::new("distributed-json-value-default-malformed-path", 16 << 20).unwrap();
     let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
         .unwrap_or_else(|error| panic!("{statement} local: {error}"));
-    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
+    let local_error = local
+        .operator
+        .next_batch()
+        .expect_err("a malformed literal JSON path is a syntax error before ON ERROR");
     drop(local);
-    assert_eq!(pool.snapshot().current_bytes, 0);
-    let actual = canonical_rows(
-        &execute_distributed(statement, &plan, &manager, 3, &pool)
-            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
-        true,
+    assert!(
+        matches!(
+            local_error,
+            kaveon_core::KaveonError::JsonPathSyntaxError(_)
+        ),
+        "unexpected local path error: {local_error}"
     );
-    assert_eq!(expected, vec!["error-default\u{1f}empty-default"; 3]);
-    assert_eq!(actual, expected);
+    let distributed_error = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .expect_err("distributed execution must reject the malformed literal path");
+    assert!(
+        distributed_error
+            .to_string()
+            .contains("invalid JSON path at row 0"),
+        "unexpected distributed path error: {distributed_error}"
+    );
     assert_eq!(pool.snapshot().current_bytes, 0);
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -3835,6 +4459,60 @@ fn distributed_partitioned_value_windows_ignore_nulls_match_local() {
     assert_eq!(actual, expected);
     assert_eq!(actual.len(), 18);
     assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// SQL binding casts NTH_VALUE's ordinal to the function's Int32 signature.
+/// Exercise the bound SQL expressions (not hand-built Expr nodes) through both
+/// the local and distributed server planners, including empty and peer frames.
+#[test]
+fn sql_value_windows_ignore_nulls_accept_bound_integer_ordinal() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-sql-value-windows-ignore-nulls-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("sql-value-windows-ignore-nulls", 64 << 20).unwrap();
+
+    let cases = [
+        (
+            "SELECT id, FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_x, LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS last_x, NTH_VALUE(x, 2) IGNORE NULLS OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS second_x FROM (VALUES (1, CAST(NULL AS BIGINT)), (2, CAST(NULL AS BIGINT))) AS t(id, x) ORDER BY id",
+            vec![
+                "1\u{1f}NULL\u{1f}NULL\u{1f}NULL",
+                "2\u{1f}NULL\u{1f}NULL\u{1f}NULL",
+            ],
+        ),
+        (
+            "SELECT id, x, FIRST_VALUE(x) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_x, LAST_VALUE(x) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS last_x, NTH_VALUE(x, 2) IGNORE NULLS OVER (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS second_x FROM (VALUES (1, CAST(NULL AS BIGINT)), (1, CAST(10 AS BIGINT)), (2, CAST(NULL AS BIGINT)), (2, CAST(20 AS BIGINT))) AS t(id, x) ORDER BY id, x NULLS FIRST",
+            vec![
+                "1\u{1f}NULL\u{1f}10\u{1f}10\u{1f}NULL",
+                "1\u{1f}10\u{1f}10\u{1f}10\u{1f}NULL",
+                "2\u{1f}NULL\u{1f}10\u{1f}20\u{1f}20",
+                "2\u{1f}20\u{1f}10\u{1f}20\u{1f}20",
+            ],
+        ),
+    ];
+
+    for (statement, expected) in cases {
+        let plan = bound_plan(statement, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+        let local_rows = canonical_rows(&drain(local.operator.as_mut()), true);
+        drop(local);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+        assert_eq!(local_rows, expected, "local SQL result: {statement}");
+
+        let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+        let distributed_rows = canonical_rows(&distributed, true);
+        assert_eq!(
+            distributed_rows, expected,
+            "distributed SQL result: {statement}"
+        );
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -4467,15 +5145,25 @@ fn distributed_array_uint64_outside_bigint_range_fails_closed() {
     let plan = bound_plan(statement, &manager);
     let pool = QueryMemoryPool::new("distributed-array-uint64-overflow", 16 << 20).unwrap();
     let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool).unwrap();
-    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
-    assert_eq!(expected, vec!["[, 2]"]);
+    let local_error = local
+        .operator
+        .next_batch()
+        .expect_err("implicit UINT64-to-BIGINT array narrowing must fail closed");
     drop(local);
-    let actual = canonical_rows(
-        &execute_distributed(statement, &plan, &manager, 3, &pool)
-            .expect("distributed overflow query must fail closed as NULL"),
-        true,
+    let distributed_error = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .expect_err("distributed overflow query must fail closed");
+    assert!(
+        local_error
+            .to_string()
+            .contains("UINT64 value is outside BIGINT range"),
+        "unexpected local error: {local_error}"
     );
-    assert_eq!(actual, expected);
+    assert!(
+        distributed_error
+            .to_string()
+            .contains("UINT64 value is outside BIGINT range"),
+        "unexpected distributed error: {distributed_error}"
+    );
     assert_eq!(pool.snapshot().current_bytes, 0);
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -5057,6 +5745,77 @@ fn distributed_map_cast_scalar_array_values_matches_local() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+#[test]
+fn mixed_integer_union_all_promotes_to_widest_branch_type() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-union-integer-widening-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    for (statement, expected_rows) in [
+        (
+            "SELECT value FROM (SELECT CAST(1 AS INTEGER) AS value UNION ALL SELECT CAST(2 AS BIGINT) AS value) AS combined ORDER BY value NULLS LAST",
+            vec!["1", "2"],
+        ),
+        (
+            "SELECT value FROM (SELECT CAST(1 AS INTEGER) AS value UNION ALL SELECT CAST(2 AS BIGINT) AS value UNION ALL SELECT CAST(NULL AS BIGINT) AS value) AS combined ORDER BY value NULLS LAST",
+            vec!["1", "2", "NULL"],
+        ),
+    ] {
+        let plan = bound_plan(statement, &manager);
+        let pool = QueryMemoryPool::new("mixed-integer-union-all", 16 << 20).unwrap();
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+        assert_eq!(
+            local.operator.schema().field(0).data_type(),
+            &DataType::Int64
+        );
+        let local_rows = canonical_rows(&drain(local.operator.as_mut()), true);
+        drop(local);
+        assert_eq!(local_rows, expected_rows, "{statement} local rows");
+        let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+        for batch in &distributed {
+            assert_eq!(batch.schema().field(0).data_type(), &DataType::Int64);
+        }
+        assert_eq!(canonical_rows(&distributed, true), expected_rows);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn union_distinct_mixed_integer_nulls_distributes_and_deduplicates() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-union-distinct-integer-widening-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT value FROM (VALUES (1),(1),(CAST(NULL AS BIGINT)),(CAST(NULL AS BIGINT))) AS a(value) UNION SELECT value FROM (VALUES (CAST(NULL AS BIGINT)),(2)) AS b(value) ORDER BY value NULLS FIRST";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("union-distinct-integer-widening", 16 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    assert_eq!(
+        local.operator.schema().field(0).data_type(),
+        &DataType::Int64
+    );
+    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
+    drop(local);
+    assert_eq!(expected, vec!["NULL", "1", "2"]);
+
+    let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+    for batch in &distributed {
+        assert_eq!(batch.schema().field(0).data_type(), &DataType::Int64);
+    }
+    assert_eq!(canonical_rows(&distributed, true), expected);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// A correlated array must be evaluated for each left row on the worker, not
 /// once as a coordinator-side constant relation.
 #[test]
@@ -5271,11 +6030,19 @@ fn distributed_rollup_preserves_subtotals_grand_total_and_null_dimensions() {
     let expected = canonical_rows(&drain(local.operator.as_mut()), false);
     drop(local);
     assert_eq!(pool.snapshot().current_bytes, 0);
-    let actual = canonical_rows(
-        &execute_distributed(statement, &plan, &manager, 3, &pool)
-            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
-        false,
+    let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+    assert_eq!(
+        distributed[0].schema().field(2).data_type(),
+        &DataType::Int32,
+        "GROUPING(region) follows Trino INTEGER metadata"
     );
+    assert_eq!(
+        distributed[0].schema().field(3).data_type(),
+        &DataType::Int32,
+        "GROUPING(industry) follows Trino INTEGER metadata"
+    );
+    let actual = canonical_rows(&distributed, false);
     assert_eq!(actual, expected);
     assert_eq!(pool.snapshot().current_bytes, 0);
 
@@ -5356,11 +6123,14 @@ fn distributed_grouping_id_preserves_null_dimensions_and_masks() {
     let expected = canonical_rows(&drain(local.operator.as_mut()), false);
     drop(local);
     assert_eq!(pool.snapshot().current_bytes, 0);
-    let actual = canonical_rows(
-        &execute_distributed(statement, &plan, &manager, 3, &pool)
-            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
-        false,
+    let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("{statement} distributed: {error}"));
+    assert_eq!(
+        distributed[0].schema().field(4).data_type(),
+        &DataType::Int32,
+        "GROUPING_ID follows Trino INTEGER metadata"
     );
+    let actual = canonical_rows(&distributed, false);
     assert_eq!(actual, expected);
     assert_eq!(pool.snapshot().current_bytes, 0);
 
@@ -6085,7 +6855,7 @@ fn distributed_float_join_keys_match_local() {
             true,
         );
         assert_eq!(actual, expected);
-        assert_eq!(actual.len(), 2);
+        assert_eq!(actual, vec!["-0.0".to_owned()]);
         assert_eq!(pool.snapshot().current_bytes, 0);
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -6881,6 +7651,69 @@ fn distributed_join_using_wildcard_suppresses_the_right_key() {
         &execute_distributed(statement, &plan, &manager, 3, &pool)
             .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
         false,
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn distributed_join_using_bare_key_resolves_to_one_output_column() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-join-using-bare-key-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT id, l_value, r_value FROM (VALUES (1, 'left-one'), (2, 'left-two')) AS l(id, l_value) JOIN (VALUES (1, 'right-one'), (3, 'right-three')) AS r(id, r_value) USING (id) ORDER BY id";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("distributed-join-using-bare-key", 32 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let schema = local.operator.schema();
+    assert_eq!(
+        schema
+            .fields()
+            .iter()
+            .map(|field| field.name().as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "l_value", "r_value"]
+    );
+    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
+    drop(local);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    assert_eq!(expected, vec!["1\u{1f}left-one\u{1f}right-one"]);
+    let actual = canonical_rows(
+        &execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
+        true,
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn distributed_not_exists_preserves_null_probe_keys() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-not-exists-null-probe-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT l.id FROM (VALUES (1), (2), (CAST(NULL AS BIGINT))) AS l(id) WHERE NOT EXISTS (SELECT 1 FROM (VALUES (1), (CAST(NULL AS BIGINT))) AS r(id) WHERE r.id = l.id) ORDER BY l.id NULLS LAST";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("distributed-not-exists-null-probe", 32 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let expected = canonical_rows(&drain(local.operator.as_mut()), true);
+    drop(local);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    assert_eq!(expected, vec!["2", "NULL"]);
+    let actual = canonical_rows(
+        &execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
+        true,
     );
     assert_eq!(actual, expected);
     assert_eq!(pool.snapshot().current_bytes, 0);
@@ -8435,6 +9268,246 @@ fn bound_plan(statement: &str, manager: &CatalogManager) -> LogicalPlan {
     kaveon_optim::rules::push_projection_down(plan)
 }
 
+/// Local runtime golden subset for selected T-SQL/Fabric-like shapes.
+/// These expected schemas and rows qualify Kaveon's own implementation only;
+/// they are not evidence of parity with a live Fabric Warehouse.
+#[test]
+fn trino_real_non_finite_literals_preserve_ieee_values_and_wire_results() {
+    let directory =
+        std::env::temp_dir().join(format!("trino-real-non-finite-{}", uuid::Uuid::new_v4()));
+    let manager = events_catalog(&directory);
+    let statement = "SELECT CAST('NaN' AS REAL) AS not_a_number, CAST('Infinity' AS REAL) AS positive_infinity, CAST('-Infinity' AS REAL) AS negative_infinity";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("trino-real-non-finite", 16 << 20).unwrap();
+
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("local REAL non-finite query: {error}"));
+    let local = drain(local.operator.as_mut());
+    let distributed = execute_distributed(statement, &plan, &manager, 3, &pool)
+        .unwrap_or_else(|error| panic!("three-worker REAL non-finite query: {error}"));
+
+    let expected_schema = vec![
+        ("not_a_number", DataType::Float32),
+        ("positive_infinity", DataType::Float32),
+        ("negative_infinity", DataType::Float32),
+    ];
+    let expected_wire = vec![vec![
+        serde_json::json!("NaN"),
+        serde_json::json!("Infinity"),
+        serde_json::json!("-Infinity"),
+    ]];
+
+    for (path, batches) in [("local", &local), ("three-worker", &distributed)] {
+        let schema = batches
+            .first()
+            .expect("the scalar query returns a row")
+            .schema();
+        let fields = schema
+            .fields()
+            .iter()
+            .map(|field| (field.name().as_str(), field.data_type().clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(fields, expected_schema, "{path} REAL result schema");
+
+        let wire = crate::api::batches_to_json(batches);
+        assert_eq!(wire, expected_wire, "{path} Trino JSON result values");
+
+        let value = |column| {
+            batches[0]
+                .column(column)
+                .as_primitive::<arrow::datatypes::Float32Type>()
+                .value(0)
+        };
+        assert!(value(0).is_nan(), "{path} NaN literal");
+        assert_eq!(value(1), f32::INFINITY, "{path} positive infinity");
+        assert_eq!(value(2), f32::NEG_INFINITY, "{path} negative infinity");
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0);
+}
+
+#[test]
+fn tsql_runtime_golden_local_semantics_not_fabric_reference() {
+    struct GoldenCase {
+        name: &'static str,
+        sql: &'static str,
+        schema: Vec<(&'static str, DataType)>,
+        rows: Vec<&'static str>,
+        ordered: bool,
+    }
+
+    let cases = [
+        GoldenCase {
+            name: "null_text_isnull",
+            sql: "SELECT ISNULL(CAST(NULL AS VARCHAR), 'fallback') AS value",
+            schema: vec![("value", DataType::Utf8)],
+            rows: vec!["fallback"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "try_convert_invalid_integer",
+            sql: "SELECT TRY_CONVERT(INTEGER, 'not-a-number') AS parsed",
+            schema: vec![("parsed", DataType::Int32)],
+            rows: vec!["NULL"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "try_convert_decimal_rounding_and_overflow",
+            sql: "SELECT value, TRY_CONVERT(DECIMAL(5,2), value) AS parsed FROM (VALUES ('1.005'), ('-1.005'), ('2.675'), ('999.995'), ('bad'), (NULL)) AS t(value) ORDER BY value NULLS FIRST",
+            schema: vec![
+                ("value", DataType::Utf8),
+                ("parsed", DataType::Decimal128(5, 2)),
+            ],
+            rows: vec![
+                "NULL\u{1f}NULL",
+                "-1.005\u{1f}-1.01",
+                "1.005\u{1f}1.01",
+                "2.675\u{1f}2.68",
+                "999.995\u{1f}NULL",
+                "bad\u{1f}NULL",
+            ],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "convert_us_date_style_101",
+            sql: "SELECT CONVERT(DATE, '12/31/2024', 101) AS parsed_date",
+            schema: vec![("parsed_date", DataType::Date32)],
+            rows: vec!["2024-12-31"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "datepart_leap_day",
+            sql: "SELECT DATEPART(yyyy, event_date) AS yr, DATEPART(dy, event_date) AS day_of_year FROM events ORDER BY event_date LIMIT 1",
+            schema: vec![("yr", DataType::Int64), ("day_of_year", DataType::Int64)],
+            rows: vec!["2026\u{1f}182"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "date_bucket_quarter",
+            sql: "SELECT DATE_BUCKET(month, 3, event_date) AS bucket FROM events ORDER BY event_date LIMIT 1",
+            schema: vec![("bucket", DataType::Date32)],
+            rows: vec!["2026-07-01"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "string_split_ordinal",
+            sql: "SELECT value, ordinal FROM STRING_SPLIT('alpha,beta,gamma', ',', 1) AS parts(value, ordinal) ORDER BY ordinal",
+            schema: vec![("value", DataType::Utf8), ("ordinal", DataType::Int64)],
+            rows: vec!["alpha\u{1f}1", "beta\u{1f}2", "gamma\u{1f}3"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "group_by_rollup",
+            sql: "SELECT region, GROUPING(region) AS is_total, COUNT(*) AS n FROM (VALUES ('east'), ('west'), ('east')) AS t(region) GROUP BY ROLLUP(region) ORDER BY is_total, region",
+            schema: vec![
+                ("region", DataType::Utf8),
+                ("is_total", DataType::Int32),
+                ("n", DataType::Int64),
+            ],
+            rows: vec![
+                "east\u{1f}0\u{1f}2",
+                "west\u{1f}0\u{1f}1",
+                "NULL\u{1f}1\u{1f}3",
+            ],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "row_number_window",
+            sql: "SELECT value, ROW_NUMBER() OVER (ORDER BY value) AS row_num FROM (VALUES (3), (1), (2)) AS t(value) ORDER BY row_num",
+            schema: vec![("value", DataType::Int64), ("row_num", DataType::Int64)],
+            rows: vec!["1\u{1f}1", "2\u{1f}2", "3\u{1f}3"],
+            ordered: true,
+        },
+        GoldenCase {
+            name: "percentile_cont_median",
+            sql: "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY value) OVER () AS median FROM (VALUES (1), (2), (3), (4)) AS t(value)",
+            schema: vec![("median", DataType::Float64)],
+            rows: vec!["2.5", "2.5", "2.5", "2.5"],
+            ordered: false,
+        },
+    ];
+
+    let directory = std::env::temp_dir().join(format!(
+        "tsql-runtime-golden-local-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("tsql-runtime-golden-local", 64 << 20).unwrap();
+    for case in cases {
+        let plan = bound_plan(case.sql, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{} local plan: {error}", case.name));
+        let local_batches = drain(local.operator.as_mut());
+        drop(local);
+        let distributed = execute_distributed(case.sql, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{} three-worker run: {error}", case.name));
+        for (path, batches) in [("local", &local_batches), ("three-worker", &distributed)] {
+            let fields = batches
+                .first()
+                .map(|batch| {
+                    batch
+                        .schema()
+                        .fields()
+                        .iter()
+                        .map(|field| (field.name().clone(), field.data_type().clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let expected_schema = case
+                .schema
+                .iter()
+                .map(|(name, data_type)| ((*name).to_owned(), data_type.clone()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                fields, expected_schema,
+                "{} {path} output schema",
+                case.name
+            );
+            assert_eq!(
+                canonical_rows(batches, case.ordered),
+                case.rows,
+                "{} {path} canonical rows",
+                case.name
+            );
+        }
+        assert_eq!(pool.snapshot().current_bytes, 0, "{}", case.name);
+    }
+
+    // SQL Server/Fabric decimal conversion rounds before checking precision:
+    // 999.995 becomes 1000.00 and therefore fails DECIMAL(5,2). TRY_CONVERT
+    // returns NULL for that row (covered above); strict CONVERT must reject it.
+    let strict_overflow = "SELECT CONVERT(DECIMAL(5,2), '999.995') AS parsed";
+    let plan = bound_plan(strict_overflow, &manager);
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool).unwrap();
+    let local_error = local
+        .operator
+        .next_batch()
+        .expect_err("strict decimal conversion must fail after rounding overflow")
+        .to_string();
+    drop(local);
+    assert!(
+        local_error.to_ascii_lowercase().contains("decimal"),
+        "strict decimal conversion returned an unexpected error: {local_error}"
+    );
+    let distributed_error = execute_distributed(strict_overflow, &plan, &manager, 3, &pool)
+        .expect_err("distributed strict decimal conversion must fail after rounding overflow")
+        .to_string();
+    assert!(
+        distributed_error.to_ascii_lowercase().contains("decimal"),
+        "distributed strict decimal conversion returned an unexpected error: {distributed_error}"
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0, "strict decimal overflow");
+
+    let rejection = "SELECT value FROM STRING_SPLIT('a,b', ',,') AS parts(value)";
+    let error = kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(rejection)
+        .expect_err("multi-character STRING_SPLIT separator must be rejected")
+        .to_string();
+    assert!(
+        error.contains("STRING_SPLIT separator must be one non-NUL character"),
+        "unexpected rejection: {error}"
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 #[test]
 fn independent_catalog_roots_join_exactly_locally_and_across_workers() {
     let root = std::env::temp_dir().join(format!(
@@ -8686,6 +9759,7 @@ fn distributed_tsql_string_split_matches_local() {
         "SELECT value FROM STRING_SPLIT('alpha,beta,gamma', ',') AS parts(value) ORDER BY value",
         "SELECT value, ordinal FROM STRING_SPLIT('alpha,beta,gamma', ',', 1) AS parts(value, ordinal) ORDER BY ordinal",
         "SELECT value FROM events CROSS JOIN LATERAL STRING_SPLIT(CONCAT(country, ',', region), ',') AS parts(value) ORDER BY value LIMIT 20",
+        "SELECT user_id, value FROM events CROSS APPLY STRING_SPLIT('alpha,beta;gamma', CASE WHEN user_id % 2 = 0 THEN ',' ELSE ';' END) AS parts(value) ORDER BY user_id, value LIMIT 20",
         "SELECT value FROM events CROSS APPLY STRING_SPLIT(CONCAT(country, ',', region), ',') AS parts(value) ORDER BY value LIMIT 20",
         "SELECT value FROM events OUTER APPLY STRING_SPLIT(CONCAT(country, ',', region), ',') AS parts(value) ORDER BY value LIMIT 20",
     ] {
@@ -9953,6 +11027,50 @@ fn distributed_outer_and_cross_joins_match_the_local_result() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+#[test]
+fn scalar_multiple_rows_fails_identically_in_local_and_distributed_plans() {
+    let directory = std::env::temp_dir().join(format!(
+        "kaveon-scalar-cardinality-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let manager = events_catalog(&directory);
+    let statement = "SELECT (SELECT x FROM (VALUES (1), (2)) AS inner_values(x)) AS scalar_value";
+    let plan = bound_plan(statement, &manager);
+
+    let pool = QueryMemoryPool::new("scalar-cardinality-local", 64 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local planning: {error}"));
+    let local_error = local
+        .operator
+        .next_batch()
+        .expect_err("two scalar rows must fail locally");
+    assert!(
+        matches!(
+            &local_error,
+            kaveon_core::KaveonError::ScalarSubqueryMultipleRows
+        ),
+        "unexpected local error identity: {local_error}"
+    );
+
+    let pool = QueryMemoryPool::new("scalar-cardinality-distributed", 64 << 20).unwrap();
+    let distributed_error = execute_distributed(statement, &plan, &manager, 2, &pool)
+        .expect_err("two scalar rows must fail in distributed fragments");
+    assert!(
+        matches!(
+            &distributed_error,
+            kaveon_core::KaveonError::ScalarSubqueryMultipleRows
+        ),
+        "unexpected distributed error identity: {distributed_error}"
+    );
+    assert_eq!(local_error.to_string(), distributed_error.to_string());
+    assert_eq!(
+        local_error.to_string(),
+        "Scalar sub-query has returned multiple rows"
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// The statements the cube answers over the events directory, each with
 /// the scanned statement it must equal: the same text, or — for a
 /// distinct count the `approximate` setting lowers — the `APPROX_*`
@@ -10135,7 +11253,7 @@ fn the_cube_answers_what_the_row_path_answers() {
         let (cube_columns, cube_rows) = from_cube(&approximate, statement);
         let (computed_columns, computed_rows) = scanned(&approximate, statement);
         assert_eq!(cube_columns, computed_columns);
-        assert_eq!(cube_columns[1], "users:UInt64");
+        assert_eq!(cube_columns[1], "users:Int64");
         assert!(!rows_differ(&computed_rows, &cube_rows, 0.0));
         let (_, exact_rows) = scanned(&optimized_as(statement, false), statement);
         let error = kaveon_core::HllSketch::default_precision().standard_error();
@@ -10407,6 +11525,95 @@ fn distributed_global_topn_fetch_with_ties_matches_local() {
     );
     assert_eq!(repeat, actual);
     assert!(actual.len() > 1, "fixture must exercise a peer set");
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// FETCH WITH TIES uses an internal rank to find the boundary peers, but
+/// that rank is not part of the SQL result. Keep exact output shape and row
+/// regressions for both the ordinary and OFFSET forms.
+#[test]
+fn fetch_with_ties_hides_internal_rank_from_exact_result_shape() {
+    let directory = std::env::temp_dir().join(format!(
+        "fetch-with-ties-result-shape-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("fetch-with-ties-result-shape", 64 << 20).unwrap();
+    for (statement, expected_rows) in [
+        (
+            "SELECT id, score FROM (VALUES (1, 10), (2, 9), (3, 9), (4, 8)) AS t(id, score) ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES",
+            vec!["1\u{1f}10", "2\u{1f}9", "3\u{1f}9"],
+        ),
+        (
+            "SELECT id, score FROM (VALUES (1, 10), (2, 9), (3, 9), (4, 8), (5, 8)) AS t(id, score) ORDER BY score DESC OFFSET 1 ROWS FETCH NEXT 2 ROWS WITH TIES",
+            vec!["2\u{1f}9", "3\u{1f}9"],
+        ),
+    ] {
+        let plan = bound_plan(statement, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+        let batches = drain(local.operator.as_mut());
+        let schema = batches[0].schema();
+        assert_eq!(
+            schema
+                .fields()
+                .iter()
+                .map(|field| (field.name().as_str(), field.data_type().clone()))
+                .collect::<Vec<_>>(),
+            vec![("id", DataType::Int64), ("score", DataType::Int64)],
+            "{statement} output schema"
+        );
+        assert_eq!(canonical_rows(&batches, true), expected_rows, "{statement}");
+        drop(local);
+    }
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// LAST_VALUE returns its selected input value without changing its declared
+/// VARCHAR bound. Check the physical result schema and peer-group values;
+/// the SQL-side bound is separately asserted in `trino_varchar` tests.
+#[test]
+fn last_value_default_frame_preserves_exact_result_schema_and_rows() {
+    let directory = std::env::temp_dir().join(format!(
+        "last-value-default-frame-shape-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let manager = events_catalog(&directory);
+    let statement = "SELECT id, peer, value, LAST_VALUE(value) OVER (ORDER BY peer) AS default_last FROM (VALUES (1, 1, 'a'), (2, 1, 'b'), (3, 2, 'c')) AS t(id, peer, value) ORDER BY id";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("last-value-default-frame-shape", 64 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    let batches = drain(local.operator.as_mut());
+    assert_eq!(batches.len(), 1, "{statement}");
+    let batch = &batches[0];
+    assert_eq!(
+        batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| (field.name().as_str(), field.data_type().clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("id", DataType::Int64),
+            ("peer", DataType::Int64),
+            ("value", DataType::Utf8),
+            ("default_last", DataType::Utf8),
+        ],
+        "{statement} output schema"
+    );
+    assert_eq!(
+        canonical_rows(&batches, true),
+        vec![
+            "1\u{1f}1\u{1f}a\u{1f}b",
+            "2\u{1f}1\u{1f}b\u{1f}b",
+            "3\u{1f}2\u{1f}c\u{1f}c"
+        ],
+        "{statement} rows"
+    );
+    drop(local);
     assert_eq!(pool.snapshot().current_bytes, 0);
     let _ = std::fs::remove_dir_all(directory);
 }

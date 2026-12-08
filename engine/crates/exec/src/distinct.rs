@@ -87,6 +87,7 @@ impl DistinctOperator {
                 memory.reserve(
                     (rows as u64)
                         .saturating_mul(slot_bytes)
+                        .saturating_add(groups.auxiliary_bytes())
                         .saturating_add(key_bytes),
                 )?,
             )

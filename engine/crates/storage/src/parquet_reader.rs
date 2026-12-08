@@ -17,19 +17,91 @@ use parquet::file::statistics::Statistics;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::hash::{Hash, Hasher};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::scan_predicate::{
-    CompiledPredicate, RowFilterPlan, rescale_decimal128, rescale_decimal256,
+    CompiledPredicate, LateMaterialisation, RowFilterPlan, rescale_decimal128, rescale_decimal256,
 };
 use crate::{ScanMetrics, ScanPartition};
+
+type ConfiguredParquetReader<T> = (
+    ParquetRecordBatchReaderBuilder<T>,
+    Option<CompiledPredicate>,
+    Option<Vec<usize>>,
+);
 
 // Larger batches amortize parquet decoder and aggregate dispatch overhead on
 // analytic scans while remaining bounded by the query memory admission.
 const DEFAULT_BATCH_SIZE: usize = 65_536;
+const LOCAL_PARQUET_BUFFER_CAPACITY_ENV: &str = "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY";
+const LOCAL_PARQUET_MMAP_ENV: &str = "KAVEON_LOCAL_PARQUET_MMAP";
+const DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY: usize = 32_768;
+const EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB: usize = 8_192;
+const EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_16_KIB: usize = 16_384;
+const EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_24_KIB: usize = 24_576;
+const EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_64_KIB: usize = 65_536;
+
+fn parse_local_parquet_buffer_capacity(value: Option<&str>) -> std::result::Result<usize, String> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY);
+    };
+    match value.trim() {
+        "8192" => Ok(EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB),
+        "16384" => Ok(EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_16_KIB),
+        "24576" => Ok(EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_24_KIB),
+        "32768" => Ok(DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY),
+        "65536" => Ok(EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_64_KIB),
+        _ => Err(format!(
+            "{LOCAL_PARQUET_BUFFER_CAPACITY_ENV} must be 8192, 16384, 24576, 32768, or 65536 bytes"
+        )),
+    }
+}
+
+fn configured_local_parquet_buffer_capacity() -> parquet::errors::Result<usize> {
+    let value = match std::env::var(LOCAL_PARQUET_BUFFER_CAPACITY_ENV) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => {
+            return Ok(DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY);
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(parquet::errors::ParquetError::General(format!(
+                "{LOCAL_PARQUET_BUFFER_CAPACITY_ENV} must be valid Unicode"
+            )));
+        }
+    };
+    parse_local_parquet_buffer_capacity(Some(&value))
+        .map_err(parquet::errors::ParquetError::General)
+}
+
+fn configured_local_parquet_mmap() -> parquet::errors::Result<bool> {
+    let value = match std::env::var(LOCAL_PARQUET_MMAP_ENV) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(false),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(parquet::errors::ParquetError::General(format!(
+                "{LOCAL_PARQUET_MMAP_ENV} must be valid Unicode"
+            )));
+        }
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => {
+            #[cfg(target_os = "linux")]
+            return Ok(true);
+            #[cfg(not(target_os = "linux"))]
+            return Err(parquet::errors::ParquetError::General(format!(
+                "{LOCAL_PARQUET_MMAP_ENV} is currently supported only on Linux"
+            )));
+        }
+        "0" | "false" | "off" | "no" => Ok(false),
+        _ => Err(parquet::errors::ParquetError::General(format!(
+            "{LOCAL_PARQUET_MMAP_ENV} must be true or false"
+        ))),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ParquetFileMetadata {
@@ -47,6 +119,7 @@ pub struct ParquetFileMetadata {
 pub struct ParquetBatchIterator {
     path: PathBuf,
     schema: SchemaRef,
+    scan_schema: SchemaRef,
     inner: ParquetBatchInner,
     metrics: ScanMetrics,
     output_projection: Option<Vec<usize>>,
@@ -57,6 +130,7 @@ pub struct ParquetBatchIterator {
     partition: Option<ScanPartition>,
     filter_dirty: bool,
     late_filter: Option<CompiledPredicate>,
+    late_materialisation: LateMaterialisation,
 }
 
 enum ParquetBatchInner {
@@ -72,19 +146,259 @@ enum ParquetBatchInner {
 #[derive(Clone)]
 struct CountingFile {
     file: Arc<File>,
+    #[cfg(target_os = "linux")]
+    mapped: Option<Arc<ReadOnlyFileMap>>,
+    cursor_lock: Arc<Mutex<()>>,
     metrics: ScanMetrics,
+    path: PathBuf,
+    buffer_capacity: usize,
 }
 
 struct CountingReader {
-    reader: BufReader<File>,
+    reader: CountingReaderSource,
     metrics: ScanMetrics,
+    file_id: u64,
+    cursor: u64,
+    range_diagnostics_enabled: bool,
+    selected_ranges: Vec<(u64, u64)>,
+}
+
+enum CountingReaderSource {
+    Buffered(BufReader<CountingFileRead>),
+    #[cfg(target_os = "linux")]
+    Mapped(CountingMappedFileRead),
+}
+
+struct CountingFileRead {
+    file: Arc<File>,
+    cursor_lock: Arc<Mutex<()>>,
+    metrics: ScanMetrics,
+    offset: u64,
+}
+
+/// Read-only mapping used only when explicitly enabled for immutable local
+/// Parquet files. The caller must ensure the file is not modified or truncated
+/// until every reader using the map has been dropped.
+#[cfg(target_os = "linux")]
+struct ReadOnlyFileMap {
+    pointer: std::ptr::NonNull<u8>,
+    length: usize,
+}
+
+#[cfg(target_os = "linux")]
+// The mapping is created read-only and this type exposes no mutable slice.
+unsafe impl Send for ReadOnlyFileMap {}
+#[cfg(target_os = "linux")]
+// The mapping is immutable for its lifetime and may be read concurrently.
+unsafe impl Sync for ReadOnlyFileMap {}
+
+#[cfg(target_os = "linux")]
+impl ReadOnlyFileMap {
+    fn open(file: &File) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+
+        let length = usize::try_from(file.metadata()?.len())
+            .map_err(|_| io::Error::other("Parquet file is too large to map"))?;
+        if length == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "cannot map an empty Parquet file",
+            ));
+        }
+        // SAFETY: This is a private, read-only map. The opt-in contract above
+        // requires the snapshot file to remain immutable until the map drops.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let pointer = std::ptr::NonNull::new(address.cast::<u8>())
+            .ok_or_else(|| io::Error::other("mmap returned a null address"))?;
+        Ok(Self { pointer, length })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: The mapping remains valid until Drop, has `length` bytes,
+        // and is exposed only as an immutable slice.
+        unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.length) }
+    }
+
+    fn range(&self, offset: u64, length: usize) -> io::Result<&[u8]> {
+        let start = usize::try_from(offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read offset is too large"))?;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "read range overflow"))?;
+        self.bytes().get(start..end).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill buffer from mapped Parquet file",
+            )
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ReadOnlyFileMap {
+    fn drop(&mut self) {
+        // SAFETY: This pointer and length came from a successful mmap call and
+        // are unmapped exactly once after all Arc owners have been dropped.
+        unsafe {
+            libc::munmap(self.pointer.as_ptr().cast(), self.length);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct CountingMappedFileRead {
+    map: Arc<ReadOnlyFileMap>,
+    metrics: ScanMetrics,
+    offset: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Read for CountingMappedFileRead {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let start = usize::try_from(self.offset)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read offset is too large"))?;
+        let source = self.map.bytes();
+        if start >= source.len() {
+            return Ok(0);
+        }
+        let read = buffer.len().min(source.len() - start);
+        let cpu_started = self
+            .metrics
+            .parquet_next_is_active()
+            .then(crate::metrics::thread_cpu_time_if_enabled)
+            .flatten();
+        let started = Instant::now();
+        buffer[..read].copy_from_slice(&source[start..start + read]);
+        self.offset = self.offset.saturating_add(read as u64);
+        self.metrics.local_file_read_finished(
+            started.elapsed(),
+            read,
+            crate::metrics::thread_cpu_elapsed_ns(cpu_started),
+        );
+        self.metrics.local_bytes_read(read);
+        Ok(read)
+    }
+}
+
+impl Read for CountingFileRead {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let cpu_started = self
+            .metrics
+            .parquet_next_is_active()
+            .then(crate::metrics::thread_cpu_time_if_enabled)
+            .flatten();
+        let started = Instant::now();
+        let read = read_file_at(&self.file, &self.cursor_lock, buffer, self.offset);
+        let read = read?;
+        self.offset = self.offset.saturating_add(read as u64);
+        self.metrics.local_file_read_finished(
+            started.elapsed(),
+            read,
+            crate::metrics::thread_cpu_elapsed_ns(cpu_started),
+        );
+        self.metrics.local_bytes_read(read);
+        Ok(read)
+    }
+}
+
+/// Read at an explicit file offset. Unix uses `pread`; Windows serializes its
+/// cursor-based `seek_read` API because cloned handles share the file cursor.
+/// Parquet asks for many independent page streams, so cloning and seeking a
+/// handle for every stream would otherwise let those streams interfere.
+fn read_file_at(
+    file: &File,
+    cursor_lock: &Mutex<()>,
+    buffer: &mut [u8],
+    offset: u64,
+) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let _ = cursor_lock;
+        file.read_at(buffer, offset)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let _cursor = cursor_lock
+            .lock()
+            .map_err(|_| io::Error::other("local Parquet file cursor lock was poisoned"))?;
+        file.seek_read(buffer, offset)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = cursor_lock;
+        let mut positioned = file.try_clone()?;
+        std::io::Seek::seek(&mut positioned, std::io::SeekFrom::Start(offset))?;
+        positioned.read(buffer)
+    }
 }
 
 impl Read for CountingReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.reader.read(buffer)?;
-        self.metrics.local_bytes_read(read);
+        if self.range_diagnostics_enabled {
+            let start = self.cursor;
+            self.cursor = self.cursor.saturating_add(read as u64);
+            if read > 0 && self.metrics.parquet_next_is_active() {
+                let end = self.cursor;
+                if let Some((_, previous_end)) = self.selected_ranges.last_mut()
+                    && *previous_end == start
+                {
+                    *previous_end = end;
+                } else {
+                    self.selected_ranges.push((start, end));
+                }
+            }
+        }
         Ok(read)
+    }
+}
+
+impl Drop for CountingReader {
+    fn drop(&mut self) {
+        for (start, end) in self.selected_ranges.drain(..) {
+            self.metrics
+                .local_parquet_range_read(self.file_id, start, end.saturating_sub(start));
+        }
+    }
+}
+
+impl Read for CountingReaderSource {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Buffered(reader) => reader.read(buffer),
+            #[cfg(target_os = "linux")]
+            Self::Mapped(reader) => reader.read(buffer),
+        }
+    }
+}
+
+impl CountingReaderSource {
+    #[cfg(test)]
+    fn buffered_capacity(&self) -> Option<usize> {
+        match self {
+            Self::Buffered(reader) => Some(reader.capacity()),
+            #[cfg(target_os = "linux")]
+            Self::Mapped(_) => None,
+        }
     }
 }
 
@@ -94,34 +408,138 @@ impl Length for CountingFile {
     }
 }
 
+fn path_identity(path: &Path) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn local_parquet_range_diagnostics_requested() -> bool {
+    std::env::var("KAVEON_PARQUET_RANGE_DIAGNOSTICS").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
 impl ChunkReader for CountingFile {
     type T = CountingReader;
 
     fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
-        let mut file = self
-            .file
-            .try_clone()
-            .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
-        file.seek(SeekFrom::Start(start))
-            .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
+        let range_diagnostics_enabled = self.metrics.local_parquet_range_diagnostics_enabled();
+        let reader = {
+            #[cfg(target_os = "linux")]
+            if let Some(mapped) = &self.mapped {
+                // The mapping is already the read buffer. Wrapping it in a
+                // BufReader copies and accounts prefetched bytes (up to the
+                // whole file for small files), then copies them again into
+                // Parquet's requested page buffer. Read the requested range
+                // directly from mmap instead.
+                CountingReaderSource::Mapped(CountingMappedFileRead {
+                    map: Arc::clone(mapped),
+                    metrics: self.metrics.clone(),
+                    offset: start,
+                })
+            } else {
+                CountingReaderSource::Buffered(BufReader::with_capacity(
+                    self.buffer_capacity,
+                    CountingFileRead {
+                        file: Arc::clone(&self.file),
+                        cursor_lock: Arc::clone(&self.cursor_lock),
+                        metrics: self.metrics.clone(),
+                        offset: start,
+                    },
+                ))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                CountingReaderSource::Buffered(BufReader::with_capacity(
+                    self.buffer_capacity,
+                    CountingFileRead {
+                        file: Arc::clone(&self.file),
+                        cursor_lock: Arc::clone(&self.cursor_lock),
+                        metrics: self.metrics.clone(),
+                        offset: start,
+                    },
+                ))
+            }
+        };
         Ok(CountingReader {
-            reader: BufReader::new(file),
+            reader,
             metrics: self.metrics.clone(),
+            file_id: if range_diagnostics_enabled {
+                path_identity(&self.path)
+            } else {
+                0
+            },
+            cursor: if range_diagnostics_enabled { start } else { 0 },
+            range_diagnostics_enabled,
+            selected_ranges: Vec::new(),
         })
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<bytes::Bytes> {
-        let mut file = self
-            .file
-            .try_clone()
-            .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
-        file.seek(SeekFrom::Start(start))
-            .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
         let mut buffer = vec![0; length];
-        file.read_exact(&mut buffer)
-            .map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
+        let started = Instant::now();
+        #[cfg(target_os = "linux")]
+        if let Some(mapped) = &self.mapped {
+            let read = mapped.range(start, length);
+            self.metrics.local_file_range_finished(started.elapsed());
+            let read =
+                read.map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
+            buffer.copy_from_slice(read);
+            self.metrics.local_bytes_read(length);
+            return Ok(buffer.into());
+        }
+        #[cfg(windows)]
+        let _cursor = self.cursor_lock.lock().map_err(|_| {
+            parquet::errors::ParquetError::General(
+                "local Parquet file cursor lock was poisoned".into(),
+            )
+        })?;
+        let read = read_exact_at(&self.file, &mut buffer, start);
+        self.metrics.local_file_range_finished(started.elapsed());
+        read.map_err(|error| parquet::errors::ParquetError::General(error.to_string()))?;
         self.metrics.local_bytes_read(length);
         Ok(buffer.into())
+    }
+}
+
+/// Read a page range without cloning/seeking a file handle for each Parquet
+/// chunk on Unix. The non-Unix fallback keeps the existing clone-and-seek
+/// behavior because the Windows `seek_read` implementation can update a
+/// cursor shared with cloned handles.
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+
+        let mut completed = 0;
+        while completed < buffer.len() {
+            let position = offset.checked_add(completed as u64).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "file read offset overflow")
+            })?;
+            match file.read_at(&mut buffer[completed..], position) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill buffer from positional file read",
+                    ));
+                }
+                Ok(read) => completed += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut clone = file.try_clone()?;
+        std::io::Seek::seek(&mut clone, std::io::SeekFrom::Start(offset))?;
+        clone.read_exact(buffer)
     }
 }
 
@@ -228,26 +646,39 @@ impl Iterator for ParquetBatchIterator {
         }
         match &mut self.inner {
             ParquetBatchInner::File(inner) => loop {
+                let cpu_started = crate::metrics::thread_cpu_time_if_enabled();
                 let started = Instant::now();
+                let _parquet_next = self.metrics.parquet_next_call_started();
                 let result = inner.next();
-                self.metrics.read_time(started.elapsed());
+                let elapsed = started.elapsed();
+                let cpu_ns = crate::metrics::thread_cpu_elapsed_ns(cpu_started);
+                self.metrics.read_time(elapsed);
+                self.metrics.parquet_next_call_finished(elapsed, cpu_ns);
+                drop(_parquet_next);
                 let batch = result?
                     .map_err(|error| storage_error(error.to_string()))
-                    .and_then(|batch| match &self.output_projection {
-                        Some(indices) => batch
-                            .project(indices)
-                            .map_err(|e| storage_error(e.to_string())),
-                        None => Ok(batch),
-                    })
                     .and_then(|batch| {
                         if let Some(predicate) = &self.late_filter {
+                            // Evaluate against the full scan schema, which
+                            // includes hidden predicate columns, but do not
+                            // copy those columns through the row filter when
+                            // they are discarded from the query output.
                             let mask = predicate.selection(&batch)?;
                             self.metrics.row_filter_examined(batch.num_rows());
-                            let filtered = arrow::compute::filter_record_batch(&batch, &mask)?;
+                            let output = match &self.output_projection {
+                                Some(indices) => batch.project(indices)?,
+                                None => batch,
+                            };
+                            let filtered = arrow::compute::filter_record_batch(&output, &mask)?;
                             self.metrics.row_filter_admitted(filtered.num_rows());
                             Ok(filtered)
                         } else {
-                            Ok(batch)
+                            match &self.output_projection {
+                                Some(indices) => batch
+                                    .project(indices)
+                                    .map_err(|e| storage_error(e.to_string())),
+                                None => Ok(batch),
+                            }
                         }
                     });
                 match batch {
@@ -315,7 +746,7 @@ impl BatchSource for ParquetBatchIterator {
             // A running decoder cannot be rebuilt without replaying rows.
             // Filter only future batches, using projected columns whose exact
             // comparison is supported; decline hidden/unsupported columns.
-            let Some(compiled) = CompiledPredicate::compile(&predicate, &self.schema) else {
+            let Some(compiled) = CompiledPredicate::compile(&predicate, &self.scan_schema) else {
                 return Ok(false);
             };
             self.late_filter = Some(match self.late_filter.take() {
@@ -362,15 +793,19 @@ impl ParquetBatchIterator {
             listing: None,
             assigned: None,
             catalog_schema: None,
+            late_materialisation: self.late_materialisation,
         };
         let builder = if self.filter_dirty {
-            reader.configure_builder(builder, &self.metrics)?
+            let (builder, late_filter, _) = reader.configure_builder(builder, &self.metrics)?;
+            self.late_filter = late_filter;
+            builder
         } else {
             builder
         };
         let inner = builder.build().map_err(parquet_error)?;
+        self.scan_schema = inner.schema().clone();
         let (schema, output_projection) =
-            ordered_projection(inner.schema().clone(), self.columns.as_deref())?;
+            ordered_projection(self.scan_schema.clone(), self.columns.as_deref())?;
         self.schema = schema;
         self.output_projection = output_projection;
         self.filter_dirty = false;
@@ -395,6 +830,36 @@ pub struct ParquetReader {
     listing: Option<Arc<crate::DirectoryListing>>,
     assigned: Option<Arc<crate::AssignedFiles>>,
     catalog_schema: Option<SchemaRef>,
+    late_materialisation: LateMaterialisation,
+}
+
+/// A conjunctive text equality predicate has favored decoding the projected
+/// batch once and filtering it there on the local-file path. This applies
+/// when the conjunction also contains non-text predicates: applying those as
+/// separate decoder stages can repeatedly read sparse column ranges. Do not
+/// infer this for OR or NOT, where the equality is not an independently
+/// selective conjunct.
+fn has_text_equality_conjuncts(predicate: &StoragePredicate, schema: &SchemaRef) -> bool {
+    match predicate {
+        StoragePredicate::And(children) => children
+            .iter()
+            .any(|child| has_text_equality_conjuncts(child, schema)),
+        StoragePredicate::Compare {
+            column,
+            op: CompareOp::Eq,
+            value: ScalarValue::Utf8(_),
+        } => schema.field_with_name(column).is_ok_and(|field| {
+            let data_type = match field.data_type() {
+                DataType::Dictionary(_, value) => value.as_ref(),
+                other => other,
+            };
+            matches!(
+                data_type,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            )
+        }),
+        _ => false,
+    }
 }
 
 pub(crate) fn dictionary_key_schema(schema: &SchemaRef, keys: &[String]) -> SchemaRef {
@@ -418,6 +883,48 @@ pub(crate) fn dictionary_key_schema(schema: &SchemaRef, keys: &[String]) -> Sche
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
+const COMPACT_DICTIONARY_BYTES_PER_ROW_NUMERATOR: u128 = 105;
+const COMPACT_DICTIONARY_BYTES_PER_ROW_DENOMINATOR: u128 = 100;
+
+fn has_compact_dictionary_encoding(uncompressed_size: i64, row_count: i64) -> bool {
+    uncompressed_size > 0
+        && row_count > 0
+        && (uncompressed_size as u128) * COMPACT_DICTIONARY_BYTES_PER_ROW_DENOMINATOR
+            <= (row_count as u128) * COMPACT_DICTIONARY_BYTES_PER_ROW_NUMERATOR
+}
+
+/// Select dictionary output only for candidate grouping columns whose
+/// Parquet row groups carry a compact dictionary page. Allow a small margin
+/// above one uncompressed byte per row for dictionary-page and page-header
+/// overhead; repeated low-cardinality values still avoid per-row UTF-8 work.
+/// This is a physical scan optimization; consumers compare logical text.
+pub(crate) fn dictionary_grouping_keys(
+    schema: &SchemaRef,
+    metadata: &ParquetMetaData,
+    candidates: &[String],
+) -> Vec<String> {
+    candidates
+        .iter()
+        .filter(|name| {
+            schema
+                .field_with_name(name)
+                .is_ok_and(|field| field.data_type() == &DataType::Utf8)
+                && !metadata.row_groups().is_empty()
+                && metadata.row_groups().iter().all(|group| {
+                    group.columns().iter().any(|column| {
+                        column.column_path().parts() == std::slice::from_ref(*name)
+                            && column.dictionary_page_offset().is_some()
+                            && has_compact_dictionary_encoding(
+                                column.uncompressed_size(),
+                                group.num_rows(),
+                            )
+                    })
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 impl ParquetReader {
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
@@ -432,6 +939,7 @@ impl ParquetReader {
             listing: None,
             assigned: None,
             catalog_schema: None,
+            late_materialisation: LateMaterialisation::from_environment(),
         }
     }
 
@@ -493,29 +1001,12 @@ impl ParquetReader {
         let builder = self.open_builder()?;
         let schema = Arc::clone(builder.schema());
         let metadata = builder.metadata();
+        let keys = dictionary_grouping_keys(&schema, metadata, candidates);
         if metadata.file_metadata().num_rows() < 0 {
             return Err(storage_error(
                 "Parquet metadata contains a negative row count",
             ));
         }
-        let keys = candidates
-            .iter()
-            .filter(|name| {
-                schema
-                    .field_with_name(name)
-                    .is_ok_and(|f| f.data_type() == &DataType::Utf8)
-                    && !metadata.row_groups().is_empty()
-                    && metadata.row_groups().iter().all(|group| {
-                        group.columns().iter().any(|column| {
-                            column.column_path().parts() == std::slice::from_ref(*name)
-                                && column.dictionary_page_offset().is_some()
-                                && column.uncompressed_size() > 0
-                                && column.uncompressed_size() < group.num_rows()
-                        })
-                    })
-            })
-            .cloned()
-            .collect();
         Ok((schema, keys))
     }
 
@@ -542,11 +1033,21 @@ impl ParquetReader {
         self
     }
 
+    /// Choose whether an evaluable predicate filters rows in the Parquet
+    /// decoder or after projected batches have been decoded.
+    pub fn with_late_materialisation(mut self, mode: LateMaterialisation) -> Self {
+        self.late_materialisation = mode;
+        self
+    }
+
     pub fn read(&self) -> Result<ParquetBatchIterator> {
         if self.batch_size == 0 {
             return Err(storage_error("batch size must be greater than zero"));
         }
         let metrics = self.metrics.clone().unwrap_or_default();
+        if local_parquet_range_diagnostics_requested() {
+            metrics.enable_local_parquet_range_diagnostics();
+        }
         if self.path.is_dir() {
             return self.read_directory(metrics);
         }
@@ -555,21 +1056,29 @@ impl ParquetReader {
         let builder = self.open_builder()?;
         metrics.footer_time(footer_started.elapsed());
         metrics.file_opened();
-        let builder = self.configure_builder(builder, &metrics)?;
-        let (schema, _) = ordered_projection(builder.schema().clone(), self.columns.as_deref())?;
+        let (builder, late_filter, effective_projection) =
+            self.configure_builder(builder, &metrics)?;
+        let source_schema = builder.schema().clone();
+        let scan_columns =
+            effective_projection.unwrap_or_else(|| (0..source_schema.fields().len()).collect());
+        let scan_schema = Arc::new(source_schema.project(&scan_columns)?);
+        let (schema, output_projection) =
+            ordered_projection(scan_schema.clone(), self.columns.as_deref())?;
         Ok(ParquetBatchIterator {
             path: self.path.clone(),
             schema,
+            scan_schema,
             inner: ParquetBatchInner::Deferred(builder),
             metrics,
-            output_projection: None,
+            output_projection,
             batch_size: self.batch_size,
             columns: self.columns.clone(),
             predicate: self.predicate.clone(),
             row_groups: self.row_groups.clone(),
             partition: self.partition,
             filter_dirty: false,
-            late_filter: None,
+            late_filter,
+            late_materialisation: self.late_materialisation,
         })
     }
 
@@ -580,13 +1089,15 @@ impl ParquetReader {
         builder: ParquetRecordBatchReaderBuilder<CountingFile>,
         metrics: ScanMetrics,
     ) -> Result<ParquetBatchIterator> {
-        let builder = self.configure_builder(builder, &metrics)?;
+        let (builder, late_filter, _) = self.configure_builder(builder, &metrics)?;
         let inner = builder.build().map_err(parquet_error)?;
+        let scan_schema = inner.schema().clone();
         let (schema, output_projection) =
-            ordered_projection(inner.schema(), self.columns.as_deref())?;
+            ordered_projection(scan_schema.clone(), self.columns.as_deref())?;
         Ok(ParquetBatchIterator {
             path: self.path.clone(),
             schema,
+            scan_schema,
             inner: ParquetBatchInner::File(inner),
             metrics,
             output_projection,
@@ -596,7 +1107,8 @@ impl ParquetReader {
             row_groups: self.row_groups.clone(),
             partition: self.partition,
             filter_dirty: false,
-            late_filter: None,
+            late_filter,
+            late_materialisation: self.late_materialisation,
         })
     }
 
@@ -658,6 +1170,7 @@ impl ParquetReader {
         Ok(ParquetBatchIterator {
             path: self.path.clone(),
             schema: Arc::clone(columns.schema()),
+            scan_schema: Arc::clone(columns.schema()),
             inner: ParquetBatchInner::Directory(Box::new(DirectoryFiles {
                 root: self.path.clone(),
                 first: first.path.to_string(),
@@ -678,6 +1191,7 @@ impl ParquetReader {
             partition: self.partition,
             filter_dirty: false,
             late_filter: None,
+            late_materialisation: self.late_materialisation,
         })
     }
 
@@ -774,9 +1288,25 @@ impl ParquetReader {
         // a column index but no offset index (a writer with page statistics
         // and the offset index disabled), so the index is loaded only when
         // every column chunk has one.
+        let use_mmap = configured_local_parquet_mmap().map_err(parquet_error)?;
+        #[cfg(target_os = "linux")]
+        let mapped = if use_mmap {
+            Some(Arc::new(
+                ReadOnlyFileMap::open(&file).map_err(|error| storage_error(error.to_string()))?,
+            ))
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = use_mmap;
         let file = CountingFile {
             file: Arc::new(file),
+            #[cfg(target_os = "linux")]
+            mapped,
+            cursor_lock: Arc::new(Mutex::new(())),
             metrics: self.metrics.clone().unwrap_or_default(),
+            path: self.path.clone(),
+            buffer_capacity: configured_local_parquet_buffer_capacity().map_err(parquet_error)?,
         };
         let metadata = parquet::file::metadata::ParquetMetaDataReader::new()
             .parse_and_finish(&file)
@@ -863,7 +1393,7 @@ impl ParquetReader {
         &self,
         mut builder: ParquetRecordBatchReaderBuilder<T>,
         metrics: &ScanMetrics,
-    ) -> Result<ParquetRecordBatchReaderBuilder<T>> {
+    ) -> Result<ConfiguredParquetReader<T>> {
         let schema = Arc::clone(builder.schema());
         builder = builder.with_batch_size(self.batch_size);
 
@@ -873,28 +1403,29 @@ impl ParquetReader {
             .map(|columns| projection_indices(&schema, columns))
             .transpose()?;
 
-        if let Some(projection) = projection.as_ref() {
-            let mask = ProjectionMask::roots(builder.parquet_schema(), projection.clone());
-            builder = builder.with_projection(mask);
-        }
-
         // Literals meet their columns' types here, once the schema is known.
         let coerced = self
             .predicate
             .as_ref()
             .map(|predicate| predicate.coerced_for(&schema));
+        let row_group_count = builder.metadata().num_row_groups();
+        let mut candidates: Vec<usize> = (0..row_group_count)
+            .filter(|group| {
+                self.row_groups
+                    .as_ref()
+                    .is_none_or(|assigned| assigned.contains(group))
+            })
+            .collect();
+        if let Some(partition) = self.partition {
+            candidates.retain(|group| partition.contains(*group));
+        }
+        let considered_row_groups = candidates.len() as u64;
         let mut groups = if let Some(predicate) = &coerced {
             validate_predicate(predicate, &schema)?;
-            matching_row_groups(builder.metadata().as_ref(), &schema, predicate)
+            matching_row_groups_in(builder.metadata().as_ref(), &schema, predicate, &candidates)
         } else {
-            (0..builder.metadata().num_row_groups()).collect()
+            candidates
         };
-        if let Some(row_groups) = &self.row_groups {
-            groups.retain(|group| row_groups.contains(group));
-        }
-        if let Some(partition) = self.partition {
-            groups.retain(|group| partition.contains(*group));
-        }
         if let Some(predicate) = &coerced {
             groups = self.bloom_prune(
                 builder.metadata().as_ref(),
@@ -904,28 +1435,71 @@ impl ParquetReader {
                 metrics,
             )?;
         }
-        record_selection_metrics(
+        let mut late_filter = None;
+        let mut effective_projection = projection.clone();
+        let mut row_filter_plan = coerced
+            .as_ref()
+            .and_then(|predicate| RowFilterPlan::new(predicate, &schema));
+        if let Some(plan) = &mut row_filter_plan {
+            plan.order_by_bytes(builder.metadata().as_ref(), &groups);
+        }
+        let prefer_batch_filter = self.late_materialisation == LateMaterialisation::Auto
+            && coerced
+                .as_ref()
+                .is_some_and(|predicate| has_text_equality_conjuncts(predicate, &schema));
+        let decoder_filter = row_filter_plan.as_ref().is_some_and(|plan| {
+            if prefer_batch_filter {
+                false
+            } else {
+                self.late_materialisation.applies(
+                    builder.metadata().as_ref(),
+                    &groups,
+                    projection.as_deref(),
+                    &plan.columns(),
+                    false,
+                )
+            }
+        });
+        if let Some(plan) = row_filter_plan {
+            if decoder_filter {
+                let row_filter = plan.row_filter(builder.parquet_schema(), metrics);
+                builder = builder.with_row_filter(row_filter);
+            } else {
+                let mut columns = effective_projection
+                    .take()
+                    .unwrap_or_else(|| (0..schema.fields().len()).collect::<Vec<_>>());
+                columns.extend(plan.columns());
+                columns.sort_unstable();
+                columns.dedup();
+                let read_schema = Arc::new(schema.project(&columns)?);
+                late_filter = coerced
+                    .as_ref()
+                    .and_then(|predicate| CompiledPredicate::compile(predicate, &read_schema));
+                effective_projection = Some(columns);
+            }
+        }
+        if let Some(projection) = &mut effective_projection {
+            // Parquet emits projected roots in file order. Keep the scan
+            // schema in that same order, including any hidden predicate
+            // columns, so the output projection maps against the full scan.
+            projection.sort_unstable();
+            projection.dedup();
+        }
+        record_selection_metrics_with_considered(
             builder.metadata().as_ref(),
             &groups,
-            projection.as_deref(),
+            effective_projection.as_deref(),
+            considered_row_groups,
             metrics,
         );
-        // The evaluable part of the predicate runs inside the decoder: the
-        // rows it rejects are never decoded for the other projected columns.
-        // A local file costs nothing to read twice, so every evaluable
-        // predicate is a row filter here.
-        if let Some(mut plan) = coerced
-            .as_ref()
-            .and_then(|predicate| RowFilterPlan::new(predicate, &schema))
-        {
-            plan.order_by_bytes(builder.metadata().as_ref(), &groups);
-            let row_filter = plan.row_filter(builder.parquet_schema(), metrics);
-            builder = builder.with_row_filter(row_filter);
+        if let Some(projection) = effective_projection.as_ref() {
+            let mask = ProjectionMask::roots(builder.parquet_schema(), projection.clone());
+            builder = builder.with_projection(mask);
         }
         if self.predicate.is_some() || self.partition.is_some() || self.row_groups.is_some() {
             builder = builder.with_row_groups(groups);
         }
-        Ok(builder)
+        Ok((builder, late_filter, effective_projection))
     }
 }
 
@@ -1070,7 +1644,23 @@ pub(crate) fn record_selection_metrics(
     projection: Option<&[usize]>,
     metrics: &ScanMetrics,
 ) {
-    metrics.row_groups(metadata.num_row_groups() as u64, groups.len() as u64);
+    record_selection_metrics_with_considered(
+        metadata,
+        groups,
+        projection,
+        metadata.num_row_groups() as u64,
+        metrics,
+    );
+}
+
+fn record_selection_metrics_with_considered(
+    metadata: &ParquetMetaData,
+    groups: &[usize],
+    projection: Option<&[usize]>,
+    considered: u64,
+    metrics: &ScanMetrics,
+) {
+    metrics.row_groups(considered, groups.len() as u64);
     let mut rows = 0_u64;
     let mut bytes = 0_u64;
     for index in groups {
@@ -1103,23 +1693,9 @@ pub(crate) fn ordered_projection(
             .project(&indices)
             .map_err(|e| storage_error(e.to_string()))?,
     );
-    // Parquet's projection mask emits selected columns in physical file
-    // order.  `indices` are positions in the full source schema, so they
-    // cannot be applied directly to that already-projected batch (a sparse
-    // request such as column 16 would otherwise address past its one-column
-    // batch).  Translate the caller's order into positions in the emitted
-    // physical-order projection.
-    let mut physical = indices.clone();
-    physical.sort_unstable();
-    let output_projection = indices
-        .iter()
-        .map(|index| {
-            physical
-                .binary_search(index)
-                .expect("projection index came from the source schema")
-        })
-        .collect();
-    Ok((output, Some(output_projection)))
+    // `schema` is already in physical output order and can include hidden
+    // predicate columns. Map the caller's projection directly into that scan.
+    Ok((output, Some(indices)))
 }
 
 pub(crate) fn projection_indices(schema: &SchemaRef, columns: &[String]) -> Result<Vec<usize>> {
@@ -1209,11 +1785,20 @@ pub(crate) fn matching_row_groups(
     schema: &SchemaRef,
     predicate: &StoragePredicate,
 ) -> Vec<usize> {
-    metadata
-        .row_groups()
+    let groups = (0..metadata.num_row_groups()).collect::<Vec<_>>();
+    matching_row_groups_in(metadata, schema, predicate, &groups)
+}
+
+fn matching_row_groups_in(
+    metadata: &ParquetMetaData,
+    schema: &SchemaRef,
+    predicate: &StoragePredicate,
+    candidates: &[usize],
+) -> Vec<usize> {
+    candidates
         .iter()
-        .enumerate()
-        .filter_map(|(index, group)| predicate_can_match(group, schema, predicate).then_some(index))
+        .copied()
+        .filter(|index| predicate_can_match(metadata.row_group(*index), schema, predicate))
         .collect()
 }
 
@@ -1684,10 +2269,25 @@ mod tests {
     use arrow::datatypes::{Field, Schema, TimeUnit};
     use parquet::arrow::ArrowWriter;
     use parquet::file::properties::WriterProperties;
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::io::{Seek, SeekFrom};
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
     const ROW_GROUP_SIZE: usize = 3;
     static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn compact_dictionary_heuristic_allows_small_page_overhead() {
+        // The 504M country column has a dictionary page in every row group;
+        // its encoded metadata is about 1.009 bytes per row, just above the
+        // old one-byte cutoff.
+        assert!(has_compact_dictionary_encoding(605_337, 600_000));
+        assert!(has_compact_dictionary_encoding(630_000, 600_000));
+        assert!(!has_compact_dictionary_encoding(630_001, 600_000));
+        assert!(!has_compact_dictionary_encoding(0, 600_000));
+        assert!(!has_compact_dictionary_encoding(10, 0));
+    }
 
     struct TestFile(PathBuf);
 
@@ -1731,6 +2331,261 @@ mod tests {
         writer.write(&batch).expect("test batch must be writable");
         writer.close().expect("test writer must close");
         file
+    }
+
+    #[test]
+    fn counting_file_positional_reads_return_the_exact_byte_range() {
+        let fixture = fixture();
+        let expected = std::fs::read(&fixture.0).expect("fixture bytes should be readable");
+        let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
+        let metrics = ScanMetrics::default();
+        let counting = CountingFile {
+            file: Arc::clone(&file),
+            #[cfg(target_os = "linux")]
+            mapped: None,
+            cursor_lock: Arc::new(Mutex::new(())),
+            metrics: metrics.clone(),
+            path: fixture.0.clone(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        };
+        #[cfg(unix)]
+        let mut cursor = {
+            let mut cursor = file.try_clone().expect("cursor handle should clone");
+            cursor
+                .seek(SeekFrom::Start(7))
+                .expect("cursor should seek before positional read");
+            cursor
+        };
+        #[cfg(unix)]
+        let cursor_before = cursor
+            .stream_position()
+            .expect("cursor position should be readable");
+
+        let actual = counting
+            .get_bytes(0, 32)
+            .expect("positional range should be readable");
+
+        assert_eq!(actual.as_ref(), &expected[..32]);
+        #[cfg(unix)]
+        assert_eq!(
+            cursor
+                .stream_position()
+                .expect("cursor position should remain readable"),
+            cursor_before,
+            "a positional read must not mutate a shared sequential cursor"
+        );
+        assert_eq!(metrics.snapshot().local_bytes_read, 32);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mapped_counting_reader_returns_exact_ranges_and_tracks_consumed_bytes() {
+        let fixture = fixture();
+        let expected = std::fs::read(&fixture.0).expect("fixture bytes should be readable");
+        let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
+        let metrics = ScanMetrics::default();
+        let counting = CountingFile {
+            mapped: Some(Arc::new(
+                ReadOnlyFileMap::open(&file).expect("immutable fixture should map"),
+            )),
+            file,
+            cursor_lock: Arc::new(Mutex::new(())),
+            metrics: metrics.clone(),
+            path: fixture.0.clone(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        };
+
+        let mut reader = counting.get_read(32).expect("mapped stream should open");
+        let mut actual = [0; 16];
+        reader
+            .read_exact(&mut actual)
+            .expect("mapped stream should return the requested bytes");
+        assert_eq!(actual, expected[32..48]);
+
+        let range = counting
+            .get_bytes(64, 12)
+            .expect("mapped positional range should be readable");
+        assert_eq!(range.as_ref(), &expected[64..76]);
+        assert_eq!(metrics.snapshot().local_bytes_read, 28);
+    }
+
+    #[test]
+    fn counting_reader_reports_logical_ranges_and_inter_range_gap() {
+        let fixture = fixture();
+        let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
+        let metrics = ScanMetrics::default();
+        metrics.enable_local_parquet_range_diagnostics();
+        let counting = CountingFile {
+            file,
+            #[cfg(target_os = "linux")]
+            mapped: None,
+            cursor_lock: Arc::new(Mutex::new(())),
+            metrics: metrics.clone(),
+            path: fixture.0.clone(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        };
+
+        let guard = metrics.parquet_next_call_started();
+        let mut first = counting.get_read(10).expect("first range should open");
+        let mut first_bytes = [0; 5];
+        first
+            .read_exact(&mut first_bytes)
+            .expect("first logical range should be readable");
+        drop(first);
+
+        let mut second = counting.get_read(20).expect("second range should open");
+        let mut second_bytes = [0; 3];
+        second
+            .read_exact(&mut second_bytes)
+            .expect("second logical range should be readable");
+        drop(second);
+        drop(guard);
+
+        let snapshot = metrics.snapshot();
+        assert!(snapshot.local_parquet_range_diagnostics_enabled);
+        assert!(!snapshot.local_parquet_ranges_truncated);
+        assert_eq!(snapshot.local_parquet_range_count, 2);
+        assert_eq!(snapshot.local_parquet_range_delivered_bytes, 8);
+        assert_eq!(snapshot.local_parquet_range_union_bytes, 8);
+        assert_eq!(snapshot.local_parquet_range_gap_count, 1);
+        assert_eq!(snapshot.local_parquet_range_gap_bytes, 5);
+        assert_eq!(snapshot.local_parquet_range_max_gap_bytes, 5);
+        assert_eq!(snapshot.local_parquet_range_gaps_le_4k, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn counting_reader_uses_positional_reads_without_mutating_shared_file_cursor() {
+        let fixture = fixture();
+        let expected = std::fs::read(&fixture.0).expect("fixture bytes should be readable");
+        let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
+        let mut cursor = file.try_clone().expect("cursor handle should clone");
+        cursor
+            .seek(SeekFrom::Start(7))
+            .expect("cursor should seek before positional read");
+        let cursor_before = cursor
+            .stream_position()
+            .expect("cursor position should be readable");
+        let counting = CountingFile {
+            file,
+            #[cfg(target_os = "linux")]
+            mapped: None,
+            cursor_lock: Arc::new(Mutex::new(())),
+            metrics: ScanMetrics::default(),
+            path: fixture.0.clone(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        };
+
+        let mut reader = counting
+            .get_read(32)
+            .expect("positional stream should open");
+        let mut actual = [0; 16];
+        reader
+            .read_exact(&mut actual)
+            .expect("positional stream should return the requested bytes");
+
+        assert_eq!(actual, expected[32..48]);
+        assert_eq!(
+            cursor
+                .stream_position()
+                .expect("cursor position should remain readable"),
+            cursor_before,
+            "independent Parquet page streams must not mutate a shared file cursor"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_counting_readers_keep_independent_offsets() {
+        let fixture = fixture();
+        let expected = std::fs::read(&fixture.0).expect("fixture bytes should be readable");
+        let counting = CountingFile {
+            file: Arc::new(File::open(&fixture.0).expect("fixture should open")),
+            #[cfg(target_os = "linux")]
+            mapped: None,
+            cursor_lock: Arc::new(Mutex::new(())),
+            metrics: ScanMetrics::default(),
+            path: fixture.0.clone(),
+            buffer_capacity: DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+        };
+
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                let mut reader = counting.get_read(32).expect("first stream should open");
+                let mut bytes = [0; 16];
+                reader
+                    .read_exact(&mut bytes)
+                    .expect("first range should read");
+                bytes
+            });
+            let second = scope.spawn(|| {
+                let mut reader = counting.get_read(256).expect("second stream should open");
+                let mut bytes = [0; 16];
+                reader
+                    .read_exact(&mut bytes)
+                    .expect("second range should read");
+                bytes
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+
+        assert_eq!(first, expected[32..48]);
+        assert_eq!(second, expected[256..272]);
+    }
+
+    #[test]
+    fn local_parquet_buffer_capacity_is_bounded_and_defaults_to_32_kib() {
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(None).unwrap(),
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some("8192")).unwrap(),
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some("16384")).unwrap(),
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_16_KIB
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some("24576")).unwrap(),
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_24_KIB
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some("32768")).unwrap(),
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            parse_local_parquet_buffer_capacity(Some(" 65536 ")).unwrap(),
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_64_KIB
+        );
+        assert!(parse_local_parquet_buffer_capacity(Some("32769")).is_err());
+        assert!(parse_local_parquet_buffer_capacity(Some("unbounded")).is_err());
+    }
+
+    #[test]
+    fn counting_reader_uses_the_configured_buffer_capacity() {
+        let fixture = fixture();
+        let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
+        for capacity in [
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB,
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_16_KIB,
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_24_KIB,
+            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY,
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_64_KIB,
+        ] {
+            let counting = CountingFile {
+                file: Arc::clone(&file),
+                #[cfg(target_os = "linux")]
+                mapped: None,
+                cursor_lock: Arc::new(Mutex::new(())),
+                metrics: ScanMetrics::default(),
+                path: fixture.0.clone(),
+                buffer_capacity: capacity,
+            };
+            let reader = counting.get_read(0).expect("read stream should open");
+            assert_eq!(reader.reader.buffered_capacity(), Some(capacity));
+        }
     }
 
     fn date64_fixture() -> TestFile {
@@ -2033,6 +2888,77 @@ mod tests {
             rows += batch.num_rows();
         }
         assert_eq!(rows, 6);
+    }
+
+    #[test]
+    fn local_source_read_time_is_measured_during_parquet_next_calls() {
+        let file = fixture();
+        let metrics = ScanMetrics::default();
+        let mut source = ParquetReader::new(&file.0)
+            .with_batch_size(2)
+            .with_metrics(metrics.clone())
+            .read()
+            .expect("reader must open");
+        while let Some(batch) = source.next_batch().expect("batch must decode") {
+            assert!(batch.num_rows() > 0);
+        }
+
+        let snapshot = metrics.snapshot();
+        assert!(snapshot.parquet_next_calls > 0);
+        assert!(snapshot.local_file_read_calls > 0 || snapshot.local_file_range_reads > 0);
+        assert!(snapshot.local_bytes_read > 0);
+        assert!(
+            snapshot.local_file_read_elapsed + snapshot.local_file_range_read_elapsed
+                <= snapshot.parquet_next_elapsed
+        );
+        assert_eq!(
+            snapshot.local_file_read_elapsed
+                + snapshot.local_file_range_read_elapsed
+                + snapshot.parquet_next_residual_elapsed(),
+            snapshot.parquet_next_elapsed
+        );
+    }
+
+    #[test]
+    fn buffered_logical_reads_measure_underlying_refills_not_each_small_request() {
+        let id = NEXT_FILE_ID.fetch_add(1, AtomicOrdering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "kaveon-storage-buffered-read-{id}-{}.bin",
+            std::process::id()
+        ));
+        let mut output = File::create(&path).expect("fixture file must be creatable");
+        output
+            .write_all(&vec![7_u8; 32 * 1024])
+            .expect("fixture bytes must be writable");
+        drop(output);
+        let metrics = ScanMetrics::default();
+        let _next = metrics.parquet_next_call_started();
+        let file = File::open(&path).expect("fixture file must be readable");
+        let mut reader = CountingReader {
+            reader: CountingReaderSource::Buffered(BufReader::with_capacity(
+                8 * 1024,
+                CountingFileRead {
+                    file: Arc::new(file),
+                    cursor_lock: Arc::new(Mutex::new(())),
+                    metrics: metrics.clone(),
+                    offset: 0,
+                },
+            )),
+            metrics: metrics.clone(),
+            file_id: path_identity(&path),
+            cursor: 0,
+            range_diagnostics_enabled: false,
+            selected_ranges: Vec::new(),
+        };
+        let mut first = [0_u8; 64];
+        let mut second = [0_u8; 64];
+        reader.read_exact(&mut first).expect("first logical read");
+        reader.read_exact(&mut second).expect("second logical read");
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.local_file_read_calls, 1);
+        assert_eq!(snapshot.local_file_read_size_buckets[2], 1);
+        assert_eq!(snapshot.local_file_range_reads, 0);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -2702,6 +3628,20 @@ mod tests {
         assert_eq!(row_count(&absent), 0);
     }
 
+    #[test]
+    fn explicitly_assigned_row_groups_limit_footer_work_and_metrics() {
+        let file = fixture();
+        let metrics = ScanMetrics::default();
+        let reader = ParquetReader::new(&file.0)
+            .with_row_groups(vec![1])
+            .with_predicate(compare("id", CompareOp::Eq, ScalarValue::Int64(4)))
+            .with_metrics(metrics.clone());
+        assert_eq!(row_count(&reader), 1);
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.row_groups_considered, 1);
+        assert_eq!(snapshot.row_groups_selected, 1);
+    }
+
     /// A writer with page statistics on and the offset index off leaves a
     /// column index and no offset index: parquet-rs cannot load such a
     /// page index, so a predicate scan reads the file without one.
@@ -2777,6 +3717,7 @@ mod tests {
         let mut reader = ParquetReader::new(&file.0)
             .with_columns(vec!["label".to_owned()])
             .with_predicate(compare("id", CompareOp::Gt, ScalarValue::Int64(3)))
+            .with_late_materialisation(LateMaterialisation::Always)
             .read()
             .unwrap();
         let metrics = reader.metrics();
@@ -2787,6 +3728,86 @@ mod tests {
         let metrics = metrics.snapshot();
         assert_eq!(metrics.rows_selected, 6);
         assert_eq!(metrics.rows_emitted, 2);
+    }
+
+    #[test]
+    fn late_materialisation_filters_hidden_columns_and_preserves_output_schema() {
+        let fixture = fixture();
+        let predicate = StoragePredicate::Compare {
+            column: "label".into(),
+            op: CompareOp::Eq,
+            value: ScalarValue::Utf8("a".into()),
+        };
+        let mut source = ParquetReader::new(&fixture.0)
+            .with_columns(vec!["id".into()])
+            .with_predicate(predicate)
+            .with_late_materialisation(LateMaterialisation::Auto)
+            .read()
+            .unwrap();
+
+        assert_eq!(source.schema().fields().len(), 1);
+        assert_eq!(source.schema().field(0).name(), "id");
+        assert_eq!(source.scan_schema.fields().len(), 2);
+        assert_eq!(source.scan_schema.field(0).name(), "id");
+        assert_eq!(source.scan_schema.field(1).name(), "label");
+        assert!(source.late_filter.is_some());
+
+        let batches = source.by_ref().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(batches.len(), 1);
+        let ids = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        assert_eq!(ids.values(), &[0]);
+        assert_eq!(batches[0].schema().fields().len(), 1);
+        assert_eq!(batches[0].schema().field(0).name(), "id");
+    }
+
+    #[test]
+    fn automatic_batch_filter_rule_detects_text_equality_conjuncts() {
+        let text_schema = Arc::new(Schema::new(vec![Field::new(
+            "region",
+            DataType::Utf8,
+            true,
+        )]));
+        assert!(has_text_equality_conjuncts(
+            &compare("region", CompareOp::Eq, ScalarValue::Utf8("Europe".into())),
+            &text_schema,
+        ));
+        assert!(!has_text_equality_conjuncts(
+            &compare("region", CompareOp::Gt, ScalarValue::Utf8("Europe".into())),
+            &text_schema,
+        ));
+
+        let date_schema = Arc::new(Schema::new(vec![Field::new(
+            "event_date",
+            DataType::Date32,
+            true,
+        )]));
+        assert!(!has_text_equality_conjuncts(
+            &compare("event_date", CompareOp::Ge, ScalarValue::Int64(20_454)),
+            &date_schema,
+        ));
+
+        let mixed_schema = Arc::new(Schema::new(vec![
+            Field::new("region", DataType::Utf8, true),
+            Field::new("event_date", DataType::Date32, true),
+        ]));
+        let mixed_conjunction = StoragePredicate::And(vec![
+            compare("region", CompareOp::Eq, ScalarValue::Utf8("Europe".into())),
+            compare("event_date", CompareOp::Ge, ScalarValue::Int64(20_454)),
+        ]);
+        assert!(has_text_equality_conjuncts(
+            &mixed_conjunction,
+            &mixed_schema,
+        ));
+
+        let disjunction = StoragePredicate::Or(vec![
+            compare("region", CompareOp::Eq, ScalarValue::Utf8("Europe".into())),
+            compare("event_date", CompareOp::Ge, ScalarValue::Int64(20_454)),
+        ]);
+        assert!(!has_text_equality_conjuncts(&disjunction, &mixed_schema,));
     }
 
     #[test]
@@ -2841,6 +3862,7 @@ mod tests {
         let mut reader = ParquetReader::new(&file.0)
             .with_columns(vec!["label".to_owned()])
             .with_predicate(predicate)
+            .with_late_materialisation(LateMaterialisation::Always)
             .with_metrics(metrics.clone())
             .read()
             .unwrap();

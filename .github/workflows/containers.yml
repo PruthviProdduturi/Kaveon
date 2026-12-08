@@ -49,6 +49,19 @@ jobs:
           curl --fail http://localhost:3000/docs
           curl --fail http://localhost:8082/api/health
           curl --fail http://localhost:8081/health
+      - name: Export Engine binary and build provenance
+        run: |
+          mkdir -p engine-build-artifact
+          docker cp kaveon-engine-coordinator:/usr/local/bin/kaveon-server engine-build-artifact/kaveon-server
+          binary_sha256=$(sha256sum engine-build-artifact/kaveon-server | cut -d' ' -f1)
+          image_id=$(docker inspect kaveon-engine-coordinator --format '{{.Image}}')
+          printf '{"source_commit":"%s","image_id":"%s","server_sha256":"%s"}\n' \
+            "$GITHUB_SHA" "$image_id" "$binary_sha256" > engine-build-artifact/provenance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kaveon-engine-server-${{ github.sha }}
+          path: engine-build-artifact/
+          retention-days: 3
       - name: Print container logs after failure
         if: failure()
         run: docker compose logs --no-color

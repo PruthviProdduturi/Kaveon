@@ -3,7 +3,7 @@ import hashlib
 import json
 import unittest
 
-from same_files import EXTENDED_QUERIES
+from same_files import EXTENDED_QUERIES, performance_gates
 from trino_claim_gate import evaluate
 
 
@@ -16,13 +16,14 @@ def valid_report():
              for name, sql in EXTENDED_QUERIES.items()]
     rounds = [{"round": index, "successful_qps": 10} for index in range(6)]
     return {"same_file_correctness": True, "files": {name: {"sha256": "b" * 64} for name in ("events", "customers")},
-            "suite": "extended", "cases": cases,
+            "suite": "extended", "rows": 5_000_000, "customers": 100_000,
+            "warmups_per_query": 5, "publication_workload_gate": True, "cases": cases,
             "query_corpus": {"sha256": hashlib.sha256(json.dumps(EXTENDED_QUERIES, sort_keys=True, separators=(",", ":")).encode()).hexdigest()},
             "fair_performance_comparison": True,
             "kaveon_runtime_limits": {"Memory": 8}, "trino_runtime_limits": {"Memory": 8},
             "workers": 0, "trino_active_nodes": 1, "local_parallelism": 4, "warmups_per_query": 5,
             "cache_policy": {"primary": "warm", "cold_cache": "separate", "reason": "matched eviction required"},
-            "throughput": {"concurrency": 4, "rounds": 6, "queries_per_round": 120,
+            "throughput": {"concurrency": 4, "rounds": 6, "queries_per_round": len(EXTENDED_QUERIES) * 10,
                            "repetitions_per_query_per_round": 10, "kaveon": rounds, "trino": rounds,
                            "passed": True, "kaveon_over_trino": 1.9},
             "workspace_at_invocation": {"engine_source_manifest_sha256": "c" * 64},
@@ -50,8 +51,44 @@ class TrinoClaimGateTests(unittest.TestCase):
         result = evaluate(report)
         self.assertFalse(result["technical_gate_passed"])
         self.assertIn("latency_samples", result["failed_checks"])
+        self.assertIn("publication_workload", result["failed_checks"])
         self.assertIn("resource_limits_matched", result["failed_checks"])
         self.assertIn("warm_cache_primary", result["failed_checks"])
+
+    def test_only_matched_single_node_can_be_fair_or_publishable(self):
+        matched = performance_gates(
+            docker_image="sha256:kaveon",
+            workers=0,
+            suite="extended",
+            rows=5_000_000,
+            customers=100_000,
+            warmups=5,
+            repetitions=30,
+        )
+        self.assertTrue(matched["fair_performance_comparison"])
+        self.assertTrue(matched["publication_workload_gate"])
+
+        distributed = performance_gates(
+            docker_image="sha256:kaveon",
+            workers=2,
+            suite="extended",
+            rows=5_000_000,
+            customers=100_000,
+            warmups=5,
+            repetitions=30,
+        )
+        self.assertFalse(distributed["fair_performance_comparison"])
+        self.assertFalse(distributed["publication_workload_gate"])
+        self.assertIn("aggregate Kaveon resources exceed", distributed["limitation"])
+
+        # Historical reports may retain old true flags. Topology is an
+        # independent, authoritative claim-gate check; do not rewrite reports.
+        historical = valid_report()
+        historical["workers"] = 2
+        historical["publication_workload_gate"] = True
+        result = evaluate(historical)
+        self.assertFalse(result["technical_gate_passed"])
+        self.assertIn("single_node_topology_matched", result["failed_checks"])
 
 
 if __name__ == "__main__": unittest.main()

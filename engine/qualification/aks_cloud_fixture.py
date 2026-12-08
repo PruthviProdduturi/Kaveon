@@ -16,6 +16,7 @@ import duckdb
 import pyarrow.parquet as pq
 
 from same_files import EXTENDED_QUERIES
+from manifest_integrity import manifest_payload_sha256
 
 
 def sha256(path):
@@ -99,8 +100,7 @@ def main():
                     "prefix": args.prefix, "objects": objects},
         "query_corpus": {"name": "extended", "sha256": corpus_hash, "queries": expected},
     }
-    manifest_bytes = json.dumps(manifest, indent=2).encode() + b"\n"
-    manifest["manifest_payload_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest["manifest_payload_sha256"] = manifest_payload_sha256(manifest)
     manifest_path = args.output / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     config_map = {"apiVersion": "v1", "kind": "ConfigMap",

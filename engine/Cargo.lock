@@ -1987,13 +1987,18 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "arrow",
+ "base64",
+ "chrono",
+ "chrono-tz",
  "criterion",
  "hashbrown 0.15.5",
  "kaveon-core",
  "kaveon-storage",
+ "parquet",
  "regex",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2067,6 +2072,7 @@ dependencies = [
  "serde_json",
  "sqlparser",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2075,10 +2081,12 @@ version = "0.1.0"
 dependencies = [
  "apache-avro",
  "arrow",
+ "async-trait",
  "bytes",
  "criterion",
  "futures",
  "kaveon-core",
+ "libc",
  "object_store",
  "parquet",
  "serde",

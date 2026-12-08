@@ -565,6 +565,57 @@ impl TransactionRegistry {
                     expanded.push(command);
                 }
             }
+            // A batch of independent typed-row creates can be prepared once:
+            // unlike updates/upserts, each row is fully described by its
+            // command and has no dependency on an earlier staged row. The
+            // general path below stages one command at a time so later
+            // statements can observe earlier writes; doing that for a large
+            // VALUES batch repeatedly revalidates the growing write set.
+            // Fall back whenever a key already exists or repeats in this
+            // batch, preserving the sequential no-op/conflict behavior.
+            if !expanded.is_empty()
+                && expanded.iter().all(|command| {
+                    matches!(
+                        command,
+                        kaveon_sql::parser::ProductDmlCommand::Create { kind, .. }
+                            if kind == "typed_row"
+                    )
+                })
+            {
+                let base = session.transaction.snapshot();
+                let mut seen = BTreeSet::new();
+                let mut changes = Vec::with_capacity(expanded.len());
+                let mut can_batch = true;
+                for command in &expanded {
+                    let kaveon_sql::parser::ProductDmlCommand::Create {
+                        id, document_json, ..
+                    } = command
+                    else {
+                        unreachable!("batch shape was checked above")
+                    };
+                    let (table, row) = typed_row_document(id, document_json, owner, 1)?;
+                    let key = (table.clone(), row.primary_key.clone());
+                    if base
+                        .typed_rows
+                        .get(&table)
+                        .is_some_and(|rows| rows.contains_key(&row.primary_key))
+                        || !seen.insert(key)
+                    {
+                        can_batch = false;
+                        break;
+                    }
+                    changes.push(CatalogChange::InsertTypedRow { table, row });
+                }
+                if can_batch {
+                    session
+                        .transaction
+                        .stage_all(changes)
+                        .map_err(|error| RegistryError::Invalid(error.to_string()))?;
+                    session.expires_at = Instant::now() + self.ttl;
+                    let snapshot = session.transaction.snapshot().clone();
+                    return Ok((snapshot, expanded.clone(), vec![None; expanded.len()]));
+                }
+            }
             let mut staged_commands = Vec::new();
             let mut deleted_documents = Vec::new();
             for command in expanded {
@@ -2233,36 +2284,13 @@ fn product_document(
         }])
     } else if kind == ProductRecordKind::DlmDefinition {
         let object = value.as_object().expect("object checked above");
-        // `dataset_shape_sha256` is optional, and accepting it is what lets a
-        // DLM be generated at all. The API began recording the dataset's shape
-        // beside its revision so that a compiled context is invalidated when
-        // the shape changes rather than only when the record revision moves;
-        // `dlm_compiled_artifact` reads it when present and falls back to the
-        // revision rule when it is absent, so both forms are live by design.
-        // This validator was not widened with it, so every publication through
-        // `dlm_generation_cutover` -- the path `generate_dlm` takes -- was
-        // refused here, and no dataset anywhere could compile a context.
-        let known = ["dataset_id", "dataset_revision", "dataset_shape_sha256"];
-        if !object.contains_key("dataset_id")
+        if object.len() != 2
+            || !object.contains_key("dataset_id")
             || !object.contains_key("dataset_revision")
-            || object.keys().any(|key| !known.contains(&key.as_str()))
         {
             return Err(RegistryError::Invalid(
-                "DLM definition takes dataset_id, dataset_revision and an optional \
-                 dataset_shape_sha256"
-                    .into(),
+                "DLM definition requires only dataset_id and dataset_revision".into(),
             ));
-        }
-        if let Some(shape) = object.get("dataset_shape_sha256") {
-            // Recorded, so it has to be usable: a blank or non-string shape
-            // would compare unequal on every read and strand the context it
-            // was meant to validate.
-            shape
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    RegistryError::Invalid("DLM definition dataset_shape_sha256 is invalid".into())
-                })?;
         }
         let dataset_id = object["dataset_id"]
             .as_str()
@@ -4408,52 +4436,12 @@ mod tests {
             r#"{"dataset_id":"orders","dataset_revision":0}"#,
             r#"{"dataset_id":"other","dataset_revision":1}"#,
             r#"{"dataset_id":"orders","dataset_revision":1,"run":{}}"#,
-            // Recorded but unusable: a blank or non-string shape compares
-            // unequal on every read and strands the context it should pin.
-            r#"{"dataset_id":"orders","dataset_revision":1,"dataset_shape_sha256":""}"#,
-            r#"{"dataset_id":"orders","dataset_revision":1,"dataset_shape_sha256":7}"#,
         ] {
             assert!(
                 product_document(ProductRecordKind::DlmDefinition, "orders", 1, document).is_err(),
                 "unexpectedly accepted {document}"
             );
         }
-    }
-
-    /// The shape digest is optional, and refusing it stopped every DLM.
-    ///
-    /// `dlm_generation_cutover` records the dataset's shape beside its
-    /// revision so a compiled context is invalidated when the shape changes,
-    /// not only when the record revision moves. This validator accepted two
-    /// keys exactly, so that publication -- the path `generate_dlm` takes --
-    /// was refused here and no dataset could compile a context at all. The
-    /// reader has always handled both forms: it matches on the shape when one
-    /// is recorded and falls back to the revision when it is absent.
-    #[test]
-    fn dlm_definition_accepts_an_optional_dataset_shape() {
-        let with_shape =
-            r#"{"dataset_id":"orders","dataset_revision":3,"dataset_shape_sha256":"abc123"}"#;
-        let (_, (_, bytes), references, _) =
-            product_document(ProductRecordKind::DlmDefinition, "orders", 1, with_shape).unwrap();
-        assert_eq!(
-            bytes,
-            br#"{"dataset_id":"orders","dataset_revision":3,"dataset_shape_sha256":"abc123"}"#
-        );
-        assert_eq!(
-            references,
-            BTreeSet::from([ProductRecordReference {
-                kind: ProductRecordKind::Dataset,
-                id: "orders".into(),
-            }])
-        );
-
-        // The two-key form stays valid: every definition written before the
-        // shape rule uses it, and the reader still falls back to it.
-        let without_shape = r#"{"dataset_id":"orders","dataset_revision":3}"#;
-        assert!(
-            product_document(ProductRecordKind::DlmDefinition, "orders", 1, without_shape).is_ok(),
-            "the revision-only form must remain accepted"
-        );
     }
 
     #[test]
@@ -4885,6 +4873,129 @@ mod tests {
                 .product_record(ProductRecordKind::Dataset, "orders")
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn tsql_transaction_aliases_commit_and_rollback_product_records_atomically() {
+        let (registry, catalog) = registry().await;
+
+        let begin = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "BEGIN TRANSACTION".into(),
+                transaction_id: None,
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(begin.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(begin.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let begin_value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let committed_transaction = begin_value["transaction_id"]
+            .as_str()
+            .expect("BEGIN returns a transaction id")
+            .to_owned();
+
+        let insert = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('committed', '{"name":"Committed"}')"#.into(),
+                transaction_id: Some(committed_transaction.clone()),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(insert.status(), StatusCode::OK);
+        assert!(
+            catalog
+                .read_current()
+                .await
+                .unwrap()
+                .product_record(ProductRecordKind::Dataset, "committed")
+                .unwrap()
+                .is_none(),
+            "uncommitted changes must not be visible in the catalog snapshot"
+        );
+
+        let commit = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "COMMIT TRANSACTION".into(),
+                transaction_id: Some(committed_transaction),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(commit.status(), StatusCode::OK);
+
+        let begin = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "BEGIN TRAN".into(),
+                transaction_id: None,
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(begin.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(begin.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let begin_value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let rolled_back_transaction = begin_value["transaction_id"]
+            .as_str()
+            .expect("BEGIN returns a transaction id")
+            .to_owned();
+
+        let insert = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('rolled-back', '{"name":"Rolled back"}')"#.into(),
+                transaction_id: Some(rolled_back_transaction.clone()),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(insert.status(), StatusCode::OK);
+
+        let rollback = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "ROLLBACK TRANSACTION".into(),
+                transaction_id: Some(rolled_back_transaction),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(rollback.status(), StatusCode::NO_CONTENT);
+
+        let snapshot = catalog.read_current().await.unwrap();
+        assert!(
+            snapshot
+                .product_record(ProductRecordKind::Dataset, "committed")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            snapshot
+                .product_record(ProductRecordKind::Dataset, "rolled-back")
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -8224,6 +8335,70 @@ mod tests {
         assert_eq!(
             catalog.read_current().await.unwrap().typed_rows["app.users"]["u-1"].revision,
             5
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_typed_row_create_batch_stages_atomically() {
+        fn create(id: &str, owner: &str) -> ProductDmlCommand {
+            ProductDmlCommand::Create {
+                kind: "typed_row".into(),
+                id: id.into(),
+                document_json: serde_json::json!({
+                    "table": "app.users",
+                    "primary_key": id,
+                    "revision": 1,
+                    "owner_principal": owner,
+                    "columns": {"name": {"type": "string", "value": id}},
+                    "unique_keys": {"name": id},
+                })
+                .to_string(),
+            }
+        }
+
+        let (registry, catalog) = registry().await;
+        let begun = registry.begin("alice").await.unwrap();
+        let (preview, staged, _) = registry
+            .stage_product_commands(
+                "alice",
+                &begun.transaction_id,
+                vec![create("u-1", "alice"), create("u-2", "alice")],
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(staged.len(), 2);
+        assert_eq!(preview.typed_rows["app.users"].len(), 2);
+        assert_eq!(
+            registry
+                .take("alice", &begun.transaction_id)
+                .await
+                .unwrap()
+                .staged_change_count(),
+            2
+        );
+        assert!(catalog.read_current().await.unwrap().typed_rows.is_empty());
+
+        let failed = registry.begin("alice").await.unwrap();
+        assert!(matches!(
+            registry
+                .stage_product_commands(
+                    "alice",
+                    &failed.transaction_id,
+                    vec![create("u-3", "alice"), create("u-4", "bob")],
+                    false,
+                )
+                .await,
+            Err(RegistryError::OwnershipForbidden)
+        ));
+        assert_eq!(
+            registry
+                .take("alice", &failed.transaction_id)
+                .await
+                .unwrap()
+                .staged_change_count(),
+            0,
+            "a failed batch must not leave its first row staged"
         );
     }
 

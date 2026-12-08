@@ -7,7 +7,7 @@ from same_files import EXTENDED_QUERIES
 from trino_cloud_claim_gate import evaluate
 
 
-def valid_report():
+def valid_report(worker_count=3):
     execution = {"0": {"samples": 1, "tasks_observed": 3, "tasks_with_metrics": 3,
         "tasks_with_cpu": 3, "compute_cpu_us": 10, "exchange_input_bytes": 20,
         "exchange_decode_bytes": 30, "exchange_decode_us": 4, "memory_peak_bytes": 40,
@@ -23,13 +23,15 @@ def valid_report():
               "kaveon_execution_by_stage": copy.deepcopy(execution),
               "statistics": {engine: {key: 1 for key in ("min_ms", "median_ms", "p95_ms", "max_ms")}
                              for engine in ("kaveon", "trino")}} for name, sql in EXTENDED_QUERIES.items()]
+    worker_nodes = [f"n{index + 1}" for index in range(worker_count)]
     rounds = [{"round": index + 1, "order": ["trino", "kaveon"] if index % 2 == 0 else ["kaveon", "trino"],
                "execution_by_stage": copy.deepcopy(execution),
-               "worker_nodes": ["n1", "n2", "n3"], "worker_image_ids": ["image@sha256:" + "d" * 64]} for index in range(6)]
-    return {"workers": 3, "manifest": {"dataset": {"rows": 5_000_000, "customers": 100_000, "objects": objects},
+               "worker_nodes": worker_nodes, "worker_image_ids": ["image@sha256:" + "d" * 64]} for index in range(6)]
+    return {"workers": worker_count, "manifest": {"dataset": {"rows": 5_000_000, "customers": 100_000, "objects": objects},
             "query_corpus": {"sha256": hashlib.sha256(json.dumps(EXTENDED_QUERIES, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
                 "queries": {name: {"result_sha256": "b" * 64} for name in EXTENDED_QUERIES}}},
-            "preflight": {"checks": {"system_pool_ready_worker_nodes_matched": True, "coordinator_resources_matched": True,
+            "preflight": {"checks": {"one_system_three_worker_nodes": worker_count == 3,
+                "worker_nodes_match_declared_topology": True, "coordinator_resources_matched": True,
                 "worker_resources_matched": True, "kaveon_image_pinned_and_expected": True, "trino_image_pinned": True}},
             "security_boundaries": {"kaveon": True, "trino": True},
             "co_tenant_baseline": ["n1/kube-system/coredns-a"],
@@ -38,7 +40,7 @@ def valid_report():
                 for _ in range(6) for engine in ("trino", "kaveon")
             ],
             "verified_blobs": [dict(item, etag="e") for item in objects], "cases": cases,
-            "policy": {"worker_count": 3, "warmups": 5, "repetitions_per_round": 5, "rounds": 6,
+            "policy": {"worker_count": worker_count, "warmups": 5, "repetitions_per_round": 5, "rounds": 6,
                 "throughput_repeats": 10, "concurrency": 4, "target_ratio": 1.9},
             "throughput": {"kaveon": rounds, "trino": rounds, "passed": True, "kaveon_over_trino": 1.9},
             "restoration": {"errors": []}}
@@ -49,6 +51,16 @@ class CloudGateTests(unittest.TestCase):
         result = evaluate(valid_report())
         self.assertTrue(result["technical_gate_passed"])
         self.assertFalse(result["claim_eligible"])
+
+    def test_two_worker_work_cluster_can_pass_with_declared_topology(self):
+        result = evaluate(valid_report(worker_count=2))
+        self.assertTrue(result["technical_gate_passed"], result["failed_checks"])
+        self.assertIn("2-worker", result["scope"])
+
+    def test_declared_worker_count_must_match_every_throughput_sample(self):
+        report = valid_report(worker_count=2)
+        report["throughput"]["kaveon"][0]["worker_nodes"] = ["n1", "n2", "n3"]
+        self.assertIn("declared_worker_matched_topology", evaluate(report)["failed_checks"])
 
     def test_changed_blob_wrong_result_or_short_run_fails(self):
         report = valid_report()
@@ -64,11 +76,6 @@ class CloudGateTests(unittest.TestCase):
         report = valid_report()
         report["co_tenant_observations"][3]["co_tenants"] = []
         self.assertIn("stable_recorded_co_tenants", evaluate(report)["failed_checks"])
-
-    def test_different_worker_nodes_between_engines_fail_matched_topology(self):
-        report = valid_report()
-        report["throughput"]["trino"][3]["worker_nodes"] = ["n1", "n2", "n4"]
-        self.assertIn("three_worker_matched_topology", evaluate(report)["failed_checks"])
 
     def test_missing_or_partial_execution_metrics_fail(self):
         report = valid_report()

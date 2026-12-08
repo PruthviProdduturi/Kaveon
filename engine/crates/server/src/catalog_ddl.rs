@@ -18,13 +18,14 @@ use axum::http::StatusCode;
 use kaveon_catalog::{CascadePolicy, CatalogStore};
 use kaveon_core::{
     AccessPattern, CatalogAdapter, CatalogDefinition, CatalogId, CatalogLifecycle,
-    ColumnDefinition, CredentialKind, CredentialReference, DataFormat, KaveonError, ResolvedTable,
-    SchemaDefinition, SchemaId, StorageType, TableDefinition, TableId, TableLayout, TableMeta,
-    TableShape,
+    ColumnDefinition, CredentialKind, CredentialReference, DataFormat, DeclaredStringType,
+    KaveonError, ResolvedTable, SchemaDefinition, SchemaId, StorageType, TableDefinition, TableId,
+    TableLayout, TableMeta, TableShape,
 };
 use kaveon_sql::ddl::{
     CatalogStatement, CatalogStorageSpec, ColumnSpec, CredentialSpec, QualifiedName,
-    TableColumnLists, format_name, quote_identifier, render_create_table, sql_type_name,
+    TableColumnLists, format_name, quote_identifier, render_create_table,
+    sql_type_name_with_string_type,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -789,7 +790,7 @@ fn resolve_columns(
             }
             declared
                 .into_iter()
-                .map(|column| ColumnDefinition::new(column.name, column.data_type, column.nullable))
+                .map(column_definition_from_spec)
                 .collect::<kaveon_core::Result<Vec<_>>>()
         }
         None => source
@@ -801,6 +802,14 @@ fn resolve_columns(
             .collect::<kaveon_core::Result<Vec<_>>>(),
     };
     columns.map_err(CatalogStatementError::invalid_error)
+}
+
+fn column_definition_from_spec(column: ColumnSpec) -> kaveon_core::Result<ColumnDefinition> {
+    let definition = ColumnDefinition::new(column.name, column.data_type, column.nullable)?;
+    match column.string_type {
+        Some(string_type) => definition.with_string_type(string_type),
+        None => Ok(definition),
+    }
 }
 
 /// The partition columns a table definition records: the keys the probe
@@ -905,6 +914,10 @@ async fn create_table(
                     column.data_type.clone(),
                     column.nullable,
                 )
+                .and_then(|definition| match column.string_type {
+                    Some(string_type) => definition.with_string_type(string_type),
+                    None => Ok(definition),
+                })
             })
             .collect::<kaveon_core::Result<Vec<_>>>()
             .map_err(CatalogStatementError::invalid_error)?,
@@ -1053,6 +1066,7 @@ async fn set_table_location(
             name: column.name().to_owned(),
             data_type: column.data_type().clone(),
             nullable: column.nullable(),
+            string_type: column.string_type(),
         })
         .collect();
     resolve_columns(Some(declared), &probed.schema, &location)?;
@@ -1209,6 +1223,7 @@ fn show_create_table(
             name: column.name().to_owned(),
             data_type: column.data_type().clone(),
             nullable: column.nullable(),
+            string_type: column.string_type(),
         })
         .collect::<Vec<_>>();
     let partitioned_by = table
@@ -1270,7 +1285,13 @@ fn describe(
             .map(|field| {
                 vec![
                     json!(field.name()),
-                    json!(sql_type_name(field.data_type())),
+                    json!(sql_type_name_with_string_type(
+                        field.data_type(),
+                        field
+                            .metadata()
+                            .get(DeclaredStringType::ARROW_METADATA_KEY)
+                            .and_then(|value| DeclaredStringType::from_arrow_metadata(value)),
+                    )),
                     json!(if field.is_nullable() { "YES" } else { "NO" }),
                 ]
             })
@@ -1695,6 +1716,72 @@ mod tests {
         assert_eq!(
             ok(&state, &analyst, "DESCRIBE orders").await,
             vec![vec![json!("id"), json!("bigint"), json!("NO")]]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn declared_string_width_survives_catalog_persistence_and_show_create() {
+        let base = temporary_directory("string-width");
+        write_parquet(&base.join("orders.parquet"), 2);
+        let state = state_with_local_catalog(&base);
+        let analyst = identity(Role::Analyst);
+        ok(&state, &analyst, "CREATE SCHEMA sales").await;
+
+        ok(
+            &state,
+            &analyst,
+            "CREATE TABLE bounded (name VARCHAR(16)) WITH (location = 'orders.parquet', format = 'parquet')",
+        )
+        .await;
+        ok(
+            &state,
+            &analyst,
+            "CREATE TABLE fixed (name CHAR(12)) WITH (location = 'orders.parquet', format = 'parquet')",
+        )
+        .await;
+
+        let catalog = state
+            .catalog_store
+            .catalog_by_name("lake")
+            .unwrap()
+            .unwrap();
+        let schema = state
+            .catalog_store
+            .list_schemas(catalog.id())
+            .unwrap()
+            .remove(0);
+        let tables = state.catalog_store.list_tables(schema.id()).unwrap();
+        let bounded = tables
+            .iter()
+            .find(|table| table.name() == "bounded")
+            .unwrap();
+        assert_eq!(
+            bounded.columns()[0].string_type(),
+            Some(kaveon_core::DeclaredStringType::Varchar { width: Some(16) })
+        );
+        let fixed = tables.iter().find(|table| table.name() == "fixed").unwrap();
+        assert_eq!(
+            fixed.columns()[0].string_type(),
+            Some(kaveon_core::DeclaredStringType::Char { width: Some(12) })
+        );
+        let bounded_sql = ok(&state, &analyst, "SHOW CREATE TABLE bounded").await[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let fixed_sql = ok(&state, &analyst, "SHOW CREATE TABLE fixed").await[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(bounded_sql.contains("name varchar(16)"), "{bounded_sql}");
+        assert!(fixed_sql.contains("name char(12)"), "{fixed_sql}");
+        assert_eq!(
+            ok(&state, &analyst, "DESCRIBE bounded").await,
+            vec![vec![json!("name"), json!("varchar(16)"), json!("YES")]]
+        );
+        assert_eq!(
+            ok(&state, &analyst, "DESCRIBE fixed").await,
+            vec![vec![json!("name"), json!("char(12)"), json!("YES")]]
         );
         std::fs::remove_dir_all(base).unwrap();
     }

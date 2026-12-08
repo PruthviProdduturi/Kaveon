@@ -41,6 +41,8 @@ def analytics_gate(report):
     checks = {
         "same_files": report.get("same_file_correctness") is True,
         "resources_matched": report.get("fair_performance_comparison") is True,
+        "single_node_topology_matched": report.get("workers") == 0
+            and report.get("trino_active_nodes") == 1,
         "publication_workload": report.get("publication_workload_gate") is True,
         "all_results_exact": bool(cases) and all(case.get("passed") is True and case.get("result_sha256") for case in cases),
         "throughput_correct": throughput.get("passed") is True,

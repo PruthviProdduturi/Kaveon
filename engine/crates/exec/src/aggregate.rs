@@ -88,9 +88,9 @@ pub fn aggregate_metrics(memory: &QueryMemoryPool) -> Result<Arc<AggregateMetric
 }
 
 const AGGREGATE_STATE_VERSION_KEY: &str = "kaveon.aggregate_state.version";
-const AGGREGATE_STATE_VERSION: &str = "2";
+const AGGREGATE_STATE_VERSION: &str = "3";
 const GROUPED_STATE_VERSION_KEY: &str = "kaveon.grouped_aggregate_state.version";
-const GROUPED_STATE_VERSION: &str = "3";
+const GROUPED_STATE_VERSION: &str = "4";
 #[path = "compact_state.rs"]
 pub(crate) mod compact_state;
 const GROUPED_KEY_TYPES: &str = "kaveon.grouped_aggregate_state.key_types";
@@ -103,6 +103,16 @@ const AGGREGATE_RESERVATION_SLAB_BYTES: u64 = 64 * 1024;
 /// aggregation remains a separate qualification item.
 const MAX_STRING_AGG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ORDERED_STRING_AGG_VALUES: usize = 1_000_000;
+/// Conservative per-group retained-state ceiling for ARRAY_AGG. The charged
+/// estimate includes ordering keys, values, string payloads, and vector growth.
+const MAX_ARRAY_AGG_STATE_BYTES: u64 = 16 * 1024 * 1024;
+/// Bound an order descriptor by the same per-group budget used for retained
+/// ARRAY_AGG values. Four AggregateValue slots per key is the conservative
+/// charged size used by `array_agg_pair_bytes`; this replaces an arbitrary
+/// 16-key SQL compatibility limit while keeping malformed state allocation
+/// bounded.
+const MAX_ARRAY_AGG_ORDER_KEYS: usize =
+    MAX_ARRAY_AGG_STATE_BYTES as usize / (std::mem::size_of::<AggregateValue>() * 4);
 const STATE_SUM: u8 = 1;
 const STATE_COUNT: u8 = 2;
 const STATE_MIN: u8 = 3;
@@ -110,6 +120,7 @@ const STATE_MAX: u8 = 4;
 const STATE_AVG: u8 = 5;
 const STATE_COUNT_DISTINCT: u8 = 6;
 const STATE_DECIMAL_SUM: u8 = 9;
+const STATE_DECIMAL_AVG: u8 = 30;
 const STATE_INTEGER_SUM: u8 = 10;
 const STATE_INTEGER_MIN: u8 = 11;
 const STATE_INTEGER_MAX: u8 = 12;
@@ -120,6 +131,7 @@ const STATE_APPROX_DISTINCT: u8 = 17;
 const STATE_APPROX_PERCENTILE: u8 = 18;
 const STATE_DISTINCT_SKETCH: u8 = 19;
 const STATE_COLUMN_PROFILE: u8 = 20;
+const STATE_TRINO_HLL: u8 = 31;
 const STATE_STRING_AGG: u8 = 21;
 const STATE_STRING_AGG_ORDERED: u8 = 22;
 pub(crate) const VALUE_BOOL: u8 = 1;
@@ -128,6 +140,11 @@ pub(crate) const VALUE_INT64: u8 = 3;
 pub(crate) const VALUE_UTF8: u8 = 4;
 const VALUE_FLOAT64_BITS: u8 = 5;
 const VALUE_UINT64: u8 = 6;
+// Fixed-width exact-distinct state payloads use a magic prefix so the decoder
+// can distinguish them from the legacy count/length-prefixed representation.
+// The prefix's little-endian value is far larger than a valid legacy element
+// count for any realistically sized payload.
+const DISTINCT_FIXED_MAGIC: &[u8; 8] = b"KVDST\0\0\x01";
 const VALUE_DECIMAL128: u8 = 7;
 pub(crate) const VALUE_NULL: u8 = 0;
 
@@ -137,12 +154,21 @@ pub enum AggFunc {
     Count,
     Min,
     Max,
+    BoolAnd,
+    BoolOr,
     Avg,
+    StddevPop,
+    StddevSamp,
+    VariancePop,
+    VarianceSamp,
     StringAgg,
+    ArrayAgg,
     /// `APPROX_COUNT_DISTINCT`: a HyperLogLog sketch over the column at the
     /// statistics precision; the result is its estimate, within
     /// [`HllSketch::standard_error`] of the exact count.
     ApproxDistinct,
+    /// `APPROX_SET`: Trino's serialized HyperLogLog result, base64 encoded.
+    ApproxSet,
     /// `APPROX_PERCENTILE`: a KLL sketch over the column at the statistics
     /// `k`; the result is the value at each asked fraction, whose true rank
     /// is within [`KllSketch::rank_error`] of it.
@@ -170,6 +196,7 @@ impl AggFunc {
         matches!(
             self,
             Self::ApproxDistinct
+                | Self::ApproxSet
                 | Self::ApproxPercentile
                 | Self::ApproxDistinctState
                 | Self::ColumnStatistics
@@ -190,6 +217,12 @@ pub struct AggExpr {
     pub delimiter: Option<String>,
     /// `Some(descending)` for bounded ordered `STRING_AGG WITHIN GROUP`.
     pub string_agg_order_desc: Option<bool>,
+    /// Ordered ARRAY_AGG's input sort key and null placement, encoded as a
+    /// resolved input column name plus direction flags.
+    pub array_agg_order_by: Option<Vec<(String, bool, bool)>>,
+    /// Resolved BOOLEAN input column for ARRAY_AGG FILTER. Applied only while
+    /// consuming raw rows; partial-state merges do not carry this predicate.
+    pub array_agg_filter: Option<String>,
 }
 
 impl AggExpr {
@@ -202,6 +235,8 @@ impl AggExpr {
             percentiles: None,
             delimiter: None,
             string_agg_order_desc: None,
+            array_agg_order_by: None,
+            array_agg_filter: None,
         }
     }
 
@@ -239,9 +274,17 @@ impl AggExpr {
             AggFunc::Count => "count",
             AggFunc::Min => "min",
             AggFunc::Max => "max",
+            AggFunc::BoolAnd => "bool_and",
+            AggFunc::BoolOr => "bool_or",
             AggFunc::Avg => "avg",
+            AggFunc::StddevPop => "stddev_pop",
+            AggFunc::StddevSamp => "stddev_samp",
+            AggFunc::VariancePop => "var_pop",
+            AggFunc::VarianceSamp => "var_samp",
             AggFunc::StringAgg => "string_agg",
+            AggFunc::ArrayAgg => "array_agg",
             AggFunc::ApproxDistinct => "approx_count_distinct",
+            AggFunc::ApproxSet => "approx_set",
             AggFunc::ApproxPercentile => "approx_percentile",
             AggFunc::ApproxDistinctState => "approx_count_distinct_state",
             AggFunc::ColumnStatistics => "column_statistics",
@@ -254,10 +297,19 @@ impl AggExpr {
     /// [`aggregate_output_types`].
     pub fn output_type(&self) -> DataType {
         match self.func {
+            AggFunc::BoolAnd | AggFunc::BoolOr => DataType::Boolean,
             AggFunc::Count => DataType::Int64,
-            AggFunc::ApproxDistinct => DataType::UInt64,
+            // Trino exposes APPROX_DISTINCT as signed BIGINT. Keep the
+            // estimate accumulator unsigned internally, then range-check at
+            // the public output boundary.
+            AggFunc::ApproxDistinct => DataType::Int64,
             AggFunc::StringAgg => DataType::Utf8,
-            AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => DataType::Utf8,
+            // `aggregate_output_types` replaces this schema-free placeholder
+            // with List<the input argument type> before constructing output.
+            AggFunc::ArrayAgg => DataType::List(Arc::new(Field::new("item", DataType::Null, true))),
+            AggFunc::ApproxDistinctState | AggFunc::ApproxSet | AggFunc::ColumnStatistics => {
+                DataType::Utf8
+            }
             AggFunc::ApproxPercentile if self.percentiles.as_ref().is_some_and(|p| p.list) => {
                 percentile_list_type()
             }
@@ -305,6 +357,11 @@ pub enum AggregateState {
         count: u64,
         scale: i8,
     },
+    DecimalAvg {
+        sum: i128,
+        count: u64,
+        scale: i8,
+    },
     Exact {
         function: AggFunc,
         scale: Option<i8>,
@@ -321,6 +378,8 @@ pub enum AggregateState {
     Count(u64),
     Min(Option<f64>),
     Max(Option<f64>),
+    BoolAnd(Option<bool>),
+    BoolOr(Option<bool>),
     Utf8Min(Option<String>),
     Utf8Max(Option<String>),
     StringAgg {
@@ -331,15 +390,34 @@ pub enum AggregateState {
         ordered_values: Option<Vec<String>>,
         ordered_desc: Option<bool>,
     },
+    ArrayAgg {
+        values: Vec<(Vec<AggregateValue>, AggregateValue)>,
+        accounted_bytes: u64,
+        ordering: Vec<(bool, bool)>,
+        distinct_values: Option<Box<DistinctSet>>,
+    },
     Avg {
         sum: f64,
         count: u64,
     },
+    /// Welford/Chan state for population/sample standard deviation and
+    /// variance. `m2` is the sum of squared deviations from `mean`.
+    Moments {
+        function: AggFunc,
+        count: u64,
+        mean: f64,
+        m2: f64,
+    },
+    /// Boxed so the common, non-DISTINCT `Moments` variant keeps its original
+    /// inline footprint. The set is retained for exact partial deduplication.
+    MomentsDistinct(Box<MomentsDistinctState>),
     CountDistinct(DistinctSet),
     SumDistinct(DistinctSet),
     AvgDistinct(DistinctSet),
     /// `APPROX_COUNT_DISTINCT`: the HyperLogLog sketch of the values seen.
     ApproxDistinct(HllSketch),
+    /// `APPROX_SET`: Trino/Airlift HyperLogLog, returned as opaque base64.
+    TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog),
     /// `APPROX_PERCENTILE`: the KLL sketch of the values seen and what it
     /// answers, carried with the state so a merged group finalises on its
     /// own.
@@ -357,6 +435,37 @@ pub enum AggregateState {
     ColumnReadProfile(Box<ColumnReadProfile>),
 }
 
+/// Decimal AVG keeps its sum in the input scale and rounds the quotient back
+/// to that scale, matching Trino's decimal AVG contract (half away from zero).
+fn rounded_decimal_average(sum: i128, count: u64) -> Result<i128> {
+    if count == 0 {
+        return Err(exec_err("decimal AVG requires a non-zero count"));
+    }
+    let denominator = i128::from(count);
+    let quotient = sum / denominator;
+    let remainder = sum % denominator;
+    if remainder
+        .abs()
+        .checked_mul(2)
+        .is_some_and(|twice| twice >= denominator)
+    {
+        quotient
+            .checked_add(if sum.is_negative() { -1 } else { 1 })
+            .ok_or_else(|| exec_err("decimal AVG result overflow"))
+    } else {
+        Ok(quotient)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MomentsDistinctState {
+    pub function: AggFunc,
+    pub count: u64,
+    pub mean: f64,
+    pub m2: f64,
+    pub values: DistinctSet,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupedAggregateState {
     pub group_keys: Vec<AggregateValue>,
@@ -367,6 +476,45 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
     aggregates
         .iter()
         .map(|agg| {
+            if matches!(agg.func, AggFunc::ArrayAgg) {
+                let field = input.field_with_name(&agg.column).map_err(|_| {
+                    exec_err(format!("aggregate column '{}' not in input", agg.column))
+                })?;
+                let item = logical_data_type(field.data_type());
+                if !array_agg_scalar_type(item) {
+                    return Err(exec_err(format!(
+                        "ARRAY_AGG does not support values of type {item}"
+                    )));
+                }
+                if let Some(order_keys) = &agg.array_agg_order_by {
+                    if order_keys.len() > MAX_ARRAY_AGG_ORDER_KEYS {
+                        return Err(exec_err(format!(
+                            "ARRAY_AGG supports at most {MAX_ARRAY_AGG_ORDER_KEYS} ordering keys"
+                        )));
+                    }
+                    for (order_column, _, _) in order_keys {
+                        let order = input.field_with_name(order_column).map_err(|_| {
+                            exec_err(format!(
+                                "ARRAY_AGG order column '{order_column}' not in input"
+                            ))
+                        })?;
+                        if !array_agg_scalar_type(logical_data_type(order.data_type())) {
+                            return Err(exec_err(format!(
+                                "ARRAY_AGG does not support order keys of type {}",
+                                order.data_type()
+                            )));
+                        }
+                    }
+                }
+                return Ok(DataType::List(Arc::new(Field::new(
+                    "item",
+                    item.clone(),
+                    true,
+                ))));
+            }
+            if matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr) {
+                return Ok(DataType::Boolean);
+            }
             if agg.func.is_sketched() {
                 return Ok(agg.output_type());
             }
@@ -382,6 +530,18 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     AggFunc::Min | AggFunc::Max => return Ok(data_type.clone()),
                     _ => {}
                 }
+            }
+            // Trino preserves REAL's result type for its numeric aggregates.
+            // The accumulator remains f64 internally; the result is narrowed
+            // only when the output batch is materialized.
+            if let Ok(field) = input.field_with_name(&agg.column)
+                && logical_data_type(field.data_type()) == &DataType::Float32
+                && matches!(
+                    agg.func,
+                    AggFunc::Sum | AggFunc::Avg | AggFunc::Min | AggFunc::Max
+                )
+            {
+                return Ok(DataType::Float32);
             }
             if let Ok(field) = input.field_with_name(&agg.column) {
                 let data_type = logical_data_type(field.data_type());
@@ -422,6 +582,12 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
             {
                 return Ok(DataType::Decimal128(38, *scale));
             }
+            if matches!(agg.func, AggFunc::Avg)
+                && let Ok(field) = input.field_with_name(&agg.column)
+                && let DataType::Decimal128(precision, scale) = logical_data_type(field.data_type())
+            {
+                return Ok(DataType::Decimal128(*precision, *scale));
+            }
             Ok(agg.output_type())
         })
         .collect()
@@ -431,12 +597,91 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
 pub enum FinalAggregateValue {
     Count(u64),
     Numeric(Option<f64>),
+    Boolean(Option<bool>),
     Decimal(Option<i128>, i8),
     Integer(Option<i128>),
     Utf8(Option<String>),
     /// `APPROX_PERCENTILE(col, ARRAY[…])`: one value per fraction; `None`
     /// for the whole list when no value was seen.
     NumericList(Option<Vec<Option<f64>>>),
+    /// A typed ARRAY_AGG result. Null elements are retained; `None` means
+    /// the aggregate saw no rows.
+    ArrayList(Option<Vec<AggregateValue>>),
+}
+
+fn array_agg_scalar_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Boolean
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::Decimal128(_, _)
+            | DataType::Float64
+            | DataType::Utf8
+    )
+}
+
+fn compare_array_agg_keys(
+    left: &[AggregateValue],
+    right: &[AggregateValue],
+    ordering: &[(bool, bool)],
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    for ((left, right), (ascending, nulls_first)) in left.iter().zip(right).zip(ordering) {
+        let comparison = compare_array_agg_scalar(left, right, *ascending, *nulls_first);
+        if comparison != Ordering::Equal {
+            return comparison;
+        }
+    }
+    Ordering::Equal
+}
+
+fn compare_array_agg_scalar(
+    left: &AggregateValue,
+    right: &AggregateValue,
+    ascending: bool,
+    nulls_first: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (left, right) {
+        (AggregateValue::Null, AggregateValue::Null) => Ordering::Equal,
+        (AggregateValue::Null, _) => {
+            if nulls_first {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+        (_, AggregateValue::Null) => {
+            if nulls_first {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
+        }
+        _ => {
+            let ordering = match (left, right) {
+                (AggregateValue::Bool(a), AggregateValue::Bool(b)) => a.cmp(b),
+                (AggregateValue::Int32(a), AggregateValue::Int32(b)) => a.cmp(b),
+                (AggregateValue::Int64(a), AggregateValue::Int64(b)) => a.cmp(b),
+                (AggregateValue::UInt64(a), AggregateValue::UInt64(b)) => a.cmp(b),
+                (
+                    AggregateValue::Decimal128(a, left_scale),
+                    AggregateValue::Decimal128(b, right_scale),
+                ) if left_scale == right_scale => a.cmp(b),
+                (AggregateValue::Utf8(a), AggregateValue::Utf8(b)) => a.cmp(b),
+                (AggregateValue::Float64Bits(a), AggregateValue::Float64Bits(b)) => {
+                    f64::from_bits(*a).total_cmp(&f64::from_bits(*b))
+                }
+                _ => Ordering::Equal, // rejected by typed input validation
+            };
+            if ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -447,6 +692,9 @@ pub struct FinalizedAggregateGroup {
 
 impl AggregateState {
     pub fn new_typed(expression: &AggExpr, output_type: &DataType) -> Self {
+        if matches!(expression.func, AggFunc::ArrayAgg) {
+            return Self::new(expression);
+        }
         if expression.func.is_sketched() {
             return Self::new(expression);
         }
@@ -461,8 +709,9 @@ impl AggregateState {
                     _ => None,
                 },
                 value: None,
-                distinct: (expression.distinct && matches!(expression.func, AggFunc::Sum))
-                    .then(DistinctSet::new),
+                distinct: (expression.distinct
+                    && matches!(expression.func, AggFunc::Sum | AggFunc::Avg))
+                .then(DistinctSet::new),
             };
         }
         if matches!(
@@ -491,10 +740,17 @@ impl AggregateState {
             };
         }
         if let DataType::Decimal128(_, scale) = output_type {
-            return Self::DecimalSum {
-                sum: 0,
-                count: 0,
-                scale: *scale,
+            return match expression.func {
+                AggFunc::Avg => Self::DecimalAvg {
+                    sum: 0,
+                    count: 0,
+                    scale: *scale,
+                },
+                _ => Self::DecimalSum {
+                    sum: 0,
+                    count: 0,
+                    scale: *scale,
+                },
             };
         }
         Self::new(expression)
@@ -531,7 +787,10 @@ impl AggregateState {
     }
     pub fn exact_result(&self) -> Result<Option<i128>> {
         let Self::Exact {
-            value, distinct, ..
+            function,
+            value,
+            distinct,
+            ..
         } = self
         else {
             return Err(exec_err("expected exact numeric state"));
@@ -551,21 +810,35 @@ impl AggregateState {
                     .checked_add(number)
                     .ok_or_else(|| exec_err("exact SUM DISTINCT overflow"))?;
             }
-            Ok((!values.is_empty()).then_some(sum))
+            if values.is_empty() {
+                return Ok(None);
+            }
+            match function {
+                AggFunc::Sum => Ok(Some(sum)),
+                AggFunc::Avg => rounded_decimal_average(sum, values.len() as u64).map(Some),
+                _ => Err(exec_err("invalid exact DISTINCT aggregate function")),
+            }
         } else {
             Ok(*value)
         }
     }
     pub fn update_decimal(&mut self, value: i128) -> Result<()> {
-        let Self::DecimalSum { sum, count, .. } = self else {
-            return Err(exec_err("decimal update requires decimal SUM state"));
+        let (sum, count) = match self {
+            Self::DecimalSum { sum, count, .. } | Self::DecimalAvg { sum, count, .. } => {
+                (sum, count)
+            }
+            _ => {
+                return Err(exec_err(
+                    "decimal update requires a decimal aggregate state",
+                ));
+            }
         };
         *sum = sum
             .checked_add(value)
-            .ok_or_else(|| exec_err("decimal SUM overflow"))?;
+            .ok_or_else(|| exec_err("decimal aggregate overflow"))?;
         *count = count
             .checked_add(1)
-            .ok_or_else(|| exec_err("decimal SUM count overflow"))?;
+            .ok_or_else(|| exec_err("decimal aggregate count overflow"))?;
         Ok(())
     }
     pub fn update_integer(&mut self, value: i64) -> Result<()> {
@@ -583,6 +856,21 @@ impl AggregateState {
             }
             Self::IntegerMax(current) => {
                 *current = Some(current.map_or(value, |old| old.max(value)))
+            }
+            Self::Moments {
+                count, mean, m2, ..
+            } => {
+                let next_count = count
+                    .checked_add(1)
+                    .ok_or_else(|| exec_err("statistical aggregate count overflow"))?;
+                let value = value as f64;
+                let delta = value - *mean;
+                *mean += delta / next_count as f64;
+                *m2 += delta * (value - *mean);
+                *count = next_count;
+            }
+            Self::MomentsDistinct(state) => {
+                insert_moments_distinct(state, AggregateValue::Int64(value))?;
             }
             _ => return Err(exec_err("integer update requires integer aggregate")),
         }
@@ -616,17 +904,62 @@ impl AggregateState {
             (AggFunc::Count, false) => Self::Count(0),
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
+            (AggFunc::BoolAnd, false) => Self::BoolAnd(None),
+            (AggFunc::BoolOr, false) => Self::BoolOr(None),
             (AggFunc::Avg, false) => Self::Avg { sum: 0.0, count: 0 },
+            (
+                function @ (AggFunc::StddevPop
+                | AggFunc::StddevSamp
+                | AggFunc::VariancePop
+                | AggFunc::VarianceSamp),
+                false,
+            ) => Self::Moments {
+                function,
+                count: 0,
+                mean: 0.0,
+                m2: 0.0,
+            },
+            (
+                function @ (AggFunc::StddevPop
+                | AggFunc::StddevSamp
+                | AggFunc::VariancePop
+                | AggFunc::VarianceSamp),
+                true,
+            ) => Self::MomentsDistinct(Box::new(MomentsDistinctState {
+                function,
+                count: 0,
+                mean: 0.0,
+                m2: 0.0,
+                values: DistinctSet::new(),
+            })),
             (AggFunc::StringAgg, _) => Self::StringAgg {
                 value: None,
                 delimiter: expression.delimiter.clone().unwrap_or_default(),
                 ordered_values: expression.string_agg_order_desc.map(|_| Vec::new()),
                 ordered_desc: expression.string_agg_order_desc,
             },
+            (AggFunc::ArrayAgg, _) => {
+                let ordering = expression
+                    .array_agg_order_by
+                    .as_ref()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, ascending, nulls_first)| (*ascending, *nulls_first))
+                    .collect();
+                Self::ArrayAgg {
+                    values: Vec::new(),
+                    accounted_bytes: 0,
+                    ordering,
+                    distinct_values: expression.distinct.then(|| Box::new(DistinctSet::new())),
+                }
+            }
             (AggFunc::Count, true) => Self::CountDistinct(DistinctSet::new()),
             (AggFunc::Sum, true) => Self::SumDistinct(DistinctSet::new()),
             (AggFunc::Avg, true) => Self::AvgDistinct(DistinctSet::new()),
             (AggFunc::ApproxDistinct, _) => Self::ApproxDistinct(HllSketch::default_precision()),
+            (AggFunc::ApproxSet, _) => {
+                Self::TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog::default())
+            }
             (AggFunc::ApproxPercentile, _) => Self::ApproxPercentile {
                 sketch: KllSketch::default_k(),
                 percentiles: expression
@@ -650,6 +983,7 @@ impl AggregateState {
         matches!(
             self,
             Self::ApproxDistinct(_)
+                | Self::TrinoHyperLogLog(_)
                 | Self::ApproxPercentile { .. }
                 | Self::DistinctSketch(_)
                 | Self::ColumnReadProfile(_)
@@ -662,6 +996,7 @@ impl AggregateState {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 sketch.memory_bytes() as u64
             }
+            Self::TrinoHyperLogLog(sketch) => sketch.memory_bytes() as u64,
             Self::ApproxPercentile { sketch, .. } => sketch.memory_bytes() as u64,
             Self::ColumnReadProfile(profile) => profile.memory_bytes() as u64,
             _ => 0,
@@ -674,6 +1009,12 @@ impl AggregateState {
         match self {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct(array, sketch)
+            }
+            Self::TrinoHyperLogLog(sketch) => {
+                for row in 0..array.len() {
+                    sketch.fold_row(array, row)?;
+                }
+                Ok(())
             }
             Self::ApproxPercentile { sketch, .. } => {
                 kaveon_core::sketch::fold_quantiles(array, sketch)
@@ -697,6 +1038,7 @@ impl AggregateState {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct_row(array, row, sketch, text)
             }
+            Self::TrinoHyperLogLog(sketch) => sketch.fold_row(array, row),
             Self::ApproxPercentile { sketch, .. } => {
                 kaveon_core::sketch::fold_quantiles_row(array, row, sketch)
             }
@@ -829,6 +1171,19 @@ impl AggregateState {
         }
     }
 
+    pub fn update_boolean(&mut self, value: bool) -> Result<()> {
+        match self {
+            Self::BoolAnd(current) => *current = Some(current.unwrap_or(true) && value),
+            Self::BoolOr(current) => *current = Some(current.unwrap_or(false) || value),
+            _ => {
+                return Err(exec_err(
+                    "boolean update applied to a non-boolean aggregate state",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn update_numeric(&mut self, value: f64) -> Result<()> {
         match self {
             Self::Sum { sum, count } | Self::Avg { sum, count } => {
@@ -840,6 +1195,28 @@ impl AggregateState {
             }
             Self::Max(current) => {
                 *current = Some(current.map_or(value, |existing| existing.max(value)));
+            }
+            Self::Moments {
+                count, mean, m2, ..
+            } => {
+                let next_count = count
+                    .checked_add(1)
+                    .ok_or_else(|| exec_err("statistical aggregate count overflow"))?;
+                let delta = value - *mean;
+                *mean += delta / next_count as f64;
+                let delta_after = value - *mean;
+                *m2 += delta * delta_after;
+                *count = next_count;
+            }
+            Self::MomentsDistinct(state) => {
+                let bits = if value == 0.0 {
+                    0
+                } else if value.is_nan() {
+                    f64::NAN.to_bits()
+                } else {
+                    value.to_bits()
+                };
+                insert_moments_distinct(state, AggregateValue::Float64Bits(bits))?;
             }
             _ => {
                 return Err(exec_err(
@@ -925,6 +1302,211 @@ impl AggregateState {
         Ok(())
     }
 
+    pub fn update_array_agg(
+        &mut self,
+        value: AggregateValue,
+        order_keys: Vec<AggregateValue>,
+    ) -> Result<u64> {
+        let growth = self.array_agg_update_growth(&value, &order_keys)?;
+        if growth == 0 {
+            return Ok(0);
+        }
+        let Self::ArrayAgg {
+            values,
+            accounted_bytes,
+            ordering,
+            distinct_values,
+            ..
+        } = self
+        else {
+            return Err(exec_err(
+                "ARRAY_AGG update applied to another aggregate state",
+            ));
+        };
+        if values.len() >= MAX_ORDERED_STRING_AGG_VALUES {
+            return Err(exec_err(
+                "ARRAY_AGG exceeds the 1,000,000 values per-group limit",
+            ));
+        }
+        if ordering.len() != order_keys.len() {
+            return Err(exec_err(
+                "ARRAY_AGG order-key count does not match its plan",
+            ));
+        }
+        let next_bytes = accounted_bytes
+            .checked_add(growth)
+            .ok_or_else(|| exec_err("ARRAY_AGG state size overflow"))?;
+        if next_bytes > MAX_ARRAY_AGG_STATE_BYTES {
+            return Err(exec_err(
+                "ARRAY_AGG state exceeds the 16 MiB per-group limit",
+            ));
+        }
+        values.push((order_keys, value));
+        if let Some(seen) = distinct_values {
+            // The state is updated only after all size checks, so the set and
+            // retained pair stay in sync if an insertion fails.
+            seen.insert(
+                values
+                    .last()
+                    .expect("ARRAY_AGG value was just pushed")
+                    .1
+                    .clone(),
+            );
+        }
+        *accounted_bytes = next_bytes;
+        Ok(growth)
+    }
+
+    /// Returns zero when a DISTINCT input value is already retained.
+    pub fn array_agg_update_growth(
+        &self,
+        value: &AggregateValue,
+        order_keys: &[AggregateValue],
+    ) -> Result<u64> {
+        let Self::ArrayAgg {
+            ordering,
+            distinct_values,
+            ..
+        } = self
+        else {
+            return Err(exec_err(
+                "ARRAY_AGG update applied to another aggregate state",
+            ));
+        };
+        if ordering.len() != order_keys.len() {
+            return Err(exec_err(
+                "ARRAY_AGG order-key count does not match its plan",
+            ));
+        }
+        if distinct_values
+            .as_ref()
+            .is_some_and(|values| values.contains(value))
+        {
+            return Ok(0);
+        }
+        Ok(array_agg_pair_bytes(order_keys, value).saturating_add(
+            distinct_values
+                .as_ref()
+                .map_or(0, |_| estimated_distinct_value_bytes(value)),
+        ))
+    }
+
+    pub fn array_agg_result(&self) -> Result<Option<Vec<AggregateValue>>> {
+        let Self::ArrayAgg {
+            values, ordering, ..
+        } = self
+        else {
+            return Err(exec_err(
+                "ARRAY_AGG result requested from another aggregate state",
+            ));
+        };
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let mut ordered = values.clone();
+        if !ordering.is_empty() {
+            ordered.sort_by(|left, right| compare_array_agg_keys(&left.0, &right.0, ordering));
+        }
+        Ok(Some(ordered.into_iter().map(|(_, value)| value).collect()))
+    }
+
+    /// Bytes already charged for this ARRAY_AGG state, when this is one.
+    pub(crate) fn array_agg_retained_bytes(&self) -> Option<u64> {
+        match self {
+            Self::ArrayAgg {
+                accounted_bytes, ..
+            } => Some(*accounted_bytes),
+            _ => None,
+        }
+    }
+
+    /// Validate an ARRAY_AGG partial merge and return its retained-state
+    /// growth before the caller mutates the state.
+    pub(crate) fn array_agg_merge_growth(&self, other: &Self) -> Result<Option<u64>> {
+        let (
+            Self::ArrayAgg {
+                values,
+                accounted_bytes,
+                ordering,
+                distinct_values,
+            },
+            Self::ArrayAgg {
+                values: other_values,
+                accounted_bytes: other_bytes,
+                ordering: other_ordering,
+                distinct_values: other_distinct_values,
+            },
+        ) = (self, other)
+        else {
+            return Ok(None);
+        };
+        if ordering != other_ordering {
+            return Err(exec_err(
+                "cannot merge ARRAY_AGG states with different ordering",
+            ));
+        }
+        if distinct_values.is_some() != other_distinct_values.is_some() {
+            return Err(exec_err(
+                "cannot merge ARRAY_AGG states with different DISTINCT modes",
+            ));
+        }
+        if let (Some(seen), Some(other_seen)) = (distinct_values, other_distinct_values) {
+            let new_values = other_values
+                .iter()
+                .filter(|(_, value)| !seen.contains(value))
+                .collect::<Vec<_>>();
+            let next_count = values
+                .len()
+                .checked_add(new_values.len())
+                .ok_or_else(|| exec_err("ARRAY_AGG state size overflow"))?;
+            if next_count > MAX_ORDERED_STRING_AGG_VALUES {
+                return Err(exec_err(
+                    "ARRAY_AGG exceeds the 1,000,000 values per-group limit",
+                ));
+            }
+            let next_bytes = new_values
+                .iter()
+                .fold(*accounted_bytes, |bytes, (keys, value)| {
+                    bytes
+                        .saturating_add(array_agg_pair_bytes(keys, value))
+                        .saturating_add(estimated_distinct_value_bytes(value))
+                });
+            if next_bytes > MAX_ARRAY_AGG_STATE_BYTES {
+                return Err(exec_err(
+                    "ARRAY_AGG state exceeds the 16 MiB per-group limit",
+                ));
+            }
+            // Make sure a malformed partial cannot claim a set inconsistent
+            // with its retained rows.
+            if other_seen.len() != other_values.len()
+                || other_values
+                    .iter()
+                    .any(|(_, value)| !other_seen.contains(value))
+            {
+                return Err(exec_err("invalid ARRAY_AGG DISTINCT partial state"));
+            }
+            return Ok(Some(next_bytes.saturating_sub(*accounted_bytes)));
+        }
+        if values
+            .len()
+            .checked_add(other_values.len())
+            .is_none_or(|count| count > MAX_ORDERED_STRING_AGG_VALUES)
+        {
+            return Err(exec_err(
+                "ARRAY_AGG exceeds the 1,000,000 values per-group limit",
+            ));
+        }
+        let next_bytes = accounted_bytes
+            .checked_add(*other_bytes)
+            .ok_or_else(|| exec_err("ARRAY_AGG state size overflow"))?;
+        if next_bytes > MAX_ARRAY_AGG_STATE_BYTES {
+            return Err(exec_err(
+                "ARRAY_AGG state exceeds the 16 MiB per-group limit",
+            ));
+        }
+        Ok(Some(*other_bytes))
+    }
+
     pub fn update_distinct(&mut self, value: AggregateValue) -> Result<()> {
         self.insert_distinct(value).map(|_| ())
     }
@@ -944,6 +1526,7 @@ impl AggregateState {
                 }
                 Ok(values.insert(value))
             }
+            Self::MomentsDistinct(state) => insert_moments_distinct(state, value),
             Self::CountDistinct(values)
             | Self::SumDistinct(values)
             | Self::AvgDistinct(values)
@@ -1039,6 +1622,21 @@ impl AggregateState {
                     .ok_or_else(|| exec_err("decimal SUM count overflow"))?;
             }
             (
+                Self::DecimalAvg { sum, count, scale },
+                Self::DecimalAvg {
+                    sum: other,
+                    count: other_count,
+                    scale: other_scale,
+                },
+            ) if scale == other_scale => {
+                *sum = sum
+                    .checked_add(*other)
+                    .ok_or_else(|| exec_err("decimal AVG sum overflow"))?;
+                *count = count
+                    .checked_add(*other_count)
+                    .ok_or_else(|| exec_err("decimal AVG count overflow"))?;
+            }
+            (
                 Self::Sum { sum, count },
                 Self::Sum {
                     sum: other_sum,
@@ -1058,6 +1656,43 @@ impl AggregateState {
                 *sum += other_sum;
                 *count = merged_count;
             }
+            (
+                Self::Moments {
+                    function,
+                    count,
+                    mean,
+                    m2,
+                },
+                Self::Moments {
+                    function: other_function,
+                    count: other_count,
+                    mean: other_mean,
+                    m2: other_m2,
+                },
+            ) if function == other_function => {
+                if *other_count > 0 {
+                    if *count == 0 {
+                        *count = *other_count;
+                        *mean = *other_mean;
+                        *m2 = *other_m2;
+                    } else {
+                        let merged_count = count
+                            .checked_add(*other_count)
+                            .ok_or_else(|| exec_err("statistical aggregate count overflow"))?;
+                        let delta = *other_mean - *mean;
+                        let left_weight = *count as f64;
+                        let right_weight = *other_count as f64;
+                        let total_weight = merged_count as f64;
+                        *mean += delta * right_weight / total_weight;
+                        *m2 +=
+                            *other_m2 + delta * delta * left_weight * right_weight / total_weight;
+                        *count = merged_count;
+                    }
+                }
+            }
+            (Self::MomentsDistinct(state), Self::MomentsDistinct(other)) => {
+                merge_moments_distinct(state, other)?;
+            }
             (Self::Count(count), Self::Count(other)) => {
                 *count = count
                     .checked_add(*other)
@@ -1071,6 +1706,16 @@ impl AggregateState {
             (Self::Max(value), Self::Max(other)) => {
                 if let Some(other) = other {
                     *value = Some(value.map_or(*other, |current| current.max(*other)));
+                }
+            }
+            (Self::BoolAnd(value), Self::BoolAnd(other)) => {
+                if let Some(other) = other {
+                    *value = Some(value.unwrap_or(true) && *other);
+                }
+            }
+            (Self::BoolOr(value), Self::BoolOr(other)) => {
+                if let Some(other) = other {
+                    *value = Some(value.unwrap_or(false) || *other);
                 }
             }
             (Self::Utf8Min(value), Self::Utf8Min(other)) => {
@@ -1169,6 +1814,75 @@ impl AggregateState {
                     }
                 }
             }
+            (
+                Self::ArrayAgg {
+                    values,
+                    accounted_bytes,
+                    ordering,
+                    distinct_values,
+                },
+                Self::ArrayAgg {
+                    values: other,
+                    accounted_bytes: other_accounted_bytes,
+                    ordering: other_ordering,
+                    distinct_values: other_distinct_values,
+                },
+            ) => {
+                if ordering != other_ordering {
+                    return Err(exec_err(
+                        "cannot merge ARRAY_AGG states with different ordering",
+                    ));
+                }
+                if distinct_values.is_some() != other_distinct_values.is_some() {
+                    return Err(exec_err(
+                        "cannot merge ARRAY_AGG states with different DISTINCT modes",
+                    ));
+                }
+                let accepted = if let (Some(seen), Some(other_seen)) =
+                    (distinct_values.as_ref(), other_distinct_values.as_ref())
+                {
+                    if other_seen.len() != other.len()
+                        || other.iter().any(|(_, value)| !other_seen.contains(value))
+                    {
+                        return Err(exec_err("invalid ARRAY_AGG DISTINCT partial state"));
+                    }
+                    other
+                        .iter()
+                        .filter(|(_, value)| !seen.contains(value))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                } else {
+                    other.clone()
+                };
+                if values.len().saturating_add(accepted.len()) > MAX_ORDERED_STRING_AGG_VALUES {
+                    return Err(exec_err(
+                        "ARRAY_AGG exceeds the 1,000,000 values per-group limit",
+                    ));
+                }
+                let next_bytes = if distinct_values.is_some() {
+                    accepted
+                        .iter()
+                        .fold(*accounted_bytes, |bytes, (keys, value)| {
+                            bytes
+                                .saturating_add(array_agg_pair_bytes(keys, value))
+                                .saturating_add(estimated_distinct_value_bytes(value))
+                        })
+                } else {
+                    accounted_bytes
+                        .checked_add(*other_accounted_bytes)
+                        .ok_or_else(|| exec_err("ARRAY_AGG state size overflow"))?
+                };
+                if next_bytes > MAX_ARRAY_AGG_STATE_BYTES {
+                    return Err(exec_err(
+                        "ARRAY_AGG state exceeds the 16 MiB per-group limit",
+                    ));
+                }
+                if let Some(seen) = distinct_values {
+                    seen.extend(accepted.iter().map(|(_, value)| value.clone()));
+                }
+                values.extend(accepted);
+                *accounted_bytes = next_bytes;
+            }
             (Self::CountDistinct(values), Self::CountDistinct(other))
             | (Self::IntegerSumDistinct(values), Self::IntegerSumDistinct(other))
             | (Self::SumDistinct(values), Self::SumDistinct(other))
@@ -1180,6 +1894,7 @@ impl AggregateState {
             (Self::ApproxDistinct(sketch), Self::ApproxDistinct(other)) => {
                 sketch.merge(other)?;
             }
+            (Self::TrinoHyperLogLog(sketch), Self::TrinoHyperLogLog(other)) => sketch.merge(other),
             (
                 Self::ApproxPercentile {
                     sketch,
@@ -1224,6 +1939,15 @@ impl AggregateState {
             Self::Sum { sum, count } => Ok((*count > 0).then_some(*sum)),
             Self::Min(value) | Self::Max(value) => Ok(*value),
             Self::Avg { sum, count } => Ok((*count > 0).then(|| *sum / *count as f64)),
+            Self::Moments {
+                function,
+                count,
+                m2,
+                ..
+            } => statistical_result(*function, *count, *m2),
+            Self::MomentsDistinct(state) => {
+                statistical_result(state.function, state.count, state.m2)
+            }
             Self::SumDistinct(values) => {
                 if values.is_empty() {
                     Ok(None)
@@ -1245,6 +1969,15 @@ impl AggregateState {
             } => Ok(self.percentile_result()?.and_then(|values| values[0])),
             _ => Err(exec_err(
                 "numeric result requested from a count aggregate state",
+            )),
+        }
+    }
+
+    pub fn boolean_result(&self) -> Result<Option<bool>> {
+        match self {
+            Self::BoolAnd(value) | Self::BoolOr(value) => Ok(*value),
+            _ => Err(exec_err(
+                "boolean result requested from a non-boolean aggregate state",
             )),
         }
     }
@@ -1278,6 +2011,9 @@ impl AggregateState {
             Self::DistinctSketch(sketch) => {
                 Ok(Some(kaveon_core::sketch::base64_encode(&sketch.to_bytes())))
             }
+            Self::TrinoHyperLogLog(sketch) => Ok(Some(kaveon_core::sketch::base64_encode(
+                &sketch.serialize(),
+            ))),
             Self::ColumnReadProfile(profile) => Ok(Some(
                 String::from_utf8(profile.to_json_bytes()?)
                     .map_err(|_| exec_err("column profile JSON is not UTF-8"))?,
@@ -1510,15 +2246,27 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                     DataType::UInt64
                 }
                 AggregateState::Count(_) | AggregateState::CountDistinct(_) => DataType::Int64,
-                AggregateState::ApproxDistinct(_) => DataType::UInt64,
+                // UInt64 is accepted only for partial batches emitted by
+                // older workers; current plans advertise BIGINT.
+                AggregateState::ApproxDistinct(_) if data_type == &DataType::UInt64 => {
+                    DataType::UInt64
+                }
+                AggregateState::ApproxDistinct(_) => DataType::Int64,
+                AggregateState::BoolAnd(_) | AggregateState::BoolOr(_) => DataType::Boolean,
                 AggregateState::ApproxPercentile {
                     percentiles: Percentiles { list: true, .. },
                     ..
                 } => percentile_list_type(),
-                AggregateState::DistinctSketch(_) | AggregateState::ColumnReadProfile(_) => {
-                    DataType::Utf8
+                AggregateState::ArrayAgg { .. } if matches!(data_type, DataType::List(_)) => {
+                    data_type.clone()
                 }
+                AggregateState::DistinctSketch(_)
+                | AggregateState::TrinoHyperLogLog(_)
+                | AggregateState::ColumnReadProfile(_) => DataType::Utf8,
                 AggregateState::DecimalSum { scale, .. } => DataType::Decimal128(38, *scale),
+                AggregateState::DecimalAvg { scale, .. } if matches!(data_type, DataType::Decimal128(_, actual) if actual == scale) => {
+                    data_type.clone()
+                }
                 AggregateState::IntegerSum { .. } | AggregateState::IntegerSumDistinct(_) => {
                     DataType::Int64
                 }
@@ -1537,6 +2285,14 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                     if matches!(data_type, DataType::Utf8 | DataType::LargeUtf8) =>
                 {
                     data_type.clone()
+                }
+                AggregateState::Sum { .. }
+                | AggregateState::Avg { .. }
+                | AggregateState::Min(_)
+                | AggregateState::Max(_)
+                    if data_type == &DataType::Float32 =>
+                {
+                    DataType::Float32
                 }
                 AggregateState::StringAgg { .. }
                     if matches!(data_type, DataType::Utf8 | DataType::LargeUtf8) =>
@@ -1804,8 +2560,125 @@ fn aggregate_value_to_f64(v: &AggregateValue) -> f64 {
     }
 }
 
+fn distinct_numeric_value(value: &AggregateValue) -> Result<f64> {
+    match value {
+        AggregateValue::Int32(_)
+        | AggregateValue::Int64(_)
+        | AggregateValue::UInt64(_)
+        | AggregateValue::Decimal128(_, _)
+        | AggregateValue::Float64Bits(_) => Ok(aggregate_value_to_f64(value)),
+        _ => Err(exec_err(
+            "statistical DISTINCT aggregate requires a numeric input",
+        )),
+    }
+}
+
+fn validate_moment_distinct_values(values: &DistinctSet, count: u64) -> Result<()> {
+    validate_distinct_values(values)?;
+    if values.len() as u64 != count {
+        return Err(exec_err(
+            "statistical DISTINCT count does not match its retained values",
+        ));
+    }
+    for value in values {
+        distinct_numeric_value(value)?;
+    }
+    Ok(())
+}
+
+fn update_welford(count: &mut u64, mean: &mut f64, m2: &mut f64, value: f64, next: u64) {
+    let delta = value - *mean;
+    *mean += delta / next as f64;
+    let delta_after = value - *mean;
+    *m2 += delta * delta_after;
+    *count = next;
+}
+
+fn insert_moments_distinct(
+    state: &mut MomentsDistinctState,
+    value: AggregateValue,
+) -> Result<bool> {
+    if matches!(value, AggregateValue::Null) {
+        return Ok(false);
+    }
+    let number = distinct_numeric_value(&value)?;
+    if state.values.contains(&value) {
+        return Ok(false);
+    }
+    let next_count = state
+        .count
+        .checked_add(1)
+        .ok_or_else(|| exec_err("statistical aggregate count overflow"))?;
+    state.values.insert(value);
+    update_welford(
+        &mut state.count,
+        &mut state.mean,
+        &mut state.m2,
+        number,
+        next_count,
+    );
+    Ok(true)
+}
+
+fn merge_moments_distinct(
+    state: &mut MomentsDistinctState,
+    other: &MomentsDistinctState,
+) -> Result<()> {
+    if state.function != other.function {
+        return Err(exec_err("incompatible statistical aggregate functions"));
+    }
+    validate_moment_distinct_values(&state.values, state.count)?;
+    validate_moment_distinct_values(&other.values, other.count)?;
+    for value in &other.values {
+        if state.values.contains(value) {
+            continue;
+        }
+        let number = distinct_numeric_value(value)?;
+        let next_count = state
+            .count
+            .checked_add(1)
+            .ok_or_else(|| exec_err("statistical aggregate count overflow"))?;
+        state.values.insert(value.clone());
+        update_welford(
+            &mut state.count,
+            &mut state.mean,
+            &mut state.m2,
+            number,
+            next_count,
+        );
+    }
+    Ok(())
+}
+
+fn statistical_result(function: AggFunc, count: u64, m2: f64) -> Result<Option<f64>> {
+    let denominator = match function {
+        AggFunc::StddevPop | AggFunc::VariancePop => count,
+        AggFunc::StddevSamp | AggFunc::VarianceSamp if count > 1 => count - 1,
+        AggFunc::StddevSamp | AggFunc::VarianceSamp => return Ok(None),
+        _ => return Err(exec_err("invalid statistical aggregate function")),
+    };
+    if count == 0 {
+        Ok(None)
+    } else {
+        let variance = (m2 / denominator as f64).max(0.0);
+        Ok(Some(
+            if matches!(function, AggFunc::StddevPop | AggFunc::StddevSamp) {
+                variance.sqrt()
+            } else {
+                variance
+            },
+        ))
+    }
+}
+
 const STATE_SUM_DISTINCT: u8 = 7;
 const STATE_AVG_DISTINCT: u8 = 8;
+const STATE_BOOL_AND: u8 = 23;
+const STATE_BOOL_OR: u8 = 24;
+const STATE_MOMENTS: u8 = 25;
+const STATE_ARRAY_AGG: u8 = 26;
+const STATE_ARRAY_AGG_DISTINCT: u8 = 27;
+const STATE_MOMENTS_DISTINCT: u8 = 29;
 
 fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
     if states.is_empty() {
@@ -1819,6 +2692,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
             (
                 match state {
                     AggregateState::DecimalSum { .. } => STATE_DECIMAL_SUM,
+                    AggregateState::DecimalAvg { .. } => STATE_DECIMAL_AVG,
                     AggregateState::Exact {
                         function, distinct, ..
                     } => {
@@ -1837,20 +2711,31 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::Count(_) => STATE_COUNT,
                     AggregateState::Min(_) => STATE_MIN,
                     AggregateState::Max(_) => STATE_MAX,
+                    AggregateState::BoolAnd(_) => STATE_BOOL_AND,
+                    AggregateState::BoolOr(_) => STATE_BOOL_OR,
                     AggregateState::Utf8Min(_) => STATE_UTF8_MIN,
                     AggregateState::Utf8Max(_) => STATE_UTF8_MAX,
                     AggregateState::StringAgg { .. } => STATE_STRING_AGG,
+                    AggregateState::ArrayAgg {
+                        distinct_values: Some(_),
+                        ..
+                    } => STATE_ARRAY_AGG_DISTINCT,
+                    AggregateState::ArrayAgg { .. } => STATE_ARRAY_AGG,
                     AggregateState::Avg { .. } => STATE_AVG,
+                    AggregateState::MomentsDistinct(_) => STATE_MOMENTS_DISTINCT,
+                    AggregateState::Moments { .. } => STATE_MOMENTS,
                     AggregateState::CountDistinct(_) => STATE_COUNT_DISTINCT,
                     AggregateState::SumDistinct(_) => STATE_SUM_DISTINCT,
                     AggregateState::AvgDistinct(_) => STATE_AVG_DISTINCT,
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
+                    AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HLL,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
                     AggregateState::ColumnReadProfile(_) => STATE_COLUMN_PROFILE,
                 },
                 match state {
-                    AggregateState::DecimalSum { scale, .. } => Some(*scale),
+                    AggregateState::DecimalSum { scale, .. }
+                    | AggregateState::DecimalAvg { scale, .. } => Some(*scale),
                     AggregateState::Exact { scale, .. } => *scale,
                     _ => None,
                 },
@@ -1878,6 +2763,14 @@ pub fn finalize_grouped_aggregate_states(
                     AggregateState::DecimalSum { sum, count, scale } => Ok(
                         FinalAggregateValue::Decimal((*count > 0).then_some(*sum), *scale),
                     ),
+                    AggregateState::DecimalAvg { sum, count, scale } => {
+                        Ok(FinalAggregateValue::Decimal(
+                            (*count > 0)
+                                .then(|| rounded_decimal_average(*sum, *count))
+                                .transpose()?,
+                            *scale,
+                        ))
+                    }
                     AggregateState::IntegerSum { .. }
                     | AggregateState::IntegerMin(_)
                     | AggregateState::IntegerMax(_)
@@ -1889,15 +2782,22 @@ pub fn finalize_grouped_aggregate_states(
                     | AggregateState::ApproxDistinct(_) => {
                         state.count_result().map(FinalAggregateValue::Count)
                     }
+                    AggregateState::BoolAnd(_) | AggregateState::BoolOr(_) => {
+                        state.boolean_result().map(FinalAggregateValue::Boolean)
+                    }
                     AggregateState::ApproxPercentile {
                         percentiles: Percentiles { list: true, .. },
                         ..
                     } => state
                         .percentile_result()
                         .map(FinalAggregateValue::NumericList),
+                    AggregateState::ArrayAgg { .. } => {
+                        state.array_agg_result().map(FinalAggregateValue::ArrayList)
+                    }
                     AggregateState::Utf8Min(_)
                     | AggregateState::Utf8Max(_)
                     | AggregateState::StringAgg { .. }
+                    | AggregateState::TrinoHyperLogLog(_)
                     | AggregateState::DistinctSketch(_)
                     | AggregateState::ColumnReadProfile(_) => {
                         state.utf8_result().map(FinalAggregateValue::Utf8)
@@ -2188,6 +3088,7 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                         AggFunc::Sum => 0,
                         AggFunc::Min => 1,
                         AggFunc::Max => 2,
+                        AggFunc::Avg => 3,
                         _ => return Err(exec_err("invalid exact aggregate")),
                     }),
                     AggregateValue::Int32(scale.map_or(256, i32::from)),
@@ -2241,6 +3142,15 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                     *sum, *scale,
                 ))?));
             }
+            AggregateState::DecimalAvg { sum, count, scale } => {
+                kinds.push(STATE_DECIMAL_AVG);
+                sums.push(None);
+                counts.push(Some(*count));
+                extrema.push(None);
+                distinct_payloads.push(Some(encode_aggregate_value(&AggregateValue::Decimal128(
+                    *sum, *scale,
+                ))?));
+            }
             AggregateState::Sum { sum, count } => {
                 kinds.push(STATE_SUM);
                 sums.push(Some(*sum));
@@ -2254,6 +3164,21 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 counts.push(Some(*count));
                 extrema.push(None);
                 distinct_payloads.push(None);
+            }
+            AggregateState::BoolAnd(value) | AggregateState::BoolOr(value) => {
+                kinds.push(if matches!(state, AggregateState::BoolAnd(_)) {
+                    STATE_BOOL_AND
+                } else {
+                    STATE_BOOL_OR
+                });
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(
+                    value
+                        .map(|value| encode_aggregate_value(&AggregateValue::Bool(value)))
+                        .transpose()?,
+                );
             }
             AggregateState::Min(value) => {
                 kinds.push(STATE_MIN);
@@ -2322,12 +3247,52 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
             AggregateState::StringAgg { .. } => {
                 return Err(exec_err("invalid ordered STRING_AGG state"));
             }
+            AggregateState::ArrayAgg { .. } => {
+                return Err(exec_err(
+                    "ARRAY_AGG must use the grouped aggregate state codec",
+                ));
+            }
             AggregateState::Avg { sum, count } => {
                 kinds.push(STATE_AVG);
                 sums.push(Some(*sum));
                 counts.push(Some(*count));
                 extrema.push(None);
                 distinct_payloads.push(None);
+            }
+            AggregateState::Moments {
+                function,
+                count,
+                mean,
+                m2,
+            } => {
+                kinds.push(STATE_MOMENTS);
+                sums.push(Some(*mean));
+                counts.push(Some(*count));
+                extrema.push(Some(*m2));
+                let encoded = vec![match function {
+                    AggFunc::StddevPop => 0,
+                    AggFunc::StddevSamp => 1,
+                    AggFunc::VariancePop => 2,
+                    AggFunc::VarianceSamp => 3,
+                    _ => return Err(exec_err("invalid statistical aggregate function")),
+                }];
+                distinct_payloads.push(Some(encoded));
+            }
+            AggregateState::MomentsDistinct(state) => {
+                kinds.push(STATE_MOMENTS_DISTINCT);
+                sums.push(Some(state.mean));
+                counts.push(Some(state.count));
+                extrema.push(Some(state.m2));
+                validate_moment_distinct_values(&state.values, state.count)?;
+                let mut encoded = vec![match state.function {
+                    AggFunc::StddevPop => 0,
+                    AggFunc::StddevSamp => 1,
+                    AggFunc::VariancePop => 2,
+                    AggFunc::VarianceSamp => 3,
+                    _ => return Err(exec_err("invalid statistical aggregate function")),
+                }];
+                encoded.extend(encode_distinct_values(&state.values)?);
+                distinct_payloads.push(Some(encoded));
             }
             AggregateState::CountDistinct(values)
             | AggregateState::IntegerSumDistinct(values)
@@ -2347,11 +3312,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 distinct_payloads.push(Some(encode_distinct_values(values)?));
             }
             AggregateState::ApproxDistinct(_)
+            | AggregateState::TrinoHyperLogLog(_)
             | AggregateState::ApproxPercentile { .. }
             | AggregateState::DistinctSketch(_)
             | AggregateState::ColumnReadProfile(_) => {
                 kinds.push(match state {
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
+                    AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HLL,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
                     _ => STATE_COLUMN_PROFILE,
@@ -2428,6 +3395,7 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         0 => AggFunc::Sum,
                         1 => AggFunc::Min,
                         2 => AggFunc::Max,
+                        3 => AggFunc::Avg,
                         _ => return Err(exec_err("invalid exact function")),
                     };
                     let scale = if *scale == 256 {
@@ -2441,7 +3409,9 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         _ => return Err(exec_err("invalid exact value")),
                     };
                     if (!*is_distinct && !tail.is_empty())
-                        || (*is_distinct && (value.is_some() || !matches!(function, AggFunc::Sum)))
+                        || (*is_distinct
+                            && (value.is_some()
+                                || !matches!(function, AggFunc::Sum | AggFunc::Avg)))
                     {
                         return Err(exec_err("invalid exact distinct state"));
                     }
@@ -2462,6 +3432,23 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     count: required_u64(counts, row, "sum count")?,
                 },
                 STATE_COUNT => AggregateState::Count(required_u64(counts, row, "count")?),
+                STATE_BOOL_AND | STATE_BOOL_OR => {
+                    let value = if distinct.is_null(row) {
+                        None
+                    } else {
+                        let AggregateValue::Bool(value) =
+                            decode_aggregate_value(distinct.value(row))?
+                        else {
+                            return Err(exec_err("invalid boolean aggregate payload"));
+                        };
+                        Some(value)
+                    };
+                    if kinds.value(row) == STATE_BOOL_AND {
+                        AggregateState::BoolAnd(value)
+                    } else {
+                        AggregateState::BoolOr(value)
+                    }
+                }
                 STATE_MIN => AggregateState::Min(optional_f64(extrema, row)),
                 STATE_MAX => AggregateState::Max(optional_f64(extrema, row)),
                 STATE_UTF8_MIN | STATE_UTF8_MAX => {
@@ -2544,6 +3531,42 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     sum: required_f64(sums, row, "average sum")?,
                     count: required_u64(counts, row, "average count")?,
                 },
+                STATE_MOMENTS | STATE_MOMENTS_DISTINCT => {
+                    if distinct.is_null(row)
+                        || distinct.value(row).is_empty()
+                        || (kinds.value(row) == STATE_MOMENTS && distinct.value(row).len() != 1)
+                    {
+                        return Err(exec_err("invalid statistical aggregate function payload"));
+                    }
+                    let function = match distinct.value(row)[0] {
+                        0 => AggFunc::StddevPop,
+                        1 => AggFunc::StddevSamp,
+                        2 => AggFunc::VariancePop,
+                        3 => AggFunc::VarianceSamp,
+                        _ => return Err(exec_err("invalid statistical aggregate function")),
+                    };
+                    let count = required_u64(counts, row, "statistical aggregate count")?;
+                    let mean = required_f64(sums, row, "statistical aggregate mean")?;
+                    let m2 = required_f64(extrema, row, "statistical aggregate M2")?;
+                    if kinds.value(row) == STATE_MOMENTS_DISTINCT {
+                        let values = decode_distinct_values(&distinct.value(row)[1..])?;
+                        validate_moment_distinct_values(&values, count)?;
+                        AggregateState::MomentsDistinct(Box::new(MomentsDistinctState {
+                            function,
+                            count,
+                            mean,
+                            m2,
+                            values,
+                        }))
+                    } else {
+                        AggregateState::Moments {
+                            function,
+                            count,
+                            mean,
+                            m2,
+                        }
+                    }
+                }
                 STATE_COUNT_DISTINCT => {
                     if distinct.is_null(row) {
                         return Err(exec_err("COUNT DISTINCT state payload cannot be null"));
@@ -2610,6 +3633,24 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         scale,
                     }
                 }
+                STATE_DECIMAL_AVG => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("decimal AVG payload cannot be null"));
+                    }
+                    let AggregateValue::Decimal128(sum, scale) =
+                        decode_aggregate_value(distinct.value(row))?
+                    else {
+                        return Err(exec_err("invalid decimal AVG payload"));
+                    };
+                    if !(-38..=38).contains(&scale) {
+                        return Err(exec_err("invalid decimal AVG scale"));
+                    }
+                    AggregateState::DecimalAvg {
+                        sum,
+                        count: required_u64(counts, row, "count")?,
+                        scale,
+                    }
+                }
                 STATE_AVG_DISTINCT => {
                     if distinct.is_null(row) {
                         return Err(exec_err("AVG DISTINCT state payload cannot be null"));
@@ -2624,6 +3665,12 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         return Err(exec_err("sketch state payload cannot be null"));
                     }
                     compact_state::sketch_state(kind, distinct.value(row))?
+                }
+                STATE_TRINO_HLL => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("sketch state payload cannot be null"));
+                    }
+                    compact_state::sketch_state(STATE_TRINO_HLL, distinct.value(row))?
                 }
                 kind => return Err(exec_err(format!("unknown aggregate state kind {kind}"))),
             };
@@ -2683,6 +3730,45 @@ fn optional_f64(array: &Float64Array, row: usize) -> Option<f64> {
 }
 
 fn encode_distinct_values(values: &DistinctSet) -> Result<Vec<u8>> {
+    if let Some(first) = values.iter().next() {
+        let fixed = match first {
+            AggregateValue::UInt64(_) => encode_fixed_integer_distinct_values(
+                values,
+                VALUE_UINT64,
+                8,
+                |value| match value {
+                    AggregateValue::UInt64(value) => Some(*value),
+                    _ => None,
+                },
+                |value: u64, output| output.extend_from_slice(&value.to_le_bytes()),
+            )?,
+            AggregateValue::Int64(_) => encode_fixed_integer_distinct_values(
+                values,
+                VALUE_INT64,
+                8,
+                |value| match value {
+                    AggregateValue::Int64(value) => Some(*value),
+                    _ => None,
+                },
+                |value: i64, output| output.extend_from_slice(&value.to_le_bytes()),
+            )?,
+            AggregateValue::Int32(_) => encode_fixed_integer_distinct_values(
+                values,
+                VALUE_INT32,
+                4,
+                |value| match value {
+                    AggregateValue::Int32(value) => Some(*value),
+                    _ => None,
+                },
+                |value: i32, output| output.extend_from_slice(&value.to_le_bytes()),
+            )?,
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
+            return Ok(fixed);
+        }
+    }
+
     let mut encoded = values
         .iter()
         .map(encode_aggregate_value)
@@ -2695,6 +3781,34 @@ fn encode_distinct_values(values: &DistinctSet) -> Result<Vec<u8>> {
         output.extend_from_slice(&value);
     }
     Ok(output)
+}
+
+fn encode_fixed_integer_distinct_values<T: Copy + Ord>(
+    values: &DistinctSet,
+    tag: u8,
+    width: usize,
+    mut extract: impl FnMut(&AggregateValue) -> Option<T>,
+    mut append: impl FnMut(T, &mut Vec<u8>),
+) -> Result<Option<Vec<u8>>> {
+    let mut integers = Vec::with_capacity(values.len());
+    for value in values {
+        let Some(value) = extract(value) else {
+            return Ok(None);
+        };
+        integers.push(value);
+    }
+    integers.sort_unstable();
+
+    let mut output = Vec::with_capacity(
+        DISTINCT_FIXED_MAGIC.len() + 1 + size_of::<u64>() + integers.len() * width,
+    );
+    output.extend_from_slice(DISTINCT_FIXED_MAGIC);
+    output.push(tag);
+    write_u64(&mut output, integers.len())?;
+    for value in integers {
+        append(value, &mut output);
+    }
+    Ok(Some(output))
 }
 
 /// Exact distinct states never carry NULL: SQL COUNT/SUM/AVG DISTINCT ignore
@@ -2751,6 +3865,10 @@ fn encode_aggregate_value_into(value: &AggregateValue, output: &mut Vec<u8>) -> 
 }
 
 fn decode_distinct_values(bytes: &[u8]) -> Result<DistinctSet> {
+    if bytes.starts_with(DISTINCT_FIXED_MAGIC) {
+        return decode_fixed_integer_distinct_values(bytes);
+    }
+
     let mut offset = 0;
     let value_count = read_u64(bytes, &mut offset)?;
     if value_count > (bytes.len().saturating_sub(offset) / 9) as u64 {
@@ -2777,6 +3895,40 @@ fn decode_distinct_values(bytes: &[u8]) -> Result<DistinctSet> {
     }
     if offset != bytes.len() {
         return Err(exec_err("distinct state payload has trailing bytes"));
+    }
+    Ok(values)
+}
+
+fn decode_fixed_integer_distinct_values(bytes: &[u8]) -> Result<DistinctSet> {
+    let mut offset = DISTINCT_FIXED_MAGIC.len();
+    let tag = *bytes
+        .get(offset)
+        .ok_or_else(|| exec_err("truncated fixed-width distinct state"))?;
+    offset += 1;
+    let width = match tag {
+        VALUE_INT32 => size_of::<i32>(),
+        VALUE_INT64 | VALUE_UINT64 => size_of::<i64>(),
+        _ => return Err(exec_err("unsupported fixed-width distinct value type")),
+    };
+    let count = usize::try_from(read_u64(bytes, &mut offset)?)
+        .map_err(|_| exec_err("distinct state is too large"))?;
+    let expected_len = count
+        .checked_mul(width)
+        .and_then(|payload| offset.checked_add(payload))
+        .ok_or_else(|| exec_err("distinct state length overflow"))?;
+    if expected_len != bytes.len() {
+        return Err(exec_err("invalid fixed-width distinct state length"));
+    }
+
+    let mut values = DistinctSet::with_capacity(count);
+    for chunk in bytes[offset..].chunks_exact(width) {
+        let value = match tag {
+            VALUE_INT32 => AggregateValue::Int32(i32::from_le_bytes(chunk.try_into().unwrap())),
+            VALUE_INT64 => AggregateValue::Int64(i64::from_le_bytes(chunk.try_into().unwrap())),
+            VALUE_UINT64 => AggregateValue::UInt64(u64::from_le_bytes(chunk.try_into().unwrap())),
+            _ => unreachable!("tag validated before decoding"),
+        };
+        values.insert(value);
     }
     Ok(values)
 }
@@ -2896,6 +4048,23 @@ impl HashAggregate {
             }
         }
         for agg in &aggregates {
+            if let Some(filter_column) = &agg.array_agg_filter {
+                if !matches!(agg.func, AggFunc::ArrayAgg) {
+                    return Err(exec_err(
+                        "ARRAY_AGG FILTER is attached to another aggregate",
+                    ));
+                }
+                let filter_index = source_schema.index_of(filter_column).map_err(|_| {
+                    exec_err(format!(
+                        "ARRAY_AGG FILTER column '{filter_column}' not in input"
+                    ))
+                })?;
+                if source_schema.field(filter_index).data_type() != &DataType::Boolean {
+                    return Err(exec_err(format!(
+                        "ARRAY_AGG FILTER column '{filter_column}' must be BOOLEAN"
+                    )));
+                }
+            }
             // DISTINCT does not change an extrema: MIN(DISTINCT x) and
             // MAX(DISTINCT x) have the same result as their non-DISTINCT
             // forms.  Keep the modifier in the logical expression for
@@ -2925,7 +4094,17 @@ impl HashAggregate {
                         source_schema.field(index).data_type()
                     )));
                 }
-                if !matches!(agg.func, AggFunc::StringAgg)
+                if matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr)
+                    && data_type != &DataType::Boolean
+                {
+                    return Err(exec_err(format!(
+                        "{} requires a boolean column, got {}",
+                        agg.output_name(),
+                        source_schema.field(index).data_type()
+                    )));
+                }
+                if !matches!(agg.func, AggFunc::StringAgg | AggFunc::ArrayAgg)
+                    && !matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr)
                     && !is_numeric_type(data_type)
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
@@ -3234,6 +4413,7 @@ impl HashAggregate {
                     memory,
                     (rows as u64)
                         .saturating_mul(slot_bytes)
+                        .saturating_add(groups.auxiliary_bytes())
                         .saturating_add(key_bytes),
                 )?;
             }
@@ -3377,6 +4557,28 @@ impl HashAggregate {
                 .iter()
                 .map(Option::as_ref)
                 .collect::<Vec<_>>();
+            let aggregate_order_arrays = self
+                .aggregates
+                .iter()
+                .map(|aggregate| {
+                    aggregate.array_agg_order_by.as_ref().map(|order_keys| {
+                        order_keys
+                            .iter()
+                            .map(|(column, _, _)| batch.column(schema.index_of(column).unwrap()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let aggregate_filter_arrays = self
+                .aggregates
+                .iter()
+                .map(|aggregate| {
+                    aggregate
+                        .array_agg_filter
+                        .as_ref()
+                        .map(|column| batch.column(schema.index_of(column).unwrap()))
+                })
+                .collect::<Vec<_>>();
             let count_sum_i64 = (self.aggregates.len() == 2
                 && matches!(self.aggregates[0].func, AggFunc::Count)
                 && self.aggregates[0].column == "*"
@@ -3414,6 +4616,34 @@ impl HashAggregate {
                     }
                     let array =
                         aggregate_arrays[index].expect("non-count aggregate requires input");
+                    if matches!(state, AggregateState::ArrayAgg { .. }) {
+                        for row in 0..batch.num_rows() {
+                            if let Some(filter) = aggregate_filter_arrays[index]
+                                && (filter.is_null(row) || !filter.as_boolean().value(row))
+                            {
+                                continue;
+                            }
+                            if row % 1024 == 0
+                                && let Some(memory) = &self.memory
+                            {
+                                memory.check_cancelled()?;
+                            }
+                            let value: AggregateValue = extract_key(array, row).into();
+                            let order_keys = aggregate_order_arrays[index]
+                                .as_ref()
+                                .into_iter()
+                                .flatten()
+                                .map(|key| extract_key(key, row).into())
+                                .collect::<Vec<AggregateValue>>();
+                            let growth = state.array_agg_update_growth(&value, &order_keys)?;
+                            if let Some(memory) = &self.memory {
+                                reservations.reserve(memory, growth)?;
+                            }
+                            let admitted = state.update_array_agg(value, order_keys)?;
+                            debug_assert_eq!(admitted, growth);
+                        }
+                        continue;
+                    }
                     if state.is_sketch() {
                         let before = state.sketch_bytes();
                         state.fold_sketch(array)?;
@@ -3476,6 +4706,11 @@ impl HashAggregate {
                                     .distinct_values_admitted
                                     .fetch_add(1, Ordering::Relaxed);
                             }
+                        } else if matches!(
+                            state,
+                            AggregateState::BoolAnd(_) | AggregateState::BoolOr(_)
+                        ) {
+                            state.update_boolean(array.as_boolean().value(row))?;
                         } else if matches!(state, AggregateState::Exact { .. }) {
                             state.update_exact(extract_key(array, row).into())?;
                         } else if matches!(
@@ -3486,7 +4721,10 @@ impl HashAggregate {
                         ) {
                             let value = extract_utf8_value(array, row)?;
                             state.update_utf8(&value)?;
-                        } else if matches!(state, AggregateState::DecimalSum { .. }) {
+                        } else if matches!(
+                            state,
+                            AggregateState::DecimalSum { .. } | AggregateState::DecimalAvg { .. }
+                        ) {
                             state.update_decimal(
                                 array
                                     .as_primitive::<arrow::datatypes::Decimal128Type>()
@@ -3944,6 +5182,28 @@ impl HashAggregate {
                 for (index, aggregate) in self.aggregates.iter().enumerate() {
                     if matches!(aggregate.func, AggFunc::Count) && aggregate.column == "*" {
                         accumulators[index].update_count()?;
+                    } else if matches!(accumulators[index], AggregateState::ArrayAgg { .. }) {
+                        if let Some(filter) = aggregate_filter_arrays[index]
+                            && (filter.is_null(row) || !filter.as_boolean().value(row))
+                        {
+                            continue;
+                        }
+                        let array =
+                            aggregate_arrays[index].expect("ARRAY_AGG requires an input value");
+                        let value: AggregateValue = extract_key(array, row).into();
+                        let order_keys = aggregate_order_arrays[index]
+                            .as_ref()
+                            .into_iter()
+                            .flatten()
+                            .map(|key| extract_key(key, row).into())
+                            .collect::<Vec<AggregateValue>>();
+                        let growth =
+                            accumulators[index].array_agg_update_growth(&value, &order_keys)?;
+                        if let Some(memory) = &self.memory {
+                            reservations.reserve(memory, growth)?;
+                        }
+                        let admitted = accumulators[index].update_array_agg(value, order_keys)?;
+                        debug_assert_eq!(admitted, growth);
                     } else if let Some(array) = aggregate_arrays[index]
                         && array.is_null(row)
                         && matches!(accumulators[index], AggregateState::ColumnReadProfile(_))
@@ -3981,13 +5241,21 @@ impl HashAggregate {
                             accumulators[index].update_exact(extract_key(array, row).into())?;
                         } else if matches!(
                             accumulators[index],
+                            AggregateState::BoolAnd(_) | AggregateState::BoolOr(_)
+                        ) {
+                            accumulators[index].update_boolean(array.as_boolean().value(row))?;
+                        } else if matches!(
+                            accumulators[index],
                             AggregateState::Utf8Min(_)
                                 | AggregateState::Utf8Max(_)
                                 | AggregateState::StringAgg { .. }
                         ) {
                             let value = extract_utf8_value(array, row)?;
                             accumulators[index].update_utf8(&value)?;
-                        } else if matches!(accumulators[index], AggregateState::DecimalSum { .. }) {
+                        } else if matches!(
+                            accumulators[index],
+                            AggregateState::DecimalSum { .. } | AggregateState::DecimalAvg { .. }
+                        ) {
                             accumulators[index].update_decimal(
                                 array
                                     .as_primitive::<arrow::datatypes::Decimal128Type>()
@@ -4080,29 +5348,38 @@ impl HashAggregate {
                     null.get_or_insert_with(DenseCountSumState::default)
                 } else {
                     let key = keys.value(row);
-                    let dense_index = (!sparse.contains_key(&key))
-                        .then(|| usize::try_from(key).ok())
-                        .flatten()
-                        .filter(|index| {
-                            *index < MAX_DENSE_SLOTS
-                                && *index < rows_seen.saturating_mul(MAX_SLOTS_PER_ROW)
-                        });
+                    let dense_index = usize::try_from(key).ok().filter(|index| {
+                        *index < MAX_DENSE_SLOTS
+                            && *index < rows_seen.saturating_mul(MAX_SLOTS_PER_ROW)
+                    });
                     if let Some(index) = dense_index {
-                        if index >= dense.len() {
-                            let new_len = index
-                                .saturating_add(1)
-                                .next_power_of_two()
-                                .min(MAX_DENSE_SLOTS);
-                            let additional = new_len - dense.len();
-                            if let Some(memory) = &self.memory {
-                                reservations.reserve(
-                                    memory,
-                                    (additional * size_of::<DenseCountSumState>()) as u64,
-                                )?;
+                        // Most rows hit a dense group already seen earlier in
+                        // this batch or a previous one. Check that slot first
+                        // so this hot path avoids hashing the same key through
+                        // `sparse` on every row. A key may have entered sparse
+                        // before the dense admission threshold grew, so probe
+                        // sparse only when its dense slot is not occupied.
+                        if dense.get(index).is_some_and(|state| state.occupied) {
+                            &mut dense[index]
+                        } else if let Some(state) = sparse.get_mut(&key) {
+                            state
+                        } else {
+                            if index >= dense.len() {
+                                let new_len = index
+                                    .saturating_add(1)
+                                    .next_power_of_two()
+                                    .min(MAX_DENSE_SLOTS);
+                                let additional = new_len - dense.len();
+                                if let Some(memory) = &self.memory {
+                                    reservations.reserve(
+                                        memory,
+                                        (additional * size_of::<DenseCountSumState>()) as u64,
+                                    )?;
+                                }
+                                dense.resize(new_len, DenseCountSumState::default());
                             }
-                            dense.resize(new_len, DenseCountSumState::default());
+                            &mut dense[index]
                         }
-                        &mut dense[index]
                     } else {
                         hash_backed = true;
                         sparse.entry(key).or_default()
@@ -4412,6 +5689,7 @@ impl PartialBatchEncoder {
                 memory,
                 (rows as u64)
                     .saturating_mul(groups.slot_bytes())
+                    .saturating_add(groups.auxiliary_bytes())
                     .saturating_add(groups.scratch_bytes(rows))
                     .saturating_add(key_bytes),
             )?;
@@ -4520,6 +5798,28 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
                 )));
             }
         }
+        AggFunc::ApproxSet => {
+            let logical = logical_data_type(data_type);
+            if !matches!(
+                logical,
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::Decimal128(_, _)
+                    | DataType::Decimal256(_, _)
+                    | DataType::Float32
+                    | DataType::Float64
+                    | DataType::Utf8
+                    | DataType::LargeUtf8
+                    | DataType::Utf8View
+            ) && !matches!(data_type, DataType::Dictionary(_, value) if matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View))
+            {
+                return Err(exec_err(format!(
+                    "APPROX_SET supports BIGINT, DOUBLE, REAL, DECIMAL, and VARCHAR inputs, got {data_type}"
+                )));
+            }
+        }
         AggFunc::ApproxPercentile => {
             let logical = logical_data_type(data_type);
             if !kaveon_core::sketch::quantile_sketchable(data_type)
@@ -4552,6 +5852,91 @@ pub fn percentile_list_column(values: Vec<Option<Vec<Option<f64>>>>) -> ArrayRef
         }
     }
     Arc::new(builder.finish())
+}
+
+pub fn array_agg_list_column(
+    values: Vec<Option<Vec<AggregateValue>>>,
+    item_type: &DataType,
+) -> Result<ArrayRef> {
+    use arrow::array::{
+        BooleanBuilder, Decimal128Builder, Float64Builder, Int32Builder, Int64Builder,
+        StringBuilder,
+    };
+    macro_rules! build_list {
+        ($builder:ty, $convert:expr) => {{
+            let mut builder = arrow::array::ListBuilder::new(<$builder>::new());
+            for list in values {
+                if let Some(items) = list {
+                    for item in items {
+                        match item {
+                            AggregateValue::Null => builder.values().append_null(),
+                            value => builder.values().append_value(($convert)(value)?),
+                        }
+                    }
+                    builder.append(true);
+                } else {
+                    builder.append(false);
+                }
+            }
+            Ok(Arc::new(builder.finish()) as ArrayRef)
+        }};
+    }
+    match item_type {
+        DataType::Boolean => build_list!(BooleanBuilder, |value| match value {
+            AggregateValue::Bool(value) => Ok(value),
+            _ => Err(exec_err("ARRAY_AGG boolean value type changed")),
+        }),
+        DataType::Int32 => build_list!(Int32Builder, |value| match value {
+            AggregateValue::Int32(value) => Ok(value),
+            _ => Err(exec_err("ARRAY_AGG INT value type changed")),
+        }),
+        DataType::Int64 => build_list!(Int64Builder, |value| match value {
+            AggregateValue::Int64(value) => Ok(value),
+            _ => Err(exec_err("ARRAY_AGG BIGINT value type changed")),
+        }),
+        DataType::Decimal128(precision, scale) => {
+            let values_builder =
+                Decimal128Builder::new().with_precision_and_scale(*precision, *scale)?;
+            let mut builder = arrow::array::ListBuilder::new(values_builder);
+            for list in values {
+                if let Some(items) = list {
+                    for item in items {
+                        match item {
+                            AggregateValue::Null => builder.values().append_null(),
+                            AggregateValue::Decimal128(value, actual_scale)
+                                if actual_scale == *scale =>
+                            {
+                                builder.values().append_value(value);
+                            }
+                            AggregateValue::Decimal128(_, actual_scale) => {
+                                return Err(exec_err(format!(
+                                    "ARRAY_AGG DECIMAL scale changed from {scale} to {actual_scale}"
+                                )));
+                            }
+                            _ => {
+                                return Err(exec_err("ARRAY_AGG DECIMAL value type changed"));
+                            }
+                        }
+                    }
+                    builder.append(true);
+                } else {
+                    builder.append(false);
+                }
+            }
+            Ok(Arc::new(builder.finish()) as ArrayRef)
+        }
+        DataType::Float64 => build_list!(Float64Builder, |value| match value {
+            AggregateValue::Float64Bits(value) => Ok(f64::from_bits(value)),
+            _ => Err(exec_err("ARRAY_AGG DOUBLE value type changed")),
+        }),
+        DataType::Utf8 => build_list!(StringBuilder, |value| match value {
+            AggregateValue::Utf8(value) => Ok(value),
+            _ => Err(exec_err("ARRAY_AGG VARCHAR value type changed")),
+        }),
+        _ => Err(exec_err(format!(
+            "ARRAY_AGG does not support values of type {item_type}"
+        ))),
+    }
 }
 
 fn foldable(array: &ArrayRef) -> bool {
@@ -4759,6 +6144,18 @@ impl BatchOperator for HashAggregate {
         let output_bytes = entries.iter().fold(0_u64, |bytes, (keys, _)| {
             bytes.saturating_add(estimated_group_bytes(keys, num_aggs))
         });
+        // Finalization clones and sorts retained ARRAY_AGG pairs, then copies
+        // their values into the Arrow list. Reserve that transient workspace
+        // while the retained accumulator state is still live.
+        let output_bytes =
+            output_bytes.saturating_add(entries.iter().fold(0_u64, |bytes, (_, states)| {
+                bytes.saturating_add(states.iter().fold(0_u64, |bytes, state| match state {
+                    AggregateState::ArrayAgg {
+                        accounted_bytes, ..
+                    } => bytes.saturating_add(accounted_bytes.saturating_mul(2)),
+                    _ => bytes,
+                }))
+            }));
         let _output_memory = self
             .memory
             .as_ref()
@@ -4802,10 +6199,22 @@ impl BatchOperator for HashAggregate {
                     let values = entries
                         .iter()
                         .map(|(_, states)| {
-                            states[ai]
-                                .integer_result()?
-                                .map(|v| {
-                                    i64::try_from(v).map_err(|_| exec_err("integer SUM overflow"))
+                            let result = if self.aggregates[ai].func == AggFunc::ApproxDistinct {
+                                states[ai]
+                                    .count_result()
+                                    .map(|value| Some(i128::from(value)))
+                            } else {
+                                states[ai].integer_result()
+                            }?;
+                            result
+                                .map(|value| {
+                                    i64::try_from(value).map_err(|_| {
+                                        if self.aggregates[ai].func == AggFunc::ApproxDistinct {
+                                            exec_err("APPROX_DISTINCT exceeds BIGINT")
+                                        } else {
+                                            exec_err("integer SUM overflow")
+                                        }
+                                    })
                                 })
                                 .transpose()
                         })
@@ -4825,6 +6234,9 @@ impl BatchOperator for HashAggregate {
                             AggregateState::DecimalSum { sum, count, .. } => {
                                 Ok((*count > 0).then_some(*sum))
                             }
+                            AggregateState::DecimalAvg { sum, count, .. } => (*count > 0)
+                                .then(|| rounded_decimal_average(*sum, *count))
+                                .transpose(),
                             _ => Err(exec_err("decimal SUM output state mismatch")),
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -4873,12 +6285,35 @@ impl BatchOperator for HashAggregate {
                             .collect::<Vec<_>>(),
                     )));
                 }
-                DataType::List(_) => {
+                DataType::Boolean => {
                     let values = entries
                         .iter()
-                        .map(|(_, states)| states[ai].percentile_result())
+                        .map(|(_, states)| states[ai].boolean_result())
                         .collect::<Result<Vec<_>>>()?;
-                    columns.push(percentile_list_column(values));
+                    columns.push(Arc::new(arrow::array::BooleanArray::from(values)));
+                }
+                DataType::Float32 => {
+                    let values: Result<Vec<Option<f64>>> = entries
+                        .iter()
+                        .map(|(_, states)| states[ai].numeric_result())
+                        .collect();
+                    let wide = Float64Array::from(values?);
+                    columns.push(arrow::compute::cast(&wide, &DataType::Float32)?);
+                }
+                DataType::List(field) => {
+                    if matches!(self.aggregates[ai].func, AggFunc::ArrayAgg) {
+                        let values = entries
+                            .iter()
+                            .map(|(_, states)| states[ai].array_agg_result())
+                            .collect::<Result<Vec<_>>>()?;
+                        columns.push(array_agg_list_column(values, field.data_type())?);
+                    } else {
+                        let values = entries
+                            .iter()
+                            .map(|(_, states)| states[ai].percentile_result())
+                            .collect::<Result<Vec<_>>>()?;
+                        columns.push(percentile_list_column(values));
+                    }
                 }
                 _ => {
                     let values: Result<Vec<Option<f64>>> = entries
@@ -5143,6 +6578,9 @@ fn estimated_group_bytes(key: &[GroupKey], aggregate_count: usize) -> u64 {
 }
 
 fn distinct_value_is_new(state: &AggregateState, value: &AggregateValue) -> bool {
+    if let AggregateState::MomentsDistinct(state) = state {
+        return !matches!(value, AggregateValue::Null) && !state.values.contains(value);
+    }
     if let AggregateState::Exact {
         distinct: Some(values),
         ..
@@ -5159,6 +6597,29 @@ fn distinct_value_is_new(state: &AggregateState, value: &AggregateValue) -> bool
             | AggregateState::AvgDistinct(values)
             if !values.contains(value)
         )
+}
+
+fn array_agg_pair_bytes(order_keys: &[AggregateValue], value: &AggregateValue) -> u64 {
+    let string_bytes = order_keys
+        .iter()
+        .chain(std::iter::once(value))
+        .map(|value| match value {
+            AggregateValue::Utf8(value) => value.capacity() as u64,
+            _ => 0,
+        })
+        .sum::<u64>();
+    // Four slots cover outer and per-row key Vec growth, including their first
+    // allocations. String capacities are charged separately for every key and
+    // the value.
+    (std::mem::size_of::<(Vec<AggregateValue>, AggregateValue)>() as u64)
+        .saturating_mul(4)
+        .saturating_add(
+            (order_keys.len() as u64)
+                .saturating_mul(std::mem::size_of::<AggregateValue>() as u64)
+                .saturating_mul(4),
+        )
+        .saturating_add(64)
+        .saturating_add(string_bytes)
 }
 
 fn estimated_distinct_value_bytes(value: &AggregateValue) -> u64 {
@@ -5478,6 +6939,167 @@ mod tests {
     use super::*;
 
     #[test]
+    fn boolean_aggregates_ignore_nulls_and_preserve_empty_input_nulls() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "active",
+            DataType::Boolean,
+            true,
+        )]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow::array::BooleanArray::from(vec![
+                Some(true),
+                Some(false),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let mut operator = HashAggregate::new(
+            Box::new(Input::new(batch)),
+            vec![],
+            vec![
+                AggExpr::new(AggFunc::BoolAnd, "active"),
+                AggExpr::new(AggFunc::BoolOr, "active"),
+            ],
+        )
+        .unwrap();
+        let result = operator.next_batch().unwrap().unwrap();
+        assert!(!result.column(0).as_boolean().value(0));
+        assert!(result.column(1).as_boolean().value(0));
+
+        for values in [vec![None, None], vec![]] {
+            let empty_or_null = RecordBatch::try_new(
+                schema.clone(),
+                vec![Arc::new(arrow::array::BooleanArray::from(values))],
+            )
+            .unwrap();
+            let mut operator = HashAggregate::new(
+                Box::new(Input::new(empty_or_null)),
+                vec![],
+                vec![
+                    AggExpr::new(AggFunc::BoolAnd, "active"),
+                    AggExpr::new(AggFunc::BoolOr, "active"),
+                ],
+            )
+            .unwrap();
+            let result = operator.next_batch().unwrap().unwrap();
+            assert!(result.column(0).is_null(0));
+            assert!(result.column(1).is_null(0));
+        }
+    }
+
+    #[test]
+    fn dense_count_sum_reuses_occupied_slots_and_keeps_sparse_and_null_groups_exact() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("bucket", DataType::Int64, true),
+            Field::new("amount", DataType::Int64, true),
+        ]));
+        // On this first short batch, key 100 is outside the dynamic dense
+        // admission window and enters the sparse map. Later batches make it
+        // dense-eligible; it must remain the same group rather than splitting
+        // across the two representations.
+        let first = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![Some(100), Some(-7), None])),
+                Arc::new(Int64Array::from(vec![Some(1), Some(2), None])),
+            ],
+        )
+        .unwrap();
+        let mut keys = (0..256).map(Some).collect::<Vec<_>>();
+        keys.extend([Some(100), Some(-7), None]);
+        let values = (1..=keys.len() as i64).map(Some).collect::<Vec<_>>();
+        let second = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(keys)),
+                Arc::new(Int64Array::from(values)),
+            ],
+        )
+        .unwrap();
+        let input = Input {
+            schema,
+            batches: VecDeque::from([first, second]),
+        };
+        let mut aggregate = HashAggregate::new(
+            Box::new(input),
+            vec!["bucket".into()],
+            vec![
+                AggExpr::new(AggFunc::Count, "*"),
+                AggExpr::new(AggFunc::Sum, "amount"),
+            ],
+        )
+        .unwrap();
+        let output = aggregate.next_batch().unwrap().unwrap();
+        assert_eq!(output.num_rows(), 258);
+
+        let buckets = output.column(0).as_primitive::<Int64Type>();
+        let counts = output.column(1).as_primitive::<Int64Type>();
+        let sums = output.column(2).as_primitive::<Int64Type>();
+        let mut actual = std::collections::HashMap::new();
+        for row in 0..output.num_rows() {
+            assert!(
+                actual
+                    .insert(
+                        buckets.is_valid(row).then(|| buckets.value(row)),
+                        (counts.value(row), sums.value(row)),
+                    )
+                    .is_none(),
+                "duplicate group at output row {row}"
+            );
+        }
+        assert_eq!(actual.len(), 258);
+        assert_eq!(actual[&Some(100)], (3, 359));
+        assert_eq!(actual[&Some(-7)], (2, 260));
+        assert_eq!(actual[&None], (2, 259));
+        for key in 0..256_i64 {
+            if key != 100 {
+                assert_eq!(actual[&Some(key)], (1, key + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_aggregate_states_round_trip_and_merge_with_empty_identity() {
+        let mut and_true = AggregateState::BoolAnd(None);
+        and_true.update_boolean(true).unwrap();
+        let mut and_false = AggregateState::BoolAnd(None);
+        and_false.update_boolean(false).unwrap();
+        let mut or_false = AggregateState::BoolOr(None);
+        or_false.update_boolean(false).unwrap();
+        let mut or_true = AggregateState::BoolOr(None);
+        or_true.update_boolean(true).unwrap();
+        let mut and_empty = AggregateState::BoolAnd(None);
+        and_empty.merge(&and_true).unwrap();
+        and_empty.merge(&and_false).unwrap();
+        let mut or_empty = AggregateState::BoolOr(None);
+        or_empty.merge(&or_false).unwrap();
+        or_empty.merge(&or_true).unwrap();
+        assert_eq!(and_empty.boolean_result().unwrap(), Some(false));
+        assert_eq!(or_empty.boolean_result().unwrap(), Some(true));
+
+        let states = vec![and_empty, or_empty, AggregateState::BoolAnd(None)];
+        assert_eq!(
+            decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+            states
+        );
+        let groups = vec![GroupedAggregateState {
+            group_keys: vec![],
+            states: states.clone(),
+        }];
+        let bytes = encode_grouped_aggregate_states(&groups).unwrap();
+        assert_eq!(decode_grouped_aggregate_states(&bytes).unwrap(), groups);
+        assert_eq!(
+            finalize_grouped_aggregate_states(&groups).unwrap()[0].values,
+            vec![
+                FinalAggregateValue::Boolean(Some(false)),
+                FinalAggregateValue::Boolean(Some(true)),
+                FinalAggregateValue::Boolean(None),
+            ]
+        );
+    }
+
+    #[test]
     fn unordered_string_agg_omits_nulls_and_merges_literal_separator_state() {
         let mut first = AggExpr::new(AggFunc::StringAgg, "name");
         first.delimiter = Some(",".into());
@@ -5532,6 +7154,391 @@ mod tests {
             descending.utf8_result().unwrap().as_deref(),
             Some("zulu|alpha")
         );
+    }
+
+    #[test]
+    fn ordered_array_agg_preserves_nulls_and_order_keys_across_partial_state() {
+        let mut expr = AggExpr::new(AggFunc::ArrayAgg, "x");
+        expr.array_agg_order_by = Some(vec![("y".into(), true, false)]);
+        let input_schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Int64, true),
+            Field::new("y", DataType::Int64, true),
+        ]));
+        assert_eq!(
+            aggregate_output_types(&[expr.clone()], &input_schema).unwrap(),
+            vec![DataType::List(Arc::new(Field::new(
+                "item",
+                DataType::Int64,
+                true
+            )))]
+        );
+        let decimal_schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Decimal128(8, 2), true),
+            Field::new("y", DataType::Decimal128(30, 0), true),
+        ]));
+        let mut decimal_expr = AggExpr::new(AggFunc::ArrayAgg, "x");
+        decimal_expr.array_agg_order_by = Some(vec![("y".into(), true, false)]);
+        let decimal_output = DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Decimal128(8, 2),
+            true,
+        )));
+        assert_eq!(
+            aggregate_output_types(&[decimal_expr.clone()], &decimal_schema).unwrap(),
+            vec![decimal_output.clone()]
+        );
+
+        let decimal256_schema = Arc::new(Schema::new(vec![Field::new(
+            "x",
+            DataType::Decimal256(76, 2),
+            true,
+        )]));
+        let decimal256_error =
+            aggregate_output_types(&[AggExpr::new(AggFunc::ArrayAgg, "x")], &decimal256_schema)
+                .unwrap_err()
+                .to_string();
+        assert!(decimal256_error.contains("ARRAY_AGG does not support values"));
+
+        let mut left = AggregateState::new(&expr);
+        left.update_array_agg(AggregateValue::Int64(2), vec![AggregateValue::Int64(2)])
+            .unwrap();
+        left.update_array_agg(AggregateValue::Null, vec![AggregateValue::Int64(1)])
+            .unwrap();
+        let mut right = AggregateState::new(&expr);
+        right
+            .update_array_agg(AggregateValue::Int64(2), vec![AggregateValue::Int64(3)])
+            .unwrap();
+        right
+            .update_array_agg(AggregateValue::Int64(3), vec![AggregateValue::Int64(4)])
+            .unwrap();
+        left.merge(&right).unwrap();
+
+        let groups = vec![GroupedAggregateState {
+            group_keys: vec![],
+            states: vec![left.clone()],
+        }];
+        let bytes = encode_grouped_aggregate_states(&groups).unwrap();
+        let decoded = decode_grouped_aggregate_states(&bytes).unwrap();
+        assert_eq!(decoded, groups);
+        assert_eq!(
+            finalize_grouped_aggregate_states(&decoded).unwrap()[0].values,
+            vec![FinalAggregateValue::ArrayList(Some(vec![
+                AggregateValue::Null,
+                AggregateValue::Int64(2),
+                AggregateValue::Int64(2),
+                AggregateValue::Int64(3),
+            ]))]
+        );
+        let list = array_agg_list_column(
+            vec![Some(vec![
+                AggregateValue::Null,
+                AggregateValue::Int64(2),
+                AggregateValue::Int64(3),
+            ])],
+            &DataType::Int64,
+        )
+        .unwrap();
+        let list = list
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        let values = list.value(0);
+        let values = values.as_primitive::<Int64Type>();
+        assert_eq!(values.null_count(), 1);
+        assert_eq!(values.value(1), 2);
+        assert_eq!(values.value(2), 3);
+
+        let mut decimal_left = AggregateState::new(&decimal_expr);
+        decimal_left
+            .update_array_agg(
+                AggregateValue::Decimal128(1_250, 2),
+                vec![AggregateValue::Decimal128(9_007_199_254_740_993, 0)],
+            )
+            .unwrap();
+        decimal_left
+            .update_array_agg(
+                AggregateValue::Null,
+                vec![AggregateValue::Decimal128(9_007_199_254_740_992, 0)],
+            )
+            .unwrap();
+        let mut decimal_right = AggregateState::new(&decimal_expr);
+        decimal_right
+            .update_array_agg(
+                AggregateValue::Decimal128(-120, 2),
+                vec![AggregateValue::Decimal128(-10, 0)],
+            )
+            .unwrap();
+        decimal_right
+            .update_array_agg(
+                AggregateValue::Decimal128(510, 2),
+                vec![AggregateValue::Decimal128(9_007_199_254_740_994, 0)],
+            )
+            .unwrap();
+        decimal_left.merge(&decimal_right).unwrap();
+        let decimal_groups = vec![GroupedAggregateState {
+            group_keys: vec![],
+            states: vec![decimal_left],
+        }];
+        let decimal_bytes = encode_grouped_aggregate_states(&decimal_groups).unwrap();
+        let decimal_decoded = decode_grouped_aggregate_states(&decimal_bytes).unwrap();
+        assert_eq!(decimal_decoded, decimal_groups);
+        let decimal_final = finalize_grouped_aggregate_states(&decimal_decoded).unwrap();
+        assert_eq!(
+            decimal_final[0].values,
+            vec![FinalAggregateValue::ArrayList(Some(vec![
+                AggregateValue::Decimal128(-120, 2),
+                AggregateValue::Null,
+                AggregateValue::Decimal128(1_250, 2),
+                AggregateValue::Decimal128(510, 2),
+            ]))]
+        );
+        let decimal_list = array_agg_list_column(
+            vec![match &decimal_final[0].values[0] {
+                FinalAggregateValue::ArrayList(values) => values.clone(),
+                other => panic!("expected decimal ARRAY_AGG result, got {other:?}"),
+            }],
+            &DataType::Decimal128(8, 2),
+        )
+        .unwrap();
+        let decimal_list = decimal_list
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        assert_eq!(decimal_list.data_type(), &decimal_output);
+        let decimal_values = decimal_list.value(0);
+        let decimal_values = decimal_values
+            .as_any()
+            .downcast_ref::<arrow::array::Decimal128Array>()
+            .unwrap();
+        assert_eq!(decimal_values.data_type(), &DataType::Decimal128(8, 2));
+        assert_eq!(decimal_values.value(0), -120);
+        assert!(decimal_values.is_null(1));
+        assert_eq!(decimal_values.value(2), 1_250);
+        assert_eq!(decimal_values.value(3), 510);
+        let scale_error = array_agg_list_column(
+            vec![Some(vec![AggregateValue::Decimal128(123, 3)])],
+            &DataType::Decimal128(8, 2),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(scale_error.contains("ARRAY_AGG DECIMAL scale changed"));
+    }
+
+    #[test]
+    fn array_agg_accepts_seventeen_ordering_keys_with_bounded_state_budget() {
+        let order_names = (0..17)
+            .map(|index| format!("sort_{index}"))
+            .collect::<Vec<_>>();
+        let mut fields = vec![Field::new("value", DataType::Int64, true)];
+        fields.extend(
+            order_names
+                .iter()
+                .map(|name| Field::new(name, DataType::Int64, true)),
+        );
+        let schema = Arc::new(Schema::new(fields));
+        let mut expression = AggExpr::new(AggFunc::ArrayAgg, "value");
+        expression.array_agg_order_by = Some(
+            order_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (name.clone(), index % 2 == 0, index % 3 == 0))
+                .collect(),
+        );
+
+        let output = aggregate_output_types(&[expression], &schema)
+            .expect("more than 16 sort keys fit the bounded descriptor budget");
+        assert_eq!(
+            output,
+            vec![DataType::List(Arc::new(Field::new(
+                "item",
+                DataType::Int64,
+                true
+            )))]
+        );
+    }
+
+    #[test]
+    fn array_agg_distinct_deduplicates_nulls_across_partial_state() {
+        let mut expr = AggExpr::new(AggFunc::ArrayAgg, "x").distinct();
+        expr.array_agg_order_by = Some(vec![("x".into(), true, true)]);
+        let mut left = AggregateState::new(&expr);
+        for value in [AggregateValue::Null, AggregateValue::Int64(2)] {
+            let keys = vec![value.clone()];
+            let growth = left.array_agg_update_growth(&value, &keys).unwrap();
+            assert!(growth > 0);
+            assert_eq!(left.update_array_agg(value, keys).unwrap(), growth);
+        }
+        let duplicate = AggregateValue::Int64(2);
+        assert_eq!(
+            left.array_agg_update_growth(&duplicate, std::slice::from_ref(&duplicate))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            left.update_array_agg(duplicate.clone(), vec![duplicate.clone()])
+                .unwrap(),
+            0
+        );
+
+        let mut right = AggregateState::new(&expr);
+        for value in [AggregateValue::Null, AggregateValue::Int64(1)] {
+            let keys = vec![value.clone()];
+            right.update_array_agg(value, keys).unwrap();
+        }
+        left.merge(&right).unwrap();
+        let groups = vec![GroupedAggregateState {
+            group_keys: vec![],
+            states: vec![left],
+        }];
+        let bytes = encode_grouped_aggregate_states(&groups).unwrap();
+        let decoded = decode_grouped_aggregate_states(&bytes).unwrap();
+        assert_eq!(decoded, groups);
+        assert_eq!(
+            finalize_grouped_aggregate_states(&decoded).unwrap()[0].values,
+            vec![FinalAggregateValue::ArrayList(Some(vec![
+                AggregateValue::Null,
+                AggregateValue::Int64(1),
+                AggregateValue::Int64(2),
+            ]))]
+        );
+    }
+
+    #[test]
+    fn ordered_array_agg_hash_aggregate_emits_values_for_nullable_inputs() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Int64, true),
+            Field::new("y", DataType::Int64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![
+                    Some(2),
+                    None,
+                    Some(2),
+                    Some(3),
+                    Some(9),
+                ])),
+                Arc::new(Int64Array::from(vec![
+                    Some(2),
+                    Some(1),
+                    Some(3),
+                    Some(4),
+                    None,
+                ])),
+            ],
+        )
+        .unwrap();
+        let mut expression = AggExpr::new(AggFunc::ArrayAgg, "x");
+        expression.array_agg_order_by = Some(vec![("y".to_owned(), true, false)]);
+        let mut aggregate =
+            HashAggregate::new(Box::new(Input::new(batch)), vec![], vec![expression]).unwrap();
+        let result = aggregate.next_batch().unwrap().expect("one global row");
+        let list = result
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        assert!(
+            !list.is_null(0),
+            "non-empty input must produce a non-null list"
+        );
+        let values = list.value(0);
+        let values = values.as_primitive::<Int64Type>();
+        let actual = (0..values.len())
+            .map(|row| (!values.is_null(row)).then(|| values.value(row)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, vec![None, Some(2), Some(2), Some(3), Some(9)]);
+    }
+
+    #[test]
+    fn array_agg_retained_pairs_are_charged_and_released() {
+        let mut expr = AggExpr::new(AggFunc::ArrayAgg, "value");
+        expr.array_agg_order_by = Some(vec![("sort_key".into(), true, false)]);
+        let pool = QueryMemoryPool::new("array-agg-accounting", 64 * 1024).unwrap();
+        let account = pool.operator("array-aggregate").unwrap();
+        let mut reservations = ReservationSlab::default();
+        let mut state = AggregateState::new(&expr);
+
+        for row in 0..8 {
+            let value = AggregateValue::Utf8(format!("value-{row}-{}", "v".repeat(48)));
+            let key = AggregateValue::Utf8(format!("key-{row}-{}", "k".repeat(32)));
+            let growth = array_agg_pair_bytes(std::slice::from_ref(&key), &value);
+            reservations.reserve(&account, growth).unwrap();
+            assert_eq!(state.update_array_agg(value, vec![key]).unwrap(), growth);
+        }
+
+        let retained = pool.snapshot();
+        assert!(retained.current_bytes > 0);
+        assert!(retained.peak_bytes <= retained.limit_bytes);
+        drop(reservations);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn array_agg_memory_limit_fails_cleanly_for_large_ordered_strings() {
+        let rows = 32;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("value", DataType::Utf8, false),
+            Field::new("sort_key", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(
+                    (0..rows)
+                        .map(|i| format!("value-{i}-{}", "v".repeat(256)))
+                        .collect::<Vec<_>>(),
+                )),
+                Arc::new(StringArray::from(
+                    (0..rows)
+                        .map(|i| format!("key-{i}-{}", "k".repeat(256)))
+                        .collect::<Vec<_>>(),
+                )),
+            ],
+        )
+        .unwrap();
+        let mut expr = AggExpr::new(AggFunc::ArrayAgg, "value");
+        expr.array_agg_order_by = Some(vec![("sort_key".into(), true, false)]);
+        let pool = QueryMemoryPool::new("array-agg-small-pool", 8 * 1024).unwrap();
+        let mut aggregate = HashAggregate::new_with_memory(
+            Box::new(Input::new(batch)),
+            vec![],
+            vec![expr],
+            pool.operator("hash-aggregate").unwrap(),
+        )
+        .unwrap()
+        .with_reserved_input();
+
+        let error = aggregate.next_batch().unwrap_err().to_string();
+        assert!(error.contains("query 'array-agg-small-pool' operator 'hash-aggregate'"));
+        drop(aggregate);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+        assert!(pool.snapshot().peak_bytes <= pool.snapshot().limit_bytes);
+    }
+
+    #[test]
+    fn array_agg_per_group_state_limit_errors_instead_of_truncating() {
+        let expr = AggExpr::new(AggFunc::ArrayAgg, "value");
+        let mut state = AggregateState::new(&expr);
+        let error = (0..MAX_ORDERED_STRING_AGG_VALUES)
+            .find_map(|row| {
+                state
+                    .update_array_agg(AggregateValue::Int64(row as i64), vec![])
+                    .err()
+            })
+            .expect("the retained-state limit should reject a large group");
+        assert!(error.to_string().contains("16 MiB per-group limit"));
+        let AggregateState::ArrayAgg {
+            values,
+            accounted_bytes,
+            ..
+        } = state
+        else {
+            panic!("expected ARRAY_AGG state");
+        };
+        assert!(values.len() < MAX_ORDERED_STRING_AGG_VALUES);
+        assert!(accounted_bytes <= MAX_ARRAY_AGG_STATE_BYTES);
     }
 
     #[test]
@@ -5813,6 +7820,131 @@ mod tests {
     }
 
     #[test]
+    fn decimal_avg_preserves_input_type_rounds_half_away_and_merges_exactly() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("bucket", DataType::Utf8, false),
+            Field::new("v", DataType::Decimal128(15, 2), true),
+        ]));
+        let values = arrow::array::Decimal128Array::from(vec![
+            Some(101),
+            Some(102),
+            Some(-101),
+            Some(-102),
+            Some(101),
+            Some(101),
+            Some(102),
+            None,
+        ])
+        .with_precision_and_scale(15, 2)
+        .unwrap();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![
+                    "positive", "positive", "negative", "negative", "distinct", "distinct",
+                    "distinct", "empty",
+                ])),
+                Arc::new(values),
+            ],
+        )
+        .unwrap();
+        let avg = AggExpr::new(AggFunc::Avg, "v");
+        let avg_distinct = avg.clone().distinct();
+        assert_eq!(
+            aggregate_output_types(std::slice::from_ref(&avg), &schema).unwrap(),
+            vec![DataType::Decimal128(15, 2)]
+        );
+        let expressions = vec![avg, avg_distinct];
+        let mut local = HashAggregate::new(
+            Box::new(Input::new(batch.clone())),
+            vec!["bucket".into()],
+            expressions.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            local.schema().field(1).data_type(),
+            &DataType::Decimal128(15, 2)
+        );
+        assert_eq!(
+            local.schema().field(2).data_type(),
+            &DataType::Decimal128(15, 2)
+        );
+        let result = local.next_batch().unwrap().unwrap();
+        let buckets = result.column(0).as_string::<i32>();
+        let regular = result
+            .column(1)
+            .as_primitive::<arrow::datatypes::Decimal128Type>();
+        let distinct = result
+            .column(2)
+            .as_primitive::<arrow::datatypes::Decimal128Type>();
+        let mut actual = std::collections::HashMap::new();
+        for row in 0..result.num_rows() {
+            actual.insert(
+                buckets.value(row),
+                (
+                    regular.is_valid(row).then(|| regular.value(row)),
+                    distinct.is_valid(row).then(|| distinct.value(row)),
+                ),
+            );
+        }
+        assert_eq!(actual["positive"], (Some(102), Some(102)));
+        assert_eq!(actual["negative"], (Some(-102), Some(-102)));
+        assert_eq!(actual["distinct"], (Some(101), Some(102)));
+        assert_eq!(actual["empty"], (None, None));
+
+        let partial = HashAggregate::new(
+            Box::new(Input::new(batch)),
+            vec!["bucket".into()],
+            expressions,
+        )
+        .unwrap()
+        .into_grouped_states()
+        .unwrap();
+        let encoded = encode_grouped_aggregate_states(&partial).unwrap();
+        let decoded = decode_grouped_aggregate_states(&encoded).unwrap();
+        assert_eq!(decoded, partial);
+        let round_tripped = merge_grouped_aggregate_states(decoded).unwrap();
+        let finalized = finalize_grouped_aggregate_states(&round_tripped).unwrap();
+        let by_bucket = finalized
+            .iter()
+            .map(|group| {
+                let AggregateValue::Utf8(bucket) = &group.group_keys[0] else {
+                    panic!("expected text group key");
+                };
+                (bucket.as_str(), group.values.clone())
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            by_bucket["positive"],
+            vec![
+                FinalAggregateValue::Decimal(Some(102), 2),
+                FinalAggregateValue::Decimal(Some(102), 2),
+            ]
+        );
+        assert_eq!(
+            by_bucket["negative"],
+            vec![
+                FinalAggregateValue::Decimal(Some(-102), 2),
+                FinalAggregateValue::Decimal(Some(-102), 2),
+            ]
+        );
+        assert_eq!(
+            by_bucket["distinct"],
+            vec![
+                FinalAggregateValue::Decimal(Some(101), 2),
+                FinalAggregateValue::Decimal(Some(102), 2),
+            ]
+        );
+        assert_eq!(
+            by_bucket["empty"],
+            vec![
+                FinalAggregateValue::Decimal(None, 2),
+                FinalAggregateValue::Decimal(None, 2),
+            ]
+        );
+    }
+
+    #[test]
     fn typed_partial_schema_survives_empty_and_null_groups() {
         for groups in [
             vec![],
@@ -5847,6 +7979,103 @@ mod tests {
     fn malformed_state_counts_fail_before_allocating_declared_capacity() {
         assert!(decode_group_keys(&u64::MAX.to_le_bytes()).is_err());
         assert!(decode_distinct_values(&u64::MAX.to_le_bytes()).is_err());
+    }
+
+    #[test]
+    fn fixed_width_integer_distinct_states_are_deterministic_compact_and_round_trip() {
+        let cases = [
+            (
+                DistinctSet::from([
+                    AggregateValue::Int32(i32::MIN),
+                    AggregateValue::Int32(17),
+                    AggregateValue::Int32(-3),
+                    AggregateValue::Int32(i32::MAX),
+                ]),
+                4,
+            ),
+            (
+                DistinctSet::from([
+                    AggregateValue::Int64(i64::MIN),
+                    AggregateValue::Int64(17),
+                    AggregateValue::Int64(-3),
+                    AggregateValue::Int64(i64::MAX),
+                ]),
+                8,
+            ),
+            (
+                DistinctSet::from([
+                    AggregateValue::UInt64(0),
+                    AggregateValue::UInt64(17),
+                    AggregateValue::UInt64(u64::MAX),
+                    AggregateValue::UInt64(3),
+                ]),
+                8,
+            ),
+        ];
+
+        for (values, width) in cases {
+            let encoded = encode_distinct_values(&values).unwrap();
+            assert!(encoded.starts_with(DISTINCT_FIXED_MAGIC));
+            assert_eq!(decode_distinct_values(&encoded).unwrap(), values);
+            assert_eq!(encode_distinct_values(&values).unwrap(), encoded);
+
+            // Recreate the legacy codec to assert both decoder compatibility
+            // and the payload reduction without relying on implementation
+            // constants in the expected byte count.
+            let mut legacy_values = values
+                .iter()
+                .map(encode_aggregate_value)
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            legacy_values.sort_unstable();
+            let mut legacy = Vec::new();
+            write_u64(&mut legacy, legacy_values.len()).unwrap();
+            for value in legacy_values {
+                write_u64(&mut legacy, value.len()).unwrap();
+                legacy.extend_from_slice(&value);
+            }
+            assert_eq!(decode_distinct_values(&legacy).unwrap(), values);
+            assert_eq!(
+                encoded.len(),
+                DISTINCT_FIXED_MAGIC.len() + 1 + 8 + values.len() * width
+            );
+            assert!(encoded.len() < legacy.len());
+        }
+
+        for values in [
+            DistinctSet::new(),
+            DistinctSet::from([AggregateValue::Int64(1), AggregateValue::UInt64(1)]),
+        ] {
+            let encoded = encode_distinct_values(&values).unwrap();
+            assert!(!encoded.starts_with(DISTINCT_FIXED_MAGIC));
+            assert_eq!(decode_distinct_values(&encoded).unwrap(), values);
+        }
+    }
+
+    #[test]
+    fn fixed_width_distinct_decoder_rejects_truncated_or_unknown_states() {
+        let mut truncated = DISTINCT_FIXED_MAGIC.to_vec();
+        truncated.push(VALUE_INT64);
+        write_u64(&mut truncated, 2).unwrap();
+        truncated.extend_from_slice(&1_i64.to_le_bytes());
+        assert!(decode_distinct_values(&truncated).is_err());
+
+        let mut overflowing = DISTINCT_FIXED_MAGIC.to_vec();
+        overflowing.push(VALUE_INT64);
+        write_u64(&mut overflowing, usize::MAX).unwrap();
+        assert!(decode_distinct_values(&overflowing).is_err());
+
+        let mut trailing = DISTINCT_FIXED_MAGIC.to_vec();
+        trailing.push(VALUE_INT32);
+        write_u64(&mut trailing, 1).unwrap();
+        trailing.extend_from_slice(&7_i32.to_le_bytes());
+        trailing.push(0);
+        assert!(decode_distinct_values(&trailing).is_err());
+
+        let mut unknown = DISTINCT_FIXED_MAGIC.to_vec();
+        unknown.push(VALUE_UTF8);
+        write_u64(&mut unknown, 0).unwrap();
+        assert!(decode_distinct_values(&unknown).is_err());
     }
 
     #[test]
@@ -6075,6 +8304,52 @@ mod tests {
                 .value(0),
             2
         );
+    }
+
+    #[test]
+    fn real_numeric_aggregates_preserve_real_output_type() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Float32,
+            true,
+        )]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow::array::Float32Array::from(vec![
+                Some(1.25),
+                None,
+                Some(2.5),
+            ]))],
+        )
+        .unwrap();
+        let expressions = vec![
+            AggExpr::new(AggFunc::Sum, "value"),
+            AggExpr::new(AggFunc::Avg, "value"),
+            AggExpr::new(AggFunc::Min, "value"),
+            AggExpr::new(AggFunc::Max, "value"),
+        ];
+
+        assert_eq!(
+            aggregate_output_types(&expressions, &schema).unwrap(),
+            vec![DataType::Float32; 4]
+        );
+
+        let mut aggregate =
+            HashAggregate::new(Box::new(Input::new(batch)), vec![], expressions).unwrap();
+        let result = aggregate.next_batch().unwrap().unwrap();
+        for column in result.columns() {
+            assert_eq!(column.data_type(), &DataType::Float32);
+        }
+        let values = result
+            .columns()
+            .iter()
+            .map(|column| {
+                column
+                    .as_primitive::<arrow::datatypes::Float32Type>()
+                    .value(0)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(values, vec![3.75, 1.875, 1.25, 2.5]);
     }
 
     #[test]
@@ -7320,6 +9595,191 @@ mod tests {
     }
 
     #[test]
+    fn statistical_aggregates_use_welford_and_trino_null_rules() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Float64,
+            true,
+        )]));
+        let expressions = vec![
+            AggExpr::new(AggFunc::StddevPop, "value"),
+            AggExpr::new(AggFunc::StddevSamp, "value"),
+            AggExpr::new(AggFunc::VariancePop, "value"),
+            AggExpr::new(AggFunc::VarianceSamp, "value"),
+        ];
+        let data = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(Float64Array::from(vec![
+                Some(1_000_000_000_000.0),
+                Some(1_000_000_000_001.0),
+                Some(1_000_000_000_002.0),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let mut aggregate =
+            HashAggregate::new(Box::new(Input::new(data)), Vec::new(), expressions.clone())
+                .unwrap();
+        let result = aggregate.next_batch().unwrap().unwrap();
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type())
+                .collect::<Vec<_>>(),
+            vec![&DataType::Float64; 4]
+        );
+        let values = result
+            .columns()
+            .iter()
+            .map(|array| array.as_primitive::<Float64Type>().value(0))
+            .collect::<Vec<_>>();
+        assert!((values[0] - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert!((values[1] - 1.0).abs() < 1e-12);
+        assert!((values[2] - (2.0_f64 / 3.0)).abs() < 1e-12);
+        assert!((values[3] - 1.0).abs() < 1e-12);
+
+        for (values, expect_pop_stddev, expect_sample_null) in [
+            (vec![Some(7.0)], Some(0.0), true),
+            (Vec::<Option<f64>>::new(), None, true),
+            (vec![None, None], None, true),
+        ] {
+            let batch =
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Float64Array::from(values))])
+                    .unwrap();
+            let mut aggregate =
+                HashAggregate::new(Box::new(Input::new(batch)), Vec::new(), expressions.clone())
+                    .unwrap();
+            let result = aggregate.next_batch().unwrap().unwrap();
+            match expect_pop_stddev {
+                Some(expected) => {
+                    assert_eq!(
+                        result.column(0).as_primitive::<Float64Type>().value(0),
+                        expected
+                    );
+                    assert_eq!(result.column(2).as_primitive::<Float64Type>().value(0), 0.0);
+                }
+                None => {
+                    assert!(result.column(0).is_null(0));
+                    assert!(result.column(2).is_null(0));
+                }
+            }
+            assert_eq!(result.column(1).is_null(0), expect_sample_null);
+            assert!(result.column(3).is_null(0));
+        }
+    }
+
+    #[test]
+    fn statistical_distinct_aggregates_deduplicate_nulls_and_values() {
+        assert!(
+            std::mem::size_of::<AggregateState>() <= 128,
+            "aggregate state inline size must remain within its 128-byte reservation"
+        );
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Float64,
+            true,
+        )]));
+        let data = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(Float64Array::from(vec![
+                Some(1.0),
+                Some(1.0),
+                Some(2.0),
+                Some(3.0),
+                None,
+            ]))],
+        )
+        .unwrap();
+        let expressions = [
+            AggFunc::StddevPop,
+            AggFunc::StddevSamp,
+            AggFunc::VariancePop,
+            AggFunc::VarianceSamp,
+        ]
+        .into_iter()
+        .map(|function| AggExpr::new(function, "value").distinct())
+        .collect();
+        let mut aggregate =
+            HashAggregate::new(Box::new(Input::new(data)), Vec::new(), expressions).unwrap();
+        let result = aggregate.next_batch().unwrap().unwrap();
+        assert_eq!(
+            result
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| field.data_type())
+                .collect::<Vec<_>>(),
+            vec![&DataType::Float64; 4]
+        );
+        let value = |index| result.column(index).as_primitive::<Float64Type>().value(0);
+        assert!((value(0) - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert!((value(1) - 1.0).abs() < 1e-12);
+        assert!((value(2) - (2.0_f64 / 3.0)).abs() < 1e-12);
+        assert!((value(3) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn statistical_distinct_partials_merge_and_round_trip_exact_sets() {
+        let expression = AggExpr::new(AggFunc::VarianceSamp, "value").distinct();
+        let mut left = AggregateState::new(&expression);
+        left.update_distinct(AggregateValue::Float64Bits(1.0_f64.to_bits()))
+            .unwrap();
+        left.update_distinct(AggregateValue::Float64Bits(1.0_f64.to_bits()))
+            .unwrap();
+        left.update_distinct(AggregateValue::Float64Bits(2.0_f64.to_bits()))
+            .unwrap();
+        let mut right = AggregateState::new(&expression);
+        right
+            .update_distinct(AggregateValue::Float64Bits(2.0_f64.to_bits()))
+            .unwrap();
+        right
+            .update_distinct(AggregateValue::Float64Bits(3.0_f64.to_bits()))
+            .unwrap();
+
+        let left = decode_aggregate_states(&encode_aggregate_states(&[left]).unwrap())
+            .unwrap()
+            .remove(0);
+        let right = decode_aggregate_states(&encode_aggregate_states(&[right]).unwrap())
+            .unwrap()
+            .remove(0);
+        let mut merged = left;
+        merged.merge(&right).unwrap();
+
+        assert!((merged.numeric_result().unwrap().unwrap() - 1.0).abs() < 1e-12);
+        let AggregateState::MomentsDistinct(state) = merged else {
+            panic!("expected a DISTINCT statistical state");
+        };
+        assert_eq!(state.count, 3);
+        assert_eq!(state.values.len(), 3);
+    }
+
+    #[test]
+    fn statistical_partial_states_merge_stably_and_round_trip() {
+        let expression = AggExpr::new(AggFunc::VarianceSamp, "value");
+        let mut left = AggregateState::new(&expression);
+        left.update_numeric(1_000_000_000_000.0).unwrap();
+        left.update_numeric(1_000_000_000_001.0).unwrap();
+        let mut right = AggregateState::new(&expression);
+        right.update_numeric(1_000_000_000_002.0).unwrap();
+
+        let left = decode_aggregate_states(&encode_aggregate_states(&[left]).unwrap())
+            .unwrap()
+            .remove(0);
+        let right = decode_aggregate_states(&encode_aggregate_states(&[right]).unwrap())
+            .unwrap()
+            .remove(0);
+        let mut merged = left;
+        merged.merge(&right).unwrap();
+
+        assert!((merged.numeric_result().unwrap().unwrap() - 1.0).abs() < 1e-12);
+        let mut wrong_kind = AggregateState::new(&AggExpr::new(AggFunc::StddevSamp, "value"));
+        wrong_kind.update_numeric(1.0).unwrap();
+        assert!(merged.merge(&wrong_kind).is_err());
+    }
+
+    #[test]
     fn average_state_merges_weighted_partials() {
         let expression = AggExpr::new(AggFunc::Avg, "value");
         let mut left = AggregateState::new(&expression);
@@ -7847,8 +10307,8 @@ mod tests {
         assert_eq!(
             types,
             vec![
-                DataType::UInt64,
-                DataType::UInt64,
+                DataType::Int64,
+                DataType::Int64,
                 DataType::Float64,
                 percentile_list_type()
             ]
@@ -7866,10 +10326,7 @@ mod tests {
         let hll_error = HllSketch::default_precision().standard_error();
         let kll_error = KllSketch::default_k().rank_error();
         for column in 0..2 {
-            let estimate = result
-                .column(column)
-                .as_primitive::<arrow::datatypes::UInt64Type>()
-                .value(0);
+            let estimate = result.column(column).as_primitive::<Int64Type>().value(0);
             let relative = (estimate as f64 - exact_distinct as f64).abs() / exact_distinct as f64;
             // Three standard errors: the bound the statement states is one.
             assert!(
@@ -7984,12 +10441,141 @@ mod tests {
         assert_eq!(
             result
                 .column(0)
-                .as_primitive::<arrow::datatypes::UInt64Type>()
+                .as_primitive::<arrow::datatypes::Int64Type>()
                 .value(0),
             0
         );
         assert!(result.column(1).is_null(0));
         assert!(result.column(2).is_null(0));
+    }
+
+    #[test]
+    fn approx_set_returns_trino_wire_sketch_on_global_and_grouped_paths() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("g", DataType::Int64, false),
+            Field::new("v", DataType::Int64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1, 1, 2])),
+                Arc::new(Int64Array::from(vec![Some(1), Some(2), Some(2)])),
+            ],
+        )
+        .unwrap();
+        let mut expected = kaveon_core::trino_hll::TrinoHyperLogLog::default();
+        expected.add_i64(1);
+        expected.add_i64(2);
+        let expected = kaveon_core::sketch::base64_encode(&expected.serialize());
+
+        let mut global = HashAggregate::new(
+            Box::new(Input::new(batch.clone())),
+            vec![],
+            vec![AggExpr::new(AggFunc::ApproxSet, "v")],
+        )
+        .unwrap();
+        let global_result = global.next_batch().unwrap().unwrap();
+        assert_eq!(
+            global_result.column(0).as_string::<i32>().value(0),
+            expected
+        );
+
+        let mut grouped = HashAggregate::new(
+            Box::new(Input::new(batch)),
+            vec!["g".into()],
+            vec![AggExpr::new(AggFunc::ApproxSet, "v")],
+        )
+        .unwrap();
+        let grouped_result = grouped.next_batch().unwrap().unwrap();
+        let matching = (0..grouped_result.num_rows())
+            .find(|row| {
+                grouped_result
+                    .column(0)
+                    .as_primitive::<Int64Type>()
+                    .value(*row)
+                    == 1
+            })
+            .expect("group 1");
+        assert_eq!(
+            grouped_result.column(1).as_string::<i32>().value(matching),
+            expected
+        );
+    }
+
+    #[test]
+    fn approx_set_decimal_matches_trino_vector_through_partial_exchange() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("g", DataType::Int64, false),
+            Field::new("v", DataType::Decimal128(3, 2), true),
+        ]));
+        let batch = |value| {
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(Int64Array::from(vec![1])),
+                    Arc::new(
+                        arrow::array::Decimal128Array::from(vec![Some(value)])
+                            .with_precision_and_scale(3, 2)
+                            .unwrap(),
+                    ),
+                ],
+            )
+            .unwrap()
+        };
+        let expected = "AgwCAEA9dDhAPafQ";
+
+        let mut global = HashAggregate::new(
+            Box::new(Input::new(
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        Arc::new(Int64Array::from(vec![1, 1])),
+                        Arc::new(
+                            arrow::array::Decimal128Array::from(vec![Some(120), Some(230)])
+                                .with_precision_and_scale(3, 2)
+                                .unwrap(),
+                        ),
+                    ],
+                )
+                .unwrap(),
+            )),
+            vec![],
+            vec![AggExpr::new(AggFunc::ApproxSet, "v")],
+        )
+        .unwrap();
+        let global_result = global.next_batch().unwrap().unwrap();
+        assert_eq!(
+            global_result.column(0).as_string::<i32>().value(0),
+            expected
+        );
+
+        let partials = [batch(120), batch(230)]
+            .into_iter()
+            .map(|batch| {
+                let states = HashAggregate::new(
+                    Box::new(Input::new(batch)),
+                    vec!["g".into()],
+                    vec![AggExpr::new(AggFunc::ApproxSet, "v")],
+                )
+                .unwrap()
+                .into_grouped_states()
+                .unwrap();
+                grouped_aggregate_states_to_schema_batch(
+                    &states,
+                    &[DataType::Int64],
+                    &[DataType::Utf8],
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let decoded = grouped_aggregate_states_from_batches(&partials).unwrap();
+        let merged = merge_grouped_aggregate_states(decoded).unwrap();
+        let finalized = finalize_grouped_aggregate_states(&merged).unwrap();
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(
+            finalized[0].values,
+            vec![FinalAggregateValue::Utf8(Some(expected.into()))]
+        );
     }
 
     /// `APPROX_COUNT_DISTINCT_STATE` answers the sketch `APPROX_COUNT_DISTINCT`
@@ -8032,7 +10618,7 @@ mod tests {
                 DataType::Utf8,
                 DataType::Utf8,
                 DataType::Utf8,
-                DataType::UInt64
+                DataType::Int64
             ]
         );
         let expected = |rows: &[usize]| {
@@ -8060,11 +10646,8 @@ mod tests {
             assert_eq!(result.column(1).as_string::<i32>().value(row), v);
             assert_eq!(result.column(2).as_string::<i32>().value(row), t);
             assert_eq!(
-                result
-                    .column(3)
-                    .as_primitive::<arrow::datatypes::UInt64Type>()
-                    .value(row),
-                estimate
+                result.column(3).as_primitive::<Int64Type>().value(row),
+                i64::try_from(estimate).unwrap()
             );
             let profile = ColumnReadProfile::from_json_bytes(v.as_bytes()).unwrap();
             assert_eq!(

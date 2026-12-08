@@ -248,7 +248,18 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
             let data_type = evaluate(expr, &RecordBatch::new_empty(schema.clone()))?
                 .data_type()
                 .clone();
-            Ok((Field::new(output_name, data_type, true), None))
+            let mut field = Field::new(output_name, data_type, true);
+            if let Some(width) = sized_char_cast_width(expr) {
+                let string_type = kaveon_core::DeclaredStringType::Char { width: Some(width) };
+                field = field.with_metadata(
+                    [(
+                        kaveon_core::DeclaredStringType::ARROW_METADATA_KEY.to_owned(),
+                        string_type.arrow_metadata_value(),
+                    )]
+                    .into(),
+                );
+            }
+            Ok((field, None))
         }
         Expr::Star => Err(KaveonError::Execution(
             "star should be expanded before projection".into(),
@@ -277,9 +288,21 @@ fn resolve_field(expr: &Expr, schema: &SchemaRef) -> Result<(Field, Option<Strin
     }
 }
 
+pub(crate) fn sized_char_cast_width(expression: &Expr) -> Option<u32> {
+    let Expr::Function { name, .. } = unaliased(expression) else {
+        return None;
+    };
+    name.to_ascii_uppercase()
+        .strip_prefix("KAVEON_CAST_TEXT_")?
+        .strip_suffix("_CHAR")?
+        .parse()
+        .ok()
+}
+
 fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
     match expr {
         Expr::Literal(value) => Some(value.data_type()),
+        Expr::Cast { data_type, .. } => Some(data_type.to_arrow_type()),
         Expr::Column(name) => crate::expr_eval::resolve_column_index(schema, name)
             .ok()
             .map(|index| schema.field(index).data_type().clone()),
@@ -308,6 +331,18 @@ fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
                 element_type,
                 true,
             ))))
+        }
+        // Higher-order lambdas need stable types even while ProjectOperator
+        // probes their schema with an empty input batch. Infer COALESCE from
+        // its non-NULL operands so a lambda such as `x -> COALESCE(x, 0)` does
+        // not collapse the enclosing ARRAY type to Arrow Null.
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("COALESCE") => {
+            let mut result = DataType::Null;
+            for arg in args {
+                let data_type = expression_data_type(arg, schema)?;
+                result = common_projection_type(&result, &data_type)?;
+            }
+            Some(result)
         }
         Expr::Function { name, args }
             if (name.eq_ignore_ascii_case("EUCLIDEAN_DISTANCE")
@@ -882,18 +917,49 @@ fn expression_data_type(expr: &Expr, schema: &SchemaRef) -> Option<DataType> {
             ) {
                 return Some(DataType::Boolean);
             }
-            let left = expression_data_type(left, schema)?;
-            let right = expression_data_type(right, schema)?;
-            if left == right {
-                Some(left)
-            } else if matches!(left, DataType::Float64) || matches!(right, DataType::Float64) {
-                Some(DataType::Float64)
-            } else {
-                None
-            }
+            common_projection_type(
+                &expression_data_type(left, schema)?,
+                &expression_data_type(right, schema)?,
+            )
         }
         _ => None,
     }
+}
+
+/// Infer the output type for the scalar operations used by projection schema
+/// planning. Keep integer widening aligned with the engine's set-operation
+/// type rules; in particular, BIGINT combined with an INTEGER literal yields
+/// BIGINT rather than falling back to an untyped empty-batch result.
+fn common_projection_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    if left == right {
+        return Some(left.clone());
+    }
+    if left == &DataType::Null {
+        return Some(right.clone());
+    }
+    if right == &DataType::Null {
+        return Some(left.clone());
+    }
+    let integer_width = |data_type: &DataType| match data_type {
+        DataType::Int8 => Some(8),
+        DataType::Int16 => Some(16),
+        DataType::Int32 => Some(32),
+        DataType::Int64 => Some(64),
+        _ => None,
+    };
+    if let (Some(left_width), Some(right_width)) = (integer_width(left), integer_width(right)) {
+        return Some(match left_width.max(right_width) {
+            8 => DataType::Int8,
+            16 => DataType::Int16,
+            32 => DataType::Int32,
+            64 => DataType::Int64,
+            _ => unreachable!("supported signed integer width"),
+        });
+    }
+    if matches!(left, DataType::Float64) || matches!(right, DataType::Float64) {
+        return Some(DataType::Float64);
+    }
+    None
 }
 
 fn format_function_name(name: &str, args: &[Expr]) -> String {
@@ -913,7 +979,7 @@ mod tests {
     use super::*;
     use arrow::array::{Int64Array, StringArray};
     use arrow::datatypes::DataType;
-    use kaveon_core::collect_batches;
+    use kaveon_core::{BinaryOp, CastTarget, collect_batches};
 
     struct Once(Option<RecordBatch>, SchemaRef);
 
@@ -994,6 +1060,117 @@ mod tests {
         .err()
         .expect("ambiguous");
         assert!(error.to_string().contains("n_name"), "{error}");
+    }
+
+    #[test]
+    fn higher_order_projection_types_survive_empty_schema_probe_with_cast_and_coalesce() {
+        let schema = Arc::new(Schema::empty());
+        let cast_bigint = |value| Expr::Cast {
+            expr: Box::new(Expr::Literal(value)),
+            data_type: CastTarget::Int64,
+        };
+        let cast_integer = |value| Expr::Cast {
+            expr: Box::new(Expr::Literal(ScalarValue::Int64(value))),
+            data_type: CastTarget::Int32,
+        };
+        let lambda = |parameters: &[&str], body: Expr| Expr::Function {
+            name: "__KAVEON_LAMBDA".into(),
+            args: parameters
+                .iter()
+                .map(|name| Expr::Literal(ScalarValue::Utf8((*name).into())))
+                .chain(std::iter::once(body))
+                .collect(),
+        };
+        let array = |values| Expr::Function {
+            name: "ARRAY".into(),
+            args: values,
+        };
+
+        let transform = Expr::Function {
+            name: "TRANSFORM".into(),
+            args: vec![
+                array(vec![
+                    cast_bigint(ScalarValue::Int64(1)),
+                    cast_bigint(ScalarValue::Null),
+                    cast_bigint(ScalarValue::Int64(3)),
+                ]),
+                lambda(
+                    &["x"],
+                    Expr::BinaryOp {
+                        left: Box::new(Expr::Column("x".into())),
+                        op: BinaryOp::Multiply,
+                        right: Box::new(cast_integer(2)),
+                    },
+                ),
+            ],
+        };
+        let transform_project =
+            ProjectOperator::new(Box::new(Once(None, Arc::clone(&schema))), vec![transform])
+                .unwrap();
+        assert_eq!(
+            transform_project.schema().field(0).data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::Int64, true)))
+        );
+
+        let coalesce = |name: &str| Expr::Function {
+            name: "COALESCE".into(),
+            args: vec![Expr::Column(name.into()), cast_integer(0)],
+        };
+        let zip_with = Expr::Function {
+            name: "ZIP_WITH".into(),
+            args: vec![
+                array(vec![cast_integer(1), cast_integer(2)]),
+                array(vec![cast_integer(10)]),
+                lambda(
+                    &["left_value", "right_value"],
+                    Expr::BinaryOp {
+                        left: Box::new(coalesce("left_value")),
+                        op: BinaryOp::Plus,
+                        right: Box::new(coalesce("right_value")),
+                    },
+                ),
+            ],
+        };
+        let zip_project =
+            ProjectOperator::new(Box::new(Once(None, Arc::clone(&schema))), vec![zip_with])
+                .unwrap();
+        assert_eq!(
+            zip_project.schema().field(0).data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::Int32, true)))
+        );
+
+        let reduce = Expr::Function {
+            name: "REDUCE".into(),
+            args: vec![
+                array(vec![
+                    cast_bigint(ScalarValue::Int64(1)),
+                    cast_bigint(ScalarValue::Null),
+                    cast_bigint(ScalarValue::Int64(3)),
+                ]),
+                Expr::Literal(ScalarValue::Int64(0)),
+                lambda(
+                    &["state", "x"],
+                    Expr::BinaryOp {
+                        left: Box::new(Expr::Column("state".into())),
+                        op: BinaryOp::Plus,
+                        right: Box::new(Expr::Function {
+                            name: "COALESCE".into(),
+                            args: vec![
+                                Expr::Column("x".into()),
+                                cast_bigint(ScalarValue::Int64(0)),
+                            ],
+                        }),
+                    },
+                ),
+                lambda(&["state"], Expr::Column("state".into())),
+            ],
+        };
+        let reduce_project =
+            ProjectOperator::new(Box::new(Once(None, schema)), vec![reduce]).unwrap();
+        assert_eq!(
+            reduce_project.schema().field(0).data_type(),
+            &DataType::Int64
+        );
     }
 
     #[test]

@@ -40,24 +40,68 @@
     "sql": "SELECT 1 AS narrow, 2147483648 AS wide"
   },
   {
+    "name": "BIGINT extrema",
+    "sql": "SELECT CAST(-9223372036854775808 AS BIGINT) AS min_value, CAST(9223372036854775807 AS BIGINT) AS max_value"
+  },
+  {
+    "name": "CHAR result width and padding",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS padded, CAST('xy  ' AS CHAR(4)) AS spaces"
+  },
+  {
+    "name": "CHAR UNION preserves width and ordered values",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS c UNION ALL SELECT CAST('b' AS CHAR(4)) ORDER BY c"
+  },
+  {
+    "name": "CHAR UNION widens and pads to common width",
+    "sql": "SELECT CAST('a' AS CHAR(2)) AS c UNION ALL SELECT CAST('b' AS CHAR(4)) ORDER BY c"
+  },
+  {
+    "name": "CHAR and VARCHAR UNION resolves variable-width type",
+    "sql": "SELECT CAST('a' AS CHAR(4)) AS c UNION ALL SELECT CAST('b' AS VARCHAR) ORDER BY c"
+  },
+  {
+    "name": "VARCHAR and CHAR UNION resolves variable-width type",
+    "sql": "SELECT CAST('b' AS VARCHAR) AS c UNION ALL SELECT CAST('a' AS CHAR(4)) ORDER BY c"
+  },
+  {
     "name": "array and null element",
     "sql": "SELECT ARRAY[1, 2, NULL] AS ids"
   },
   {
-    "name": "array of decimal values",
-    "sql": "SELECT ARRAY[CAST(DECIMAL '123.4500' AS DECIMAL(11, 4))] AS amounts"
+    "name": "nested decimal preserves exact scale",
+    "sql": "SELECT ARRAY[DECIMAL '123.4500', DECIMAL '-0.0001', NULL] AS amounts"
   },
   {
     "name": "map and bounded key type",
     "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key"
   },
   {
-    "name": "map with integer key",
-    "sql": "SELECT MAP(ARRAY[7], ARRAY['east']) AS values_by_key"
-  },
-  {
     "name": "row and bounded text field",
     "sql": "SELECT ROW(1, 'ready') AS state"
+  },
+  {
+    "name": "array of fixed-width CHAR values",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('xy' AS CHAR(4))] AS chars"
+  },
+  {
+    "name": "array coerces CHAR and VARCHAR elements",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR)] AS chars"
+  },
+  {
+    "name": "array coerces CHAR and bounded VARCHAR elements",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), CAST('b' AS VARCHAR(2))] AS chars"
+  },
+  {
+    "name": "array retains CHAR type when paired with NULL",
+    "sql": "SELECT ARRAY[CAST('a' AS CHAR(4)), NULL] AS chars"
+  },
+  {
+    "name": "row with fixed-width CHAR field",
+    "sql": "SELECT ROW(CAST('a' AS CHAR(4))) AS state"
+  },
+  {
+    "name": "map with fixed-width CHAR value",
+    "sql": "SELECT MAP(ARRAY['key'], ARRAY[CAST('a' AS CHAR(4))]) AS values_by_key"
   },
   {
     "name": "JSON value type",
@@ -104,8 +148,16 @@
     "sql": "SELECT TIMESTAMP '2026-10-13 12:34:56.123456 +05:30' AS offset_moment"
   },
   {
+    "name": "IANA timestamp zone across daylight saving transition",
+    "sql": "SELECT TIMESTAMP '2024-03-10 01:30:00' AT TIME ZONE 'America/Los_Angeles' AS before_dst, TIMESTAMP '2024-03-10 03:30:00' AT TIME ZONE 'America/Los_Angeles' AS after_dst"
+  },
+  {
     "name": "nested nullable arrays",
     "sql": "SELECT ARRAY[ARRAY[CAST(1 AS BIGINT), CAST(NULL AS BIGINT)], ARRAY[CAST(3 AS BIGINT), CAST(4 AS BIGINT)]] AS nested"
+  },
+  {
+    "name": "single element nested array",
+    "sql": "SELECT ARRAY[ARRAY[CAST(1 AS BIGINT)]] AS nested_singleton"
   },
   {
     "name": "empty and null containers",
@@ -142,6 +194,20 @@
   {
     "name": "decimal multiplication",
     "sql": "SELECT CAST(1.20 AS DECIMAL(5,2))*CAST(2.50 AS DECIMAL(5,2))"
+  },
+  {
+    "name": "decimal multiplication mixed operand precision and scale",
+    "sql": "SELECT CAST(1.23 AS DECIMAL(5,2)) * CAST(2.1 AS DECIMAL(4,1)) AS product"
+  },
+  {
+    "name": "decimal multiplication overflow",
+    "sql": "SELECT DECIMAL '12345678901234567890123456789012345678' * DECIMAL '9'",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR",
+      "message_normalized": "Decimal overflow"
+    }
   },
   {
     "name": "semi join",

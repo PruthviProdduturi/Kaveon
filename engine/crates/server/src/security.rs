@@ -399,6 +399,7 @@ mod tests {
             )
             .unwrap(),
             cluster: tokio::sync::RwLock::new(crate::cluster::ClusterState::new(&config)),
+            catalog_sync_lock: tokio::sync::Mutex::new(()),
             catalog: tokio::sync::RwLock::new(Arc::new(crate::PublishedCatalog {
                 manager: kaveon_core::CatalogManager::new("kaveon", "default"),
                 snapshot_id,

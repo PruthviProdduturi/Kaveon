@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use arrow::array::{Array, AsArray, RecordBatch};
-use arrow::datatypes::{DataType, Int32Type, SchemaRef};
+use arrow::datatypes::{DataType, Int32Type, Schema, SchemaRef};
 use kaveon_core::{BatchOperator, KaveonError, OperatorMemoryAccount, ReservationSlab, Result};
 
 use crate::aggregate::AggregateValue;
@@ -17,6 +18,7 @@ pub struct SetOpOperator {
     left: Box<dyn BatchOperator>,
     right: Box<dyn BatchOperator>,
     mode: SetOpMode,
+    schema: SchemaRef,
     right_set: Option<HashSet<Vec<AggregateValue>>>,
     right_counts: Option<HashMap<Vec<AggregateValue>, usize>>,
     emitted: HashSet<Vec<AggregateValue>>,
@@ -30,10 +32,12 @@ impl SetOpOperator {
         right: Box<dyn BatchOperator>,
         mode: SetOpMode,
     ) -> Self {
+        let schema = setop_schema(left.schema(), right.schema());
         Self {
             left,
             right,
             mode,
+            schema,
             right_set: None,
             right_counts: None,
             emitted: HashSet::new(),
@@ -61,18 +65,29 @@ impl SetOpOperator {
     }
 
     fn build_right_set(&mut self) -> Result<()> {
-        // Rows compare by value, so a dictionary-encoded side is its value type.
-        let logical = |schema: &SchemaRef| {
-            schema
+        if self.left.schema().fields().len() != self.right.schema().fields().len()
+            || self.schema.fields().len() != self.left.schema().fields().len()
+            || self
+                .left
+                .schema()
                 .fields()
                 .iter()
-                .map(|field| match field.data_type() {
-                    DataType::Dictionary(_, values) => values.as_ref().clone(),
-                    other => other.clone(),
+                .zip(self.schema.fields())
+                .any(|(left, output)| {
+                    common_type(left.data_type(), output.data_type()).as_ref()
+                        != Some(output.data_type())
                 })
-                .collect::<Vec<_>>()
-        };
-        if logical(self.left.schema()) != logical(self.right.schema()) {
+            || self
+                .right
+                .schema()
+                .fields()
+                .iter()
+                .zip(self.schema.fields())
+                .any(|(right, output)| {
+                    common_type(right.data_type(), output.data_type()).as_ref()
+                        != Some(output.data_type())
+                })
+        {
             return Err(KaveonError::Execution(
                 "set operation input column types must match".into(),
             ));
@@ -80,6 +95,7 @@ impl SetOpOperator {
         let mut set = HashSet::new();
         let mut counts = HashMap::new();
         while let Some(batch) = self.right.next_batch()? {
+            let batch = coerce_batch(batch, &self.schema)?;
             let _workspace = self
                 .memory
                 .as_ref()
@@ -109,9 +125,115 @@ impl SetOpOperator {
     }
 }
 
+fn logical_type(data_type: &DataType) -> &DataType {
+    match data_type {
+        DataType::Dictionary(_, value) => value.as_ref(),
+        other => other,
+    }
+}
+
+fn common_integer_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    let width = |data_type: &DataType| match data_type {
+        DataType::Int8 => Some(8),
+        DataType::Int16 => Some(16),
+        DataType::Int32 => Some(32),
+        DataType::Int64 => Some(64),
+        _ => None,
+    };
+    Some(match width(left)?.max(width(right)?) {
+        8 => DataType::Int8,
+        16 => DataType::Int16,
+        32 => DataType::Int32,
+        64 => DataType::Int64,
+        _ => unreachable!("supported signed integer width"),
+    })
+}
+
+fn common_decimal_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    let (
+        DataType::Decimal128(left_precision, left_scale),
+        DataType::Decimal128(right_precision, right_scale),
+    ) = (left, right)
+    else {
+        return None;
+    };
+    let scale = (*left_scale).max(*right_scale);
+    let integer_digits = (i16::from(*left_precision) - i16::from(*left_scale))
+        .max(i16::from(*right_precision) - i16::from(*right_scale));
+    let precision = (integer_digits + i16::from(scale)).min(38);
+    Some(DataType::Decimal128(precision as u8, scale))
+}
+
+fn common_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    let left = logical_type(left);
+    let right = logical_type(right);
+    if left == right {
+        return Some(left.clone());
+    }
+    if left == &DataType::Null {
+        return Some(right.clone());
+    }
+    if right == &DataType::Null {
+        return Some(left.clone());
+    }
+    common_integer_type(left, right).or_else(|| common_decimal_type(left, right))
+}
+
+fn setop_schema(left: &SchemaRef, right: &SchemaRef) -> SchemaRef {
+    let fields = left
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(index, left_field)| {
+            let right_field = right.fields().get(index);
+            let data_type = right_field
+                .and_then(|field| common_type(left_field.data_type(), field.data_type()))
+                .unwrap_or_else(|| logical_type(left_field.data_type()).clone());
+            Arc::new(
+                left_field
+                    .as_ref()
+                    .clone()
+                    .with_data_type(data_type)
+                    .with_nullable(
+                        left_field.is_nullable()
+                            || right_field.is_some_and(|field| field.is_nullable()),
+                    ),
+            )
+        })
+        .collect::<Vec<_>>();
+    Arc::new(Schema::new_with_metadata(fields, left.metadata().clone()))
+}
+
+fn coerce_batch(batch: RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> {
+    if batch.schema().as_ref() == schema.as_ref() {
+        return Ok(batch);
+    }
+    if batch.num_columns() != schema.fields().len() {
+        return Err(KaveonError::Execution(
+            "set operation input column counts must match".into(),
+        ));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .map(|(column, field)| {
+            if logical_type(column.data_type()) == field.data_type()
+                && column.data_type() == field.data_type()
+            {
+                Ok(Arc::clone(column))
+            } else {
+                arrow::compute::cast(column, field.data_type())
+                    .map_err(|error| KaveonError::Execution(format!("setop cast: {error}")))
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(RecordBatch::try_new(schema.clone(), columns)?)
+}
+
 impl BatchOperator for SetOpOperator {
     fn schema(&self) -> &SchemaRef {
-        self.left.schema()
+        &self.schema
     }
 
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
@@ -126,6 +248,7 @@ impl BatchOperator for SetOpOperator {
                 self.reservations.clear();
                 return Ok(None);
             };
+            let batch = coerce_batch(batch, &self.schema)?;
             let _workspace = self
                 .memory
                 .as_ref()
@@ -338,8 +461,8 @@ mod tests {
 
     use arrow::array::{
         ArrayRef, Date32Array, Decimal128Array, DictionaryArray, Float32Array, Int32Array,
-        Int32Builder, LargeStringArray, ListArray, ListBuilder, MapArray, StringArray, StructArray,
-        UInt8Array,
+        Int32Builder, Int64Array, LargeStringArray, ListArray, ListBuilder, MapArray, StringArray,
+        StructArray, UInt8Array,
     };
     use arrow::buffer::{OffsetBuffer, ScalarBuffer};
     use arrow::datatypes::{DataType, Field, Schema};
@@ -412,6 +535,27 @@ mod tests {
             }
             assert_eq!(strings(batches), expected);
         }
+    }
+
+    #[test]
+    fn except_distinct_normalizes_integer_width_and_emits_one_null() {
+        let left = side(Arc::new(Int64Array::from(vec![
+            Some(1),
+            Some(1),
+            None,
+            None,
+        ])));
+        let right = side(Arc::new(Int32Array::from(vec![Some(1)])));
+        let mut operator = SetOpOperator::new(left, right, SetOpMode::Except);
+        assert_eq!(operator.schema().field(0).data_type(), &DataType::Int64);
+
+        let batch = operator.next_batch().unwrap().unwrap();
+        let values = batch
+            .column(0)
+            .as_primitive::<arrow::datatypes::Int64Type>();
+        assert_eq!(values.len(), 1);
+        assert!(values.is_null(0));
+        assert!(operator.next_batch().unwrap().is_none());
     }
 
     #[test]

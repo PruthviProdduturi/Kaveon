@@ -20,6 +20,34 @@ const HASH_ROW_OVERHEAD_BYTES: u64 = 64;
 const OUTPUT_INDEX_BYTES_PER_ROW: u64 = 32;
 const OUTPUT_INDEX_GROWTH_ROWS: usize = 1_024;
 const OUTPUT_BATCH_ROWS: usize = 8_192;
+/// Keep local exact build-key filters small enough that their cloned index
+/// and storage literal list have a predictable, bounded memory cost.
+const LOCAL_RUNTIME_FILTER_MAX_BUILD_ROWS: usize = 4_096;
+const LOCAL_RUNTIME_FILTER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const LOCAL_HASH_JOIN_RUNTIME_FILTER_ENV: &str = "KAVEON_LOCAL_HASH_JOIN_RUNTIME_FILTERS";
+
+fn parse_local_hash_join_runtime_filter(value: Option<&str>) -> Result<bool> {
+    let Some(value) = value else {
+        return Ok(true);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(exec_err(format!(
+            "{LOCAL_HASH_JOIN_RUNTIME_FILTER_ENV} must be true or false"
+        ))),
+    }
+}
+
+fn local_hash_join_runtime_filter_enabled() -> Result<bool> {
+    match std::env::var(LOCAL_HASH_JOIN_RUNTIME_FILTER_ENV) {
+        Ok(value) => parse_local_hash_join_runtime_filter(Some(&value)),
+        Err(std::env::VarError::NotPresent) => parse_local_hash_join_runtime_filter(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(exec_err(format!(
+            "{LOCAL_HASH_JOIN_RUNTIME_FILTER_ENV} must contain valid Unicode"
+        ))),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinType {
@@ -38,6 +66,7 @@ pub struct HashJoin {
     join_type: JoinType,
     keys: Vec<(usize, usize)>,
     residual: Option<Expr>,
+    assert_single_match: bool,
     schema: SchemaRef,
     memory: Option<OperatorMemoryAccount>,
     emitted: bool,
@@ -516,28 +545,62 @@ impl BuildKeyFilter {
                 .collect::<Option<Vec<_>>>(),
             JoinIndex::Decimal256 {
                 first_rows, scale, ..
-            } => Some(
-                first_rows
-                    .keys()
-                    .map(|value| ScalarValue::Decimal256 {
-                        value: value.to_string(),
-                        precision: 76,
-                        scale: *scale,
-                    })
-                    .collect(),
-            ),
+            } => {
+                let DataType::Decimal256(precision, column_scale) =
+                    schema.field(self.keys[0].0).data_type()
+                else {
+                    return None;
+                };
+                if *column_scale != *scale
+                    || first_rows
+                        .keys()
+                        .any(|value| !decimal256_fits_precision(&value.to_string(), *precision))
+                {
+                    return None;
+                }
+                Some(
+                    first_rows
+                        .keys()
+                        .map(|value| ScalarValue::Decimal256 {
+                            value: value.to_string(),
+                            precision: *precision,
+                            scale: *scale,
+                        })
+                        .collect(),
+                )
+            }
             JoinIndex::Decimal128 {
                 first_rows, scale, ..
-            } => Some(
-                first_rows
-                    .keys()
-                    .map(|value| ScalarValue::Decimal128 {
-                        value: *value,
-                        precision: 38,
-                        scale: *scale,
-                    })
-                    .collect(),
-            ),
+            } => {
+                // The storage predicate validates decimal literals against the
+                // declared column precision. Arrow can carry raw Decimal128
+                // values outside that precision (for example i128::MIN in a
+                // Decimal128(38, 2) array); pushing one would turn this
+                // optional optimization into a query error. Keep the exact
+                // hash join as the fallback for such input.
+                let DataType::Decimal128(precision, column_scale) =
+                    schema.field(self.keys[0].0).data_type()
+                else {
+                    return None;
+                };
+                if *column_scale != *scale
+                    || first_rows
+                        .keys()
+                        .any(|value| !decimal128_fits_precision(*value, *precision))
+                {
+                    return None;
+                }
+                Some(
+                    first_rows
+                        .keys()
+                        .map(|value| ScalarValue::Decimal128 {
+                            value: *value,
+                            precision: *precision,
+                            scale: *scale,
+                        })
+                        .collect(),
+                )
+            }
             JoinIndex::Composite(entries) => {
                 let mut predicates = Vec::new();
                 for (key_index, (left, _)) in self.keys.iter().enumerate() {
@@ -600,6 +663,17 @@ impl BuildKeyFilter {
         let column = column?;
         (!values.is_empty()).then_some(StoragePredicate::In { column, values })
     }
+}
+
+fn decimal128_fits_precision(value: i128, precision: u8) -> bool {
+    value.unsigned_abs().to_string().len() <= usize::from(precision)
+}
+
+fn decimal256_fits_precision(value: &str, precision: u8) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.trim_start_matches('0').len() <= usize::from(precision)
 }
 
 impl BuiltSide {
@@ -688,9 +762,16 @@ struct JoinState {
     left_row: usize,
     match_offset: usize,
     match_rows: Vec<usize>,
+    // The common unique-key case should not allocate a one-element Vec for
+    // every probe row. Keep that hit inline; duplicate matches still use the
+    // ordered vector below.
+    match_single: Option<usize>,
     unmatched_right_row: usize,
     probe_finished: bool,
     _build_memory: Vec<MemoryReservation>,
+    /// Accounts for the bounded exact key index/literal list retained by the
+    /// probe source after accepting a pre-scan storage predicate.
+    _runtime_filter_memory: Option<MemoryReservation>,
     left_memory: Option<MemoryReservation>,
 }
 
@@ -763,6 +844,7 @@ impl HashJoin {
             join_type,
             keys: key_indices,
             residual,
+            assert_single_match: false,
             schema: Arc::new(Schema::new(fields)),
             memory: None,
             emitted: false,
@@ -778,6 +860,14 @@ impl HashJoin {
     /// satisfies the complete SQL `ON` condition.
     pub fn with_residual(mut self, residual: Option<Expr>) -> Self {
         self.residual = residual;
+        self
+    }
+
+    /// Enforce scalar-subquery cardinality after the complete ON condition,
+    /// including any residual predicate, has been evaluated for each probe
+    /// row. A single build row may still match multiple distinct probe rows.
+    pub fn with_single_match_assertion(mut self, enabled: bool) -> Self {
+        self.assert_single_match = enabled;
         self
     }
 
@@ -946,6 +1036,11 @@ impl BatchOperator for HashJoin {
         let result = (|| {
             let residual = self.residual.clone();
             if self.state.is_none() {
+                // PartitionedHashJoin applies its runtime filter before the
+                // probe source is opened (and records that at the source).
+                // A caller-supplied BuiltSide therefore must not install a
+                // second, local HashJoin filter over the same probe source.
+                let owns_build = self.prebuilt.is_none();
                 let built = match self.prebuilt.take() {
                     Some(built) => built,
                     None => {
@@ -962,6 +1057,11 @@ impl BatchOperator for HashJoin {
                         built
                     }
                 };
+                let runtime_filter_memory = if owns_build {
+                    self.apply_local_runtime_filter(&built)?
+                } else {
+                    None
+                };
                 self.state = Some(JoinState {
                     right: built.right,
                     index: built.index,
@@ -970,9 +1070,11 @@ impl BatchOperator for HashJoin {
                     left_row: 0,
                     match_offset: 0,
                     match_rows: Vec::new(),
+                    match_single: None,
                     unmatched_right_row: 0,
                     probe_finished: false,
                     _build_memory: built.reservations,
+                    _runtime_filter_memory: runtime_filter_memory,
                     left_memory: None,
                 });
             }
@@ -1001,6 +1103,7 @@ impl BatchOperator for HashJoin {
                             state.left_row = 0;
                             state.match_offset = 0;
                             state.match_rows.clear();
+                            state.match_single = None;
                         }
                         None => state.probe_finished = true,
                     }
@@ -1010,14 +1113,51 @@ impl BatchOperator for HashJoin {
                 let mut left_rows = Vec::new();
                 let mut right_rows = Vec::new();
                 let mut reservations = Vec::new();
-                while state.left_row < left.num_rows() && left_rows.len() < OUTPUT_BATCH_ROWS {
-                    if state.left_row.is_multiple_of(1024) {
-                        check_cancelled(self.memory.as_ref())?;
+                let unique_int64_rows = (self.join_type == JoinType::Inner
+                    && residual.is_none()
+                    && !self.assert_single_match)
+                    .then(|| state.index.as_ref().and_then(JoinIndex::unique_int64_rows))
+                    .flatten();
+                if let (Some(build_rows), [(probe_key_index, _)]) =
+                    (unique_int64_rows, self.keys.as_slice())
+                {
+                    // The usual fact-to-dimension BIGINT join has a unique
+                    // build key. Resolve the Arrow key array once per batch
+                    // and emit matching row indices directly; the general
+                    // path below must stay available for duplicate keys,
+                    // residual predicates and outer/semi/anti semantics.
+                    let probe_keys = left
+                        .column(*probe_key_index)
+                        .as_primitive::<arrow::datatypes::Int64Type>();
+                    while state.left_row < left.num_rows() && left_rows.len() < OUTPUT_BATCH_ROWS {
+                        let probe_row = state.left_row;
+                        if probe_row.is_multiple_of(1024) {
+                            check_cancelled(self.memory.as_ref())?;
+                        }
+                        state.left_row += 1;
+                        if probe_keys.is_valid(probe_row)
+                            && let Some(build_row) = build_rows.get(&probe_keys.value(probe_row))
+                        {
+                            push_output_pair(
+                                &mut left_rows,
+                                &mut right_rows,
+                                Some(probe_row as u64),
+                                Some(*build_row as u64),
+                                self.memory.as_ref(),
+                                &mut reservations,
+                            )?;
+                        }
                     }
-                    if state.match_rows.is_empty() && state.match_offset == 0 {
-                        let candidates =
-                            if self.join_type == JoinType::Cross || state.index.is_none() {
-                                (0..state.right.num_rows()).collect::<Vec<_>>()
+                } else {
+                    while state.left_row < left.num_rows() && left_rows.len() < OUTPUT_BATCH_ROWS {
+                        if state.left_row.is_multiple_of(1024) {
+                            check_cancelled(self.memory.as_ref())?;
+                        }
+                        if state.match_rows.is_empty() && state.match_offset == 0 {
+                            let candidates = if self.join_type == JoinType::Cross
+                                || state.index.is_none()
+                            {
+                                Some((0..state.right.num_rows()).collect::<Vec<_>>())
                             } else {
                                 state
                                     .index
@@ -1025,65 +1165,93 @@ impl BatchOperator for HashJoin {
                                     .map(|index| index.matches(left, state.left_row, &self.keys))
                                     .transpose()?
                                     .flatten()
-                                    .unwrap_or_default()
-                                    .to_vec()
+                                    .map(|matches| {
+                                        if residual.is_none() && matches.len() == 1 {
+                                            state.match_single = Some(matches[0]);
+                                            Vec::new()
+                                        } else {
+                                            matches.to_vec()
+                                        }
+                                    })
+                                    .or_else(|| Some(Vec::new()))
                             };
-                        state.match_rows = residual_matches(
-                            residual.as_ref(),
-                            left,
-                            &state.right,
-                            state.left_row,
-                            &candidates,
-                            &self.schema,
-                        )?;
-                    }
-                    let match_count = state.match_rows.len();
-                    if matches!(self.join_type, JoinType::Semi | JoinType::Anti) {
-                        let keep = (self.join_type == JoinType::Semi && match_count > 0)
-                            || (self.join_type == JoinType::Anti && match_count == 0);
-                        if keep {
-                            left_rows.push(Some(state.left_row as u64));
+                            if let Some(candidates) = candidates {
+                                state.match_rows = residual_matches(
+                                    residual.as_ref(),
+                                    left,
+                                    &state.right,
+                                    state.left_row,
+                                    &candidates,
+                                    &self.schema,
+                                )?;
+                                // Inner-join match order is not observable without an
+                                // explicit ORDER BY. Traverse duplicate build matches in
+                                // the LIFO order observed from Trino's hash join. Outer
+                                // joins retain their established input-order behavior.
+                                if self.join_type == JoinType::Inner {
+                                    state.match_rows.reverse();
+                                }
+                            }
                         }
-                        state.left_row += 1;
-                        state.match_offset = 0;
-                        state.match_rows.clear();
-                        continue;
-                    }
-                    if match_count == 0 {
-                        if matches!(self.join_type, JoinType::Left | JoinType::Full) {
+                        let match_count =
+                            state.match_rows.len() + usize::from(state.match_single.is_some());
+                        if self.assert_single_match && match_count > 1 {
+                            return Err(KaveonError::ScalarSubqueryMultipleRows);
+                        }
+                        if matches!(self.join_type, JoinType::Semi | JoinType::Anti) {
+                            let keep = (self.join_type == JoinType::Semi && match_count > 0)
+                                || (self.join_type == JoinType::Anti && match_count == 0);
+                            if keep {
+                                left_rows.push(Some(state.left_row as u64));
+                            }
+                            state.left_row += 1;
+                            state.match_offset = 0;
+                            state.match_rows.clear();
+                            state.match_single = None;
+                            continue;
+                        }
+                        if match_count == 0 {
+                            if matches!(self.join_type, JoinType::Left | JoinType::Full) {
+                                push_output_pair(
+                                    &mut left_rows,
+                                    &mut right_rows,
+                                    Some(state.left_row as u64),
+                                    None,
+                                    self.memory.as_ref(),
+                                    &mut reservations,
+                                )?;
+                            }
+                            state.left_row += 1;
+                            state.match_offset = 0;
+                            state.match_rows.clear();
+                            state.match_single = None;
+                            continue;
+                        }
+                        while state.match_offset < match_count
+                            && left_rows.len() < OUTPUT_BATCH_ROWS
+                        {
+                            let right_row = state
+                                .match_single
+                                .unwrap_or_else(|| state.match_rows[state.match_offset]);
                             push_output_pair(
                                 &mut left_rows,
                                 &mut right_rows,
                                 Some(state.left_row as u64),
-                                None,
+                                Some(right_row as u64),
                                 self.memory.as_ref(),
                                 &mut reservations,
                             )?;
+                            if !state.matched_right.is_empty() {
+                                state.matched_right[right_row] = true;
+                            }
+                            state.match_offset += 1;
                         }
-                        state.left_row += 1;
-                        state.match_offset = 0;
-                        state.match_rows.clear();
-                        continue;
-                    }
-                    while state.match_offset < match_count && left_rows.len() < OUTPUT_BATCH_ROWS {
-                        let right_row = state.match_rows[state.match_offset];
-                        push_output_pair(
-                            &mut left_rows,
-                            &mut right_rows,
-                            Some(state.left_row as u64),
-                            Some(right_row as u64),
-                            self.memory.as_ref(),
-                            &mut reservations,
-                        )?;
-                        if !state.matched_right.is_empty() {
-                            state.matched_right[right_row] = true;
+                        if state.match_offset == match_count {
+                            state.left_row += 1;
+                            state.match_offset = 0;
+                            state.match_rows.clear();
+                            state.match_single = None;
                         }
-                        state.match_offset += 1;
-                    }
-                    if state.match_offset == match_count {
-                        state.left_row += 1;
-                        state.match_offset = 0;
-                        state.match_rows.clear();
                     }
                 }
                 if state.probe_finished
@@ -1153,6 +1321,73 @@ impl BatchOperator for HashJoin {
             self.output_memory = None;
         }
         result
+    }
+}
+
+impl HashJoin {
+    /// Push a bounded exact build-key set into a local probe source before it
+    /// opens. The hash join still checks every candidate, so the predicate is
+    /// only a safe scan reduction. Refuse the optimization when its duplicate
+    /// index/literal allocation cannot be charged to the query memory pool.
+    fn apply_local_runtime_filter(
+        &mut self,
+        built: &BuiltSide,
+    ) -> Result<Option<MemoryReservation>> {
+        if !local_hash_join_runtime_filter_enabled()?
+            || self.join_type != JoinType::Inner
+            || self.residual.is_some()
+            || self.keys.len() != 1
+            || built.is_empty()
+            || built.right.num_rows() > LOCAL_RUNTIME_FILTER_MAX_BUILD_ROWS
+        {
+            return Ok(None);
+        }
+        // Storage `IN` predicates are not yet qualified to preserve SQL
+        // equality for floating keys (notably -0.0 versus +0.0). Keep these
+        // joins on the exact hash-join path until every adapter is safe.
+        let (left_key, right_key) = self.keys[0];
+        let is_float_key = |data_type: &DataType| match data_type {
+            DataType::Float32 | DataType::Float64 => true,
+            DataType::Dictionary(_, value_type) => {
+                matches!(value_type.as_ref(), DataType::Float32 | DataType::Float64)
+            }
+            _ => false,
+        };
+        if is_float_key(self.left.schema().field(left_key).data_type())
+            || is_float_key(built.right.schema().field(right_key).data_type())
+        {
+            return Ok(None);
+        }
+        let Some(memory) = self.memory.as_ref() else {
+            return Ok(None);
+        };
+        // Include ample room for the cloned typed index, hash-table entries,
+        // owned UTF-8 keys and the `IN` literals. The row limit makes this
+        // bound finite even when all build values are distinct.
+        let source_bytes = built.right.get_array_memory_size() as u64;
+        let estimate = source_bytes
+            .saturating_mul(4)
+            .saturating_add((built.right.num_rows() as u64).saturating_mul(256));
+        if estimate == 0 || estimate > LOCAL_RUNTIME_FILTER_MAX_BYTES {
+            return Ok(None);
+        }
+        let reservation = match memory.reserve(estimate) {
+            Ok(reservation) => reservation,
+            // A runtime filter is optional. If the query cannot account for
+            // it, leave the probe unfiltered and let the exact join proceed.
+            Err(_) => return Ok(None),
+        };
+        let Some(filter) = BuildKeyFilter::from_built(built, &self.keys) else {
+            return Ok(None);
+        };
+        let Some(predicate) = filter.storage_predicate(self.left.schema()) else {
+            return Ok(None);
+        };
+        if self.left.apply_runtime_predicate(&predicate)? {
+            Ok(Some(reservation))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -1403,6 +1638,20 @@ enum JoinIndex {
 }
 
 impl JoinIndex {
+    /// Expose the common unique BIGINT build index so an inner join can probe
+    /// one Arrow batch without re-dispatching through the full index enum for
+    /// every row. A duplicate build key must use the general path because SQL
+    /// joins preserve every matching row.
+    fn unique_int64_rows(&self) -> Option<&AHashMap<i64, usize>> {
+        match self {
+            Self::Int64 {
+                first_rows,
+                duplicate_rows,
+            } if duplicate_rows.is_empty() => Some(first_rows),
+            _ => None,
+        }
+    }
+
     fn build(
         right: &RecordBatch,
         keys: &[(usize, usize)],
@@ -2297,25 +2546,19 @@ fn row_key(
                     let value = column
                         .as_primitive::<arrow::datatypes::Float32Type>()
                         .value(row);
-                    Key::Float32(if value == 0.0 {
-                        0
-                    } else if value.is_nan() {
-                        f32::NAN.to_bits()
-                    } else {
-                        value.to_bits()
-                    })
+                    if value.is_nan() {
+                        return Ok(None);
+                    }
+                    Key::Float32(if value == 0.0 { 0 } else { value.to_bits() })
                 }
                 DataType::Float64 => {
                     let value = column
                         .as_primitive::<arrow::datatypes::Float64Type>()
                         .value(row);
-                    Key::Float64(if value == 0.0 {
-                        0
-                    } else if value.is_nan() {
-                        f64::NAN.to_bits()
-                    } else {
-                        value.to_bits()
-                    })
+                    if value.is_nan() {
+                        return Ok(None);
+                    }
+                    Key::Float64(if value == 0.0 { 0 } else { value.to_bits() })
                 }
                 DataType::Utf8 => Key::Utf8(column.as_string::<i32>().value(row).to_owned()),
                 DataType::LargeUtf8 => Key::Utf8(column.as_string::<i64>().value(row).to_owned()),
@@ -2414,25 +2657,19 @@ fn row_key(
                             let value = values
                                 .as_primitive::<arrow::datatypes::Float32Type>()
                                 .value(dictionary_index);
-                            Key::Float32(if value == 0.0 {
-                                0
-                            } else if value.is_nan() {
-                                f32::NAN.to_bits()
-                            } else {
-                                value.to_bits()
-                            })
+                            if value.is_nan() {
+                                return Ok(None);
+                            }
+                            Key::Float32(if value == 0.0 { 0 } else { value.to_bits() })
                         }
                         DataType::Float64 => {
                             let value = values
                                 .as_primitive::<arrow::datatypes::Float64Type>()
                                 .value(dictionary_index);
-                            Key::Float64(if value == 0.0 {
-                                0
-                            } else if value.is_nan() {
-                                f64::NAN.to_bits()
-                            } else {
-                                value.to_bits()
-                            })
+                            if value.is_nan() {
+                                return Ok(None);
+                            }
+                            Key::Float64(if value == 0.0 { 0 } else { value.to_bits() })
                         }
                         DataType::Decimal128(_, scale) => Key::Decimal(
                             values
@@ -2641,6 +2878,24 @@ mod tests {
     };
     use arrow::datatypes::i256;
     use std::collections::VecDeque;
+
+    #[test]
+    fn local_hash_join_runtime_filter_switch_defaults_on_and_accepts_explicit_modes() {
+        assert!(parse_local_hash_join_runtime_filter(None).unwrap());
+        for value in ["true", "1", "yes", "on", " ON "] {
+            assert!(
+                parse_local_hash_join_runtime_filter(Some(value)).unwrap(),
+                "{value}"
+            );
+        }
+        for value in ["false", "0", "no", "off", " OFF "] {
+            assert!(
+                !parse_local_hash_join_runtime_filter(Some(value)).unwrap(),
+                "{value}"
+            );
+        }
+        assert!(parse_local_hash_join_runtime_filter(Some("sometimes")).is_err());
+    }
 
     struct Input {
         schema: SchemaRef,
@@ -3184,7 +3439,7 @@ mod tests {
     }
 
     #[test]
-    fn dictionary_float_join_keys_preserve_zero_nan_and_null_semantics() {
+    fn dictionary_float_join_keys_match_sql_zero_nan_and_null_semantics() {
         fn check(left_values: ArrayRef, right_values: ArrayRef, value_type: DataType) {
             let dictionary_type =
                 DataType::Dictionary(Box::new(DataType::Int32), Box::new(value_type));
@@ -3211,7 +3466,7 @@ mod tests {
             let batches = kaveon_core::collect_batches(&mut join).unwrap();
             assert_eq!(
                 concat_batches(join.schema(), &batches).unwrap().num_rows(),
-                2
+                1
             );
         }
         check(
@@ -3806,6 +4061,52 @@ mod tests {
     }
 
     #[test]
+    fn decimal128_runtime_filter_skips_values_outside_declared_precision() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "key",
+            DataType::Decimal128(38, 2),
+            true,
+        )]));
+        let values = |values: Vec<Option<i128>>| {
+            Arc::new(
+                Decimal128Array::from(values)
+                    .with_precision_and_scale(38, 2)
+                    .unwrap(),
+            ) as ArrayRef
+        };
+        // Arrow accepts raw i128 extrema even though they exceed Decimal(38)'s
+        // 38-digit precision. The optional storage filter must defer to the
+        // exact in-memory join instead of failing predicate validation.
+        let build = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![values(vec![Some(i128::MIN), Some(i128::MAX)])],
+        )
+        .unwrap();
+        let built = BuiltSide::build(&schema, &[build], &[(0, 0)], JoinType::Inner, None).unwrap();
+        let filter = BuildKeyFilter::from_built(&built, &[(0, 0)]).unwrap();
+        assert!(filter.storage_predicate(&schema).is_none());
+
+        let probe = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![values(vec![
+                Some(i128::MIN),
+                Some(0),
+                Some(i128::MAX),
+                None,
+            ])],
+        )
+        .unwrap();
+        assert_eq!(
+            filter
+                .filter_batch(&probe)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false), Some(true), Some(false)]
+        );
+    }
+
+    #[test]
     fn date64_runtime_filter_uses_typed_index_and_preserves_nulls() {
         let schema = Arc::new(Schema::new(vec![Field::new("day", DataType::Date64, true)]));
         let build = RecordBatch::try_new(
@@ -3940,8 +4241,60 @@ mod tests {
             vec![("id".into(), "id".into())],
         )
         .unwrap();
-        assert_eq!(join.next_batch().unwrap().unwrap().num_rows(), 2);
-        assert!(join.next_batch().unwrap().is_none());
+        let batches = kaveon_core::collect_batches(&mut join).unwrap();
+        let result = concat_batches(join.schema(), &batches).unwrap();
+        assert_eq!(result.num_rows(), 2);
+        assert_eq!(
+            result
+                .column(3)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("y"), Some("x")]
+        );
+    }
+
+    #[test]
+    fn left_join_single_hits_duplicates_nulls_and_order_are_preserved() {
+        let mut join = HashJoin::try_new(
+            Box::new(input(
+                vec![Some(2), Some(1), None, Some(3)],
+                vec!["two", "one", "null", "missing"],
+                "left_name",
+            )),
+            Box::new(input(
+                vec![Some(1), Some(1), Some(2), None],
+                vec!["one-a", "one-b", "two", "null"],
+                "right_name",
+            )),
+            JoinType::Left,
+            vec![("id".into(), "id".into())],
+        )
+        .unwrap();
+
+        let batches = kaveon_core::collect_batches(&mut join).unwrap();
+        let result = concat_batches(join.schema(), &batches).unwrap();
+        let left_ids = result
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let right_names = result
+            .column(3)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+
+        assert_eq!(
+            left_ids.iter().collect::<Vec<_>>(),
+            vec![Some(2), Some(1), Some(1), None, Some(3)]
+        );
+        assert_eq!(
+            right_names.iter().collect::<Vec<_>>(),
+            vec![Some("two"), Some("one-a"), Some("one-b"), None, None]
+        );
     }
 
     #[test]
@@ -4050,6 +4403,146 @@ mod tests {
             .downcast_ref::<Int32Array>()
             .unwrap();
         assert_eq!(right_values.iter().collect::<Vec<_>>(), vec![Some(3), None]);
+    }
+
+    #[test]
+    fn scalar_left_join_rejects_multiple_uncorrelated_matches() {
+        let left_schema = Arc::new(Schema::new(vec![Field::new(
+            "outer_id",
+            DataType::Int32,
+            false,
+        )]));
+        let right_schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int32,
+            false,
+        )]));
+        let left = RecordBatch::try_new(
+            Arc::clone(&left_schema),
+            vec![Arc::new(Int32Array::from(vec![1, 2]))],
+        )
+        .unwrap();
+        let right =
+            RecordBatch::try_new(right_schema, vec![Arc::new(Int32Array::from(vec![10, 20]))])
+                .unwrap();
+        let mut join = HashJoin::try_new_qualified_with_residual(
+            Box::new(Input::new(left)),
+            Box::new(Input::new(right)),
+            JoinType::Left,
+            Vec::new(),
+            Some("outer"),
+            Some("scalar"),
+            Some(Expr::Literal(ScalarValue::Bool(true))),
+        )
+        .unwrap()
+        .with_single_match_assertion(true);
+        let error = join.next_batch().unwrap_err();
+        assert!(
+            matches!(error, KaveonError::ScalarSubqueryMultipleRows),
+            "expected Trino's SUBQUERY_MULTIPLE_ROWS error, got {error}"
+        );
+    }
+
+    #[test]
+    fn scalar_left_join_checks_correlated_matches_after_residuals() {
+        let left_schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int32, false),
+            Field::new("threshold", DataType::Int32, false),
+        ]));
+        let right_schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int32, false),
+            Field::new("value", DataType::Int32, false),
+        ]));
+        let left = RecordBatch::try_new(
+            Arc::clone(&left_schema),
+            vec![
+                Arc::new(Int32Array::from(vec![2])),
+                Arc::new(Int32Array::from(vec![2])),
+            ],
+        )
+        .unwrap();
+        let right = RecordBatch::try_new(
+            right_schema,
+            vec![
+                Arc::new(Int32Array::from(vec![1, 1, 2, 2])),
+                Arc::new(Int32Array::from(vec![3, 10, 3, 4])),
+            ],
+        )
+        .unwrap();
+        let residual = Expr::BinaryOp {
+            left: Box::new(Expr::Column("left.threshold".into())),
+            op: kaveon_core::BinaryOp::Lt,
+            right: Box::new(Expr::Column("right.value".into())),
+        };
+        let mut join = HashJoin::try_new_qualified_with_residual(
+            Box::new(Input::new(left)),
+            Box::new(Input::new(right)),
+            JoinType::Left,
+            vec![("key".into(), "key".into())],
+            Some("left"),
+            Some("right"),
+            Some(residual),
+        )
+        .unwrap()
+        .with_single_match_assertion(true);
+        let error = join.next_batch().unwrap_err();
+        assert!(
+            matches!(error, KaveonError::ScalarSubqueryMultipleRows),
+            "two residual-qualified rows for one probe row must fail, got {error}"
+        );
+    }
+
+    #[test]
+    fn scalar_left_join_ignores_residual_rejected_duplicates_and_checks_per_outer_row() {
+        let left_schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int32, false),
+            Field::new("threshold", DataType::Int32, false),
+        ]));
+        let right_schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int32, false),
+            Field::new("value", DataType::Int32, false),
+        ]));
+        let left = RecordBatch::try_new(
+            Arc::clone(&left_schema),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 1])),
+                Arc::new(Int32Array::from(vec![5, 9])),
+            ],
+        )
+        .unwrap();
+        let right = RecordBatch::try_new(
+            right_schema,
+            vec![
+                Arc::new(Int32Array::from(vec![1, 1])),
+                Arc::new(Int32Array::from(vec![3, 10])),
+            ],
+        )
+        .unwrap();
+        let residual = Expr::BinaryOp {
+            left: Box::new(Expr::Column("left.threshold".into())),
+            op: kaveon_core::BinaryOp::Lt,
+            right: Box::new(Expr::Column("right.value".into())),
+        };
+        let mut join = HashJoin::try_new_qualified_with_residual(
+            Box::new(Input::new(left)),
+            Box::new(Input::new(right)),
+            JoinType::Left,
+            vec![("key".into(), "key".into())],
+            Some("left"),
+            Some("right"),
+            Some(residual),
+        )
+        .unwrap()
+        .with_single_match_assertion(true);
+        let batches = kaveon_core::collect_batches(&mut join).unwrap();
+        let result = concat_batches(join.schema(), &batches).unwrap();
+        assert_eq!(result.num_rows(), 2);
+        let values = result
+            .column(3)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        assert_eq!(values.values(), &[10, 10]);
     }
 
     #[test]
@@ -4390,5 +4883,133 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(true), Some(false), Some(false), Some(false)]
         );
+    }
+
+    #[test]
+    fn local_inner_join_pushes_bounded_exact_keys_into_delta_before_scan() {
+        use std::fs::{self, File};
+
+        use arrow::array::Int64Array;
+        use kaveon_core::{QueryMemoryPool, collect_batches};
+        use kaveon_storage::DeltaTableReader;
+        use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
+
+        struct TempDirectory(std::path::PathBuf);
+        impl Drop for TempDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let directory = TempDirectory(std::env::temp_dir().join(format!(
+            "kaveon-local-join-delta-runtime-filter-{}",
+            uuid::Uuid::new_v4()
+        )));
+        let table = directory.0.join("probe");
+        fs::create_dir_all(table.join("_delta_log")).unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+        let probe_values = (0..16).map(Some).collect::<Vec<_>>();
+        let probe_batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(probe_values))],
+        )
+        .unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_size(1)
+            .build();
+        let mut writer = ArrowWriter::try_new(
+            File::create(table.join("part-00000.parquet")).unwrap(),
+            Arc::clone(&schema),
+            Some(properties),
+        )
+        .unwrap();
+        writer.write(&probe_batch).unwrap();
+        writer.close().unwrap();
+        fs::write(
+            table.join("_delta_log/00000000000000000000.json"),
+            r#"{"add":{"path":"part-00000.parquet"}}"#,
+        )
+        .unwrap();
+
+        let run = |join_type: JoinType,
+                   build_values: Vec<Option<i64>>,
+                   residual: Option<Expr>,
+                   account_memory: bool| {
+            let delta = DeltaTableReader::new(&table).read().unwrap();
+            let metrics = delta.metrics();
+            let left = Box::new(crate::scan::ScanOperator::new(Box::new(delta), None).unwrap());
+            let build_batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(build_values))],
+            )
+            .unwrap();
+            let mut join = HashJoin::try_new(
+                left,
+                Box::new(Input::new(build_batch)),
+                join_type,
+                vec![("id".into(), "id".into())],
+            )
+            .unwrap()
+            .with_residual(residual);
+            let pool =
+                QueryMemoryPool::new("local-delta-runtime-filter", 64 * 1024 * 1024).unwrap();
+            if account_memory {
+                join.memory = Some(pool.operator("hash-join").unwrap());
+            }
+            let batches = collect_batches(&mut join).unwrap();
+            let result = if join_type == JoinType::Inner {
+                batches
+                    .iter()
+                    .flat_map(|batch| {
+                        batch
+                            .column(0)
+                            .as_primitive::<arrow::datatypes::Int64Type>()
+                            .iter()
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            drop(join);
+            (metrics.snapshot(), result, pool.snapshot().current_bytes)
+        };
+
+        let (filtered, rows, remaining) =
+            run(JoinType::Inner, vec![Some(2), None, Some(14)], None, true);
+        assert_eq!(rows, vec![Some(2), Some(14)]);
+        assert_eq!(filtered.runtime_filters_applied, 1);
+        assert_eq!(filtered.runtime_filter_values, 2);
+        assert!(filtered.row_groups_pruned() >= 14, "{filtered:?}");
+        assert_eq!(
+            remaining, 0,
+            "filter reservation must be released with join"
+        );
+
+        // Without a memory account the exact join still runs, but the optional
+        // predicate is not allocated or applied.
+        let (unaccounted, baseline_rows, _) =
+            run(JoinType::Inner, vec![Some(2), None, Some(14)], None, false);
+        assert_eq!(baseline_rows, rows);
+        assert_eq!(unaccounted.runtime_filters_applied, 0);
+
+        for (join_type, build_values, residual) in [
+            (JoinType::Left, vec![Some(2), Some(14)], None),
+            (JoinType::Anti, vec![Some(2), Some(14)], None),
+            (
+                JoinType::Inner,
+                vec![Some(2), Some(14)],
+                Some(Expr::Literal(ScalarValue::Bool(true))),
+            ),
+            (
+                JoinType::Inner,
+                (0..=LOCAL_RUNTIME_FILTER_MAX_BUILD_ROWS as i64)
+                    .map(Some)
+                    .collect(),
+                None,
+            ),
+        ] {
+            let (snapshot, _, _) = run(join_type, build_values, residual, true);
+            assert_eq!(snapshot.runtime_filters_applied, 0, "{join_type:?}");
+        }
     }
 }
