@@ -625,42 +625,46 @@ restart-to-miss all pass on the deployed image. Shared cross-coordinator
 invalidation, TTL-expiry evidence, and cache-backed transactional reads remain
 outside that qualification and must not be claimed from it.
 
-`transaction_compare.py` now produces the transaction input for the product SQL
-facade. It executes point read, insert, update, delete, conflicting update, and a
-three-record commit against identical logical records. PostgreSQL stores the
-fixture in a fresh disposable table; Kaveon uses a random ID prefix. Every timed
-operation is followed by a canonical `(id, revision, document_sha256)` state
-comparison. Runs alternate engine order and record individual latency samples.
+### Fabric Warehouse transaction workflow
 
-Both services must run in containers with identical CPU, memory, swap, affinity,
-and quota settings. Credentials are read from environment variables and are not
-written to the report:
+`fabric_transaction_workflow.py` probes a disposable Fabric Warehouse schema
+for rollback visibility, committed-state visibility, competing revision-guarded
+updates, statement-error cleanup, and run-scoped cleanup. It writes a sanitized
+receipt. It qualifies only the named Fabric endpoint, database, driver, and run;
+it does not establish Kaveon parity or comparative performance. The runner is
+fail-closed: the ODBC server must match the explicitly supplied Fabric endpoint,
+the connected database is checked before writes, and cleanup failure fails the
+receipt.
 
-Build the image from the exact commit under test. Start it with
-`KAVEON_PRODUCT_TRANSACTIONS_ENABLED=true`, the three
-`KAVEON_PRODUCT_ADLS_{ACCOUNT,CONTAINER,PREFIX}` values, its normal authenticated
-security configuration, and a read/write ADLS identity. Start PostgreSQL with
-the same Docker CPU and memory flags as the Kaveon container. Confirm both names
-are running with `docker inspect` before invoking the runner.
+The paired gate `fabric_transaction_pair.py` compares a passed Fabric receipt
+with a passed Kaveon product-record workflow receipt. It checks only shared
+workflow invariants: rollback visibility, atomic commit visibility, one-winner
+concurrent updates, and cleanup. It rejects mock or unidentified Fabric runs and
+does not claim general SQL or isolation-level parity, performance, capacity, or
+cost.
 
 ```powershell
-$env:KAVEON_QUALIFICATION_TOKEN = "<disposable qualification token>"
-$env:KAVEON_QUALIFICATION_POSTGRES_DSN = "host=127.0.0.1 port=15432 dbname=qualification user=qualification password=<local fixture password>"
-& engine/qualification/venv/Scripts/python.exe engine/qualification/transaction_compare.py `
-  --kaveon-url https://127.0.0.1:18443 --ca-cert tmp/kaveon-ca.crt `
-  --kaveon-container kaveon-transaction-benchmark `
-  --postgres-container kaveon-postgres-benchmark `
-  --warmups 5 --repetitions 30 `
-  --output tmp/qualification-transactions/report.json
+python engine/qualification/fabric_transaction_pair.py `
+  --fabric tmp/fabric-qualification/fabric-receipt.json `
+  --kaveon tmp/fabric-qualification/kaveon-receipt.json `
+  --output tmp/fabric-qualification/paired-report.json
 ```
 
-Point reads use only authenticated `GET /v1/product/{kind}/{id}`; the timed path
-never opens a transaction or filters the complete `BEGIN` snapshot. A missing,
-unauthorized, disabled, or malformed endpoint sets `bounded_point_read: false`,
-clears its samples, and returns exit code 2. `comparison_gate.py` independently
-requires that flag. A complete correctness and publication-scale run returns
-zero, but only the combined gate may decide whether the measured PostgreSQL
-throughput and p95 targets were met.
+The pair command is a receipt comparator, not a live runner. A live Fabric ODBC
+credential and a Kaveon product-transaction receipt producer are still required
+before it can issue a meaningful paired verdict. Until both are available, no
+Fabric/Kaveon transaction comparison is qualified. Keep all receipts local and
+sanitized; do not put credentials or connection strings in reports.
+
+Run the fail-closed receipt and Fabric-harness tests locally with:
+
+```powershell
+python -m unittest discover -s engine/qualification -p 'test_fabric_transaction*.py'
+```
+
+The earlier standalone transaction comparison script is not the qualification
+path for this goal. Use the Fabric workflow and paired receipt gate above; the
+live transaction performance and recovery comparison remains open.
 ## Offline immutable table-publication rehearsal
 
 `table_publication_rehearsal.py` verifies a captured table-publication report
