@@ -636,8 +636,25 @@ fail-closed: the ODBC server must match the explicitly supplied Fabric endpoint,
 the connected database is checked before writes, and cleanup failure fails the
 receipt.
 
+`kaveon_transaction_workflow.py` now produces the Kaveon side of the receipt.
+It uses a disposable local Kaveon coordinator with product transactions
+enabled, an admin bearer token, and a Docker container name. It creates random
+dataset IDs, checks rollback visibility, two-record commit visibility, and a
+simultaneous revision-CAS race, then deletes and verifies removal of every test
+record. `--allow-product-writes` is mandatory. Never point it at production or
+at product storage whose cleanup is not safe.
+
+```powershell
+$env:KAVEON_QUALIFICATION_TOKEN = "<disposable local admin token>"
+python engine/qualification/kaveon_transaction_workflow.py `
+  --endpoint http://127.0.0.1:18081 `
+  --container kaveon-transaction-qualification `
+  --output tmp/fabric-qualification/kaveon-receipt.json `
+  --allow-product-writes
+```
+
 The paired gate `fabric_transaction_pair.py` compares a passed Fabric receipt
-with a passed Kaveon product-record workflow receipt. It checks only shared
+with this passed Kaveon product-record workflow receipt. It checks only shared
 workflow invariants: rollback visibility, atomic commit visibility, one-winner
 concurrent updates, and cleanup. It rejects mock or unidentified Fabric runs and
 does not claim general SQL or isolation-level parity, performance, capacity, or
@@ -651,15 +668,15 @@ python engine/qualification/fabric_transaction_pair.py `
 ```
 
 The pair command is a receipt comparator, not a live runner. A live Fabric ODBC
-credential and a Kaveon product-transaction receipt producer are still required
-before it can issue a meaningful paired verdict. Until both are available, no
-Fabric/Kaveon transaction comparison is qualified. Keep all receipts local and
-sanitized; do not put credentials or connection strings in reports.
+credential and successful runs of both workflows are still required before it
+can issue a meaningful paired verdict. No Fabric/Kaveon transaction comparison
+is qualified until those receipts exist. Keep receipts local and sanitized; do
+not put credentials or connection strings in reports.
 
-Run the fail-closed receipt and Fabric-harness tests locally with:
+Run the fail-closed receipt and workflow tests locally with:
 
 ```powershell
-python -m unittest discover -s engine/qualification -p 'test_fabric_transaction*.py'
+python -m unittest discover -s engine/qualification -p 'test_*transaction*.py'
 ```
 
 The earlier standalone transaction comparison script is not the qualification
