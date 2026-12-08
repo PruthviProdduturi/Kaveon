@@ -386,7 +386,7 @@ impl ProductCatalogCommit {
     /// revision on an update or delete, the absence of a key on a create — is
     /// re-checked by `CatalogSnapshot::prepare` against whatever head the retry
     /// lands on. A write set that is still valid commits; one that another writer
-    /// has invalidated returns a conflict and is never retried.
+    /// has invalidated is rejected on its own merits and never retried.
     ///
     /// The rebase is safe to do here because `request_digest` covers the actor and
     /// the changes only — not `base` — so the operation keeps its identity across
@@ -497,8 +497,7 @@ cannot be told from a new operation"
         // head instead of trusting the base. A write set another writer has
         // invalidated is then rejected there, on its own merits.
         let mut request = request;
-        let rebasing_after_concurrent_commit = request.base != head.verified.snapshot.reference();
-        if rebasing_after_concurrent_commit {
+        if request.base != head.verified.snapshot.reference() {
             if !is_rebasable(&request) {
                 attempt.finish(TransactionOutcome::Conflict);
                 return (CommitOutcome::Conflict, false);
@@ -510,19 +509,23 @@ cannot be told from a new operation"
         let next = match head.verified.snapshot.prepare_verified(request.clone()) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                // A transaction reaches this path only after its write set was
-                // prepared successfully against the pinned base. If a concurrent
-                // commit moved the head and rebasing invalidates that write set,
-                // report a conflict to the caller; reserve Rejected for a write
-                // set that was invalid even against the head it named.
+                // A revision precondition that became stale while this
+                // transaction was open is an optimistic-write conflict. Keep
+                // it distinct from malformed or otherwise rejected writes so
+                // the API reports a conflict response and clients can retry
+                // only after rereading the record.
+                if is_stale_revision_conflict(&error.to_string()) {
+                    eprintln!(
+                        "[product-commit] revision conflict during prepare; operation {}",
+                        request.operation_id
+                    );
+                    attempt.finish(TransactionOutcome::Conflict);
+                    return (CommitOutcome::Conflict, false);
+                }
                 eprintln!(
                     "[product-commit] rejected by prepare: {error}; operation {}",
                     request.operation_id
                 );
-                if rebasing_after_concurrent_commit {
-                    attempt.finish(TransactionOutcome::Conflict);
-                    return (CommitOutcome::Conflict, false);
-                }
                 attempt.finish(TransactionOutcome::Rejected);
                 return (CommitOutcome::Rejected, false);
             }
@@ -1512,6 +1515,11 @@ fn is_rebasable(request: &PrepareChange) -> bool {
                 | CatalogChange::DeleteTypedRow { .. }
         )
     })
+}
+
+fn is_stale_revision_conflict(message: &str) -> bool {
+    message == "stale typed row revision"
+        || message.starts_with("stale product record revision for '")
 }
 
 fn finish_indeterminate(attempt: crate::product_metrics::TransactionAttempt<'_>) -> CommitOutcome {
@@ -2863,7 +2871,7 @@ real blob storage. What matters is how the time moves with the shard count."
     async fn a_stale_record_revision_is_a_conflict_and_never_retried() {
         // The retry must not paper over a real conflict: once another writer has
         // advanced the row, a write set carrying the old expected revision has
-        // to return a conflict, however many times it is rebased.
+        // to fail, however many times it is rebased.
         let storage = AdlsConditionalCommit::new(Arc::new(InMemory::new()));
         let catalog = catalog_with(storage.clone());
         let genesis = CatalogSnapshot::empty("snapshot-genesis").unwrap();
@@ -2924,6 +2932,16 @@ real blob storage. What matters is how the time moves with the shard count."
             reopened.product_records["dashboard/dash-1"].unique_values["owner_name"].as_str(),
             "alice/first"
         );
+    }
+
+    #[test]
+    fn only_stale_revision_preconditions_are_classified_as_conflicts() {
+        assert!(is_stale_revision_conflict("stale typed row revision"));
+        assert!(is_stale_revision_conflict(
+            "stale product record revision for 'dataset/orders'"
+        ));
+        assert!(!is_stale_revision_conflict("product record already exists"));
+        assert!(!is_stale_revision_conflict("dangling product reference"));
     }
 
     #[tokio::test]

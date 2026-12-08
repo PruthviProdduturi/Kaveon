@@ -145,6 +145,7 @@ def _execute(connection, sql: str, params=()):
     cursor = connection.cursor()
     try:
         cursor.execute(sql, *params)
+        return cursor.rowcount
     finally:
         cursor.close()
 
@@ -154,6 +155,13 @@ def _target_rows(connection, table: str):
 
 
 def _run_conflict(connection_factory, target: str, record_id: str) -> dict:
+    """Qualify competing revision-CAS writes, not unconditional last-write-wins.
+
+    Both sessions read the same revision before either attempts its update. A
+    successful writer must then update exactly that observed revision. The
+    final row must advance once, and the losing session must either affect no
+    rows or receive the database's serialization/deadlock SQLSTATE.
+    """
     barrier = threading.Barrier(2, timeout=20)
     outcomes = []
     outcome_lock = threading.Lock()
@@ -169,9 +177,21 @@ def _run_conflict(connection_factory, target: str, record_id: str) -> dict:
                 raise RuntimeError("Conflict probe did not read exactly one initial row")
             outcome["observed_revision"] = observed[0][0]
             barrier.wait()
-            _execute(connection, f"UPDATE {target} SET [revision] = [revision] + 1, [payload] = ? WHERE [id] = ?", (f"writer-{index}", record_id))
-            _execute(connection, "COMMIT TRANSACTION")
-            outcome["committed"] = True
+            affected = _execute(
+                connection,
+                f"UPDATE {target} SET [revision] = [revision] + 1, [payload] = ? "
+                "WHERE [id] = ? AND [revision] = ?",
+                (f"writer-{index}", record_id, observed[0][0]),
+            )
+            outcome["cas_update_rows"] = affected
+            if affected == 1:
+                _execute(connection, "COMMIT TRANSACTION")
+                outcome["committed"] = True
+            elif affected == 0:
+                _execute(connection, "ROLLBACK TRANSACTION")
+                outcome["cas_conflict"] = True
+            else:
+                raise RuntimeError("CAS update did not report an affected-row count")
         except BaseException as exc:
             outcome["error"] = safe_error(exc)
             try:
@@ -201,11 +221,25 @@ def _run_conflict(connection_factory, target: str, record_id: str) -> dict:
         final_connection.close()
     final = next((row for row in final_rows if row[0] == record_id), None)
     committed = sum(1 for outcome in outcomes if outcome["committed"])
+    losers = [outcome for outcome in outcomes if not outcome["committed"]]
+    initial_revisions = {outcome.get("observed_revision") for outcome in outcomes}
+    loser_rejected = len(losers) == 1 and (
+        losers[0].get("cas_conflict") is True
+        or (losers[0].get("error") or {}).get("sqlstate") == "40001"
+    )
     return {
         "writers": outcomes,
         "committed_writers": committed,
         "final_row": final,
-        "one_winner": committed == 1 and final is not None and final[2] in {"writer-0", "writer-1"},
+        "initial_revision": next(iter(initial_revisions)) if len(initial_revisions) == 1 else None,
+        "one_winner": (
+            committed == 1
+            and loser_rejected
+            and len(initial_revisions) == 1
+            and final is not None
+            and final[1] == next(iter(initial_revisions)) + 1
+            and final[2] in {"writer-0", "writer-1"}
+        ),
     }
 
 

@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 
-from fabric_transaction_workflow import finalize_status, quote_identifier, run, safe_error, state_digest, verify_endpoint, verify_target
+from fabric_transaction_workflow import _run_conflict, finalize_status, quote_identifier, run, safe_error, state_digest, verify_endpoint, verify_target
 
 
 class IdentityCursor:
@@ -47,6 +48,76 @@ class IdentityConnection:
 
 
 class FabricTransactionWorkflowSafetyTests(unittest.TestCase):
+    def test_competing_writer_probe_requires_revision_cas_and_one_advance(self):
+        class Store:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.row = ["race", 7, "baseline"]
+                self.statements = []
+
+        class Cursor:
+            def __init__(self, connection):
+                self.connection = connection
+                self.rows = []
+                self.rowcount = -1
+
+            def execute(self, sql, *params):
+                store = self.connection.store
+                store.statements.append(sql)
+                if sql.startswith("SELECT [revision], [payload]"):
+                    with store.lock:
+                        self.rows = [(store.row[1], store.row[2])]
+                elif sql.startswith("UPDATE "):
+                    store.lock.acquire()
+                    self.connection.has_update_lock = True
+                    payload, record_id, expected_revision = params
+                    if store.row[0] == record_id and store.row[1] == expected_revision:
+                        store.row[1] += 1
+                        store.row[2] = payload
+                        self.rowcount = 1
+                    else:
+                        self.rowcount = 0
+                elif sql == "COMMIT TRANSACTION" or sql == "ROLLBACK TRANSACTION":
+                    if self.connection.has_update_lock:
+                        self.connection.has_update_lock = False
+                        store.lock.release()
+                elif sql.startswith("SELECT [id], [revision], [payload]"):
+                    with store.lock:
+                        self.rows = [tuple(store.row)]
+                return self
+
+            def fetchall(self):
+                return self.rows
+
+            def close(self):
+                pass
+
+        class Connection:
+            def __init__(self, store):
+                self.store = store
+                self.has_update_lock = False
+
+            def cursor(self):
+                return Cursor(self)
+
+            def close(self):
+                if self.has_update_lock:
+                    self.has_update_lock = False
+                    self.store.lock.release()
+
+        store = Store()
+        outcome = _run_conflict(lambda: Connection(store), "[run].[target]", "race")
+
+        self.assertTrue(outcome["one_winner"], outcome)
+        self.assertEqual(outcome["committed_writers"], 1)
+        self.assertEqual(outcome["initial_revision"], 7)
+        self.assertEqual(outcome["final_row"][1], 8)
+        self.assertIn(
+            "WHERE [id] = ? AND [revision] = ?",
+            next(sql for sql in store.statements if sql.startswith("UPDATE ")),
+        )
+        self.assertEqual(sum(1 for writer in outcome["writers"] if writer.get("cas_conflict")), 1)
+
     def test_identifiers_are_quoted_only_after_validation(self):
         self.assertEqual(quote_identifier("kaveon_q_123abc"), "[kaveon_q_123abc]")
         for value in ("x]; DROP SCHEMA dbo;--", "has space", "", "1starts_with_digit"):
