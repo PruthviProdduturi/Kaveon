@@ -13,10 +13,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+from pathlib import PurePosixPath
+import re
 import secrets
 import shutil
 import statistics
@@ -51,6 +54,85 @@ def node_shape(worker_count: int, coordinator_cpus: float, coordinator_memory_gi
 
 def docker_json(*args: str) -> Any:
     return json.loads(subprocess.check_output(["docker", *args], text=True))
+
+
+def validate_volume_table_directory(value: str) -> str:
+    parts = value.split("/")
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("Existing volume table directory must be a normalized relative POSIX path")
+    if any(not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts):
+        raise ValueError("Existing volume table directory contains unsupported path characters")
+    return "/".join(parts)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compare_volume_file_manifests(expected: dict[str, str], actual: dict[str, str]) -> None:
+    if expected != actual:
+        missing = sorted(set(expected) - set(actual))
+        extra = sorted(set(actual) - set(expected))
+        changed = sorted(path for path in set(expected) & set(actual) if expected[path] != actual[path])
+        raise RuntimeError(
+            f"Existing Docker volume data differs from the Delta snapshot: "
+            f"missing={missing[:5]} extra={extra[:5]} changed={changed[:5]}"
+        )
+
+
+def verify_existing_data_volume(volume_name: str, table_directory: str, delta_root: Path,
+                                snapshot: dict[str, Any]) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", volume_name):
+        raise ValueError("Existing Docker volume name contains unsupported characters")
+    table_directory = validate_volume_table_directory(table_directory)
+    volume = docker_json("volume", "inspect", volume_name)[0]
+    if (volume.get("Labels") or {}).get("kaveon.qualification") != "distributed-504m":
+        raise ValueError("Existing Docker volume is not labeled as a distributed 504M qualification volume")
+
+    expected: dict[str, str] = {}
+    for entry in snapshot["log_manifest"]:
+        expected[f"_delta_log/{entry['name']}"] = entry["sha256"]
+    for entry in snapshot["files"]:
+        relative = PurePosixPath(entry["path"])
+        if len(relative.parts) != 1:
+            raise ValueError("The 504M qualification table must have flat active data files")
+        expected[relative.as_posix()] = file_sha256(delta_root.joinpath(*relative.parts))
+
+    script = (
+        "cd /volume/" + table_directory +
+        " && find . -type f -exec sha256sum {} \\; | sort"
+    )
+    output = subprocess.check_output(
+        ["docker", "run", "--rm", "--mount", f"type=volume,source={volume_name},target=/volume,readonly",
+         "alpine:3.20", "sh", "-ec", script],
+        text=True,
+    )
+    actual: dict[str, str] = {}
+    for line in output.splitlines():
+        digest, relative = line.split(None, 1)
+        relative = relative.removeprefix("./")
+        if relative in actual:
+            raise RuntimeError(f"Duplicate file in existing data volume: {relative}")
+        actual[relative] = digest
+    compare_volume_file_manifests(expected, actual)
+    content_manifest = [
+        {"path": path, "sha256": expected[path]}
+        for path in sorted(expected)
+    ]
+    return {
+        "directory": table_directory,
+        "docker_volume": volume_name,
+        "files": len(actual),
+        "content_verified": True,
+        "content_manifest_sha256": scale.sha256_bytes(
+            json.dumps(content_manifest, sort_keys=True, separators=(",", ":")).encode()
+        ),
+        "delta_log_manifest_sha256": snapshot["log_manifest_sha256"],
+    }
 
 
 def wait_cluster(base: str, names: list[str], expected_workers: int, timeout: int = 120) -> dict[str, Any]:
@@ -162,15 +244,27 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     schema_name = "dist504m_" + run_id
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    stage_parent = (scale.qualification_lake_root(args.scratch_root) / schema_name).resolve()
-    staged = stage_parent / "events"
-    stage_info = scale.stage_hardlinks(delta_root, snapshot, staged)
+    reuse_data_volume = bool(args.existing_data_volume)
+    if reuse_data_volume:
+        if not args.existing_volume_table_directory:
+            raise ValueError("--existing-data-volume requires --existing-volume-table-directory")
+        volume_table_directory = validate_volume_table_directory(args.existing_volume_table_directory)
+        stage_parent = None
+        stage_info = verify_existing_data_volume(
+            args.existing_data_volume, volume_table_directory, delta_root, snapshot,
+        )
+    else:
+        volume_table_directory = "events"
+        stage_parent = (scale.qualification_lake_root(args.scratch_root) / schema_name).resolve()
+        staged = stage_parent / "events"
+        stage_info = scale.stage_hardlinks(delta_root, snapshot, staged)
     image_info = docker_json("image", "inspect", args.docker_image)[0]
     trino_info = docker_json("inspect", scale.TRINO_CONTAINER)[0]
     wanted_trino_limits = {"NanoCpus": scale.CPU_LIMIT * 1_000_000_000, "Memory": scale.MEMORY_LIMIT}
     actual_trino_limits = {"NanoCpus": trino_info["HostConfig"].get("NanoCpus"), "Memory": trino_info["HostConfig"].get("Memory")}
     if not trino_info["State"]["Running"] or actual_trino_limits != wanted_trino_limits:
-        shutil.rmtree(stage_parent, ignore_errors=True)
+        if stage_parent is not None:
+            shutil.rmtree(stage_parent, ignore_errors=True)
         raise RuntimeError(f"Trino reference must be running at 4 CPU/8 GiB; found {actual_trino_limits}")
 
     network = "kaveon-dist504m-" + run_id
@@ -179,17 +273,20 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     base = f"http://127.0.0.1:{ports[0]}"
     trino_container = (
         f"kaveon-dist504m-trino-{run_id}"
-        if args.trino_data_docker_volume else scale.TRINO_CONTAINER
+        if args.trino_data_docker_volume or reuse_data_volume else scale.TRINO_CONTAINER
     )
-    trino_port = scale.free_port() if args.trino_data_docker_volume else scale.TRINO_PORT
+    trino_port = scale.free_port() if args.trino_data_docker_volume or reuse_data_volume else scale.TRINO_PORT
     trino_base = f"http://127.0.0.1:{trino_port}"
     image_id = image_info["Id"]
     trino_connection = None
     created_network = False
     created_trino_schema = False
     created_nodes: list[str] = []
-    use_data_volume = args.engine_data_docker_volume or args.trino_data_docker_volume
-    data_volume = f"kaveon-dist504m-data-{run_id}" if use_data_volume else None
+    use_data_volume = args.engine_data_docker_volume or args.trino_data_docker_volume or reuse_data_volume
+    data_volume = (
+        args.existing_data_volume if reuse_data_volume else
+        f"kaveon-dist504m-data-{run_id}" if use_data_volume else None
+    )
     created_data_volume = False
     created_trino = False
     report: dict[str, Any] = {
@@ -203,20 +300,22 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "runner_sha256": scale.sha256_bytes(Path(__file__).read_bytes()),
         },
         "data_snapshot": {k: v for k, v in snapshot.items() if k != "files"},
-        "input": {"table": str(delta_root), "schema": columns, "trino_hardlink_staging": stage_info},
+        "input": {"table": str(delta_root), "schema": columns, "data_staging": stage_info},
         "storage_comparison": {
-            "engine_data_mode": "docker_named_volume" if args.engine_data_docker_volume else "windows_host_bind_mount",
-            "trino_data_mode": "docker_named_volume" if args.trino_data_docker_volume else "existing_host_bind_mount",
+            "engine_data_mode": "docker_named_volume" if args.engine_data_docker_volume or reuse_data_volume else "windows_host_bind_mount",
+            "trino_data_mode": "docker_named_volume" if args.trino_data_docker_volume or reuse_data_volume else "existing_host_bind_mount",
             "same_payload_manifest": True,
             "same_storage_path_and_cache": (
-                bool(args.engine_data_docker_volume and args.trino_data_docker_volume)
+                bool((args.engine_data_docker_volume and args.trino_data_docker_volume) or reuse_data_volume)
                 or not bool(data_volume)
             ),
             "latency_comparison_eligible": (
-                bool(args.engine_data_docker_volume and args.trino_data_docker_volume)
+                bool((args.engine_data_docker_volume and args.trino_data_docker_volume) or reuse_data_volume)
                 or not bool(data_volume)
             ),
             "note": (
+                "Both engines read the same pre-existing, content-hash-verified Docker named volume."
+                if reuse_data_volume else
                 "Both engines read the same temporary Docker named volume and file set."
                 if args.engine_data_docker_volume and args.trino_data_docker_volume else
                 "Diagnostic only: Engine and Trino use different storage mounts; exact results remain comparable, elapsed times do not."
@@ -268,7 +367,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
     save("starting")
     try:
-        if data_volume:
+        if data_volume and not reuse_data_volume:
             subprocess.check_call(["docker", "volume", "create", "--label", "kaveon.qualification=distributed-504m", data_volume], stdout=subprocess.DEVNULL)
             created_data_volume = True
             copy_command = [
@@ -285,7 +384,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 raise RuntimeError(f"Docker volume copy did not report file verification: {copy_output}")
         subprocess.check_call(["docker", "network", "create", network], stdout=subprocess.DEVNULL)
         created_network = True
-        if args.trino_data_docker_volume:
+        if args.trino_data_docker_volume or reuse_data_volume:
             trino_mount = ["--mount", f"type=volume,source={data_volume},target=/qualification-lake,readonly"]
             catalog_file = scale.ROOT / "engine/qualification/catalog/lake.properties"
             trino_command = [
@@ -396,7 +495,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 (mount for mount in item.get("Mounts", []) if mount.get("Destination") == "/data"),
                 None,
             )
-            if args.engine_data_docker_volume and (
+            if (args.engine_data_docker_volume or reuse_data_volume) and (
                 not data_mount or data_mount.get("Name") != data_volume or data_mount.get("RW") is not False
             ):
                 raise RuntimeError(f"Engine node {item['Name']} did not mount the shared read-only data volume: {data_mount}")
@@ -413,7 +512,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             for ddl in (
                 "CREATE CATALOG IF NOT EXISTS Kaveon WITH (storage = 'local', base_path = '/data')",
                 "CREATE SCHEMA IF NOT EXISTS Kaveon.usage",
-                "CREATE TABLE IF NOT EXISTS Kaveon.usage.kaveon_events_enriched WITH (location = 'events', format = 'delta')",
+                f"CREATE TABLE IF NOT EXISTS Kaveon.usage.kaveon_events_enriched WITH (location = '{volume_table_directory}', format = 'delta')",
             ):
                 scale.kaveon_execute(session, base, {}, ddl)
 
@@ -450,8 +549,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         cursor.execute(f"CREATE SCHEMA lake.{schema_name}").fetchall()
         created_trino_schema = True
         trino_table_location = (
-            "local:///qualification-lake/events"
-            if args.trino_data_docker_volume else
+            f"local:///qualification-lake/{volume_table_directory}"
+            if args.trino_data_docker_volume or reuse_data_volume else
             f"local:///qualification-lake/{schema_name}/events"
         )
         cursor.execute(f"CREATE TABLE lake.{schema_name}.events ({columns_sql}) WITH (format='PARQUET', external_location='{trino_table_location}')").fetchall()
@@ -711,7 +810,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         if created_data_volume and data_volume:
             subprocess.run(["docker", "volume", "rm", data_volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         safe_root = (scale.ROOT / "tmp/qualification-lake").resolve()
-        if stage_parent.parent == safe_root:
+        if stage_parent is not None and stage_parent.parent == safe_root:
             shutil.rmtree(stage_parent, ignore_errors=True)
     report["finished_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     save("complete")
@@ -780,8 +879,21 @@ def main() -> int:
                         help="Mount the staged snapshot from a temporary Docker named volume into Engine nodes. Pair with --trino-data-docker-volume for a fair volume comparison.")
     parser.add_argument("--trino-data-docker-volume", action="store_true",
                         help="Run an isolated Trino reference container against the same temporary Docker named volume; combine with --engine-data-docker-volume for a matched Linux-volume comparison.")
+    parser.add_argument("--existing-data-volume",
+                        help="Reuse an existing labeled qualification volume after verifying every Delta log and active Parquet file by SHA-256.")
+    parser.add_argument("--existing-volume-table-directory",
+                        help="Relative POSIX path to the staged Delta table directory inside --existing-data-volume.")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    if bool(args.existing_data_volume) != bool(args.existing_volume_table_directory):
+        parser.error("--existing-data-volume and --existing-volume-table-directory must be provided together")
+    if args.existing_data_volume and (args.engine_data_docker_volume or args.trino_data_docker_volume):
+        parser.error("existing data volume mode cannot be combined with temporary volume flags")
+    if args.existing_volume_table_directory:
+        try:
+            validate_volume_table_directory(args.existing_volume_table_directory)
+        except ValueError as error:
+            parser.error(str(error))
     if args.warmups < 1 or args.repetitions < 1 or args.concurrency_repetitions < 1:
         parser.error("warmups, repetitions, and concurrency repetitions must all be positive")
     report = run(args)
