@@ -5340,6 +5340,10 @@ fn trino_expr_type(expression: &Expr) -> String {
                 .unwrap_or(3);
             format!("timestamp({precision}) with time zone")
         }
+        Expr::Function { name, args } if name.starts_with("DATE_ADD_") => args
+            .first()
+            .map(trino_expr_type)
+            .unwrap_or_else(|| "unknown".to_owned()),
         Expr::Function { name, args } if name.eq_ignore_ascii_case("DATE_TRUNC") => args
             .get(1)
             .map(trino_expr_type)
@@ -32036,6 +32040,28 @@ mod streamed_root_tests {
             metadata,
             vec![("month_start".to_owned(), "timestamp(3)".to_owned(), true)]
         );
+    }
+
+    #[test]
+    fn trino_describe_output_preserves_temporal_arithmetic_types() {
+        for (expr, ty) in [
+            ("DATE_ADD('day', 1, DATE '2024-02-29')", "date"),
+            (
+                "DATE_ADD('hour', 2, TIME '00:00:00.123 +05:30')",
+                "time(3) with time zone",
+            ),
+            (
+                "DATE_TRUNC('hour', TIMESTAMP '2024-02-29 23:59:59.123456 -03:30')",
+                "timestamp(6) with time zone",
+            ),
+        ] {
+            let metadata = trino_output_metadata(&format!("SELECT {expr} AS shifted")).unwrap();
+            assert_eq!(
+                metadata,
+                vec![("shifted".to_owned(), ty.to_owned(), true)],
+                "{expr}"
+            );
+        }
     }
 
     #[test]
