@@ -1,0 +1,310 @@
+[
+  {
+    "name": "codec from_big_endian_32(X'')",
+    "sql": "SELECT from_big_endian_32(X'') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_32(X'00')",
+    "sql": "SELECT from_big_endian_32(X'00') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_32(X'0123456789abcdef99')",
+    "sql": "SELECT from_big_endian_32(X'0123456789abcdef99') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_32(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT from_big_endian_32(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "codec from_big_endian_64(X'')",
+    "sql": "SELECT from_big_endian_64(X'') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_64(X'00')",
+    "sql": "SELECT from_big_endian_64(X'00') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_64(X'0123456789abcdef99')",
+    "sql": "SELECT from_big_endian_64(X'0123456789abcdef99') AS probe"
+  },
+  {
+    "name": "codec from_big_endian_64(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT from_big_endian_64(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "codec from_ieee754_32(X'')",
+    "sql": "SELECT from_ieee754_32(X'') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_32(X'00')",
+    "sql": "SELECT from_ieee754_32(X'00') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_32(X'0123456789abcdef99')",
+    "sql": "SELECT from_ieee754_32(X'0123456789abcdef99') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_32(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT from_ieee754_32(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "codec from_ieee754_64(X'')",
+    "sql": "SELECT from_ieee754_64(X'') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_64(X'00')",
+    "sql": "SELECT from_ieee754_64(X'00') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_64(X'0123456789abcdef99')",
+    "sql": "SELECT from_ieee754_64(X'0123456789abcdef99') AS probe"
+  },
+  {
+    "name": "codec from_ieee754_64(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT from_ieee754_64(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'')",
+    "sql": "SELECT from_utf8(X'') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'', '')",
+    "sql": "SELECT from_utf8(X'', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'', '🙂')",
+    "sql": "SELECT from_utf8(X'', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'', 65)",
+    "sql": "SELECT from_utf8(X'', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'c080')",
+    "sql": "SELECT from_utf8(X'c080') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'c080', '')",
+    "sql": "SELECT from_utf8(X'c080', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'c080', '🙂')",
+    "sql": "SELECT from_utf8(X'c080', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'c080', 65)",
+    "sql": "SELECT from_utf8(X'c080', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'eda080')",
+    "sql": "SELECT from_utf8(X'eda080') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'eda080', '')",
+    "sql": "SELECT from_utf8(X'eda080', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'eda080', '🙂')",
+    "sql": "SELECT from_utf8(X'eda080', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'eda080', 65)",
+    "sql": "SELECT from_utf8(X'eda080', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'80ff61')",
+    "sql": "SELECT from_utf8(X'80ff61') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'80ff61', '')",
+    "sql": "SELECT from_utf8(X'80ff61', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'80ff61', '🙂')",
+    "sql": "SELECT from_utf8(X'80ff61', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'80ff61', 65)",
+    "sql": "SELECT from_utf8(X'80ff61', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f880808080')",
+    "sql": "SELECT from_utf8(X'f880808080') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f880808080', '')",
+    "sql": "SELECT from_utf8(X'f880808080', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f880808080', '🙂')",
+    "sql": "SELECT from_utf8(X'f880808080', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f880808080', 65)",
+    "sql": "SELECT from_utf8(X'f880808080', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f09f9982')",
+    "sql": "SELECT from_utf8(X'f09f9982') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f09f9982', '')",
+    "sql": "SELECT from_utf8(X'f09f9982', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f09f9982', '🙂')",
+    "sql": "SELECT from_utf8(X'f09f9982', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f09f9982', 65)",
+    "sql": "SELECT from_utf8(X'f09f9982', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e282')",
+    "sql": "SELECT from_utf8(X'e282') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e282', '')",
+    "sql": "SELECT from_utf8(X'e282', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e282', '🙂')",
+    "sql": "SELECT from_utf8(X'e282', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e282', 65)",
+    "sql": "SELECT from_utf8(X'e282', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'efbfbdf0')",
+    "sql": "SELECT from_utf8(X'efbfbdf0') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'efbfbdf0', '')",
+    "sql": "SELECT from_utf8(X'efbfbdf0', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'efbfbdf0', '🙂')",
+    "sql": "SELECT from_utf8(X'efbfbdf0', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'efbfbdf0', 65)",
+    "sql": "SELECT from_utf8(X'efbfbdf0', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f5808080')",
+    "sql": "SELECT from_utf8(X'f5808080') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f5808080', '')",
+    "sql": "SELECT from_utf8(X'f5808080', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f5808080', '🙂')",
+    "sql": "SELECT from_utf8(X'f5808080', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'f5808080', 65)",
+    "sql": "SELECT from_utf8(X'f5808080', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e28241')",
+    "sql": "SELECT from_utf8(X'e28241') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e28241', '')",
+    "sql": "SELECT from_utf8(X'e28241', '') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e28241', '🙂')",
+    "sql": "SELECT from_utf8(X'e28241', '🙂') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'e28241', 65)",
+    "sql": "SELECT from_utf8(X'e28241', 65) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'ff', 'abc')",
+    "sql": "SELECT from_utf8(X'ff', 'abc') AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'ff', -1)",
+    "sql": "SELECT from_utf8(X'ff', -1) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'ff', 1114112)",
+    "sql": "SELECT from_utf8(X'ff', 1114112) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'ff', 55296)",
+    "sql": "SELECT from_utf8(X'ff', 55296) AS probe"
+  },
+  {
+    "name": "codec from_utf8(X'ff', CAST(NULL AS BIGINT))",
+    "sql": "SELECT from_utf8(X'ff', CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "codec from_base64url('+/8=')",
+    "sql": "SELECT from_base64url('+/8=') AS probe"
+  },
+  {
+    "name": "codec from_base64url('-_8')",
+    "sql": "SELECT from_base64url('-_8') AS probe"
+  },
+  {
+    "name": "codec from_base64('-_8=')",
+    "sql": "SELECT from_base64('-_8=') AS probe"
+  },
+  {
+    "name": "codec from_hex(X'ff00')",
+    "sql": "SELECT from_hex(X'ff00') AS probe"
+  },
+  {
+    "name": "codec from_hex('é')",
+    "sql": "SELECT from_hex('é') AS probe"
+  },
+  {
+    "name": "codec from_base64(X'ff00')",
+    "sql": "SELECT from_base64(X'ff00') AS probe"
+  },
+  {
+    "name": "codec from_hex(X'')",
+    "sql": "SELECT from_hex(X'') AS probe"
+  },
+  {
+    "name": "codec from_base64url('AB')",
+    "sql": "SELECT from_base64url('AB') AS probe"
+  },
+  {
+    "name": "codec from_base64url('A')",
+    "sql": "SELECT from_base64url('A') AS probe"
+  },
+  {
+    "name": "codec from_base64url('')",
+    "sql": "SELECT from_base64url('') AS probe"
+  },
+  {
+    "name": "codec from_base64url(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT from_base64url(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "codec to_base64url(X'')",
+    "sql": "SELECT to_base64url(X'') AS probe"
+  },
+  {
+    "name": "codec CAST('café 東京' AS VARBINARY)",
+    "sql": "SELECT CAST('café 東京' AS VARBINARY) AS probe"
+  },
+  {
+    "name": "codec CAST(X'00ff' AS VARBINARY)",
+    "sql": "SELECT CAST(X'00ff' AS VARBINARY) AS probe"
+  },
+  {
+    "name": "codec TRY_CAST('🙂' AS VARBINARY)",
+    "sql": "SELECT TRY_CAST('🙂' AS VARBINARY) AS probe"
+  },
+  {
+    "name": "codec CAST(NULL AS VARBINARY)",
+    "sql": "SELECT CAST(NULL AS VARBINARY) AS probe"
+  }
+]

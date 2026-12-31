@@ -1,9 +1,11 @@
 mod calendar;
 mod date_patterns;
 mod duration;
+mod endian;
 mod epoch;
 mod isofmt;
 mod isoparse;
+mod utf8;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
     Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, DurationMicrosecondArray,
@@ -2313,11 +2315,21 @@ fn url_decode_value(value: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&decoded).into_owned())
 }
 
+fn codec_bytes(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>> {
+    match array.data_type() {
+        DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => {
+            Ok(text_value(array, row)?.map(str::as_bytes))
+        }
+        _ => binary_value(array, row),
+    }
+}
+
 fn binary_value(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>> {
-    if array.is_null(row) {
+    if array.data_type() == &DataType::Null || array.is_null(row) {
         return Ok(None);
     }
     match array.data_type() {
+        DataType::BinaryView => Ok(Some(array.as_binary_view().value(row))),
         DataType::Binary => Ok(Some(array.as_binary::<i32>().value(row))),
         DataType::LargeBinary => Ok(Some(array.as_binary::<i64>().value(row))),
         DataType::FixedSizeBinary(_) => Ok(Some(
@@ -2337,9 +2349,8 @@ fn binary_value(array: &ArrayRef, row: usize) -> Result<Option<&[u8]>> {
     }
 }
 
-fn from_hex_value(value: &str) -> Result<Vec<u8>> {
-    let characters = value.chars().collect::<Vec<_>>();
-    if characters.len() % 2 != 0 {
+fn from_hex_value(characters: &[u8]) -> Result<Vec<u8>> {
+    if !characters.len().is_multiple_of(2) {
         return Err(KaveonError::InvalidFunctionArgument(format!(
             "invalid input length {}",
             characters.len()
@@ -2349,15 +2360,13 @@ fn from_hex_value(value: &str) -> Result<Vec<u8>> {
     for pair in characters.as_chunks::<2>().0 {
         let mut value = 0_u8;
         for character in pair {
-            let digit = character
-                .to_digit(16)
-                .filter(|_| character.is_ascii())
-                .ok_or_else(|| {
-                    KaveonError::InvalidFunctionArgument(format!(
-                        "not a hexadecimal digit: \"{character}\" = {}",
-                        u32::from(*character)
-                    ))
-                })? as u8;
+            let digit = char::from(*character).to_digit(16).ok_or_else(|| {
+                KaveonError::InvalidFunctionArgument(format!(
+                    "not a hexadecimal digit: \"{}\" = {}",
+                    char::from_u32(*character as i8 as u16 as u32).unwrap(),
+                    *character as i8
+                ))
+            })? as u8;
             value = (value << 4) | digit;
         }
         decoded.push(value);
@@ -2369,8 +2378,8 @@ fn from_hex_value(value: &str) -> Result<Vec<u8>> {
 /// but rejects whitespace, URL-safe alphabet characters, and malformed `=`
 /// placement. Validate the shape first so Kaveon preserves Trino's stable
 /// INVALID_FUNCTION_ARGUMENT messages before delegating byte decoding.
-fn from_base64_value(value: &str) -> Result<Vec<u8>> {
-    let bytes = value.as_bytes();
+fn from_base64_value(bytes: &[u8], url: bool) -> Result<Vec<u8>> {
+    let symbols = if url { b"-_" } else { b"+/" };
     let invalid = |message: String| KaveonError::InvalidFunctionArgument(message);
     if bytes.is_empty() {
         return Ok(Vec::new());
@@ -2381,7 +2390,7 @@ fn from_base64_value(value: &str) -> Result<Vec<u8>> {
         ));
     }
     for &byte in bytes {
-        if byte != b'=' && !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'/') {
+        if byte != b'=' && !byte.is_ascii_alphanumeric() && !symbols.contains(&byte) {
             let signed = i16::from(byte as i8);
             let hexadecimal = if signed < 0 {
                 format!("-{:x}", -signed)
@@ -2392,7 +2401,7 @@ fn from_base64_value(value: &str) -> Result<Vec<u8>> {
         }
     }
 
-    let mut normalized = value.to_owned();
+    let mut normalized = bytes.to_vec();
     if let Some(padding_start) = bytes.iter().position(|byte| *byte == b'=') {
         if bytes[padding_start..].iter().any(|byte| *byte != b'=') {
             return Err(invalid(
@@ -2426,11 +2435,15 @@ fn from_base64_value(value: &str) -> Result<Vec<u8>> {
         match bytes.len() % 4 {
             0 => {}
             1 => return Err(invalid("Last unit does not have enough valid bits".into())),
-            padding => normalized.extend(std::iter::repeat_n('=', 4 - padding)),
+            padding => normalized.extend(std::iter::repeat_n(b'=', 4 - padding)),
         }
     }
 
-    TRINO_BASE64
+    const URL_DECODER: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::URL_SAFE,
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+    );
+    (if url { URL_DECODER } else { TRINO_BASE64 })
         .decode(normalized)
         .map_err(|_| invalid("Last unit does not have enough valid bits".into()))
 }
@@ -10626,23 +10639,45 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, str::to_lowercase)
         }
-        "TO_BASE64" => {
+        "KAVEON_CAST_VARBINARY" => {
+            check_arity(name, args, 1)?;
+            if matches!(args[0].data_type(), DataType::Binary) {
+                return Ok(args[0].clone());
+            }
+            let mut out = BinaryBuilder::new();
+            for i in 0..num_rows {
+                out.append_option(codec_bytes(&args[0], i)?);
+            }
+            Ok(Arc::new(out.finish()))
+        }
+        "FROM_UTF8" => utf8::from_utf8(args, num_rows),
+        "FROM_BIG_ENDIAN_32" | "FROM_BIG_ENDIAN_64" | "FROM_IEEE754_32" | "FROM_IEEE754_64" => {
+            endian::evaluate(name, args, num_rows)
+        }
+        "TO_BASE64" | "TO_BASE64URL" => {
+            let encoder = if upper == "TO_BASE64URL" {
+                base64::engine::general_purpose::URL_SAFE
+            } else {
+                BASE64_STANDARD
+            };
             check_arity(name, args, 1)?;
             let mut result = StringBuilder::with_capacity(num_rows, 0);
             for row in 0..num_rows {
                 match binary_value(&args[0], row)? {
-                    Some(value) => result.append_value(BASE64_STANDARD.encode(value)),
+                    Some(value) => result.append_value(encoder.encode(value)),
                     None => result.append_null(),
                 }
             }
             Ok(Arc::new(result.finish()))
         }
-        "FROM_BASE64" => {
+        "FROM_BASE64" | "FROM_BASE64URL" => {
             check_arity(name, args, 1)?;
             let mut result = BinaryBuilder::with_capacity(num_rows, 0);
             for row in 0..num_rows {
-                match text_value(&args[0], row)? {
-                    Some(value) => result.append_value(from_base64_value(value)?),
+                match codec_bytes(&args[0], row)? {
+                    Some(value) => {
+                        result.append_value(from_base64_value(value, upper == "FROM_BASE64URL")?)
+                    }
                     None => result.append_null(),
                 }
             }
@@ -10792,7 +10827,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 1)?;
             let mut result = BinaryBuilder::with_capacity(num_rows, 0);
             for row in 0..num_rows {
-                match text_value(&args[0], row)? {
+                match codec_bytes(&args[0], row)? {
                     Some(value) => result.append_value(from_hex_value(value)?),
                     None => result.append_null(),
                 }
