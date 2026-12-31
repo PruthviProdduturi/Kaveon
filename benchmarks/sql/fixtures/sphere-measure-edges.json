@@ -1,0 +1,342 @@
+[
+  {
+    "name": "sphere measure antimeridian",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (179 0, -179 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure north pole crossing",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 89, 180 89)'))) AS probe"
+  },
+  {
+    "name": "sphere measure repeat",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 0 0, 1 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure empty line",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure empty polygon",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure hole",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'))) AS probe"
+  },
+  {
+    "name": "sphere measure dateline",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((179 0, -179 0, -179 2, 179 2, 179 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure polar",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((-135 85, -45 85, 45 85, 135 85, -135 85))'))) AS probe"
+  },
+  {
+    "name": "sphere measure pole vertex",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 90, 0 85, 45 85, 0 90))'))) AS probe"
+  },
+  {
+    "name": "sphere measure repeated vertex",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 1 0, 1 0, 1 1, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure zero area",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 1 0, 2 0, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure crossing",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 2 2, 0 2, 2 0, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure city route",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (-74.006 40.7128, -0.1278 51.5074, 139.6503 35.6762)'))) AS probe"
+  },
+  {
+    "name": "sphere measure closed route",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 1 0, 1 1, 0 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure antipodal endpoints",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 180 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure same meridian",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (-180 0, 180 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure south pole crossing",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (-90 -89.5, 90 -89.5)'))) AS probe"
+  },
+  {
+    "name": "sphere measure both poles",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 -90, 0 90)'))) AS probe"
+  },
+  {
+    "name": "sphere measure reverse square",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 0 2, 2 2, 2 0, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure same winding hole",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 4 2, 4 4, 2 4, 2 2))'))) AS probe"
+  },
+  {
+    "name": "sphere measure two holes",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (1 1, 1 2, 2 2, 2 1, 1 1), (5 5, 5 6, 6 6, 6 5, 5 5))'))) AS probe"
+  },
+  {
+    "name": "sphere measure southern polar cap",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((-135 -85, 135 -85, 45 -85, -45 -85, -135 -85))'))) AS probe"
+  },
+  {
+    "name": "sphere measure reverse polar cap",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((-135 85, 135 85, 45 85, -45 85, -135 85))'))) AS probe"
+  },
+  {
+    "name": "sphere measure southern dateline",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((179 -10, -179 -10, -179 -8, 179 -8, 179 -10))'))) AS probe"
+  },
+  {
+    "name": "sphere measure dateline hole",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((178 -2, -178 -2, -178 2, 178 2, 178 -2), (179 -1, 179 1, -179 1, -179 -1, 179 -1))'))) AS probe"
+  },
+  {
+    "name": "sphere measure triangle",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 1 0, 0 1, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure equator raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 1 0)')) AS probe"
+  },
+  {
+    "name": "sphere measure equator to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 1 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure antimeridian raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('LINESTRING (179 0, -179 0)')) AS probe"
+  },
+  {
+    "name": "sphere measure antimeridian to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('LINESTRING (179 0, -179 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure empty line raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "sphere measure empty line to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('LINESTRING EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure empty polygon raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "sphere measure empty polygon to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('POLYGON EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure polar raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('POLYGON ((-135 85, -45 85, 45 85, 135 85, -135 85))')) AS probe"
+  },
+  {
+    "name": "sphere measure polar to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('POLYGON ((-135 85, -45 85, 45 85, 135 85, -135 85))'))) AS probe"
+  },
+  {
+    "name": "sphere measure hole raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "sphere measure hole to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'))) AS probe"
+  },
+  {
+    "name": "sphere measure dateline raw geography",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('POLYGON ((179 0, -179 0, -179 2, 179 2, 179 0))')) AS probe"
+  },
+  {
+    "name": "sphere measure dateline to geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText('POLYGON ((179 0, -179 0, -179 2, 179 2, 179 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure equator preserve SRID",
+    "sql": "SELECT ST_AsEWKT(to_geometry(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 1 0)'), 4326)))) AS probe"
+  },
+  {
+    "name": "sphere measure equator measure with SRID",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 1 0)'), 4326))) AS probe"
+  },
+  {
+    "name": "sphere measure equator planar after round trip",
+    "sql": "SELECT ST_Length(to_geometry(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 1 0)'), 4326)))) AS probe"
+  },
+  {
+    "name": "sphere measure hole preserve SRID",
+    "sql": "SELECT ST_AsEWKT(to_geometry(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "sphere measure hole measure with SRID",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326))) AS probe"
+  },
+  {
+    "name": "sphere measure hole planar after round trip",
+    "sql": "SELECT ST_Area(to_geometry(to_spherical_geography(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid line latitude",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 2 91)'))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid line longitude",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (-181 0, 0 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid line Z",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING Z (0 0 1, 1 0 2)'))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid polygon latitude",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 1 0, 1 -91, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid polygon longitude",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 181 0, 1 1, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure invalid polygon Z",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON Z ((0 0 1, 1 0 2, 1 1 3, 0 0 1))'))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Area on equator",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 1 0)'))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Length on square",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 2, 0 2, 0 0))'))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Area on empty line",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('LINESTRING EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Length on empty polygon",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('POLYGON EMPTY'))) AS probe"
+  },
+  {
+    "name": "sphere measure raw null",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Area null",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText(CAST(NULL AS VARCHAR)))) AS probe"
+  },
+  {
+    "name": "sphere measure ST_Length null",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText(CAST(NULL AS VARCHAR)))) AS probe"
+  },
+  {
+    "name": "sphere measure to_geometry null",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_GeometryFromText(CAST(NULL AS VARCHAR)))) AS probe"
+  },
+  {
+    "name": "geographic LineString 0 {}",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[]}') AS probe"
+  },
+  {
+    "name": "geographic LineString 0 to_geojson_geometry({})",
+    "sql": "SELECT to_geojson_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[]}')) AS probe"
+  },
+  {
+    "name": "geographic LineString 0 ST_AsEWKT(to_geometry({}))",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[]}'))) AS probe"
+  },
+  {
+    "name": "geographic LineString 2 {}",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1,2],[3,4]]}') AS probe"
+  },
+  {
+    "name": "geographic LineString 2 to_geojson_geometry({})",
+    "sql": "SELECT to_geojson_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1,2],[3,4]]}')) AS probe"
+  },
+  {
+    "name": "geographic LineString 2 ST_AsEWKT(to_geometry({}))",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1,2],[3,4]]}'))) AS probe"
+  },
+  {
+    "name": "geographic Polygon 0 {}",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[]}') AS probe"
+  },
+  {
+    "name": "geographic Polygon 0 to_geojson_geometry({})",
+    "sql": "SELECT to_geojson_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[]}')) AS probe"
+  },
+  {
+    "name": "geographic Polygon 0 ST_AsEWKT(to_geometry({}))",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[]}'))) AS probe"
+  },
+  {
+    "name": "geographic Polygon 1 {}",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0,2],[2,2],[0,0]]]}') AS probe"
+  },
+  {
+    "name": "geographic Polygon 1 to_geojson_geometry({})",
+    "sql": "SELECT to_geojson_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0,2],[2,2],[0,0]]]}')) AS probe"
+  },
+  {
+    "name": "geographic Polygon 1 ST_AsEWKT(to_geometry({}))",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0,2],[2,2],[0,0]]]}'))) AS probe"
+  },
+  {
+    "name": "geographic Polygon 2 {}",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[3,0],[3,3],[0,0]],[[1,0.1],[2,0.1],[2,0.5],[1,0.1]]]}') AS probe"
+  },
+  {
+    "name": "geographic Polygon 2 to_geojson_geometry({})",
+    "sql": "SELECT to_geojson_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[3,0],[3,3],[0,0]],[[1,0.1],[2,0.1],[2,0.5],[1,0.1]]]}')) AS probe"
+  },
+  {
+    "name": "geographic Polygon 2 ST_AsEWKT(to_geometry({}))",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[3,0],[3,3],[0,0]],[[1,0.1],[2,0.1],[2,0.5],[1,0.1]]]}'))) AS probe"
+  },
+  {
+    "name": "geographic unbounded LineString",
+    "sql": "SELECT ST_Length(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[0,0],[200,0]]}')) AS probe"
+  },
+  {
+    "name": "geographic unbounded Polygon",
+    "sql": "SELECT ST_Area(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[200,0],[200,1],[0,0]]]}')) AS probe"
+  },
+  {
+    "name": "geographic input LineString [[1],[2]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1],[2]]}'))) AS probe"
+  },
+  {
+    "name": "geographic input LineString null",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":null}'))) AS probe"
+  },
+  {
+    "name": "geographic input LineString [[1,2,3],[2,3,4]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1,2,3],[2,3,4]]}'))) AS probe"
+  },
+  {
+    "name": "geographic input LineString [[1,2]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"LineString\",\"coordinates\":[[1,2]]}'))) AS probe"
+  },
+  {
+    "name": "geographic input Polygon [[]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[]]}'))) AS probe"
+  },
+  {
+    "name": "geographic input Polygon null",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":null}'))) AS probe"
+  },
+  {
+    "name": "geographic input Polygon [[[0,0],[0,1],[0,0]]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0,1],[0,0]]]}'))) AS probe"
+  },
+  {
+    "name": "geographic input Polygon [[[1,2],[1,4],[0,3]]]",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Polygon\",\"coordinates\":[[[1,2],[1,4],[0,3]]]}'))) AS probe"
+  }
+]

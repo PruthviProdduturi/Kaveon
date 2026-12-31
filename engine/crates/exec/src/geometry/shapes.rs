@@ -175,6 +175,12 @@ fn binary_points(
 }
 
 pub(super) fn parse_binary(input: &[u8]) -> Result<Shape> {
+    decode_binary(input, true)
+}
+
+// Preserve valid three-vertex WKT rings in internal Arrow payloads. Repair
+// short rings only on external WKB import, where that behavior is expected.
+pub(super) fn decode_binary(input: &[u8], repair_rings: bool) -> Result<Shape> {
     let Some((&order, mut data)) = input.split_first() else {
         return codec::parse_binary(input).map(Shape::Point);
     };
@@ -199,7 +205,7 @@ pub(super) fn parse_binary(input: &[u8]) -> Result<Shape> {
     let n = count(&mut data, little, 4)?;
     let mut rings = Vec::new();
     for _ in 0..n {
-        rings.push(binary_points(&mut data, little, srid, z, true)?);
+        rings.push(binary_points(&mut data, little, srid, z, repair_rings)?);
     }
     polygon(rings, srid)
 }

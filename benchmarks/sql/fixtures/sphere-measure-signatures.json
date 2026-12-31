@@ -1,0 +1,10 @@
+[
+  {
+    "name": "ST_Area(sphericalgeography) -> double",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 2, 0 2, 0 0))'))) AS probe"
+  },
+  {
+    "name": "ST_Length(sphericalgeography) -> double",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('LINESTRING (0 0, 1 0)'))) AS probe"
+  }
+]

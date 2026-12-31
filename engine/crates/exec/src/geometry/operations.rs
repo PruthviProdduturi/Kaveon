@@ -7,7 +7,7 @@ impl Shape {
             Self::Line(_, id) | Self::Polygon(_, id) => *id,
         }
     }
-    fn vertices(&self) -> impl Iterator<Item = &Point> {
+    pub(super) fn vertices(&self) -> impl Iterator<Item = &Point> {
         let (points, rings): (&[Point], &[Vec<Point>]) = match self {
             Self::Point(p) if p.empty => (&[], &[]),
             Self::Point(p) => (std::slice::from_ref(p), &[]),
@@ -27,6 +27,9 @@ impl Shape {
 
 // The payload is absent for points, keeping their coordinates directly accessible.
 pub(super) fn shape_column(values: Vec<Option<Shape>>) -> Result<ArrayRef> {
+    shape_column_as(values, false)
+}
+pub(super) fn shape_column_as(values: Vec<Option<Shape>>, spherical: bool) -> Result<ArrayRef> {
     let payload = BinaryArray::from_iter(values.iter().map(|v| match v {
         None | Some(Shape::Point(_)) => None,
         Some(s) => Some(shapes::as_binary(s, true)),
@@ -44,14 +47,14 @@ pub(super) fn shape_column(values: Vec<Option<Shape>>) -> Result<ArrayRef> {
             })
         })
         .collect();
-    encode(points, Some(payload))
+    encode(points, payload, spherical)
 }
 pub(super) fn read_shape(a: &ArrayRef, i: usize) -> Result<Shape> {
     let payload = a.as_struct().column(5).as_binary::<i32>();
     if payload.is_null(i) {
         Ok(Shape::Point(get(a, i)))
     } else {
-        shapes::parse_binary(payload.value(i))
+        shapes::decode_binary(payload.value(i), false)
     }
 }
 
