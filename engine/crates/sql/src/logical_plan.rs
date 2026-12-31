@@ -1538,11 +1538,15 @@ fn build_from_clause(select: &ast::Select, ctes: &Lowering) -> Result<LogicalPla
     }
     let mut inputs = select.from.iter();
     let first = inputs.next().expect("FROM was checked as non-empty");
-    let mut plan = table_factor_to_plan(&first.relation, ctes)?;
+    let mut plan = table_factor_to_plan(
+        &first.relation,
+        ctes,
+        !first.joins.is_empty() || select.from.len() > 1,
+    )?;
     plan = apply_joins(plan, &first.joins, ctes)?;
     for input in inputs {
         let right = apply_joins(
-            table_factor_to_plan(&input.relation, ctes)?,
+            table_factor_to_plan(&input.relation, ctes, true)?,
             &input.joins,
             ctes,
         )?;
@@ -1661,7 +1665,11 @@ fn normalize_unnest_expression_inner(expression: Expr) -> Expr {
     }
 }
 
-fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<LogicalPlan> {
+fn table_factor_to_plan(
+    factor: &ast::TableFactor,
+    ctes: &Lowering,
+    joining: bool,
+) -> Result<LogicalPlan> {
     match factor {
         ast::TableFactor::Table {
             name,
@@ -1886,16 +1894,21 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                             .collect(),
                     };
                 }
-                if let Some(alias) = alias {
-                    if alias.columns.is_empty()
+                // Inlining a CTE must preserve its relation name for join key resolution.
+                if let Some(qualifier) = alias_name
+                    .as_deref()
+                    .or(joining.then_some(table_name.as_str()))
+                {
+                    let aliases = alias.as_ref().map_or(&[][..], |a| a.columns.as_slice());
+                    if aliases.is_empty()
                         && let LogicalPlan::Scan {
                             alias: ref mut scan_alias,
                             ..
                         } = plan
                     {
-                        *scan_alias = Some(alias.name.value.clone());
+                        *scan_alias = Some(qualifier.to_owned());
                     } else if let Some(columns) = plan_output_columns(&plan) {
-                        let names = if alias.columns.is_empty() {
+                        let names = if aliases.is_empty() {
                             columns
                                 .iter()
                                 .map(|column| {
@@ -1903,8 +1916,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                                 })
                                 .collect::<Vec<_>>()
                         } else {
-                            alias
-                                .columns
+                            aliases
                                 .iter()
                                 .map(|column| column.name.value.clone())
                                 .collect::<Vec<_>>()
@@ -1919,7 +1931,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                                 .zip(names)
                                 .map(|(column, name)| Expr::Alias {
                                     expr: Box::new(Expr::Column(column)),
-                                    name: format!("{}.{}", alias.name.value, name),
+                                    name: format!("{qualifier}.{name}"),
                                 })
                                 .collect(),
                         };
@@ -2350,7 +2362,7 @@ fn plan_output_columns(plan: &LogicalPlan) -> Option<Vec<String>> {
 
 fn apply_joins(mut left: LogicalPlan, joins: &[ast::Join], ctes: &Lowering) -> Result<LogicalPlan> {
     for join in joins {
-        let right = table_factor_to_plan(&join.relation, ctes)?;
+        let right = table_factor_to_plan(&join.relation, ctes, true)?;
         let left_qualifier = join_relation_qualifier(&left);
         let right_qualifier = join_relation_qualifier(&right);
         let (join_type, constraint) = match &join.join_operator {
@@ -8893,6 +8905,21 @@ mod tests {
         )
         .expect("an inner CTE may shadow an outer CTE without being recursive");
         assert!(!format!("{plan:?}").is_empty());
+    }
+
+    #[test]
+    fn joined_ctes_preserve_implicit_qualifiers() {
+        let query = "WITH a(k) AS (VALUES 1,1,2,3), b(k,v) AS (VALUES (1,5),(1,7),(2,NULL)) SELECT a.k, count(b.k), sum(b.v) FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k ORDER BY a.k";
+        let plan = sql_to_logical_plan(query).unwrap();
+        let mut current = &plan;
+        while let [input] = current.inputs().as_slice() {
+            current = *input;
+        }
+        let LogicalPlan::Join { left, right, .. } = current else {
+            panic!("expected join")
+        };
+        assert_eq!(join_relation_qualifier(left).as_deref(), Some("a"));
+        assert_eq!(join_relation_qualifier(right).as_deref(), Some("b"));
     }
 
     #[test]
