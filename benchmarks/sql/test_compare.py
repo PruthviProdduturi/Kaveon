@@ -3,6 +3,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import argparse
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -11,14 +12,24 @@ import unittest
 from unittest import mock
 from urllib.parse import urlsplit
 
-try:
-    from . import artifact_identity, trino_sql_parity as parity
-except ImportError:
-    import artifact_identity
-    import trino_sql_parity as parity
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from engine.qualification import artifact_identity
+from benchmarks.sql import compare as parity
 
 
 class TrinoSqlParityTests(unittest.TestCase):
+    def test_extended_corpus_is_read_only_and_unambiguous(self):
+        fixtures = parity.FIXTURE.parent
+        cases, _ = parity.load_fixture_set([
+            *parity.DEFAULT_FIXTURES, fixtures / "sql-equations.json", fixtures / "numeric-signatures.json",
+        ])
+        self.assertGreaterEqual(len(cases), 282)
+        for case in cases:
+            self.assertTrue(case["sql"].strip().upper().startswith(("SELECT ", "WITH ", "VALUES ", "(")),
+                            case["name"])
+
     def test_shared_failures_are_not_parity(self):
         for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},
                         {"client_failure": {"name": "TimeoutError"}}, {"client_protocol_error": {}}):

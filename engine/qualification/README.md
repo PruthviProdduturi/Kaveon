@@ -115,23 +115,27 @@ client decoding, so this does not qualify
 preservation of the original offset in display formatting.
 
 ```powershell
-python engine/qualification/trino_sql_parity.py `
+python benchmarks/sql/compare.py `
   --kaveon http://127.0.0.1:8081 `
   --trino http://127.0.0.1:18080 `
   --kaveon-image-id sha256:<64-lowercase-hex-digits> `
   --output tmp/qualification-trino-sql-parity/report.json
 ```
 
-The report records each fixture name, digest, and case count. To run the full
-checked-in corpus, the default command above is sufficient; the equivalent
-explicit fixture list is:
+The report records each fixture name, digest, and case count. Use the following command to replay
+both suites and additional equation probes with eight concurrent sessions.
+Each round must match the first reference result. These checks cover correctness
+under load. Use the matched resource harness for performance measurements.
 
 ```powershell
-python engine/qualification/trino_sql_parity.py `
+python benchmarks/sql/compare.py `
   --kaveon http://127.0.0.1:8081 `
   --trino http://127.0.0.1:18080 `
-  --fixture engine/qualification/fixtures/trino-sql-parity.json `
-  --fixture engine/qualification/fixtures/trino-relational-parity.json `
+  --clients 8 --rounds 3 `
+  --fixture benchmarks/sql/fixtures/numeric-signatures.json `
+  --fixture benchmarks/sql/fixtures/sql-equations.json `
+  --fixture benchmarks/sql/fixtures/trino-sql-parity.json `
+  --fixture benchmarks/sql/fixtures/trino-relational-parity.json `
   --kaveon-image-id sha256:<64-lowercase-hex-digits> `
   --output tmp/qualification-trino-sql-parity/full-sql-parity.json
 ```

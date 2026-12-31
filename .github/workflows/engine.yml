@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - "engine/**"
+      - "benchmarks/sql/**"
       - "docs/engineering/sql-compatibility-gap-plan.md"
       - "docs/engineering/trino-parity-tracker.md"
       - ".github/workflows/engine.yml"
@@ -12,6 +13,7 @@ on:
     branches: [dev]
     paths:
       - "engine/**"
+      - "benchmarks/sql/**"
       - "docs/engineering/sql-compatibility-gap-plan.md"
       - "docs/engineering/trino-parity-tracker.md"
       - ".github/workflows/engine.yml"
@@ -62,7 +64,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           python -m pip install trino==0.339.0
-          python -m unittest -v engine.qualification.test_trino_sql_parity engine.qualification.test_trino_client_contract
+          python -m unittest -v benchmarks.sql.test_compare engine.qualification.test_trino_client_contract
 
       - uses: azure/setup-helm@v4.3.0
         with:

@@ -1,6 +1,7 @@
 """Run a small, pinned Trino/Kaveon SQL semantics differential on loopback only."""
 
 import argparse
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, time, timezone
@@ -20,10 +21,10 @@ from trino.auth import JWTAuthentication
 from trino.dbapi import connect
 from trino.exceptions import HttpError, TrinoDataError, TrinoQueryError
 
-try:
-    from .artifact_identity import image_id
-except ImportError:
-    from artifact_identity import image_id
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from engine.qualification.artifact_identity import image_id
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trino-sql-parity.json"
