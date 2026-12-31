@@ -204,6 +204,18 @@
     "sql": "SELECT ST_GeometryFromText('POINT (1 2)') AS shape"
   },
   {
+    "name": "decimal with bigint in both operand orders",
+    "sql": "SELECT CAST(1 AS BIGINT) + DECIMAL '1.2', DECIMAL '1.2' - CAST(1 AS BIGINT), CAST(1 AS BIGINT) % DECIMAL '1.2'"
+  },
+  {
+    "name": "real with decimal in both operand orders",
+    "sql": "SELECT CAST(1 AS REAL) + CAST(1.2 AS DECIMAL(3,1)), CAST(1.2 AS DECIMAL(3,1)) - CAST(1 AS REAL)"
+  },
+  {
+    "name": "real with bigint literal and nulls",
+    "sql": "SELECT CAST(n AS REAL) + 2147483649 FROM (VALUES (1),(NULL),(-2)) t(n) ORDER BY n"
+  },
+  {
     "name": "numeric widening from tinyint",
     "sql": "SELECT CAST(1 AS TINYINT) + CAST(2 AS TINYINT), CAST(1 AS TINYINT) + CAST(2 AS SMALLINT), CAST(1 AS TINYINT) + CAST(2 AS INTEGER), CAST(1 AS TINYINT) + CAST(2 AS BIGINT), CAST(1 AS TINYINT) + CAST(2 AS REAL), CAST(1 AS TINYINT) + CAST(2 AS DOUBLE)"
   },

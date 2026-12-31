@@ -5499,25 +5499,38 @@ fn trino_expr_type(expression: &Expr) -> String {
             | BinaryOp::Modulo => {
                 let left_type = trino_expr_type(left);
                 let right_type = trino_expr_type(right);
-                if matches!(op, BinaryOp::TrinoMultiply | BinaryOp::Divide)
-                    && (left_type.starts_with("decimal(") || right_type.starts_with("decimal("))
+                if (left_type.starts_with("decimal(") || right_type.starts_with("decimal("))
                     && let (Some((lp, ls)), Some((rp, rs))) = (
                         trino_decimal_operand(&left_type),
                         trino_decimal_operand(&right_type),
                     )
                 {
-                    let (p, s) = if *op == BinaryOp::Divide {
-                        kaveon_core::expr::trino_division_type(lp, ls, rp, rs)
-                    } else {
-                        kaveon_core::expr::trino_product_type(lp, ls, rp, rs)
+                    let (p, s) = match op {
+                        BinaryOp::Divide => kaveon_core::expr::trino_division_type(lp, ls, rp, rs),
+                        BinaryOp::Multiply | BinaryOp::TrinoMultiply => {
+                            kaveon_core::expr::trino_product_type(lp, ls, rp, rs)
+                        }
+                        BinaryOp::Plus | BinaryOp::Minus | BinaryOp::Modulo => {
+                            let scale = ls.max(rs);
+                            let a = lp.saturating_sub(ls as u8);
+                            let b = rp.saturating_sub(rs as u8);
+                            let integral = if *op == BinaryOp::Modulo {
+                                a.min(b)
+                            } else {
+                                a.max(b) + 1
+                            };
+                            ((integral + scale as u8).min(38), scale)
+                        }
+                        _ => unreachable!(),
                     };
                     return format!("decimal({p},{s})");
                 }
                 let numeric = |ty: &str| {
-                    matches!(
-                        ty,
-                        "tinyint" | "smallint" | "integer" | "bigint" | "real" | "double"
-                    )
+                    ty.starts_with("decimal(")
+                        || matches!(
+                            ty,
+                            "tinyint" | "smallint" | "integer" | "bigint" | "real" | "double"
+                        )
                 };
                 if numeric(&left_type) && numeric(&right_type) {
                     trino_common_type(&[left_type, right_type])
@@ -7718,6 +7731,15 @@ fn trino_value_to_wire(value: &serde_json::Value, presented_type: &str) -> serde
     }
     let data_type = trino_type_from_presented(presented_type)
         .unwrap_or_else(|| presented_type.trim().to_owned());
+    // REAL is binary32. Emit its shortest round-tripping decimal, without
+    // exposing the trailing digits introduced by JSON's binary64 storage.
+    if data_type == "real"
+        && let Some(number) = value.as_f64()
+        && let Ok(short) = (number as f32).to_string().parse::<f64>()
+        && short.is_finite()
+    {
+        return serde_json::json!(short);
+    }
     if data_type == "interval year to month"
         && let Some(wire) = trino_interval_year_month_wire(value)
     {
