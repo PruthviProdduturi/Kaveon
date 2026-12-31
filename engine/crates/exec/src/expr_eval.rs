@@ -1,6 +1,7 @@
 mod calendar;
 mod date_patterns;
 mod duration;
+mod epoch;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
     Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, DurationMicrosecondArray,
@@ -10282,6 +10283,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             &Int64Array::from(positions),
             None,
         )?);
+    }
+    if name.starts_with("__KAVEON_EPOCH_") || name.starts_with("__KAVEON_CURRENT_ZONE_") {
+        return epoch::evaluate(name, args, num_rows);
     }
     if upper == "CONVERT_TIMESTAMP_TZ" {
         check_arity(name, args, 1)?;

@@ -1,0 +1,130 @@
+[
+  {
+    "name": "epoch from_unixtime(DOUBLE '0')",
+    "sql": "SELECT from_unixtime(DOUBLE '0') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '0', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '0', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '0', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-0.0005')",
+    "sql": "SELECT from_unixtime(DOUBLE '-0.0005') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-0.0005', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '-0.0005', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-0.0005', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '-0.0005', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-0.0005', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '-0.0005', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0.0005')",
+    "sql": "SELECT from_unixtime(DOUBLE '0.0005') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0.0005', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '0.0005', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0.0005', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '0.0005', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '0.0005', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '0.0005', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-1.9999')",
+    "sql": "SELECT from_unixtime(DOUBLE '-1.9999') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-1.9999', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '-1.9999', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-1.9999', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '-1.9999', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-1.9999', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '-1.9999', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '1709251200.125')",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '1709251200.125', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '1709251200.125', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '1709251200.125', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-2208988800.35')",
+    "sql": "SELECT from_unixtime(DOUBLE '-2208988800.35') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-2208988800.35', 'UTC')",
+    "sql": "SELECT from_unixtime(DOUBLE '-2208988800.35', 'UTC') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-2208988800.35', 'Asia/Kolkata')",
+    "sql": "SELECT from_unixtime(DOUBLE '-2208988800.35', 'Asia/Kolkata') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime(DOUBLE '-2208988800.35', -4, -30)",
+    "sql": "SELECT from_unixtime(DOUBLE '-2208988800.35', -4, -30) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(1)",
+    "sql": "SELECT from_unixtime_nanos(1) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(-1)",
+    "sql": "SELECT from_unixtime_nanos(-1) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(999999999)",
+    "sql": "SELECT from_unixtime_nanos(999999999) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(-999999999)",
+    "sql": "SELECT from_unixtime_nanos(-999999999) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(1709251200123456789)",
+    "sql": "SELECT from_unixtime_nanos(1709251200123456789) AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(DECIMAL '-1000.5')",
+    "sql": "SELECT from_unixtime_nanos(DECIMAL '-1000.5') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(DECIMAL '1000.5')",
+    "sql": "SELECT from_unixtime_nanos(DECIMAL '1000.5') AS probe"
+  },
+  {
+    "name": "epoch from_unixtime_nanos(DECIMAL '1709251200123456789.50')",
+    "sql": "SELECT from_unixtime_nanos(DECIMAL '1709251200123456789.50') AS probe"
+  }
+]

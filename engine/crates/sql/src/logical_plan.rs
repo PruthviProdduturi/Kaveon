@@ -725,6 +725,18 @@ pub fn trino_logical_plan_with_session_timezone(
         return Err(sql_err("Trino session time zone must not be empty"));
     }
     let _ = visit_expressions_mut(&mut statements, &mut |expression: &mut ast::Expr| {
+        if let ast::Expr::Function(func) = expression {
+            let prefix = match func.name.to_string().to_ascii_uppercase().as_str() {
+                "CURRENT_TIMEZONE" => Some("__KAVEON_CURRENT_ZONE_"),
+                "FROM_UNIXTIME" => Some("__KAVEON_EPOCH_MS_"),
+                "FROM_UNIXTIME_NANOS" => Some("__KAVEON_EPOCH_NS_"),
+                _ => None,
+            };
+            if let Some(prefix) = prefix {
+                func.name =
+                    ast::ObjectName(vec![ast::Ident::new(format!("{prefix}{session_timezone}"))]);
+            }
+        }
         if let ast::Expr::AtTimeZone { time_zone, .. } = expression
             && let ast::Expr::Value(
                 ast::Value::SingleQuotedString(target) | ast::Value::DoubleQuotedString(target),
@@ -6290,6 +6302,43 @@ fn lower_ceil_floor(
     })
 }
 
+fn epoch_offset(hours: &Expr, minutes: &Expr) -> Result<String> {
+    // The integer binder wraps signed literals in an INTEGER cast.
+    let component = |value: &Expr| {
+        let literal = match value {
+            Expr::Cast {
+                expr,
+                data_type: CastTarget::Int32,
+            } => expr.as_ref(),
+            other => other,
+        };
+        match literal {
+            Expr::Literal(ScalarValue::Int64(n)) => Ok(*n),
+            _ => Err(sql_err(
+                "FROM_UNIXTIME requires literal integer hours and minutes",
+            )),
+        }
+    };
+    let hours = component(hours)?;
+    let minutes = component(minutes)?;
+    if !(-14..=14).contains(&hours) || !(-59..=59).contains(&minutes) {
+        return Err(sql_err("FROM_UNIXTIME offset is out of range"));
+    }
+    let total = hours * 60 + minutes;
+    if total.abs() > 14 * 60 {
+        return Err(sql_err("FROM_UNIXTIME offset exceeds 14 hours"));
+    }
+    if total == 0 {
+        return Ok("UTC".into());
+    }
+    let sign = if total < 0 { '-' } else { '+' };
+    Ok(format!(
+        "{sign}{:02}:{:02}",
+        total.abs() / 60,
+        total.abs() % 60
+    ))
+}
+
 fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
     let written_name = func.name.to_string().to_uppercase();
     let mut name = canonical_function_name(func);
@@ -6407,6 +6456,43 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         ast::FunctionArguments::None => Vec::new(),
         _ => return Err(sql_err(format!("unsupported function arguments in {name}"))),
     };
+
+    // Use the original spelling because canonical_function_name uppercases
+    // identifiers, including the case-sensitive IANA zone embedded by the session binder.
+    if let [identifier] = func.name.0.as_slice() {
+        let original = &identifier.value;
+        if let Some(session) = original.strip_prefix("__KAVEON_EPOCH_MS_") {
+            let zone = match args.as_slice() {
+                [_] => session.to_owned(),
+                [_, Expr::Literal(ScalarValue::Utf8(zone))] if !zone.is_empty() => zone.clone(),
+                [_, hours, minutes] => epoch_offset(hours, minutes)?,
+                _ => {
+                    return Err(sql_err(
+                        "FROM_UNIXTIME expects seconds and optionally a literal zone or literal hours and minutes",
+                    ));
+                }
+            };
+            args.truncate(1);
+            return Ok(Expr::Function {
+                name: format!("__KAVEON_EPOCH_MS_{zone}"),
+                args,
+            });
+        }
+        if original.starts_with("__KAVEON_CURRENT_ZONE_")
+            || original.starts_with("__KAVEON_EPOCH_NS_")
+        {
+            if original.starts_with("__KAVEON_CURRENT_ZONE_") && !args.is_empty() {
+                return Err(sql_err("CURRENT_TIMEZONE expects no arguments"));
+            }
+            if original.starts_with("__KAVEON_EPOCH_NS_") && args.len() != 1 {
+                return Err(sql_err("FROM_UNIXTIME_NANOS expects one argument"));
+            }
+            return Ok(Expr::Function {
+                name: original.clone(),
+                args,
+            });
+        }
+    }
 
     // JSON_ARRAY_GET already emits the wire representation, including
     // unquoted string elements. Parsing that text again loses strings.
@@ -11310,6 +11396,69 @@ mod tests {
         .expect_err("dynamic zone expressions do not provide stable result metadata")
         .to_string();
         assert!(error.contains("literal zone"), "{error}");
+    }
+
+    #[test]
+    fn epoch_functions_preserve_session_and_explicit_zones() {
+        let sql = "SELECT current_timezone(), from_unixtime(t), from_unixtime_nanos(t), \
+                   from_unixtime(t, 'Asia/Kolkata'), from_unixtime(t, -3, -30), \
+                   from_unixtime(t, 0, 45) FROM events";
+        let LogicalPlan::Project { columns, .. } = trino_logical_plan_with_session_timezone(
+            sql,
+            &[],
+            &HashMap::new(),
+            false,
+            "America/Los_Angeles",
+        )
+        .unwrap() else {
+            panic!("expected projection");
+        };
+        let names = [
+            "__KAVEON_CURRENT_ZONE_America/Los_Angeles",
+            "__KAVEON_EPOCH_MS_America/Los_Angeles",
+            "__KAVEON_EPOCH_NS_America/Los_Angeles",
+            "__KAVEON_EPOCH_MS_Asia/Kolkata",
+            "__KAVEON_EPOCH_MS_-03:30",
+            "__KAVEON_EPOCH_MS_+00:45",
+        ];
+        assert_eq!(columns.len(), names.len());
+        for (i, name) in names.iter().enumerate() {
+            let args = if i == 0 {
+                vec![]
+            } else {
+                vec![Expr::Column("t".into())]
+            };
+            assert_eq!(
+                columns[i],
+                Expr::Function {
+                    name: (*name).into(),
+                    args
+                }
+            );
+        }
+        let LogicalPlan::Project { columns, .. } =
+            sql_to_logical_plan("SELECT from_unixtime(t) FROM events").unwrap()
+        else {
+            panic!("expected native projection");
+        };
+        assert!(matches!(&columns[0], Expr::Function { name, .. } if name == "FROM_UNIXTIME"));
+    }
+
+    #[test]
+    fn epoch_functions_require_static_zones_and_valid_arity() {
+        for call in [
+            "current_timezone(1)",
+            "from_unixtime_nanos(1, 'UTC')",
+            "from_unixtime(0, zone)",
+            "from_unixtime(0, 14, 1)",
+            "from_unixtime(0, 1, minutes)",
+        ] {
+            let sql = format!("SELECT {call} FROM events");
+            assert!(
+                trino_logical_plan(&sql, &[], &HashMap::new(), false).is_err(),
+                "{call}"
+            );
+        }
     }
 
     #[test]
