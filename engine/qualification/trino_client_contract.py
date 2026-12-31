@@ -260,7 +260,7 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
                     # differently. Normalize only the stable public messages
                     # the fixture explicitly qualifies, not arbitrary details.
                     normalized = normalize_error_message(exc.message)
-                    if exc.error_name == "DIVISION_BY_ZERO" or normalized == "decimal overflow":
+                    if exc.error_name == "DIVISION_BY_ZERO" or re.fullmatch(r"decimal overflow(?:: -?\d+)?", normalized):
                         error["message_normalized"] = normalized
                 return {"error": error}
             except TrinoDataError as exc:

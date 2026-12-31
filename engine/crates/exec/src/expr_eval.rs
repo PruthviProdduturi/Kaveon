@@ -14,14 +14,12 @@ use arrow::array::{
 use arrow::array::{Time64NanosecondBuilder, TimestampMillisecondBuilder};
 use arrow::buffer::{OffsetBuffer, ScalarBuffer};
 use arrow::compute;
-#[cfg(test)]
-use arrow::datatypes::Decimal128Type;
 use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Field, Float32Type, Float64Type,
-    Int8Type, Int16Type, Int32Type, Int64Type, Schema, Time32MillisecondType, Time32SecondType,
-    Time64MicrosecondType, Time64NanosecondType, TimeUnit, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
-    UInt32Type, UInt64Type,
+    ArrowPrimitiveType, DataType, Date32Type, Date64Type, Decimal128Type, Field, Float32Type,
+    Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, Schema, Time32MillisecondType,
+    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimeUnit,
+    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow::record_batch::RecordBatch;
 use base64::Engine as _;
@@ -14369,6 +14367,14 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
 
         // ── Math functions ──────────────────────────────────────────────
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "TRUNC"
+            if (args.len() == 1
+                || (args.len() == 2
+                    && matches!(upper.as_str(), "ROUND" | "TRUNCATE" | "TRUNC")))
+                && matches!(args[0].data_type(), DataType::Decimal128(_, s) if *s >= 0) =>
+        {
+            decimal_math(&upper, &args[0], args.get(1))
+        }
         "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND"
             if args.len() == 1 && args[0].data_type() == &DataType::Float32 =>
         {
@@ -20068,6 +20074,74 @@ fn format_message_template(template: &str, values: &[Option<String>]) -> Result<
         ));
     }
     Ok(output)
+}
+
+/// Unary rounding removes the fractional digits. With a places argument
+/// the wire type retains the input scale, including trailing zeros.
+fn decimal_math(name: &str, input: &ArrayRef, places: Option<&ArrayRef>) -> Result<ArrayRef> {
+    let values = input.as_primitive::<Decimal128Type>();
+    let p = values.precision();
+    let s = values.scale();
+    let truncate = matches!(name, "TRUNCATE" | "TRUNC");
+    if name == "ABS" {
+        return Ok(Arc::new(
+            values
+                .unary::<_, Decimal128Type>(i128::abs)
+                .with_precision_and_scale(p, s)?,
+        ));
+    }
+    let (precision, scale) = if places.is_some() {
+        ((p + u8::from(!truncate)).min(38), s)
+    } else {
+        ((p - s as u8 + u8::from(!truncate && s > 0)).max(1), 0)
+    };
+    let positions = places
+        .map(|a| compute::cast(a, &DataType::Int64))
+        .transpose()?;
+    let positions = positions.as_ref().map(|a| a.as_primitive::<Int64Type>());
+    let limit = 10_i128.pow(precision.into());
+    let mut output = Decimal128Builder::with_capacity(values.len());
+    for (row, value) in values.iter().enumerate() {
+        let Some(v) = value.filter(|_| positions.is_none_or(|a| a.is_valid(row))) else {
+            output.append_null();
+            continue;
+        };
+        let digits = i64::from(s).saturating_sub(positions.map_or(0, |a| a.value(row)));
+        if digits <= 0 {
+            output.append_value(v);
+            continue;
+        }
+        let overflow = || {
+            arrow::error::ArrowError::ArithmeticOverflow(format!("decimal rounding overflow: {v}"))
+        };
+        // Trino's long-decimal ROUND must represent the rescaling factor
+        // even when the rounded quotient would be zero.
+        if name == "ROUND" && precision > 18 && digits > 38 {
+            return Err(overflow().into());
+        }
+        if digits > i64::from(p) {
+            output.append_value(0);
+            continue;
+        }
+        let divisor = 10_i128.pow(digits as u32);
+        let remainder = v % divisor;
+        let advance = match name {
+            "CEIL" | "CEILING" => remainder > 0,
+            "FLOOR" => remainder < 0,
+            "ROUND" => remainder.abs() >= divisor / 2,
+            _ => false,
+        };
+        let rounded = v / divisor + if advance { v.signum() } else { 0 };
+        let multiplier = if positions.is_some() { divisor } else { 1 };
+        let result = rounded
+            .checked_mul(multiplier)
+            .filter(|n| *n > -limit && *n < limit)
+            .ok_or_else(overflow)?;
+        output.append_value(result);
+    }
+    Ok(Arc::new(
+        output.finish().with_precision_and_scale(precision, scale)?,
+    ))
 }
 
 fn unary_float_fn(arr: &ArrayRef, f: fn(f64) -> f64) -> Result<ArrayRef> {

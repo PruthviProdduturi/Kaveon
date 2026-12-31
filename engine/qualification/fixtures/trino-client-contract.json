@@ -1,5 +1,45 @@
 [
   {
+    "name": "decimal rounding rescale exceeds precision",
+    "sql": "SELECT round(CAST(-1 AS DECIMAL(18,2)), -37)",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR",
+      "message_normalized": "decimal overflow: -100"
+    }
+  },
+  {
+    "name": "decimal directional rounding",
+    "sql": "SELECT abs(x), ceil(x), ceiling(x), floor(x), round(x), truncate(x) FROM (VALUES (DECIMAL '-9.98'), (DECIMAL '9.98'), (DECIMAL '0.00'), (NULL)) t(x) ORDER BY 4"
+  },
+  {
+    "name": "decimal places per row",
+    "sql": "SELECT round(x, d), truncate(x, d) FROM (VALUES (DECIMAL '-150.00',-2),(DECIMAL '99.95',1),(DECIMAL '1.25',9),(DECIMAL '2.75',NULL),(NULL,0)) t(x,d) ORDER BY 1,2"
+  },
+  {
+    "name": "decimal rounding exact above binary precision",
+    "sql": "SELECT round(DECIMAL '9007199254740992.5'), floor(DECIMAL '-9007199254740992.1'), ceil(DECIMAL '9007199254740992.1'), truncate(DECIMAL '-9007199254740992.9')"
+  },
+  {
+    "name": "decimal rounding boundary scales",
+    "sql": "SELECT round(CAST(0.55 AS DECIMAL(2,2))), truncate(CAST(0.55 AS DECIMAL(2,2))), round(DECIMAL '123'), round(DECIMAL '123',-2), round(DECIMAL '123.45',-2147483647)"
+  },
+  {
+    "name": "decimal rounding maximum carry",
+    "sql": "SELECT round(DECIMAL '9999999999999999999999999999999999999.9')"
+  },
+  {
+    "name": "decimal rounding exceeds precision 38",
+    "sql": "SELECT round(DECIMAL '9999999999999999999999999999999999999.9',0)",
+    "expected_error": {
+      "message_normalized": "decimal overflow: 99999999999999999999999999999999999999",
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR"
+    }
+  },
+  {
     "name": "nullable real math preserves width",
     "sql": "SELECT floor(x), ceil(x), ceiling(x), round(x), abs(x), round(x, 1) FROM (VALUES (REAL '-1.5'), (REAL '1.25'), (CAST(NULL AS REAL))) t(x) ORDER BY 1"
   },
