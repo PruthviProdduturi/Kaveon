@@ -1,6 +1,8 @@
 //! Point geometries encoded as a tagged Arrow struct. The fields survive
 //! projection and IPC without converting coordinates to display strings.
 mod codec;
+mod geojson;
+mod sphere;
 
 use arrow::{
     array::{
@@ -23,11 +25,14 @@ struct Point {
     empty: bool,
 }
 
-static POINT: LazyLock<DataType> = LazyLock::new(|| {
+static POINT: LazyLock<DataType> = LazyLock::new(|| point_type("geometry.point.v1"));
+static SPHERE: LazyLock<DataType> = LazyLock::new(|| point_type("geography.point.v1"));
+
+fn point_type(tag: &str) -> DataType {
     DataType::Struct(
         vec![
             Field::new("x", DataType::Float64, false)
-                .with_metadata([("kaveon.logical_type".into(), "geometry.point.v1".into())].into()),
+                .with_metadata([("kaveon.logical_type".into(), tag.into())].into()),
             Field::new("y", DataType::Float64, false),
             Field::new("z", DataType::Float64, true),
             Field::new("srid", DataType::Int32, false),
@@ -35,14 +40,22 @@ static POINT: LazyLock<DataType> = LazyLock::new(|| {
         ]
         .into(),
     )
-});
+}
+
+pub fn is_geography(ty: &DataType) -> bool {
+    ty == &*SPHERE
+}
 
 pub fn is_geometry(ty: &DataType) -> bool {
     ty == &*POINT
 }
 
 fn column(points: Vec<Option<Point>>) -> Result<ArrayRef> {
-    let DataType::Struct(fields) = &*POINT else {
+    column_as(points, false)
+}
+fn column_as(points: Vec<Option<Point>>, spherical: bool) -> Result<ArrayRef> {
+    let ty = if spherical { &*SPHERE } else { &*POINT };
+    let DataType::Struct(fields) = ty else {
         unreachable!()
     };
     let valid = NullBuffer::from_iter(points.iter().map(Option::is_some));
@@ -125,6 +138,19 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         return Err(KaveonError::Execution(
             "Geometry argument length mismatch".into(),
         ));
+    }
+    if matches!(
+        name,
+        "TO_SPHERICAL_GEOGRAPHY"
+            | "TO_GEOMETRY"
+            | "GREAT_CIRCLE_DISTANCE"
+            | "FROM_GEOJSON_GEOMETRY"
+            | "TO_GEOJSON_GEOMETRY"
+            | "ST_AREA"
+            | "ST_LENGTH"
+    ) || (name == "ST_DISTANCE" && args.iter().any(|a| is_geography(a.data_type())))
+    {
+        return sphere::evaluate(name, args, n);
     }
     let valid = |i| {
         args.iter()
