@@ -7,6 +7,13 @@ HERE = Path(__file__).resolve().parent
 OUTPUT = HERE.parents[1] / "studio/app/docs/engine/functions/examples.json"
 
 
+def clock_examples():
+    # Independent clocks need schema and statement-stability checks.
+    # CURRENT_DATE is a SQL keyword and takes no parentheses in queries.
+    yield "current_date() -> date", "SELECT CURRENT_DATE AS today"
+    yield "now() -> timestamp(3) with time zone", "SELECT now() AS started_at"
+
+
 def generated_values():
     # These are verified by range and uniqueness contracts, separately from
     # the fixture directory used for exact result comparisons.
@@ -23,6 +30,7 @@ def generated_values():
 
 def render():
     entries = dict(generated_values())
+    entries.update(clock_examples())
     for path in sorted((HERE / "fixtures").glob("*-signatures.json")):
         for case in json.loads(path.read_text(encoding="utf-8")):
             name, sql = case["name"], case["sql"]

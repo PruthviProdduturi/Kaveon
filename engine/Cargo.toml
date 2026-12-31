@@ -25,7 +25,7 @@ async-trait = "0.1"
 ahash = "0.8"
 hashbrown = "0.15"
 bytes = "1"
-arrow = { version = "54", features = ["ffi", "ipc_compression"] }
+arrow = { version = "54", features = ["ffi", "ipc_compression", "chrono-tz"] }
 arrow-schema = { version = "54", features = ["serde"] }
 base64 = "0.22"
 parquet = { version = "54", features = ["arrow", "async", "object_store", "snap", "zstd"] }

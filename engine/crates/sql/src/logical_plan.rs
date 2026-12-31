@@ -8613,11 +8613,17 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 data_type: CastTarget::Date32,
             });
         }
+        // SQL Server aliases lower to the same canonical name but return
+        // unzoned timestamps. The SQL statement clock reports UTC milliseconds.
+        let with_timezone = matches!(written_name.as_str(), "NOW" | "CURRENT_TIMESTAMP");
+        let value = if with_timezone {
+            micros.div_euclid(1000) * 1000
+        } else {
+            micros
+        };
         return Ok(Expr::Cast {
-            expr: Box::new(Expr::Literal(ScalarValue::Int64(micros))),
-            data_type: CastTarget::TimestampMicros {
-                with_timezone: false,
-            },
+            expr: Box::new(Expr::Literal(ScalarValue::Int64(value))),
+            data_type: CastTarget::TimestampMicros { with_timezone },
         });
     }
     if let Some(count) = replicate_dynamic_count {
@@ -13307,6 +13313,44 @@ mod tests {
         assert!(rendered.contains("Utf8(\"MONTH\")"), "{rendered}");
         assert!(rendered.contains("Utf8(\"DAY\")"), "{rendered}");
         assert!(sql_to_logical_plan("SELECT YEAR(event_date, 1) FROM t").is_err());
+    }
+
+    #[test]
+    fn statement_clock_preserves_zone_and_sql_server_precision() {
+        let plan = sql_to_logical_plan(
+            "SELECT now(), CURRENT_TIMESTAMP, GETDATE(), SYSUTCDATETIME() FROM t",
+        )
+        .unwrap();
+        let LogicalPlan::Project { columns, .. } = plan else {
+            panic!("expected projection")
+        };
+        let clocks = columns
+            .iter()
+            .map(|column| {
+                let Expr::Cast {
+                    expr,
+                    data_type: CastTarget::TimestampMicros { with_timezone },
+                } = column
+                else {
+                    panic!("unexpected clock {column:?}")
+                };
+                let Expr::Literal(ScalarValue::Int64(value)) = expr.as_ref() else {
+                    panic!("expected literal")
+                };
+                (*value, *with_timezone)
+            })
+            .collect::<Vec<_>>();
+        let instant = clocks[2].0;
+        let millis = instant.div_euclid(1000) * 1000;
+        assert_eq!(
+            clocks,
+            [
+                (millis, true),
+                (millis, true),
+                (instant, false),
+                (instant, false)
+            ]
+        );
     }
 
     #[test]

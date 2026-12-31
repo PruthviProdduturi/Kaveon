@@ -3471,10 +3471,8 @@ fn eval_cast(expr: &Expr, target: CastTarget, batch: &RecordBatch) -> Result<Arr
             with_timezone: true
         }
     ) {
-        // Arrow's string parser requires the optional chrono-tz feature for
-        // named zones such as UTC. Parse the instant as a naive timestamp,
-        // then attach the Engine's canonical UTC metadata without changing
-        // the microsecond value.
+        // Preserve the integer epoch value when attaching the Engine's UTC
+        // metadata. Arrow uses chrono-tz for subsequent zoned date casts.
         // Arrow's timestamp parser does not accept Utf8View directly on all
         // supported builds; materialize only this cast boundary to ordinary
         // UTF-8 while preserving nulls. This keeps text dimensions view-backed

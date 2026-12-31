@@ -1,0 +1,66 @@
+[
+  {
+    "name": "statement clock typeof(current_date)",
+    "sql": "SELECT typeof(current_date) AS probe"
+  },
+  {
+    "name": "statement clock current_date IS NOT NULL",
+    "sql": "SELECT current_date IS NOT NULL AS probe"
+  },
+  {
+    "name": "statement clock current_date = current_date",
+    "sql": "SELECT current_date = current_date AS probe"
+  },
+  {
+    "name": "statement clock typeof(now())",
+    "sql": "SELECT typeof(now()) AS probe"
+  },
+  {
+    "name": "statement clock now() IS NOT NULL",
+    "sql": "SELECT now() IS NOT NULL AS probe"
+  },
+  {
+    "name": "statement clock now() = now()",
+    "sql": "SELECT now() = now() AS probe"
+  },
+  {
+    "name": "statement clock typeof(current_timestamp)",
+    "sql": "SELECT typeof(current_timestamp) AS probe"
+  },
+  {
+    "name": "statement clock now() = current_timestamp",
+    "sql": "SELECT now() = current_timestamp AS probe"
+  },
+  {
+    "name": "statement clock CAST(now() AS DATE) = current_date",
+    "sql": "SELECT CAST(now() AS DATE) = current_date AS probe"
+  },
+  {
+    "name": "statement clock schema current_date",
+    "sql": "SELECT current_date AS probe WHERE false"
+  },
+  {
+    "name": "statement clock schema now()",
+    "sql": "SELECT now() AS probe WHERE false"
+  },
+  {
+    "name": "statement clock schema current_timestamp",
+    "sql": "SELECT current_timestamp AS probe WHERE false"
+  },
+  {
+    "name": "statement clock TRY_CAST(now() AS DATE) = current_date",
+    "sql": "SELECT TRY_CAST(now() AS DATE) = current_date AS probe"
+  },
+  {
+    "name": "statement clock year(now()) = year(current_date)",
+    "sql": "SELECT year(now()) = year(current_date) AS probe"
+  },
+  {
+    "name": "statement clock month(now()) = month(current_date)",
+    "sql": "SELECT month(now()) = month(current_date) AS probe"
+  },
+  {
+    "name": "statement clock day(now()) = day(current_date)",
+    "sql": "SELECT day(now()) = day(current_date) AS probe"
+  }
+]
