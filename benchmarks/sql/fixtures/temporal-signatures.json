@@ -1,0 +1,274 @@
+[
+  {
+    "name": "day(date) -> bigint",
+    "sql": "SELECT day(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "day(interval day to second) -> bigint",
+    "sql": "SELECT day(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "day(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT day(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "day(timestamp(p)) -> bigint",
+    "sql": "SELECT day(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "day_of_month(date) -> bigint",
+    "sql": "SELECT day_of_month(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "day_of_month(interval day to second) -> bigint",
+    "sql": "SELECT day_of_month(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "day_of_month(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT day_of_month(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "day_of_month(timestamp(p)) -> bigint",
+    "sql": "SELECT day_of_month(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "day_of_week(date) -> bigint",
+    "sql": "SELECT day_of_week(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "day_of_week(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT day_of_week(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "day_of_week(timestamp(p)) -> bigint",
+    "sql": "SELECT day_of_week(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "day_of_year(date) -> bigint",
+    "sql": "SELECT day_of_year(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "day_of_year(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT day_of_year(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "day_of_year(timestamp(p)) -> bigint",
+    "sql": "SELECT day_of_year(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "dow(date) -> bigint",
+    "sql": "SELECT dow(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "dow(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT dow(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "dow(timestamp(p)) -> bigint",
+    "sql": "SELECT dow(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "doy(date) -> bigint",
+    "sql": "SELECT doy(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "doy(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT doy(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "doy(timestamp(p)) -> bigint",
+    "sql": "SELECT doy(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "hour(interval day to second) -> bigint",
+    "sql": "SELECT hour(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "hour(time(p) with time zone) -> bigint",
+    "sql": "SELECT hour(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "hour(time(p)) -> bigint",
+    "sql": "SELECT hour(TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "hour(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT hour(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "hour(timestamp(p)) -> bigint",
+    "sql": "SELECT hour(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "millisecond(interval day to second) -> bigint",
+    "sql": "SELECT millisecond(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "millisecond(time(p) with time zone) -> bigint",
+    "sql": "SELECT millisecond(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "millisecond(time(p)) -> bigint",
+    "sql": "SELECT millisecond(TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "millisecond(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT millisecond(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "millisecond(timestamp(p)) -> bigint",
+    "sql": "SELECT millisecond(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "minute(interval day to second) -> bigint",
+    "sql": "SELECT minute(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "minute(time(p) with time zone) -> bigint",
+    "sql": "SELECT minute(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "minute(time(p)) -> bigint",
+    "sql": "SELECT minute(TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "minute(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT minute(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "minute(timestamp(p)) -> bigint",
+    "sql": "SELECT minute(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "month(date) -> bigint",
+    "sql": "SELECT month(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "month(interval year to month) -> bigint",
+    "sql": "SELECT month(INTERVAL '-29' MONTH) AS probe"
+  },
+  {
+    "name": "month(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT month(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "month(timestamp(p)) -> bigint",
+    "sql": "SELECT month(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "quarter(date) -> bigint",
+    "sql": "SELECT quarter(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "quarter(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT quarter(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "quarter(timestamp(p)) -> bigint",
+    "sql": "SELECT quarter(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "second(interval day to second) -> bigint",
+    "sql": "SELECT second(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "second(time(p) with time zone) -> bigint",
+    "sql": "SELECT second(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "second(time(p)) -> bigint",
+    "sql": "SELECT second(TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "second(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT second(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "second(timestamp(p)) -> bigint",
+    "sql": "SELECT second(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "timezone_hour(time(p) with time zone) -> bigint",
+    "sql": "SELECT timezone_hour(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "timezone_hour(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT timezone_hour(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "timezone_minute(time(p) with time zone) -> bigint",
+    "sql": "SELECT timezone_minute(TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "timezone_minute(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT timezone_minute(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "to_milliseconds(interval day to second) -> bigint",
+    "sql": "SELECT to_milliseconds(INTERVAL '-93784.456' SECOND) AS probe"
+  },
+  {
+    "name": "week(date) -> bigint",
+    "sql": "SELECT week(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "week(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT week(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "week(timestamp(p)) -> bigint",
+    "sql": "SELECT week(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "week_of_year(date) -> bigint",
+    "sql": "SELECT week_of_year(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "week_of_year(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT week_of_year(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "week_of_year(timestamp(p)) -> bigint",
+    "sql": "SELECT week_of_year(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "year(date) -> bigint",
+    "sql": "SELECT year(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "year(interval year to month) -> bigint",
+    "sql": "SELECT year(INTERVAL '-29' MONTH) AS probe"
+  },
+  {
+    "name": "year(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT year(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "year(timestamp(p)) -> bigint",
+    "sql": "SELECT year(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "year_of_week(date) -> bigint",
+    "sql": "SELECT year_of_week(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "year_of_week(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT year_of_week(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "year_of_week(timestamp(p)) -> bigint",
+    "sql": "SELECT year_of_week(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "yow(date) -> bigint",
+    "sql": "SELECT yow(DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "yow(timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT yow(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "yow(timestamp(p)) -> bigint",
+    "sql": "SELECT yow(TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  }
+]
