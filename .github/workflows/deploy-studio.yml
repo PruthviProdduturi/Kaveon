@@ -70,6 +70,24 @@ jobs:
         if: steps.scope.outputs.changed == 'true'
         run: npm install -g vercel
 
+      # Studio's same-origin API proxy must target the live personal Azure VM.
+      # The previous origin was an AKS address; that cluster is deallocated.
+      # Keep this value in repository variables so the host can change without
+      # editing the workflow, and refuse to publish if its health endpoint is
+      # not reachable first.
+      - name: Set and verify the production API origin
+        if: steps.scope.outputs.changed == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          KAVEON_API_ORIGIN: ${{ vars.KAVEON_API_ORIGIN }}
+        run: |
+          set -euo pipefail
+          test -n "$KAVEON_API_ORIGIN" || { echo 'KAVEON_API_ORIGIN is not configured.' >&2; exit 1; }
+          curl --fail --silent --show-error "$KAVEON_API_ORIGIN/api/health" >/dev/null
+          vercel env add API_URL production --force \
+            --value "$KAVEON_API_ORIGIN" --yes --token "$VERCEL_TOKEN" \
+            --scope prodduturi-labs --project "$VERCEL_PROJECT_ID"
+
       # Remote build: vercel.json's installCommand uses `npm install` (npm's
       # fetch avoids the pnpm/undici ERR_INVALID_THIS that broke Vercel's
       # sandbox). Requires a VERCEL_TOKEN scoped to the prodduturi-labs team.
