@@ -133,8 +133,10 @@ pub(super) fn evaluate(input: &ArrayRef, finish: bool) -> Result<ArrayRef> {
         }
         return Ok(Arc::new(result.finish()));
     }
+    // Every signed 64-bit term fits in 19 digits. SUM widens to 38
+    // digits and can use the compact decimal grouping path.
     let mut terms =
-        Decimal128Builder::with_capacity(input.len()).with_precision_and_scale(38, 0)?;
+        Decimal128Builder::with_capacity(input.len()).with_precision_and_scale(19, 0)?;
     // Resolve the physical array once on the common BIGINT identifier path.
     if input.data_type() == &DataType::Int64 {
         for value in input.as_primitive::<Int64Type>() {
