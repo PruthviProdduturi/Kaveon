@@ -3664,6 +3664,8 @@ fn task_execution_user_error_code(message: &str) -> Option<&'static str> {
         Some("INVALID_LITERAL")
     } else if message.starts_with("invalid parameter usage: ") {
         Some("INVALID_PARAMETER_USAGE")
+    } else if message.starts_with("exceeded function memory limit: ") {
+        Some("EXCEEDED_FUNCTION_MEMORY_LIMIT")
     } else if message.starts_with("invalid function argument: ") {
         Some("INVALID_FUNCTION_ARGUMENT")
     } else if message.starts_with("function not found: ") {
@@ -3700,6 +3702,9 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::InvalidLiteral(_) => (StatusCode::BAD_REQUEST, "INVALID_LITERAL"),
         kaveon_core::KaveonError::InvalidParameterUsage(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE")
+        }
+        kaveon_core::KaveonError::FunctionMemoryLimit(_) => {
+            (StatusCode::BAD_REQUEST, "EXCEEDED_FUNCTION_MEMORY_LIMIT")
         }
         kaveon_core::KaveonError::MissingArgument(_) => {
             (StatusCode::BAD_REQUEST, "MISSING_ARGUMENT")
@@ -9107,6 +9112,9 @@ async fn shape_trino_response_with_metadata(
             }
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE") => {
                 Some((80, "INVALID_PARAMETER_USAGE", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "EXCEEDED_FUNCTION_MEMORY_LIMIT") => {
+                Some((37, "EXCEEDED_FUNCTION_MEMORY_LIMIT", "USER_ERROR"))
             }
             (StatusCode::BAD_REQUEST, "MISSING_ARGUMENT") => {
                 Some((111, "MISSING_ARGUMENT", "USER_ERROR"))

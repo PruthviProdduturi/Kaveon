@@ -17,6 +17,9 @@ pub enum KaveonError {
     #[error("invalid literal: {0}")]
     InvalidLiteral(String),
 
+    #[error("exceeded function memory limit: {0}")]
+    FunctionMemoryLimit(String),
+
     #[error("missing argument: {0}")]
     MissingArgument(String),
     #[error("invalid arguments: {0}")]

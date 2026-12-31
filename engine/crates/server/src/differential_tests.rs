@@ -3312,6 +3312,20 @@ fn distributed_sequence_unnest_matches_trino_rows() {
 }
 
 #[test]
+fn distributed_listagg_orders_before_concatenating() {
+    let directory = std::env::temp_dir().join(format!("kaveon-listagg-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT listagg(v, '|' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY n DESC, v) AS probe FROM (VALUES ('b',2),('a',2),('z',1),(NULL,3)) AS t(v,n)";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("distributed-listagg", 16 << 20).unwrap();
+    let batches = execute_distributed(statement, &plan, &manager, 3, &pool).unwrap();
+    assert_eq!(canonical_rows(&batches, true), vec!["a|b|z"]);
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn distributed_sequence_table_preserves_multi_batch_range() {
     let directory =
         std::env::temp_dir().join(format!("kaveon-table-sequence-{}", uuid::Uuid::new_v4()));

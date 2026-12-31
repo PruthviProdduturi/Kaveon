@@ -4229,6 +4229,63 @@ fn arrays_overlap_large_utf8(left: &LargeListArray, right: &LargeListArray) -> R
     Ok(Arc::new(rows))
 }
 
+/// Finish globally sorted LISTAGG groups. Skip nulls before counting omitted
+/// values, and never cut through a UTF-8 value or a delimiter.
+fn finish_listagg<L: OffsetSizeTrait>(
+    list: &GenericListArray<L>,
+    args: &[ArrayRef],
+) -> Result<ArrayRef> {
+    const MAX_BYTES: usize = 1 << 20;
+    let truncate = as_boolean(&args[2])?;
+    let with_count = as_boolean(&args[4])?;
+    let result: StringArray = (0..list.len())
+        .map(|row| {
+            if list.is_null(row) {
+                return Ok(None);
+            }
+            let values = list.value(row);
+            if values.data_type() == &DataType::Null {
+                return Ok(None);
+            }
+            if !matches!(
+                values.data_type(),
+                DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
+            ) {
+                return Err(KaveonError::TypeMismatch("LISTAGG expects VARCHAR".into()));
+            }
+            let sep = text_value(&args[1], row)?.unwrap_or_default();
+            let mut joined = String::new();
+            let mut emitted = 0;
+            for i in 0..values.len() {
+                let Some(value) = text_value(&values, i)? else {
+                    continue;
+                };
+                let delimiter = if emitted == 0 { "" } else { sep };
+                if joined.len() + delimiter.len() + value.len() > MAX_BYTES {
+                    if !truncate.value(row) {
+                        return Err(KaveonError::FunctionMemoryLimit(
+                            "LISTAGG result exceeds 1048576 bytes".into(),
+                        ));
+                    }
+                    joined.push_str(delimiter);
+                    joined.push_str(text_value(&args[3], row)?.unwrap_or_default());
+                    if with_count.value(row) {
+                        let omitted = values.len() - values.null_count() - emitted;
+                        joined.push_str(&format!("({omitted})"));
+                    }
+                    return Ok(Some(joined));
+                }
+                joined.push_str(delimiter);
+                joined.push_str(value);
+                emitted += 1;
+            }
+            Ok((emitted > 0).then_some(joined))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into();
+    Ok(Arc::new(result))
+}
+
 fn array_join_text<L: OffsetSizeTrait>(
     list: &GenericListArray<L>,
     delimiter: &ArrayRef,
@@ -13389,6 +13446,17 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "EUCLIDEAN_DISTANCE" | "DOT_PRODUCT" | "COSINE_SIMILARITY" | "COSINE_DISTANCE" => {
             array_vector_metric(&upper, args, num_rows)
+        }
+        "__KAVEON_LISTAGG" if args.len() == 5 => {
+            if let Some(list) = args[0].as_any().downcast_ref::<GenericListArray<i32>>() {
+                return finish_listagg(list, args);
+            }
+            if let Some(list) = args[0].as_any().downcast_ref::<GenericListArray<i64>>() {
+                return finish_listagg(list, args);
+            }
+            Err(KaveonError::TypeMismatch(
+                "LISTAGG requires ordered values".into(),
+            ))
         }
         "ARRAY_JOIN" => {
             if args.len() < 2 || args.len() > 3 {

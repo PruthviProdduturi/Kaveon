@@ -1,0 +1,6 @@
+[
+  {
+    "name": "listagg(varchar, varchar, boolean, varchar, boolean) -> varchar",
+    "sql": "SELECT listagg(v, '|' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY n DESC, v) AS probe FROM (VALUES ('b',2),('a',2),('z',1),(NULL,3)) AS t(v,n)"
+  }
+]

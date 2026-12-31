@@ -844,9 +844,11 @@ fn lower_statements(
         return Err(sql_err("only single statements are supported"));
     }
     if let ControlFlow::Break(err) =
-        visit_expressions_mut(&mut stmts, |expr| match lower_top_n(expr) {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(err) => ControlFlow::Break(err),
+        visit_expressions_mut(&mut stmts, |expr| {
+            match lower_listagg(expr).and_then(|_| lower_top_n(expr)) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(err) => ControlFlow::Break(err),
+            }
         })
     {
         return Err(err);
@@ -862,6 +864,83 @@ fn lower_statements(
         ),
         _ => Err(sql_err("only SELECT queries are supported")),
     }
+}
+
+/// Reuse the ordered aggregate state so independent keys, FILTER and DISTINCT
+/// survive partial aggregation. Apply overflow only after the global merge.
+fn lower_listagg(expr: &mut ast::Expr) -> Result<()> {
+    use ast::{
+        Expr as E, FunctionArg as A, FunctionArgExpr as AE, FunctionArgumentClause as Clause,
+        FunctionArguments as Args, ListAggOnOverflow as Overflow, Value as V,
+    };
+    let E::Function(call) = expr else {
+        return Ok(());
+    };
+    if !call.name.to_string().eq_ignore_ascii_case("listagg") {
+        return Ok(());
+    }
+    let Args::List(list) = &call.args else {
+        return Err(sql_err("LISTAGG requires an expression"));
+    };
+    if call.within_group.is_empty()
+        || call.over.is_some()
+        || call.null_treatment.is_some()
+        || !matches!(call.parameters, Args::None)
+    {
+        return Err(sql_err(
+            "LISTAGG requires WITHIN GROUP ordering and cannot be windowed",
+        ));
+    }
+    let [A::Unnamed(AE::Expr(value)), rest @ ..] = list.args.as_slice() else {
+        return Err(sql_err("expected LISTAGG value"));
+    };
+    let sep = match rest {
+        [] => String::new(),
+        [A::Unnamed(AE::Expr(E::Value(V::SingleQuotedString(v))))] => v.clone(),
+        _ => return Err(sql_err("expected literal LISTAGG separator")),
+    };
+    let (truncate, filler, count) = match list.clauses.as_slice() {
+        [] | [Clause::OnOverflow(Overflow::Error)] => (false, String::new(), false),
+        [Clause::OnOverflow(Overflow::Truncate { filler, with_count })] => {
+            let filler = match filler.as_deref() {
+                None => "...".to_string(),
+                Some(E::Value(V::SingleQuotedString(text))) => text.clone(),
+                _ => return Err(sql_err("expected literal LISTAGG overflow marker")),
+            };
+            (true, filler, *with_count)
+        }
+        _ => return Err(sql_err("invalid LISTAGG clause")),
+    };
+    if sep.len() > 65536 || filler.len() > 65536 {
+        return Err(sql_err("LISTAGG separator or marker exceeds 64 KiB"));
+    }
+    let arg = |e| A::Unnamed(AE::Expr(e));
+    let mut ordered = call.clone();
+    ordered.name = ast::ObjectName(vec![ast::Ident::new("ARRAY_AGG")]);
+    let mut order = std::mem::take(&mut ordered.within_group);
+    for key in &mut order {
+        key.nulls_first.get_or_insert(false);
+    }
+    ordered.args = Args::List(ast::FunctionArgumentList {
+        duplicate_treatment: list.duplicate_treatment,
+        args: vec![arg(value.clone())],
+        clauses: vec![Clause::OrderBy(order)],
+    });
+    call.within_group.clear();
+    call.filter = None;
+    call.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_LISTAGG")]);
+    call.args = Args::List(ast::FunctionArgumentList {
+        duplicate_treatment: None,
+        clauses: vec![],
+        args: vec![
+            arg(E::Function(ordered)),
+            arg(E::Value(V::SingleQuotedString(sep))),
+            arg(E::Value(V::Boolean(truncate))),
+            arg(E::Value(V::SingleQuotedString(filler))),
+            arg(E::Value(V::Boolean(count))),
+        ],
+    });
+    Ok(())
 }
 
 // Keep the count outside the aggregate so it applies once after partial
@@ -13075,10 +13154,16 @@ mod tests {
         assert!(format!("{filter_plan:?}").contains("StringAgg"));
         let listagg =
             sql_to_logical_plan("SELECT LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) FROM t")
-                .expect("LISTAGG should reuse the bounded STRING_AGG state");
+                .expect("LISTAGG should use the globally ordered aggregate state");
         let listagg = format!("{listagg:?}");
-        assert!(listagg.contains("StringAgg"), "{listagg}");
-        assert!(listagg.contains("order_desc: Some(false)"), "{listagg}");
+        assert!(
+            listagg.contains("ArrayAgg") && listagg.contains("__KAVEON_LISTAGG"),
+            "{listagg}"
+        );
+        assert!(
+            listagg.contains(r#"order_by: [(Column("name"), true, false)]"#),
+            "{listagg}"
+        );
         let listagg_default =
             sql_to_logical_plan("SELECT LISTAGG(name) WITHIN GROUP (ORDER BY name) FROM t")
                 .expect("LISTAGG should default its separator to the empty string");
@@ -13091,7 +13176,7 @@ mod tests {
                 "SELECT LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) ON OVERFLOW TRUNCATE"
             )
             .is_err(),
-            "LISTAGG overflow clauses must fail closed until bounded semantics exist"
+            "LISTAGG overflow clauses must precede WITHIN GROUP"
         );
     }
 

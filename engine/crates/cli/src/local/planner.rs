@@ -331,28 +331,16 @@ fn plan_with_predicate(
 
 fn rewrite_agg_refs(expr: &Expr) -> Expr {
     match expr {
-        Expr::Function { name, args } => {
-            if AGGREGATE_FUNCTIONS.contains(&name.as_str()) {
-                let col = agg_output_name(name, args);
-                Expr::Column(col)
-            } else {
-                expr.clone()
-            }
+        Expr::Function { name, args } if AGGREGATE_FUNCTIONS.contains(&name.as_str()) => {
+            Expr::Column(agg_output_name(name, args))
         }
-        Expr::Alias { expr: inner, name } => match inner.as_ref() {
-            Expr::Function { name: fname, args }
-                if AGGREGATE_FUNCTIONS.contains(&fname.as_str()) =>
-            {
-                let col = agg_output_name(fname, args);
-                Expr::Alias {
-                    expr: Box::new(Expr::Column(col)),
-                    name: name.clone(),
-                }
-            }
-            _ => Expr::Alias {
-                expr: Box::new(rewrite_agg_refs(inner)),
-                name: name.clone(),
-            },
+        Expr::Function { name, args } => Expr::Function {
+            name: name.clone(),
+            args: args.iter().map(rewrite_agg_refs).collect(),
+        },
+        Expr::Alias { expr: inner, name } => Expr::Alias {
+            expr: Box::new(rewrite_agg_refs(inner)),
+            name: name.clone(),
         },
         Expr::BinaryOp { left, op, right } => Expr::BinaryOp {
             left: Box::new(rewrite_agg_refs(left)),
