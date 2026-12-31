@@ -148,6 +148,93 @@ fn patindex_regex(pattern: &str) -> Result<regex::Regex> {
     compiled_regex_for("PATINDEX", &source)
 }
 
+fn text_distance(a: &str, b: &str, hamming: bool) -> Result<i64> {
+    let (m, n) = (a.chars().count(), b.chars().count());
+    if hamming {
+        if m != n {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "HAMMING_DISTANCE requires equal character counts".into(),
+            ));
+        }
+        return Ok(a.chars().zip(b.chars()).filter(|(x, y)| x != y).count() as i64);
+    }
+    let (long, short, width) = if m >= n { (a, b, n) } else { (b, a, m) };
+    if width == 0 {
+        return Ok(m.max(n) as i64);
+    }
+    // Bound the edit matrix work before allocating the single rolling row.
+    if m.max(n).saturating_mul(width - 1) > 1_000_000 {
+        return Err(KaveonError::InvalidFunctionArgument(
+            "The combined inputs for Levenshtein distance are too large".into(),
+        ));
+    }
+    let chars: Vec<_> = short.chars().collect();
+    let mut costs: Vec<_> = (0..=width).collect();
+    for (i, x) in long.chars().enumerate() {
+        let mut diagonal = costs[0];
+        costs[0] = i + 1;
+        for (j, &y) in chars.iter().enumerate() {
+            let above = costs[j + 1];
+            costs[j + 1] = (diagonal + usize::from(x != y)).min(1 + above.min(costs[j]));
+            diagonal = above;
+        }
+    }
+    Ok(costs[width] as i64)
+}
+
+fn regexp_position(value: &str, pattern: &str, start: i64, occurrence: i64) -> Result<i32> {
+    if start < 1 || occurrence < 1 {
+        return Err(KaveonError::InvalidFunctionArgument(
+            "REGEXP_POSITION start and occurrence must be positive".into(),
+        ));
+    }
+    let re = compiled_regex_for("REGEXP_POSITION", pattern)?;
+    let Some((mut offset, _)) = value.char_indices().nth((start - 1) as usize) else {
+        return Ok(-1);
+    };
+    for index in 1..=occurrence {
+        // Searching the original text preserves anchors and boundary context.
+        let Some(found) = re.find_at(value, offset) else {
+            return Ok(-1);
+        };
+        if index == occurrence {
+            return i32::try_from(value[..found.start()].chars().count() + 1).map_err(|_| {
+                KaveonError::InvalidFunctionArgument(
+                    "REGEXP_POSITION result exceeds INTEGER".into(),
+                )
+            });
+        }
+        offset = found.end();
+        if found.is_empty() {
+            let Some(next) = value[offset..].chars().next() else {
+                return Ok(-1);
+            };
+            offset += next.len_utf8();
+        }
+    }
+    Ok(-1)
+}
+
+fn luhn_check(value: &str) -> Result<bool> {
+    let mut sum = 0_u64;
+    for (i, b) in value.bytes().rev().enumerate() {
+        if !b.is_ascii_digit() {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "Input contains non-digit character".into(),
+            ));
+        }
+        let mut digit = b - b'0';
+        if i % 2 == 1 {
+            digit *= 2;
+            if digit > 9 {
+                digit -= 9;
+            }
+        }
+        sum += u64::from(digit);
+    }
+    Ok(!value.is_empty() && sum.is_multiple_of(10))
+}
+
 fn pad_text<O: OffsetSizeTrait>(args: &[ArrayRef], rows: usize, left: bool) -> Result<ArrayRef> {
     if args.iter().any(|a| a.data_type() == &DataType::Null) {
         return Ok(Arc::new(arrow::array::GenericStringArray::<O>::new_null(
@@ -10479,6 +10566,38 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .into();
             Ok(Arc::new(result))
         }
+        "HAMMING_DISTANCE" | "LEVENSHTEIN_DISTANCE" => {
+            check_arity(name, args, 2)?;
+            let mut result = Int64Builder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                if args
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Null || a.is_null(row))
+                {
+                    result.append_null();
+                    continue;
+                }
+                match (text_value(&args[0], row)?, text_value(&args[1], row)?) {
+                    (Some(a), Some(b)) => {
+                        result.append_value(text_distance(a, b, name == "HAMMING_DISTANCE")?)
+                    }
+                    _ => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
+        "LUHN_CHECK" => {
+            check_arity(name, args, 1)?;
+            let mut result = BooleanBuilder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                if args[0].data_type() == &DataType::Null {
+                    result.append_null();
+                    continue;
+                }
+                result.append_option(text_value(&args[0], row)?.map(luhn_check).transpose()?);
+            }
+            Ok(Arc::new(result.finish()))
+        }
         "CODEPOINT" => {
             check_arity(name, args, 1)?;
             let result: Int32Array = (0..num_rows)
@@ -11524,6 +11643,46 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .collect::<Result<Vec<_>>>()?
                 .into();
             Ok(Arc::new(result))
+        }
+        "REGEXP_POSITION" => {
+            if !(2..=4).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "REGEXP_POSITION requires 2 to 4 arguments".into(),
+                ));
+            }
+            let positions = args[2..]
+                .iter()
+                .map(|a| {
+                    if !is_integer(a.data_type()) && a.data_type() != &DataType::Null {
+                        return Err(KaveonError::InvalidFunctionArgument(
+                            "REGEXP_POSITION requires integer offsets".into(),
+                        ));
+                    }
+                    Ok(compute::cast(a, &DataType::Int64)?)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut result = arrow::array::Int32Builder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                if args
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Null || a.is_null(row))
+                {
+                    result.append_null();
+                    continue;
+                }
+                let at = |index: usize| {
+                    positions
+                        .get(index)
+                        .map_or(1, |a| a.as_primitive::<Int64Type>().value(row))
+                };
+                match (text_value(&args[0], row)?, text_value(&args[1], row)?) {
+                    (Some(value), Some(pattern)) => {
+                        result.append_value(regexp_position(value, pattern, at(0), at(1))?)
+                    }
+                    _ => result.append_null(),
+                }
+            }
+            Ok(Arc::new(result.finish()))
         }
         "REGEXP_COUNT" => {
             check_arity(name, args, 2)?;
@@ -20359,6 +20518,24 @@ mod tests {
         );
         let min: ArrayRef = Arc::new(Int8Array::from(vec![i8::MIN]));
         assert!(eval_scalar_function("ABS", &[min], 1).is_err());
+    }
+
+    #[test]
+    fn distance_counts_unicode_scalars_and_limits_work() {
+        assert_eq!(text_distance("😀é中", "😀ê日", true).unwrap(), 2);
+        assert!(text_distance("é", "e\u{301}", true).is_err());
+        assert_eq!(text_distance("kitten", "sitting", false).unwrap(), 3);
+        assert_eq!(text_distance("", "é😀", false).unwrap(), 2);
+        assert!(text_distance(&"a".repeat(1001), &"b".repeat(1001), false).is_err());
+    }
+
+    #[test]
+    fn luhn_rejects_non_digits_and_checks_alternating_digits() {
+        assert!(luhn_check("79927398713").unwrap());
+        assert!(luhn_check("18").unwrap());
+        assert!(!luhn_check("79927398714").unwrap());
+        assert!(!luhn_check("").unwrap());
+        assert!(luhn_check("1 2").is_err());
     }
 
     #[test]
