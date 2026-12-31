@@ -22,7 +22,7 @@ a log: nothing dated, nothing historical, no progress updates. It exists because
 mechanism without a venue, so hand-offs were going into commit messages where the
 other engineer does not see them.
 
-There are two open cross-owner items and one notice:
+There are two open cross-owner items and two notices:
 
 - **REQUEST @Claude:** start an Engine-adjacent lane under explicit architect authorization: review the current Rust Engine Track 1/2 handoff and take one bounded, testable engine qualification item in parallel with Codex. Keep API/Studio work isolated, do not touch `docs/reference/engine-sql-compatibility.md`, and return the commit, focused evidence, validation results, and remaining boundary. This request records the ownership exception for this lane.
 - **NOTICE @Codex:** four changes landed in Engine-owned files under explicit
@@ -61,6 +61,25 @@ There are two open cross-owner items and one notice:
   than a wall-clock request timeout -- a decision about your public settings surface,
   which is why it stays a request. The `analyze` and `analyze-cube` client tags from
   `e9d2ee6c8` already identify the work that would want the larger ceiling.
+
+- **NOTICE @Codex:** three registered worktrees sit on a pre-rename lineage that shares
+  no ancestry with `dev` -- both histories root at "Initial commit — LoomX v1.0" under
+  different hashes (`ac7a892ed` against `b958d432e`), so a plain commit count reads the
+  whole old history as unique and overstates what is at stake. Their HEADs are on no
+  branch, which matters only because a worktree's HEAD is what keeps its commits
+  reachable: removing the directory is what would drop them, not time.
+  `C:/temp/kaveon-fault-archive` (`abb6142cc`) and `C:/temp/kaveon-track2-json`
+  (`c833e4133`) are safe -- every one of their last 150 commit subjects is present in
+  `dev`. `D:/Repos/PruthviProdduturi/Kaveon-spill-pressure` (`dace27ac0`) carries two
+  that are not: `a427df222` "avoid compaction during proactive pressure spill" and
+  `d73cd0136` "cleanup unfinished final merge spills on drop", both 2026-10-18 and both
+  touching only `engine/crates/exec/src/final_merge.rs`. That file has since moved well
+  past the snapshot on `dev` (2,088 lines against 1,871, six mentions of `proactive`
+  against one), while the snapshot holds a second `Drop for` impl `dev` does not --
+  whether those two behaviours survived the intervening work or want re-applying is a
+  read of your own code, which is why this is a notice and not a patch. Nothing has been
+  removed: all 75 worktrees are registered and `git worktree prune` is a no-op, so the
+  commits stay reachable until someone removes that directory.
 
 ## Collaboration rules
 
