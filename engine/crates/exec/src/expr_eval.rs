@@ -4463,45 +4463,39 @@ fn array_has_duplicates<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Resul
 }
 
 fn array_reverse_generic<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<ArrayRef> {
-    let mut selected = Vec::<ArrayRef>::new();
+    array_permute(list, |indices| indices.reverse())
+}
+
+// One Arrow gather per batch, preserving the type, null rows and element
+// nulls. A sliced input may have a nonzero first child offset.
+fn array_permute<L: OffsetSizeTrait>(
+    list: &GenericListArray<L>,
+    mut reorder: impl FnMut(&mut [u64]),
+) -> Result<ArrayRef> {
+    let mut indices = Vec::<u64>::new();
     let mut offsets = vec![L::zero()];
-    let mut valid = Vec::with_capacity(list.len());
-    for row in 0..list.len() {
-        if list.is_null(row) {
-            valid.push(false);
-            offsets.push(L::from_usize(selected.len()).ok_or_else(|| {
-                KaveonError::Execution("ARRAY_REVERSE result offset overflow".into())
-            })?);
-            continue;
+    for (row, pair) in list.value_offsets().windows(2).enumerate() {
+        if list.is_valid(row) {
+            let start = indices.len();
+            indices.extend(pair[0].as_usize() as u64..pair[1].as_usize() as u64);
+            reorder(&mut indices[start..]);
         }
-        valid.push(true);
-        let inner = list.value(row);
-        for index in (0..inner.len()).rev() {
-            selected.push(inner.slice(index, 1));
-        }
-        offsets.push(L::from_usize(selected.len()).ok_or_else(|| {
-            KaveonError::Execution("ARRAY_REVERSE result offset overflow".into())
-        })?);
+        offsets.push(
+            L::from_usize(indices.len()).ok_or_else(|| {
+                KaveonError::Execution("Array permutation offset overflow".into())
+            })?,
+        );
     }
-    let values = if selected.is_empty() {
-        arrow::array::new_empty_array(&list.value_type())
-    } else {
-        let chunks = selected
-            .iter()
-            .map(|value| value.as_ref() as &dyn Array)
-            .collect::<Vec<_>>();
-        compute::concat(&chunks)?
-    };
-    let field = Arc::new(arrow::datatypes::Field::new(
-        "item",
-        values.data_type().clone(),
-        true,
-    ));
+    let values = compute::take(
+        list.values().as_ref(),
+        &arrow::array::UInt64Array::from(indices),
+        None,
+    )?;
     Ok(Arc::new(GenericListArray::<L>::try_new(
-        field,
+        Arc::new(Field::new("item", list.value_type(), true)),
         OffsetBuffer::new(ScalarBuffer::from(offsets)),
         values,
-        Some(arrow::buffer::NullBuffer::from(valid)),
+        list.nulls().cloned(),
     )?))
 }
 
@@ -5083,7 +5077,7 @@ fn eval_array_match(
         KaveonError::Execution(format!("{function_name} requires an ARRAY/List value"))
     })?;
     let any = function_name.eq_ignore_ascii_case("ANY_MATCH");
-    let none = function_name.eq_ignore_ascii_case("NONE_MATCH");
+    let all = function_name.eq_ignore_ascii_case("ALL_MATCH");
     let result = (0..list.len())
         .map(|row| {
             if list.is_null(row) {
@@ -5128,10 +5122,10 @@ fn eval_array_match(
                 }
                 if predicate.is_null(0) {
                     saw_null = true;
-                } else if predicate.value(0) {
-                    return Ok(Some(!none));
-                } else if !any && !none {
-                    return Ok(Some(false));
+                } else if predicate.value(0) != all {
+                    // A false value decides ALL. A true value decides ANY
+                    // and NONE. Earlier unknowns cannot override this result.
+                    return Ok(Some(any));
                 }
             }
             if saw_null {
@@ -6115,7 +6109,7 @@ fn compare_lambda_entries(
     let batch = RecordBatch::try_new(schema, columns)?;
     let result = evaluate(body, &batch)?;
     if result.len() != 1 || result.is_null(0) {
-        return Err(KaveonError::Execution(
+        return Err(KaveonError::InvalidFunctionArgument(
             "ARRAY_SORT comparator must return a non-null integer".into(),
         ));
     }
@@ -6144,10 +6138,67 @@ fn compare_lambda_entries(
         -1 => Ok(std::cmp::Ordering::Less),
         0 => Ok(std::cmp::Ordering::Equal),
         1 => Ok(std::cmp::Ordering::Greater),
-        _ => Err(KaveonError::Execution(
+        _ => Err(KaveonError::InvalidFunctionArgument(
             "ARRAY_SORT comparator must return -1, 0, or 1".into(),
         )),
     }
+}
+
+// SLICE uses a one-based start and a length. ARRAY_SLICE uses an inclusive
+// end and optional stride, so it cannot substitute for this operation.
+fn slice_by_length<L: OffsetSizeTrait>(
+    list: &GenericListArray<L>,
+    starts: &Int64Array,
+    lengths: &Int64Array,
+) -> Result<ArrayRef> {
+    let mut offsets = vec![L::zero()];
+    let mut valid = Vec::with_capacity(list.len());
+    let mut chunks = Vec::new();
+    let mut count = 0usize;
+    for row in 0..list.len() {
+        let present = list.is_valid(row) && starts.is_valid(row) && lengths.is_valid(row);
+        valid.push(present);
+        if present {
+            let start = starts.value(row);
+            let length = lengths.value(row);
+            if start == 0 || length < 0 {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "SLICE requires a nonzero start and nonnegative length".into(),
+                ));
+            }
+            let inner = list.value(row);
+            let first = if start < 0 {
+                inner.len() as i64 + start
+            } else {
+                start - 1
+            };
+            if let Ok(first) = usize::try_from(first)
+                && first < inner.len()
+                && length > 0
+            {
+                let len = (inner.len() - first).min(length as usize);
+                count = count
+                    .checked_add(len)
+                    .ok_or_else(|| KaveonError::Execution("SLICE result size overflow".into()))?;
+                chunks.push(inner.slice(first, len));
+            }
+        }
+        offsets.push(
+            L::from_usize(count)
+                .ok_or_else(|| KaveonError::Execution("SLICE result offset overflow".into()))?,
+        );
+    }
+    let values = if chunks.is_empty() {
+        arrow::array::new_empty_array(&list.value_type())
+    } else {
+        compute::concat(&chunks.iter().map(|a| a.as_ref()).collect::<Vec<_>>())?
+    };
+    Ok(Arc::new(GenericListArray::<L>::try_new(
+        Arc::new(Field::new("item", list.value_type(), true)),
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        values,
+        Some(arrow::buffer::NullBuffer::from(valid)),
+    )?))
 }
 
 fn array_slice_generic<L: OffsetSizeTrait>(
@@ -6777,7 +6828,14 @@ fn array_flatten<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<Array
     let mut chunks = Vec::<ArrayRef>::new();
     let mut offsets = vec![L::zero()];
     let mut valid = Vec::with_capacity(list.len());
-    let mut element_type = None;
+    let element_type = match list.value_type() {
+        DataType::List(field) | DataType::LargeList(field) => field.data_type().clone(),
+        _ => {
+            return Err(KaveonError::Execution(
+                "flatten requires ARRAY of ARRAY values".into(),
+            ));
+        }
+    };
     for row in 0..list.len() {
         if list.is_null(row) {
             valid.push(false);
@@ -6797,7 +6855,6 @@ fn array_flatten<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<Array
                     .as_any()
                     .downcast_ref::<ListArray>()
                     .expect("List data type must be a ListArray");
-                element_type = Some(nested.value_type());
                 for index in 0..nested.len() {
                     if nested.is_null(index) {
                         row_valid = false;
@@ -6811,7 +6868,6 @@ fn array_flatten<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<Array
                     .as_any()
                     .downcast_ref::<LargeListArray>()
                     .expect("LargeList data type must be a LargeListArray");
-                element_type = Some(nested.value_type());
                 for index in 0..nested.len() {
                     if nested.is_null(index) {
                         row_valid = false;
@@ -6835,8 +6891,6 @@ fn array_flatten<L: OffsetSizeTrait>(list: &GenericListArray<L>) -> Result<Array
                 .ok_or_else(|| KaveonError::Execution("flatten result offset overflow".into()))?,
         );
     }
-    let element_type = element_type
-        .ok_or_else(|| KaveonError::Execution("flatten requires ARRAY of ARRAY values".into()))?;
     let values = if chunks.is_empty() {
         arrow::array::new_empty_array(&element_type)
     } else {
@@ -7080,8 +7134,8 @@ fn array_combinations<L: OffsetSizeTrait>(
             combinations.push(arrow::array::new_empty_array(values.data_type()));
             inner_offsets.push(*inner_offsets.last().unwrap_or(&0));
         } else if n <= values.len() {
-            let mut selected = Vec::with_capacity(n);
-            emit_combinations(0, n, values.len(), &mut selected, &mut |indices| {
+            let mut selected = vec![0; n];
+            emit_combinations(n, values.len(), &mut selected, &mut |indices| {
                 if combinations.len().saturating_sub(row_start) >= MAX_OUTPUT_VALUES
                     || row_output_values
                         .checked_add(indices.len())
@@ -7151,20 +7205,18 @@ fn array_combinations<L: OffsetSizeTrait>(
 }
 
 fn emit_combinations(
-    start: usize,
     remaining: usize,
     len: usize,
-    selected: &mut Vec<usize>,
+    selected: &mut [usize],
     emit: &mut impl FnMut(&[usize]) -> Result<()>,
 ) -> Result<()> {
     if remaining == 0 {
         return emit(selected);
     }
-    let max_start = len.saturating_sub(remaining);
-    for index in start..=max_start {
-        selected.push(index);
-        emit_combinations(index + 1, remaining - 1, len, selected, emit)?;
-        selected.pop();
+    // Group by the greatest selected position, then enumerate its prefix.
+    for last in (remaining - 1)..len {
+        selected[remaining - 1] = last;
+        emit_combinations(remaining - 1, last, selected, emit)?;
     }
     Ok(())
 }
@@ -9103,6 +9155,15 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         return Ok(Arc::new(StructArray::new(fields, args.to_vec(), None)));
     }
     if upper == "MAP" {
+        if args.is_empty() {
+            let empty = Arc::new(ListArray::try_new(
+                Arc::new(Field::new("item", DataType::Null, true)),
+                OffsetBuffer::new_zeroed(num_rows),
+                arrow::array::new_empty_array(&DataType::Null),
+                None,
+            )?) as ArrayRef;
+            return eval_scalar_function("MAP", &[empty.clone(), empty], num_rows);
+        }
         check_arity(name, args, 2)?;
         let as_list = |array: &ArrayRef, label: &str| -> Result<ArrayRef> {
             match array.data_type() {
@@ -9135,7 +9196,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 "MAP keys and values must have matching null rows".into(),
             ));
         }
-        if keys.values().data_type() == &DataType::Null || keys.values().null_count() > 0 {
+        if !keys.values().is_empty()
+            && (keys.values().data_type() == &DataType::Null || keys.values().null_count() > 0)
+        {
             return Err(KaveonError::Execution(
                 "MAP keys cannot contain NULL values".into(),
             ));
@@ -11582,6 +11645,31 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 Ok(Arc::new(result.finish()))
             }
         }
+        "CONCAT"
+            if args
+                .iter()
+                .any(|a| matches!(a.data_type(), DataType::List(_) | DataType::LargeList(_))) =>
+        {
+            if args.len() == 2 {
+                let is_list = |a: &ArrayRef| {
+                    matches!(a.data_type(), DataType::List(_) | DataType::LargeList(_))
+                };
+                if is_list(&args[0]) != is_list(&args[1]) {
+                    let (array, value, prepend) = if is_list(&args[0]) {
+                        (&args[0], &args[1], false)
+                    } else {
+                        (&args[1], &args[0], true)
+                    };
+                    if let Some(list) = array.as_any().downcast_ref::<ListArray>() {
+                        return array_append_generic(list, value, prepend);
+                    }
+                    if let Some(list) = array.as_any().downcast_ref::<LargeListArray>() {
+                        return array_append_generic(list, value, prepend);
+                    }
+                }
+            }
+            eval_scalar_function("ARRAY_CONCAT", args, num_rows)
+        }
         "CONCAT" => {
             if args.is_empty() {
                 return Ok(Arc::new(StringArray::from(vec![""; num_rows])));
@@ -12301,6 +12389,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     .as_any()
                     .downcast_ref::<arrow::array::ListArray>()
                     .expect("list data type must be ListArray");
+                if list.value_type() == DataType::Int32 {
+                    return contains_primitive::<_, Int32Type>(list, &args[1]);
+                }
                 if matches!(
                     list.value_type(),
                     DataType::List(_)
@@ -13360,6 +13451,19 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 ))),
             }
         }
+        "SHUFFLE" => {
+            use rand::seq::SliceRandom;
+            check_arity(name, args, 1)?;
+            let mut rng = rand::thread_rng();
+            let shuffle = |indices: &mut [u64]| indices.shuffle(&mut rng);
+            if let Some(list) = args[0].as_any().downcast_ref::<ListArray>() {
+                array_permute(list, shuffle)
+            } else if let Some(list) = args[0].as_any().downcast_ref::<LargeListArray>() {
+                array_permute(list, shuffle)
+            } else {
+                Err(KaveonError::Execution("SHUFFLE requires an array".into()))
+            }
+        }
         "ARRAY_REVERSE" => {
             check_arity(name, args, 1)?;
             if let Some(list) = args[0].as_any().downcast_ref::<LargeListArray>() {
@@ -13541,6 +13645,22 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 other => Err(KaveonError::Execution(format!(
                     "ARRAY_REVERSE does not support list element type {other}"
                 ))),
+            }
+        }
+        "SLICE" => {
+            check_arity(name, args, 3)?;
+            let starts = compute::cast(&args[1], &DataType::Int64)?;
+            let lengths = compute::cast(&args[2], &DataType::Int64)?;
+            let (starts, lengths) = (
+                starts.as_primitive::<Int64Type>(),
+                lengths.as_primitive::<Int64Type>(),
+            );
+            if let Some(list) = args[0].as_any().downcast_ref::<ListArray>() {
+                slice_by_length(list, starts, lengths)
+            } else if let Some(list) = args[0].as_any().downcast_ref::<LargeListArray>() {
+                slice_by_length(list, starts, lengths)
+            } else {
+                Err(KaveonError::Execution("SLICE requires an array".into()))
             }
         }
         "ARRAY_SLICE" => {
@@ -14591,6 +14711,19 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 result.append_value(format_integer_in_base(values.value(row), radix));
             }
             Ok(Arc::new(result.finish()))
+        }
+        "REVERSE"
+            if args.len() == 1
+                && matches!(
+                    args[0].data_type(),
+                    DataType::List(_) | DataType::LargeList(_)
+                ) =>
+        {
+            if let Some(list) = args[0].as_any().downcast_ref::<ListArray>() {
+                array_reverse_generic(list)
+            } else {
+                eval_scalar_function("ARRAY_REVERSE", args, num_rows)
+            }
         }
         "REVERSE" => {
             check_arity(name, args, 1)?;
@@ -15903,7 +16036,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     .collect::<Result<Vec<_>>>()?;
                 return array_concat_variadic(&lists, num_rows);
             }
-            if args.len() > 2 {
+            if args.len() > 2
+                || matches!(args.first().map(|a|a.data_type()),Some(DataType::List(field)) if field.data_type()==&DataType::Int32)
+            {
                 if let Some(lists) = args
                     .iter()
                     .map(|arg| arg.as_any().downcast_ref::<ListArray>())
@@ -16401,6 +16536,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 return Err(KaveonError::Execution(
                     "ARRAY_REMOVE requires one value per row".into(),
                 ));
+            }
+            if list.value_type() == DataType::Int32 {
+                return array_remove_generic(list, &args[1]);
             }
             if matches!(
                 list.value_type(),
@@ -25595,6 +25733,30 @@ mod tests {
     }
 
     #[test]
+    fn array_permutations_preserve_sliced_rows_nulls_and_duplicates() {
+        let lists = ListArray::from_iter_primitive::<Int32Type, _, _>([
+            Some(vec![Some(99)]),
+            Some(vec![Some(1), None, Some(2), Some(2)]),
+            None,
+            Some(vec![]),
+        ]);
+        let sliced = Arc::new(lists.slice(1, 3)) as ArrayRef;
+        for function in ["REVERSE", "SHUFFLE"] {
+            let out = eval_scalar_function(function, std::slice::from_ref(&sliced), 3).unwrap();
+            let rows = out.as_list::<i32>();
+            let row = rows.value(0);
+            let mut values = row.as_primitive::<Int32Type>().iter().collect::<Vec<_>>();
+            if function == "REVERSE" {
+                assert_eq!(values, vec![Some(2), Some(2), None, Some(1)]);
+            }
+            values.sort();
+            assert_eq!(values, vec![None, Some(1), Some(2), Some(2)]);
+            assert!(rows.is_null(1));
+            assert!(rows.is_valid(2) && rows.value(2).is_empty());
+        }
+    }
+
+    #[test]
     fn array_match_lambdas_follow_three_valued_results() {
         let batch =
             RecordBatch::try_from_iter([("id", Arc::new(Int64Array::from(vec![1])) as ArrayRef)])
@@ -25608,6 +25770,24 @@ mod tests {
             op: BinaryOp::Gt,
             right: Box::new(Expr::Literal(ScalarValue::Int64(2))),
         };
+        for (last, expected) in [
+            (ScalarValue::Int64(1), Some(false)),
+            (ScalarValue::Null, None),
+            (ScalarValue::Int64(4), Some(true)),
+        ] {
+            let expr = Expr::Function {
+                name: "ALL_MATCH".into(),
+                args: vec![
+                    Expr::Function {
+                        name: "ARRAY".into(),
+                        args: vec![Expr::Literal(ScalarValue::Int64(3)), Expr::Literal(last)],
+                    },
+                    lambda(greater_than_two.clone()),
+                ],
+            };
+            let out = evaluate(&expr, &batch).unwrap();
+            assert_eq!(out.as_boolean().iter().next(), Some(expected));
+        }
         for (name, expected) in [
             ("ALL_MATCH", false),
             ("ANY_MATCH", true),

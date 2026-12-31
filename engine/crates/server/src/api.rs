@@ -5460,7 +5460,34 @@ fn trino_expr_type(expression: &Expr) -> String {
             let element_type = trino_container_element_type(args);
             format!("array({element_type})")
         }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("ZIP") => {
+            let fields = args
+                .iter()
+                .map(|arg| {
+                    let ty = trino_expr_type(arg);
+                    ty.strip_prefix("array(")?
+                        .strip_suffix(')')
+                        .map(str::to_owned)
+                })
+                .collect::<Option<Vec<_>>>();
+            fields.map_or_else(
+                || "unknown".to_owned(),
+                |types| format!("array(row({}))", types.join(",")),
+            )
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP_ENTRIES") => {
+            let ty = args.first().map(trino_expr_type).unwrap_or_default();
+            ty.strip_prefix("map(")
+                .and_then(|t| t.strip_suffix(')'))
+                .map_or_else(
+                    || "unknown".to_owned(),
+                    |entries| format!("array(row({entries}))"),
+                )
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP") => {
+            if args.is_empty() {
+                return "map(unknown,unknown)".to_owned();
+            }
             let [keys, values] = args.as_slice() else {
                 return "unknown".to_owned();
             };
@@ -9664,6 +9691,8 @@ async fn run_statement_dialect(
     // without worker work. Bypassed by `settings.result_cache = false`.
     let cache_key = (settings.result_cache_enabled()
         && state.result_cache.enabled()
+        // A permutation is drawn on each execution, including nested calls.
+        && !sql.to_ascii_uppercase().contains("SHUFFLE")
         && !matches!(explain_kind, Some(ExplainPlanKind::Analyze)))
     .then(|| {
         let mut key = crate::result_cache::ResultCacheKey::new(
