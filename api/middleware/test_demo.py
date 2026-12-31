@@ -38,6 +38,33 @@ class ReadOnlyDependencyTests(unittest.TestCase):
         with patch.object(charts.svc, "create_chart", return_value={"id": "c1"}):
             return self.client.post("/api/v1/charts", json={"name": "n", "dataset_id": 1, "chart_type": "bar"})
 
+    def test_viewer_chart_sql_requires_visible_dataset_in_registered_demo_catalog(self):
+        self.context = UserContext("visitor@example.com", "Viewer")
+
+        def generate():
+            return self.client.post("/api/v1/sql/generate", json={
+                "dataset_id": 144, "chart_type": "bar", "config": {"database_name": "OpenSource"}})
+
+        with _demo(True), patch.object(demo.settings, "KAVEON_DEMO_QUERY_CATALOGS", "OpenSource"), patch.object(
+            demo.settings, "KAVEON_ENTRA_APP_ROLES", False
+        ), patch.object(sql.datasets_svc, "get_dataset_by_id") as dataset, patch.object(
+            sql, "_engine_source_for_catalog"
+        ) as source, patch.object(sql, "build_chart_preview_query", return_value="SELECT 1") as build:
+            with _demo(False):
+                self.assertEqual(generate().status_code, 403)
+            dataset.assert_not_called()
+            dataset.return_value = {"database_name": "Private"}
+            self.assertEqual(generate().status_code, 403)
+            dataset.return_value = {"database_name": "OpenSource"}
+            source.return_value = None
+            self.assertEqual(generate().status_code, 403)
+            source.return_value = {"engine_catalog": "Private"}
+            self.assertEqual(generate().status_code, 403)
+            build.assert_not_called()
+            source.return_value = {"engine_catalog": "OpenSource"}
+            self.assertEqual(generate().status_code, 200)
+            dataset.assert_called_with("144", self.context.email, "Viewer")
+
     def test_demo_viewer_can_read_shared_library_and_bound_catalog_only(self):
         from services.product_read_authority import _internal_reader
         self.context = UserContext("visitor@example.com", "Viewer")
