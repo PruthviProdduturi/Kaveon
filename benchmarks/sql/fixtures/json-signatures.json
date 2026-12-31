@@ -1,0 +1,90 @@
+[
+  {
+    "name": "is_json_scalar(json) -> boolean",
+    "sql": "SELECT is_json_scalar(JSON '\"雪\"') AS probe"
+  },
+  {
+    "name": "is_json_scalar(varchar(x)) -> boolean",
+    "sql": "SELECT is_json_scalar('\"雪\"') AS probe"
+  },
+  {
+    "name": "json_array_contains(json, bigint) -> boolean",
+    "sql": "SELECT json_array_contains(JSON '[1,true,2.5,\"雪\"]',CAST(1 AS bigint)) AS probe"
+  },
+  {
+    "name": "json_array_contains(json, boolean) -> boolean",
+    "sql": "SELECT json_array_contains(JSON '[1,true,2.5,\"雪\"]',true) AS probe"
+  },
+  {
+    "name": "json_array_contains(json, double) -> boolean",
+    "sql": "SELECT json_array_contains(JSON '[1,true,2.5,\"雪\"]',CAST(2.5 AS double)) AS probe"
+  },
+  {
+    "name": "json_array_contains(json, varchar(x)) -> boolean",
+    "sql": "SELECT json_array_contains(JSON '[1,true,2.5,\"雪\"]','雪') AS probe"
+  },
+  {
+    "name": "json_array_contains(varchar(x), bigint) -> boolean",
+    "sql": "SELECT json_array_contains('[1,true,2.5,\"雪\"]',CAST(1 AS bigint)) AS probe"
+  },
+  {
+    "name": "json_array_contains(varchar(x), boolean) -> boolean",
+    "sql": "SELECT json_array_contains('[1,true,2.5,\"雪\"]',true) AS probe"
+  },
+  {
+    "name": "json_array_contains(varchar(x), double) -> boolean",
+    "sql": "SELECT json_array_contains('[1,true,2.5,\"雪\"]',CAST(2.5 AS double)) AS probe"
+  },
+  {
+    "name": "json_array_contains(varchar(x), varchar(y)) -> boolean",
+    "sql": "SELECT json_array_contains('[1,true,2.5,\"雪\"]','雪') AS probe"
+  },
+  {
+    "name": "json_array_get(json, bigint) -> json",
+    "sql": "SELECT json_array_get(JSON '[1,true,2.5,\"雪\"]',CAST(-2 AS bigint)) AS probe"
+  },
+  {
+    "name": "json_array_get(varchar(x), bigint) -> json",
+    "sql": "SELECT json_array_get('[1,true,2.5,\"雪\"]',CAST(-2 AS bigint)) AS probe"
+  },
+  {
+    "name": "json_array_length(json) -> bigint",
+    "sql": "SELECT json_array_length(JSON '[1,true,2.5,\"雪\"]') AS probe"
+  },
+  {
+    "name": "json_array_length(varchar(x)) -> bigint",
+    "sql": "SELECT json_array_length('[1,true,2.5,\"雪\"]') AS probe"
+  },
+  {
+    "name": "json_extract(json, jsonpath) -> json",
+    "sql": "SELECT json_extract(JSON '{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item') AS probe"
+  },
+  {
+    "name": "json_extract(varchar(x), jsonpath) -> json",
+    "sql": "SELECT json_extract('{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item') AS probe"
+  },
+  {
+    "name": "json_extract_scalar(json, jsonpath) -> varchar",
+    "sql": "SELECT json_extract_scalar(JSON '{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item.name') AS probe"
+  },
+  {
+    "name": "json_extract_scalar(varchar(x), jsonpath) -> varchar(x)",
+    "sql": "SELECT json_extract_scalar('{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item.name') AS probe"
+  },
+  {
+    "name": "json_format(json) -> varchar",
+    "sql": "SELECT json_format(JSON '{\"item\":{\"n\":17,\"name\":\"雪\"}}') AS probe"
+  },
+  {
+    "name": "json_parse(varchar(x)) -> json",
+    "sql": "SELECT json_parse('{\"item\":{\"n\":17,\"name\":\"雪\"}}') AS probe"
+  },
+  {
+    "name": "json_size(json, jsonpath) -> bigint",
+    "sql": "SELECT json_size(JSON '{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item') AS probe"
+  },
+  {
+    "name": "json_size(varchar(x), jsonpath) -> bigint",
+    "sql": "SELECT json_size('{\"item\":{\"n\":17,\"name\":\"雪\"}}','$.item') AS probe"
+  }
+]

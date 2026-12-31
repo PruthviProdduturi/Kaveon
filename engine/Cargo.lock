@@ -1998,6 +1998,7 @@ dependencies = [
  "parquet",
  "regex",
  "rust-stemmers",
+ "serde",
  "serde_json",
  "thiserror",
  "uuid",

@@ -6161,6 +6161,17 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         _ => return Err(sql_err(format!("unsupported function arguments in {name}"))),
     };
 
+    // JSON_ARRAY_GET already emits the wire representation, including
+    // unquoted string elements. Parsing that text again loses strings.
+    if name == "JSON_FORMAT"
+        && let [arg @ Expr::Function { name: inner, .. }] = args.as_slice()
+        && matches!(inner.as_str(), "JSON_ARRAY_GET" | "TRY_JSON_ARRAY_GET")
+    {
+        return Ok(Expr::Cast {
+            expr: Box::new(arg.clone()),
+            data_type: CastTarget::Utf8,
+        });
+    }
     if matches!(name.as_str(), "LTRIM" | "RTRIM") {
         match args.len() {
             1 => {}

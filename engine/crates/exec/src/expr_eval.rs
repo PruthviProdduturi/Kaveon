@@ -11239,8 +11239,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "JSON_ARRAY_GET" | "TRY_JSON_ARRAY_GET" => {
             check_arity(name, args, 2)?;
-            let try_get = upper == "TRY_JSON_ARRAY_GET";
             let documents = &args[0];
+            if documents.data_type() == &DataType::Null {
+                return Ok(Arc::new(StringArray::new_null(num_rows)));
+            }
             let indices = compute::cast(&args[1], &DataType::Int64)?;
             let indices = indices.as_primitive::<arrow::datatypes::Int64Type>();
             let mut result = StringBuilder::new();
@@ -11252,31 +11254,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     result.append_null();
                     continue;
                 };
-                let parsed = match serde_json::from_str::<serde_json::Value>(document) {
-                    Ok(value) => value,
-                    Err(_error) if try_get => {
-                        result.append_null();
-                        continue;
-                    }
-                    Err(error) => {
-                        return Err(KaveonError::Execution(format!(
-                            "invalid JSON value at row {row}: {error}"
-                        )));
-                    }
-                };
-                let serde_json::Value::Array(values) = parsed else {
-                    result.append_null();
-                    continue;
-                };
-                let position = if index < 0 {
-                    values.len() as i64 + index
-                } else {
-                    index
-                };
-                if position < 0 || position >= values.len() as i64 {
-                    result.append_null();
-                } else {
-                    result.append_value(values[position as usize].to_string());
+                match json_array_element(document, index) {
+                    None | Some(serde_json::Value::Null) => result.append_null(),
+                    Some(serde_json::Value::String(text)) => result.append_value(text),
+                    Some(value) => result.append_value(value.to_string()),
                 }
             }
             Ok(Arc::new(result.finish()))
@@ -17363,10 +17344,34 @@ fn eval_extract(field: DateField, expr: &Expr, batch: &RecordBatch) -> Result<Ar
     }
 }
 
-/// Extract a scalar at a conservative SQL/JSON path. The supported path is
-/// `$` followed by dot-separated object keys and numeric array subscripts (for
-/// example `$.customer.orders[0].id`). Arrays and objects are deliberately
-/// rejected by the scalar function rather than being silently stringified.
+/// Forward lookups only need the prefix through the selected element. Skip
+/// earlier elements without materializing a tree, including nested arrays.
+fn json_array_element(document: &str, index: i64) -> Option<serde_json::Value> {
+    if index < 0 {
+        let mut values = serde_json::from_str::<Vec<serde_json::Value>>(document).ok()?;
+        let pos = values
+            .len()
+            .checked_sub(usize::try_from(index.unsigned_abs()).ok()?)?;
+        return Some(values.swap_remove(pos));
+    }
+    let whitespace = [' ', '\t', '\r', '\n'];
+    let mut tail = document.trim_start_matches(whitespace).strip_prefix('[')?;
+    for _ in 0..index {
+        let mut items =
+            serde_json::Deserializer::from_str(tail).into_iter::<serde::de::IgnoredAny>();
+        items.next()?.ok()?;
+        tail = tail[items.byte_offset()..]
+            .trim_start_matches(whitespace)
+            .strip_prefix(',')?;
+    }
+    serde_json::Deserializer::from_str(tail)
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()
+}
+
+/// Extract a scalar from a path such as `$.customer.orders[0].id`.
+/// Arrays and objects at the target path return SQL NULL.
 fn json_extract_scalar(document: &str, path: &str) -> Option<String> {
     let value = json_extract_value(document, path)?;
     match value {
@@ -35450,6 +35455,22 @@ mod tests {
     }
 
     #[test]
+    fn json_array_element_skips_nested_values_and_handles_invalid_indexes() {
+        let input = r#"[{"items":[1,2]},["a","b"],"雪",null]"#;
+        assert_eq!(json_array_element(input, 2), Some(serde_json::json!("雪")));
+        assert_eq!(json_array_element(input, -2), Some(serde_json::json!("雪")));
+        assert_eq!(json_array_element(input, -1), Some(serde_json::Value::Null));
+        for i in [4, -5, i64::MIN, i64::MAX] {
+            assert_eq!(json_array_element(input, i), None);
+        }
+        assert_eq!(
+            json_array_element("[1,broken", 0),
+            Some(serde_json::json!(1))
+        );
+        assert_eq!(json_array_element("[1,broken", 1), None);
+    }
+
+    #[test]
     fn evaluates_json_array_get_with_negative_indexes_and_nulls() {
         let batch = RecordBatch::try_from_iter([
             (
@@ -35523,7 +35544,7 @@ mod tests {
             ],
         };
         let result = evaluate(&expr, &batch).unwrap();
-        assert_eq!(result.as_string::<i32>().value(0), "\"wide\"");
+        assert_eq!(result.as_string::<i32>().value(0), "wide");
     }
 
     #[test]

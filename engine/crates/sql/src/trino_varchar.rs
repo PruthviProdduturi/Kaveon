@@ -159,6 +159,11 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 };
             }
             match (name.as_str(), args.as_slice()) {
+                ("JSON_EXTRACT_SCALAR", [source, _]) => match expression(source, input) {
+                    OutputType::Varchar(width) => OutputType::Varchar(width),
+                    OutputType::Char(width) => OutputType::Varchar(Some(width)),
+                    _ => OutputType::Varchar(None),
+                },
                 ("TITLE_CASE", [Expr::Literal(ScalarValue::Null)]) => OutputType::Char(0),
                 ("WORD_STEM", [value, ..]) => match expression(value, input) {
                     OutputType::Null => OutputType::Varchar(Some(0)),
