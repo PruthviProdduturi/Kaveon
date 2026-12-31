@@ -137,7 +137,8 @@ pub enum AggregateExpr {
         as_count: bool,
         max_error: Option<f64>,
     },
-    /// `APPROX_PERCENTILE(expr, p)` or `APPROX_PERCENTILE(expr, ARRAY[p, …])`:
+    /// `APPROX_PERCENTILE(expr, p)` or `APPROX_PERCENTILE(expr, weight, p[, accuracy])`
+    /// with a scalar or array of fractions:
     /// the values at the fractions from a KLL sketch.
     ApproxPercentile {
         expr: Expr,
@@ -7676,10 +7677,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         }
         args
     } else if name == "APPROX_PERCENTILE" {
-        args.into_iter()
-            .enumerate()
-            .map(|(i, arg)| if i == 0 { arg } else { normalise_fraction(arg) })
-            .collect()
+        approx_percentile_call(func, args.into_iter().next().unwrap_or(Expr::Star))?.arguments()
     } else {
         args
     };
@@ -8806,10 +8804,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                             max_error,
                         }
                     }
-                    "APPROX_PERCENTILE" => AggregateExpr::ApproxPercentile {
-                        expr: arg,
-                        percentiles: approx_percentiles(func)?,
-                    },
+                    "APPROX_PERCENTILE" => approx_percentile_call(func, arg)?,
                     "APPROX_COUNT_DISTINCT_STATE" => AggregateExpr::ApproxDistinctState(arg),
                     "APPROX_SET" => AggregateExpr::ApproxSet(arg),
                     "COLUMN_STATISTICS" => AggregateExpr::ColumnStatistics(arg),
@@ -8957,25 +8952,38 @@ fn distinct_argument(func: &ast::Function, arg: Expr) -> Result<(Expr, Option<f6
     }
 }
 
-/// `APPROX_PERCENTILE`'s second argument: a number in `[0, 1]`, or
-/// `ARRAY[…]` of them. Constants only — the fractions shape the result.
-fn approx_percentiles(func: &ast::Function) -> Result<Percentiles> {
+/// Keep the weighted input together through aggregate argument projection.
+/// FILTER has already been applied to the value in both lowering paths.
+fn approx_percentile_call(func: &ast::Function, value: Expr) -> Result<AggregateExpr> {
     let ast::FunctionArguments::List(args) = &func.args else {
         return Err(sql_err(
             "APPROX_PERCENTILE requires a column and a percentile",
         ));
     };
 
-    let [
-        _,
-        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(second)),
-    ] = args.args.as_slice()
-    else {
+    if !(2..=4).contains(&args.args.len()) {
         return Err(sql_err(
-            "APPROX_PERCENTILE takes a column and one percentile or ARRAY[…] of percentiles",
+            "APPROX_PERCENTILE takes a value, optional weight, and one percentile or ARRAY[…] of percentiles, with optional accuracy for weighted inputs",
         ));
+    }
+    let argument = |index: usize| match &args.args[index] {
+        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(expr)) => Ok(expr),
+        _ => Err(sql_err("APPROX_PERCENTILE requires positional expressions")),
     };
-    if matches!(second, ast::Expr::Value(ast::Value::Null)) {
+    let (expr, percentile) = if args.args.len() == 2 {
+        (value, argument(1)?)
+    } else {
+        let mut inputs = vec![value, ast_expr_to_expr(argument(1)?)?];
+        if args.args.len() == 4 {
+            inputs.push(normalise_fraction(ast_expr_to_expr(argument(3)?)?));
+        }
+        let weighted = Expr::Function {
+            name: "__KAVEON_WEIGHTED_PERCENTILE".into(),
+            args: inputs,
+        };
+        (weighted, argument(2)?)
+    };
+    if matches!(percentile, ast::Expr::Value(ast::Value::Null)) {
         return Err(kaveon_core::KaveonError::AmbiguousFunctionCall(
             "APPROX_PERCENTILE expects a fraction or an array of fractions".into(),
         ));
@@ -9002,7 +9010,7 @@ fn approx_percentiles(func: &ast::Function) -> Result<Percentiles> {
         };
         Ok(if negative { -value } else { value })
     };
-    let percentiles = match second {
+    let percentiles = match percentile {
         ast::Expr::Array(array) => Percentiles {
             fractions: array.elem.iter().map(fraction).collect::<Result<_>>()?,
             list: true,
@@ -9013,7 +9021,7 @@ fn approx_percentiles(func: &ast::Function) -> Result<Percentiles> {
         },
     };
     percentiles.validate()?;
-    Ok(percentiles)
+    Ok(AggregateExpr::ApproxPercentile { expr, percentiles })
 }
 
 fn collect_window_exprs(select: &ast::Select) -> Result<Vec<Expr>> {
@@ -14440,6 +14448,60 @@ mod tests {
     }
 
     #[test]
+    fn weighted_percentiles_project_the_value_and_weight_together() {
+        let LogicalPlan::Project { columns, input } = sql_to_logical_plan(
+            "SELECT APPROX_PERCENTILE(latency, n, 0.5), \
+                    APPROX_PERCENTILE(latency, n, ARRAY[0, 0.9], 0.01) FILTER (WHERE active) \
+             FROM events",
+        )
+        .unwrap() else {
+            panic!("expected output projection");
+        };
+        let LogicalPlan::Aggregate {
+            aggregates, input, ..
+        } = *input
+        else {
+            panic!("expected aggregate");
+        };
+        let LogicalPlan::Project {
+            columns: inputs, ..
+        } = *input
+        else {
+            panic!("expected input projection");
+        };
+        assert_eq!(aggregates.len(), 2);
+        for (index, aggregate) in aggregates.iter().enumerate() {
+            assert_eq!(columns[index], Expr::Column(aggregate.output_name()));
+            let Expr::Alias { expr, name } = &inputs[index] else {
+                panic!("expected aliased input");
+            };
+            assert_eq!(aggregate.argument(), &Expr::Column(name.clone()));
+            let Expr::Function { name, args } = expr.as_ref() else {
+                panic!("expected weighted input");
+            };
+            assert_eq!(name, "__KAVEON_WEIGHTED_PERCENTILE");
+            assert_eq!(args[1], Expr::Column("n".into()));
+            if index == 0 {
+                assert_eq!(args.len(), 2);
+                assert_eq!(args[0], Expr::Column("latency".into()));
+                assert_eq!(
+                    aggregate.arguments()[1],
+                    Expr::Literal(ScalarValue::Float64(0.5))
+                );
+            } else {
+                assert!(matches!(args[0], Expr::Case { .. }));
+                assert_eq!(args[2], Expr::Literal(ScalarValue::Float64(0.01)));
+                assert!(matches!(
+                    aggregate,
+                    AggregateExpr::ApproxPercentile {
+                        percentiles: Percentiles { fractions, list: true }, ..
+                    } if fractions == &[0.0, 0.9]
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn keeps_column_statistics_filter_explicitly_unsupported() {
         let error = sql_to_logical_plan(
             "SELECT COLUMN_STATISTICS(value) FILTER (WHERE active) FROM events",
@@ -14640,6 +14702,14 @@ mod tests {
             (
                 "SELECT APPROX_PERCENTILE(latency, ARRAY[NULL]) FROM events",
                 "cannot contain NULL",
+            ),
+            (
+                "SELECT APPROX_PERCENTILE(latency, n, p, 0.01) FROM events",
+                "numeric constants",
+            ),
+            (
+                "SELECT APPROX_PERCENTILE(latency, n, 0.5, 0.01, 1) FROM events",
+                "one percentile",
             ),
             (
                 "SELECT APPROX_PERCENTILE(latency, p) FROM events",

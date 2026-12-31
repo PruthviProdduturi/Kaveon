@@ -1,3 +1,4 @@
+mod weighted;
 use crate::number::{NumberTotal, is_number};
 use ahash::{AHashMap, AHashSet};
 use arrow::array::{
@@ -14,6 +15,7 @@ use kaveon_core::{
 };
 use kaveon_storage::ColumnReadProfile;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
+pub use weighted::PercentileSketch;
 
 use crate::columnar_aggregate::{self, ColumnarGroups};
 use std::io::Cursor;
@@ -489,7 +491,7 @@ pub enum AggregateState {
     /// answers, carried with the state so a merged group finalises on its
     /// own.
     ApproxPercentile {
-        sketch: KllSketch,
+        sketch: PercentileSketch,
         percentiles: Percentiles,
     },
     /// `APPROX_COUNT_DISTINCT_STATE`: the HyperLogLog sketch of the values
@@ -1182,7 +1184,7 @@ impl AggregateState {
                 Self::TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog::default())
             }
             (AggFunc::ApproxPercentile, _) => Self::ApproxPercentile {
-                sketch: KllSketch::default_k(),
+                sketch: PercentileSketch::Plain(KllSketch::default_k()),
                 percentiles: expression
                     .percentiles
                     .clone()
@@ -1241,10 +1243,16 @@ impl AggregateState {
                 if array.data_type() == &DataType::Null {
                     return Ok(());
                 }
+                if let Some(pair) = weighted::input(array)? {
+                    for row in 0..array.len() {
+                        sketch.push(pair, row)?;
+                    }
+                    return Ok(());
+                }
                 for row in 0..array.len() {
                     check_percentile_value(array, row)?;
                 }
-                kaveon_core::sketch::fold_quantiles(array, sketch)
+                kaveon_core::sketch::fold_quantiles(array, sketch.plain()?)
             }
             Self::ColumnReadProfile(profile) => profile.fold_array(array),
             _ => Err(exec_err(
@@ -1270,8 +1278,11 @@ impl AggregateState {
                 if array.data_type() == &DataType::Null {
                     return Ok(());
                 }
+                if let Some(pair) = weighted::input(array)? {
+                    return sketch.push(pair, row);
+                }
                 check_percentile_value(array, row)?;
-                kaveon_core::sketch::fold_quantiles_row(array, row, sketch)
+                kaveon_core::sketch::fold_quantiles_row(array, row, sketch.plain()?)
             }
             // The profile folds arrays: the row as a one-row slice (its
             // buffers shared, not copied).
@@ -7393,6 +7404,7 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
             }
         }
         AggFunc::ApproxPercentile => {
+            let data_type = weighted::value_type(data_type);
             let logical = logical_data_type(data_type);
             if logical != &DataType::Null && !kaveon_core::sketch::quantile_sketchable(data_type)
                 || matches!(logical, DataType::Date32 | DataType::Timestamp(_, _))
@@ -7410,7 +7422,7 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
 
 /// SQL percentiles preserve the value domain through partial and final stages.
 pub fn percentile_output_type(input: &DataType, list: bool) -> DataType {
-    let item = match logical_data_type(input) {
+    let item = match logical_data_type(weighted::value_type(input)) {
         DataType::Float64 => DataType::Float64,
         DataType::Float32 | DataType::Decimal128(_, _) => DataType::Float32,
         _ => DataType::Int64,
@@ -7454,7 +7466,14 @@ pub fn percentile_column(
     Ok(match item {
         DataType::Float64 => build!(Float64Type, std::convert::identity),
         DataType::Float32 => build!(Float32Type, |v| v as f32),
-        DataType::Int64 => build!(Int64Type, |v: f64| v.round() as i64),
+        DataType::Int64 => build!(Int64Type, |v: f64| {
+            // Interpolated integer ties round toward positive infinity.
+            if v.fract() == -0.5 {
+                v.ceil() as i64
+            } else {
+                v.round() as i64
+            }
+        }),
         _ => return Err(exec_err(format!("invalid percentile output {output}"))),
     })
 }

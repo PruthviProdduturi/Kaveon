@@ -352,7 +352,7 @@ struct ApproximateNote {
 
 impl ApproximateNote {
     /// The note for an aggregate the executor computes.
-    fn computed(aggregate: &AggregateExpr) -> Option<Self> {
+    fn computed(aggregate: &AggregateExpr, input: &LogicalPlan) -> Option<Self> {
         let argument = match aggregate.argument() {
             kaveon_core::Expr::Column(name) => name.clone(),
             other => format!("{other:?}"),
@@ -374,7 +374,26 @@ impl ApproximateNote {
                     error_kind: "relative_standard_error",
                 }
             }
-            AggregateExpr::ApproxPercentile { .. } => {
+            AggregateExpr::ApproxPercentile { expr, .. } => {
+                // Weighted percentiles use bounded centroids with no guaranteed
+                // rank error. Never attribute KLL's error to them, even after
+                // the planner has projected the argument into a column.
+                use kaveon_core::Expr;
+                let source = match (expr, input) {
+                    (Expr::Column(column), LogicalPlan::Project { columns, .. }) => columns
+                        .iter()
+                        .find_map(|item| match item {
+                            Expr::Alias { name, expr } if name == column => Some(expr.as_ref()),
+                            _ => None,
+                        })
+                        .unwrap_or(expr),
+                    _ => expr,
+                };
+                if matches!(source, Expr::Function { name, .. }
+                    if name.eq_ignore_ascii_case("__KAVEON_WEIGHTED_PERCENTILE"))
+                {
+                    return None;
+                }
                 let sketch = kaveon_core::KllSketch::default_k();
                 Self {
                     function: aggregate.written_name().to_owned(),
@@ -389,14 +408,25 @@ impl ApproximateNote {
     }
 }
 
-/// The approximate results a plan computes, in plan order; `None` when
-/// every aggregate is exact.
+/// Approximate results with a stated error, in plan order.
 fn approximate_notes(plan: &LogicalPlan) -> Option<Vec<ApproximateNote>> {
-    let notes = plan
-        .aggregates()
-        .into_iter()
-        .filter_map(ApproximateNote::computed)
-        .collect::<Vec<_>>();
+    fn collect(plan: &LogicalPlan, notes: &mut Vec<ApproximateNote>) {
+        if let LogicalPlan::Aggregate {
+            aggregates, input, ..
+        } = plan
+        {
+            notes.extend(
+                aggregates
+                    .iter()
+                    .filter_map(|agg| ApproximateNote::computed(agg, input)),
+            );
+        }
+        for input in plan.inputs() {
+            collect(input, notes);
+        }
+    }
+    let mut notes = Vec::new();
+    collect(plan, &mut notes);
     (!notes.is_empty()).then_some(notes)
 }
 
@@ -20804,6 +20834,17 @@ pub(crate) fn catalog_test_state() -> crate::AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weighted_percentile_omits_unrelated_rank_error() {
+        let plan = kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(
+            "SELECT APPROX_PERCENTILE(x, w, 0.5), APPROX_PERCENTILE(x, 0.9) FROM events",
+        )
+        .unwrap();
+        let notes = super::approximate_notes(&plan).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].error_kind, "rank_error");
+    }
+
     #[test]
     fn trino_source_varchar_widths_follow_catalog_metadata_for_wildcards() {
         use arrow::datatypes::{DataType, Field, Schema};
