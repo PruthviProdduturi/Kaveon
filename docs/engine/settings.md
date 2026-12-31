@@ -212,6 +212,7 @@ shapes.
 |---|---|---|---|---|---|---|
 | `KAVEON_PARQUET_RANGE_DIAGNOSTICS` | none | unset (off) | boolean (`1`, `true`, `on`, `yes`) | Enables collection of selected local Parquet byte ranges and gaps in scan telemetry. The extra instrumentation can affect timing; use it to diagnose reads, not for performance comparisons. | coordinator, worker | not set |
 | `KAVEON_PLANNING_PHASE_TIMINGS` | none | unset (off) | `1` or `true` | Adds binding, source-analysis, optimizer, and physical-planning durations to query records for diagnosis. It does not change the plan. | coordinator | not set |
+| `KAVEON_DIAGNOSTIC_CAPTURE_STAGE_OUTPUTS` | none | unset (off) | boolean (`1`, `true`, `on`, `yes`) | Captures task stage outputs for isolated local diagnostics. This writes additional diagnostic artifacts and is not intended for production or performance comparisons. | coordinator | not set |
 
 ## Timeouts and intervals
 
