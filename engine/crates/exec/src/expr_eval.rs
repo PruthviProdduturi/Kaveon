@@ -3049,7 +3049,7 @@ fn zip_arrays(
 ) -> Result<ArrayRef> {
     let len = mask.len();
     match true_vals.data_type() {
-        DataType::Int8 | DataType::Int16 => {
+        DataType::Int8 | DataType::Int16 | DataType::Map(_, _) => {
             // A NULL predicate selects the ELSE arm, including FILTER lowered to CASE.
             let selected = BooleanArray::from_iter(mask.iter().map(|v| Some(v.unwrap_or(false))));
             Ok(arrow::compute::kernels::zip::zip(

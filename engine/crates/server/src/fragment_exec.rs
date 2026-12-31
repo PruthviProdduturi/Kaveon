@@ -2013,6 +2013,7 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
                 AggregateFunction::Histogram => (AggFunc::Histogram, false),
                 AggregateFunction::MapAgg => (AggFunc::MapAgg, false),
+                AggregateFunction::MapUnion => (AggFunc::MapUnion, false),
                 AggregateFunction::MultimapAgg => (AggFunc::MultimapAgg, false),
                 AggregateFunction::MinBy => (AggFunc::MinBy, false),
                 AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
@@ -2906,7 +2907,10 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
-        } else if matches!(aggregate.func, AggFunc::MapAgg | AggFunc::MultimapAgg) {
+        } else if matches!(
+            aggregate.func,
+            AggFunc::MapAgg | AggFunc::MapUnion | AggFunc::MultimapAgg
+        ) {
             let values = groups
                 .iter()
                 .map(|g| match g.values.get(index) {
@@ -4132,7 +4136,26 @@ mod tests {
             ])) as ArrayRef
         };
         let number = |s: &str| kaveon_exec::number::column(vec![Some(s.into()), None]).unwrap();
+        let maps = |key: i64| {
+            let mut map = arrow::array::MapBuilder::new(
+                None,
+                arrow::array::Int64Builder::new(),
+                arrow::array::StringBuilder::new(),
+            );
+            map.keys().append_value(0);
+            map.values().append_value("shared");
+            map.keys().append_value(key);
+            if key == 1 {
+                map.values().append_value("one");
+            } else {
+                map.values().append_null();
+            }
+            map.append(true).unwrap();
+            map.append(false).unwrap();
+            Arc::new(map.finish()) as ArrayRef
+        };
         let schema = Arc::new(Schema::new(vec![
+            Field::new("source_map", maps(1).data_type().clone(), true),
             Field::new("key", DataType::Utf8, false),
             Field::new("active", DataType::Boolean, true),
             Field::new("flags", DataType::Int64, true),
@@ -4153,6 +4176,7 @@ mod tests {
         let first = RecordBatch::try_new(
             schema.clone(),
             vec![
+                maps(1),
                 Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
                 Arc::new(arrow::array::BooleanArray::from(vec![Some(true), None])) as ArrayRef,
                 Arc::new(arrow::array::Int64Array::from(vec![
@@ -4176,6 +4200,7 @@ mod tests {
         let second = RecordBatch::try_new(
             schema,
             vec![
+                maps(2),
                 Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
                 Arc::new(arrow::array::BooleanArray::from(vec![Some(false), None])) as ArrayRef,
                 Arc::new(arrow::array::Int64Array::from(vec![
@@ -4283,6 +4308,12 @@ mod tests {
             function: AggregateFunction::MultimapAgg,
             output: "grouped_entries".into(),
             argument: Some(Expr::Column("entry".into())),
+            ..aggregates[0].clone()
+        });
+        aggregates.push(AggregateSpec {
+            function: AggregateFunction::MapUnion,
+            output: "union_entries".into(),
+            argument: Some(Expr::Column("source_map".into())),
             ..aggregates[0].clone()
         });
         let fragment = |mode, exchange: &str| ExecutableFragment {
@@ -4396,6 +4427,25 @@ mod tests {
         let items = lists.values().as_string::<i32>();
         assert_eq!(items.value(0), "one");
         assert!(items.is_null(1));
+        let union = result
+            .column(19)
+            .as_any()
+            .downcast_ref::<arrow::array::MapArray>()
+            .unwrap();
+        assert!(union.is_null(east));
+        let merged = union.value(west);
+        assert_eq!(
+            merged
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .as_ref(),
+            &[0, 1, 2]
+        );
+        let text = merged.column(1).as_string::<i32>();
+        assert_eq!(text.value(0), "shared");
+        assert_eq!(text.value(1), "one");
+        assert!(text.is_null(2));
         let map = result
             .column(14)
             .as_any()

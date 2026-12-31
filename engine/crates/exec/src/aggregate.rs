@@ -179,6 +179,7 @@ pub enum AggFunc {
     BitwiseXor,
     Histogram,
     MapAgg,
+    MapUnion,
     MultimapAgg,
     MinBy,
     MaxBy,
@@ -321,6 +322,7 @@ impl AggExpr {
             AggFunc::BitwiseXor => "bitwise_xor_agg",
             AggFunc::Histogram => "histogram",
             AggFunc::MapAgg => "map_agg",
+            AggFunc::MapUnion => "map_union",
             AggFunc::MultimapAgg => "multimap_agg",
             AggFunc::MinBy => "min_by",
             AggFunc::MaxBy => "max_by",
@@ -558,6 +560,27 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     ));
                 }
                 return Ok(field.data_type().clone());
+            }
+            if agg.func == AggFunc::MapUnion {
+                let ty = input.field_with_name(&agg.column)?.data_type();
+                if ty == &DataType::Null {
+                    return Ok(aggregate_map_type(DataType::Null, DataType::Null));
+                }
+                if let DataType::Map(entry, _) = ty
+                    && let DataType::Struct(fields) = entry.data_type()
+                    && fields.len() == 2
+                {
+                    let key = execution_data_type(fields[0].data_type());
+                    let value = execution_data_type(fields[1].data_type());
+                    if [&key, &value].iter().all(|t| {
+                        array_agg_scalar_type(t) || matches!(**t, DataType::Null | DataType::Date32)
+                    }) {
+                        return Ok(aggregate_map_type(key, value));
+                    }
+                }
+                return Err(KaveonError::FunctionNotFound(
+                    "map_union requires a map with supported scalar keys and values".into(),
+                ));
             }
             if matches!(agg.func, AggFunc::MapAgg | AggFunc::MultimapAgg) {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
@@ -1100,7 +1123,7 @@ impl AggregateState {
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
             (AggFunc::Histogram, false) => Self::Histogram(Histogram::default()),
-            (AggFunc::MapAgg, false) => Self::MapAgg(MapAgg::default()),
+            (AggFunc::MapAgg | AggFunc::MapUnion, false) => Self::MapAgg(MapAgg::default()),
             (AggFunc::MultimapAgg, false) => Self::MultimapAgg(MultimapAgg::default()),
             (AggFunc::MinBy | AggFunc::MaxBy, false) => {
                 Self::new_typed(expression, &DataType::Float64)
@@ -3317,10 +3340,27 @@ impl MapAgg {
         memory: Option<&OperatorMemoryAccount>,
         reservations: &mut ReservationSlab,
     ) -> Result<()> {
-        let pair = array.as_struct();
-        if pair.is_null(row) {
+        // MAP_AGG supplies one pair per row. MAP_UNION supplies a range
+        // of pairs, sharing the same first-value state and merge encoding.
+        if array.data_type() == &DataType::Null || array.is_null(row) {
             return Ok(());
         }
+        if let Some(map) = array.as_any().downcast_ref::<arrow::array::MapArray>() {
+            let offsets = map.value_offsets();
+            for index in offsets[row]..offsets[row + 1] {
+                self.add_pair(map.entries(), index as usize, memory, reservations)?;
+            }
+            return Ok(());
+        }
+        self.add_pair(array.as_struct(), row, memory, reservations)
+    }
+    fn add_pair(
+        &mut self,
+        pair: &arrow::array::StructArray,
+        row: usize,
+        memory: Option<&OperatorMemoryAccount>,
+        reservations: &mut ReservationSlab,
+    ) -> Result<()> {
         let key = KeyedExtreme::read(pair.column(0), row)?;
         if key == AggregateValue::Null || self.0.contains_key(&key) {
             return Ok(());
@@ -5674,6 +5714,7 @@ impl HashAggregate {
                         agg.func,
                         AggFunc::Histogram
                             | AggFunc::MapAgg
+                            | AggFunc::MapUnion
                             | AggFunc::MultimapAgg
                             | AggFunc::MinBy
                             | AggFunc::MaxBy
@@ -8154,7 +8195,7 @@ impl BatchOperator for HashAggregate {
                 data_type @ DataType::Map(_, _)
                     if matches!(
                         self.aggregates[ai].func,
-                        AggFunc::MapAgg | AggFunc::MultimapAgg
+                        AggFunc::MapAgg | AggFunc::MultimapAgg | AggFunc::MapUnion
                     ) =>
                 {
                     let values = entries

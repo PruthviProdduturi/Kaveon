@@ -1717,6 +1717,9 @@ impl Binder<'_> {
             AggregateExpr::MultimapAgg(expr) => {
                 AggregateExpr::MultimapAgg(self.bind_expr(expr, scope, None)?)
             }
+            AggregateExpr::MapUnion(expr) => {
+                AggregateExpr::MapUnion(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::MapAgg(expr) => {
                 AggregateExpr::MapAgg(self.bind_expr(expr, scope, None)?)
             }

@@ -114,6 +114,7 @@ pub enum AggregateExpr {
     BitwiseXor(Expr),
     Histogram(Expr),
     MapAgg(Expr),
+    MapUnion(Expr),
     MultimapAgg(Expr),
     MinBy(Expr),
     MaxBy(Expr),
@@ -176,6 +177,7 @@ impl AggregateExpr {
             Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
             Self::Histogram(_) => "HISTOGRAM",
             Self::MapAgg(_) => "MAP_AGG",
+            Self::MapUnion(_) => "MAP_UNION",
             Self::MultimapAgg(_) => "MULTIMAP_AGG",
             Self::MinBy(_) => "MIN_BY",
             Self::MaxBy(_) => "MAX_BY",
@@ -217,6 +219,7 @@ impl AggregateExpr {
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
             | Self::MapAgg(expr)
+            | Self::MapUnion(expr)
             | Self::MultimapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
@@ -257,6 +260,7 @@ impl AggregateExpr {
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
             | Self::MapAgg(expr)
+            | Self::MapUnion(expr)
             | Self::MultimapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
@@ -8797,7 +8801,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 }
                 if matches!(
                     name.as_str(),
-                    "HISTOGRAM" | "SKEWNESS" | "KURTOSIS" | "GEOMETRIC_MEAN"
+                    "HISTOGRAM" | "MAP_UNION" | "SKEWNESS" | "KURTOSIS" | "GEOMETRIC_MEAN"
                 ) && (distinct
                     || matches!(arg, Expr::Star)
                     || !matches!(&func.args,ast::FunctionArguments::List(list) if list.args.len()==1 && list.clauses.is_empty()))
@@ -9019,6 +9023,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MAP_AGG" => AggregateExpr::MapAgg(arg),
+                    "MAP_UNION" => AggregateExpr::MapUnion(arg),
                     "MULTIMAP_AGG" => AggregateExpr::MultimapAgg(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" | "ANY_VALUE" | "ARBITRARY" => AggregateExpr::MaxBy(arg),
