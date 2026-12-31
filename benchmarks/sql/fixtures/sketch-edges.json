@@ -1,0 +1,134 @@
+[
+  {
+    "name": "approx_set(x) null BIGINT",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (CAST(NULL AS BIGINT))) t(x)"
+  },
+  {
+    "name": "cardinality(approx_set(x)) null BIGINT",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM (VALUES (CAST(NULL AS BIGINT))) t(x)"
+  },
+  {
+    "name": "approx_set(x) null DOUBLE",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (CAST(NULL AS DOUBLE))) t(x)"
+  },
+  {
+    "name": "cardinality(approx_set(x)) null DOUBLE",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM (VALUES (CAST(NULL AS DOUBLE))) t(x)"
+  },
+  {
+    "name": "approx_set(x) null VARCHAR",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (CAST(NULL AS VARCHAR))) t(x)"
+  },
+  {
+    "name": "cardinality(approx_set(x)) null VARCHAR",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM (VALUES (CAST(NULL AS VARCHAR))) t(x)"
+  },
+  {
+    "name": "empty cardinality",
+    "sql": "SELECT cardinality(empty_approx_set()) AS probe"
+  },
+  {
+    "name": "empty cast",
+    "sql": "SELECT CAST(empty_approx_set() AS VARBINARY) AS probe"
+  },
+  {
+    "name": "sketch cast",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM (VALUES (1),(2)) t(x)"
+  },
+  {
+    "name": "sketch filters",
+    "sql": "SELECT approx_set(x) FILTER (WHERE x>3) AS probe FROM (VALUES (1),(2)) t(x)"
+  },
+  {
+    "name": "sketch unsupported",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (true),(false)) t(x)"
+  },
+  {
+    "name": "sketch nonfinite",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (nan()),(infinity()),(-infinity())) t(x)"
+  },
+  {
+    "name": "sketch grouped",
+    "sql": "SELECT k, approx_set(x) AS probe FROM (VALUES (1,1),(1,2),(2,NULL),(3,3)) t(k,x) GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "sketch no rows",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (1)) t(x) WHERE false"
+  },
+  {
+    "name": "sketch cardinality 510",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,510)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 512",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,512)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 520",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,520)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 1000",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,1000)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 3800",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,3800)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 5000",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,5000)) t(x)"
+  },
+  {
+    "name": "sketch cardinality 10000",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM UNNEST(sequence(1,10000)) t(x)"
+  },
+  {
+    "name": "sketch filtered nonempty",
+    "sql": "SELECT approx_set(x) FILTER (WHERE x>1) AS probe FROM (VALUES (1),(2)) t(x)"
+  },
+  {
+    "name": "ordinary varbinary unchanged",
+    "sql": "SELECT CAST('AgwAAA==' AS VARBINARY) AS probe"
+  },
+  {
+    "name": "sketch bytes 511",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM UNNEST(sequence(1,511)) t(x)"
+  },
+  {
+    "name": "sketch bytes 513",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM UNNEST(sequence(1,513)) t(x)"
+  },
+  {
+    "name": "sketch bytes 4096",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM UNNEST(sequence(1,4096)) t(x)"
+  },
+  {
+    "name": "sketch bytes 8192",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM UNNEST(sequence(1,8192)) t(x)"
+  },
+  {
+    "name": "sketch bytes 9999",
+    "sql": "SELECT CAST(approx_set(x) AS VARBINARY) AS probe FROM UNNEST(sequence(1,9999)) t(x)"
+  },
+  {
+    "name": "sketch filtered cardinality",
+    "sql": "SELECT cardinality(approx_set(x) FILTER (WHERE x>1)) AS probe FROM (VALUES (1),(2)) t(x)"
+  },
+  {
+    "name": "sketch computed",
+    "sql": "SELECT approx_set(x+1) AS probe FROM (VALUES (1),(2)) t(x)"
+  },
+  {
+    "name": "sketch empty invalid",
+    "sql": "SELECT empty_approx_set(1) AS probe"
+  },
+  {
+    "name": "sketch group cardinality",
+    "sql": "SELECT k, cardinality(approx_set(x)) AS probe FROM (VALUES (1,1),(1,2),(2,NULL),(3,3)) t(k,x) GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "sketch null only",
+    "sql": "SELECT approx_set(NULL) AS probe"
+  }
+]

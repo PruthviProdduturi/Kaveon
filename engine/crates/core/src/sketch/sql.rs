@@ -20,6 +20,34 @@ fn sparse_limit(p: u8) -> usize {
     (slots - 1) / 10 * 10 + 1
 }
 
+pub(crate) fn estimate_dense(p: u8, values: &[u8]) -> u64 {
+    let zeros = values.iter().filter(|&&v| v == 0).count();
+    if zeros * 5 > values.len() * 2 {
+        return linear(values.len(), zeros);
+    }
+    let m = values.len() as f64;
+    let alpha = match p {
+        4 => 0.673,
+        5 => 0.697,
+        6 => 0.709,
+        _ => 0.7213 / (1.0 + 1.079 / m),
+    };
+    let sum: f64 = values.iter().map(|&v| 1.0 / ((1u64 << v) as f64)).sum();
+    let raw = alpha * m * m / sum;
+    let curve = CURVES[usize::from(p - 4)];
+    let i = curve.partition_point(|&(x, _)| x < raw);
+    let bias = if i == curve.len() || raw < curve[0].0 {
+        0.0
+    } else if curve[i].0 == raw {
+        curve[i].1
+    } else {
+        let (a, lo) = curve[i - 1];
+        let (b, hi) = curve[i];
+        lo + (hi - lo) * (raw - a) / (b - a)
+    };
+    (raw - bias).round() as u64
+}
+
 impl SqlRegisters {
     pub(super) fn insert(&mut self, p: u8, prefix: u32, rank: u8) {
         match self {
@@ -69,31 +97,7 @@ impl SqlRegisters {
             Self::Sparse(map) => return linear(PREFIX_COUNT, PREFIX_COUNT - map.len()),
             Self::Dense(v) => v,
         };
-        let zeros = values.iter().filter(|&&v| v == 0).count();
-        if zeros * 5 > values.len() * 2 {
-            return linear(values.len(), zeros);
-        }
-        let m = values.len() as f64;
-        let alpha = match p {
-            4 => 0.673,
-            5 => 0.697,
-            6 => 0.709,
-            _ => 0.7213 / (1.0 + 1.079 / m),
-        };
-        let sum: f64 = values.iter().map(|&v| 1.0 / ((1u64 << v) as f64)).sum();
-        let raw = alpha * m * m / sum;
-        let curve = CURVES[usize::from(p - 4)];
-        let i = curve.partition_point(|&(x, _)| x < raw);
-        let bias = if i == curve.len() || raw < curve[0].0 {
-            0.0
-        } else if curve[i].0 == raw {
-            curve[i].1
-        } else {
-            let (a, lo) = curve[i - 1];
-            let (b, hi) = curve[i];
-            lo + (hi - lo) * (raw - a) / (b - a)
-        };
-        (raw - bias).round() as u64
+        estimate_dense(p, values)
     }
     pub(super) fn write(&self, out: &mut Vec<u8>) {
         match self {

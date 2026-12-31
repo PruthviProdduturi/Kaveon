@@ -109,6 +109,22 @@ impl DenseHll {
 }
 
 impl TrinoHyperLogLog {
+    pub fn is_empty(&self) -> bool {
+        self.dense.is_none() && self.entries.is_empty()
+    }
+
+    /// Sparse sketches count occupied extended buckets. Dense sketches
+    /// switch from linear counting to the harmonic register estimate.
+    pub fn cardinality(&self) -> i64 {
+        let linear = |buckets: f64, empty: f64| (buckets * (buckets / empty).ln()).round() as i64;
+        let Some(dense) = &self.dense else {
+            let buckets = (1u64 << EXTENDED_INDEX_BITS) as f64;
+            return linear(buckets, buckets - self.entries.len() as f64);
+        };
+        let values: [u8; DENSE_REGISTER_COUNT] = std::array::from_fn(|i| dense.value(i));
+        crate::sketch::estimate_dense(INDEX_BITS, &values) as i64
+    }
+
     /// Add a Trino BIGINT value. Airlift hashes the typed 64-bit value with
     /// Murmur3-128's 64-bit result, treating the value as little endian.
     pub fn add_i64(&mut self, value: i64) {
@@ -134,7 +150,7 @@ impl TrinoHyperLogLog {
     /// `APPROX_SET` overloads and SQL coercions: integer→BIGINT, REAL and
     /// DECIMAL→DOUBLE, plus VARCHAR.
     pub fn fold_row(&mut self, array: &ArrayRef, row: usize) -> crate::Result<()> {
-        if array.is_null(row) {
+        if array.data_type() == &DataType::Null || array.is_null(row) {
             return Ok(());
         }
         match array.data_type() {
@@ -259,6 +275,13 @@ impl TrinoHyperLogLog {
                 if ((dense.deltas[usize::from(bucket) / 2] >> shift) & 0x0f) != 15 {
                     return Err(malformed());
                 }
+            }
+            // A 64-bit hash has at most 52 zero bits after the bucket index.
+            if dense.baseline > 53
+                || dense.overflows.values().any(|&n| n > 38)
+                || (0..DENSE_REGISTER_COUNT).any(|i| dense.value(i) > 53)
+            {
+                return Err(malformed());
             }
             return Ok(Self {
                 entries: BTreeMap::new(),
@@ -430,6 +453,30 @@ mod tests {
     use arrow::array::{ArrayRef, Decimal128Array, Decimal256Array};
     use arrow::datatypes::DataType;
     use std::sync::Arc;
+
+    #[test]
+    fn cardinality_survives_merges_and_dense_round_trips() {
+        let mut left = TrinoHyperLogLog::default();
+        let mut right = left.clone();
+        assert!(left.is_empty());
+        assert_eq!(left.cardinality(), 0);
+        for i in 1..=10000 {
+            if i % 2 == 0 {
+                left.add_i64(i);
+            } else {
+                right.add_i64(i);
+            }
+        }
+        left.merge(&right);
+        assert_eq!(left.cardinality(), 9905);
+        let mut bytes = left.serialize();
+        assert_eq!(
+            TrinoHyperLogLog::from_bytes(&bytes).unwrap().cardinality(),
+            9905
+        );
+        bytes[2] = 255;
+        assert!(TrinoHyperLogLog::from_bytes(&bytes).is_err());
+    }
 
     fn base64(bytes: &[u8]) -> String {
         const ALPHABET: &[u8; 64] =

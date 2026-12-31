@@ -4801,7 +4801,18 @@ fn trino_output_metadata_with_catalog(
                 Expr::Function { name, .. } => (expression, false, name.to_lowercase()),
                 _ => (expression, false, format!("_col{index}")),
             };
+            // FILTER and computed aggregate inputs are lowered to column
+            // references. Recover the logical type from the producing aggregate.
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
+                if let Expr::Column(column) = expression
+                    && let LogicalPlan::Project { input, .. } = projected
+                    && let LogicalPlan::Aggregate { aggregates, .. } = input.as_ref()
+                    && aggregates.iter().any(|agg| {
+                        agg.written_name() == "APPROX_SET" && agg.output_name() == *column
+                    })
+                {
+                    return "HyperLogLog".to_owned();
+                }
                 varchar_bounds
                     .get(index)
                     .cloned()
@@ -5887,6 +5898,7 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                 "HMAC_SHA256",
                 "HMAC_SHA512",
                 "KAVEON_CAST_VARBINARY",
+                "KAVEON_HLL_BYTES",
                 "FROM_HEX",
                 "TO_UTF8",
                 "TO_BIG_ENDIAN_32",
@@ -6033,7 +6045,9 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             format!("map({key_type},{value_type})")
         }
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("COUNT") || name.eq_ignore_ascii_case("CARDINALITY") =>
+            if name.eq_ignore_ascii_case("COUNT")
+                || name.eq_ignore_ascii_case("CARDINALITY")
+                || name == "KAVEON_HLL_CARDINALITY" =>
         {
             "bigint".to_owned()
         }
@@ -6042,7 +6056,9 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             // the estimate comes from the executor or exact catalog stats.
             "bigint".to_owned()
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("APPROX_SET") || name == "EMPTY_APPROX_SET" =>
+        {
             "HyperLogLog".to_owned()
         }
         Expr::Function { name, .. }
