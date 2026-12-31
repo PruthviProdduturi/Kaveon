@@ -21685,8 +21685,14 @@ mod tests {
     }
 
     #[test]
-    fn trino_geometry_from_text_rejects_unsupported_wkt_shapes() {
+    fn geometry_from_text_accepts_lines_and_rejects_invalid_vertices() {
         let values: ArrayRef = Arc::new(StringArray::from(vec!["LINESTRING (0 0, 1 1)"]));
+        let line = eval_scalar_function("ST_GeometryFromText", &[values], 1).unwrap();
+        assert_eq!(crate::geometry::text(&line, 0), "LINESTRING (0 0, 1 1)");
+        let singleton: ArrayRef = Arc::new(StringArray::from(vec!["LINESTRING (0 0)"]));
+        let error = eval_scalar_function("ST_GeometryFromText", &[singleton], 1).unwrap_err();
+        assert!(matches!(error, KaveonError::Execution(_)));
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["LINESTRING (0 x, 1 1)"]));
         let error = eval_scalar_function("ST_GeometryFromText", &[values], 1).unwrap_err();
         assert!(matches!(error, KaveonError::InvalidFunctionArgument(_)));
     }

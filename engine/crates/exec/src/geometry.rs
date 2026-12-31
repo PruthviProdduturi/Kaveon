@@ -1,5 +1,12 @@
-//! Point geometries encoded as a tagged Arrow struct. The fields survive
+//! Geometries encoded as a tagged Arrow struct. The fields survive
 //! projection and IPC without converting coordinates to display strings.
+mod access;
+mod construct;
+mod operations;
+mod planar;
+mod shapes;
+use operations::{read_shape, shape_column};
+use shapes::Shape;
 mod codec;
 mod geojson;
 mod sphere;
@@ -25,21 +32,22 @@ struct Point {
     empty: bool,
 }
 
-static POINT: LazyLock<DataType> = LazyLock::new(|| point_type("geometry.point.v1"));
+static POINT: LazyLock<DataType> = LazyLock::new(|| point_type("geometry.v2"));
 static SPHERE: LazyLock<DataType> = LazyLock::new(|| point_type("geography.point.v1"));
 
 fn point_type(tag: &str) -> DataType {
-    DataType::Struct(
-        vec![
-            Field::new("x", DataType::Float64, false)
-                .with_metadata([("kaveon.logical_type".into(), tag.into())].into()),
-            Field::new("y", DataType::Float64, false),
-            Field::new("z", DataType::Float64, true),
-            Field::new("srid", DataType::Int32, false),
-            Field::new("empty", DataType::Boolean, false),
-        ]
-        .into(),
-    )
+    let mut fields = vec![
+        Field::new("x", DataType::Float64, false)
+            .with_metadata([("kaveon.logical_type".into(), tag.into())].into()),
+        Field::new("y", DataType::Float64, false),
+        Field::new("z", DataType::Float64, true),
+        Field::new("srid", DataType::Int32, false),
+        Field::new("empty", DataType::Boolean, false),
+    ];
+    if tag == "geometry.v2" {
+        fields.push(Field::new("ewkb", DataType::Binary, true));
+    }
+    DataType::Struct(fields.into())
 }
 
 pub fn is_geography(ty: &DataType) -> bool {
@@ -54,7 +62,11 @@ fn column(points: Vec<Option<Point>>) -> Result<ArrayRef> {
     column_as(points, false)
 }
 fn column_as(points: Vec<Option<Point>>, spherical: bool) -> Result<ArrayRef> {
-    let ty = if spherical { &*SPHERE } else { &*POINT };
+    let payload = (!spherical).then(|| BinaryArray::new_null(points.len()));
+    encode(points, payload)
+}
+fn encode(points: Vec<Option<Point>>, payload: Option<BinaryArray>) -> Result<ArrayRef> {
+    let ty = if payload.is_none() { &*SPHERE } else { &*POINT };
     let DataType::Struct(fields) = ty else {
         unreachable!()
     };
@@ -72,15 +84,19 @@ fn column_as(points: Vec<Option<Point>>, spherical: bool) -> Result<ArrayRef> {
         ids.push(p.srid);
         empty.push(p.empty);
     }
+    let mut arrays: Vec<ArrayRef> = vec![
+        Arc::new(Float64Array::from(x)),
+        Arc::new(Float64Array::from(y)),
+        Arc::new(Float64Array::from(z)),
+        Arc::new(Int32Array::from(ids)),
+        Arc::new(BooleanArray::from(empty)),
+    ];
+    if let Some(payload) = payload {
+        arrays.push(Arc::new(payload));
+    }
     Ok(Arc::new(StructArray::try_new(
         fields.clone(),
-        vec![
-            Arc::new(Float64Array::from(x)),
-            Arc::new(Float64Array::from(y)),
-            Arc::new(Float64Array::from(z)),
-            Arc::new(Int32Array::from(ids)),
-            Arc::new(BooleanArray::from(empty)),
-        ],
+        arrays,
         Some(valid),
     )?))
 }
@@ -100,6 +116,13 @@ fn get(a: &ArrayRef, i: usize) -> Point {
 /// The SQL client's Geometry representation uses planar WKT. ST_AsEWKT
 /// explicitly requests the vertical coordinate and spatial reference.
 pub fn text(array: &ArrayRef, row: usize) -> String {
+    if is_geometry(array.data_type()) && array.as_struct().column(5).is_valid(row) {
+        let Ok(mut shape) = read_shape(array, row) else {
+            return "Invalid geometry".into();
+        };
+        shape.transform(|p| p.z = None);
+        return shapes::as_text(&shape, false);
+    }
     codec::as_text(
         Point {
             z: None,
@@ -138,6 +161,24 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         return Err(KaveonError::Execution(
             "Geometry argument length mismatch".into(),
         ));
+    }
+    match name {
+        "ST_LINESTRING" | "ST_MAKELINE" | "ST_MAKEPOLYGON" => {
+            return construct::evaluate(name, args, n);
+        }
+        "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN"
+        | "ST_EXTERIORRING" | "ST_INTERIORRINGN" | "ST_NUMINTERIORRING" | "ST_ISCLOSED"
+        | "ST_ISRING" | "ST_CENTROID" => return access::evaluate(name, args, n),
+        "ST_AREA" | "ST_LENGTH" if args.first().is_some_and(|a| is_geometry(a.data_type())) => {
+            return access::evaluate(name, args, n);
+        }
+        _ => {}
+    }
+    if args
+        .iter()
+        .any(|a| is_geometry(a.data_type()) && a.as_struct().column(5).null_count() != n)
+    {
+        return operations::evaluate(name, args, n);
     }
     if matches!(
         name,
@@ -214,7 +255,11 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
     }
     if matches!(
         name,
-        "ST_GEOMETRYFROMTEXT" | "ST_GEOMFROMEWKT" | "ST_GEOMFROMBINARY"
+        "ST_LINEFROMTEXT"
+            | "ST_POLYGON"
+            | "ST_GEOMETRYFROMTEXT"
+            | "ST_GEOMFROMEWKT"
+            | "ST_GEOMFROMBINARY"
     ) {
         let bin = name == "ST_GEOMFROMBINARY";
         if !matches!(
@@ -239,19 +284,28 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                 &DataType::Utf8
             },
         )?;
-        return column(
+        return shape_column(
             (0..n)
                 .map(|i| {
                     if !valid(i) {
                         Ok(None)
                     } else if bin {
-                        codec::parse_binary(values.as_binary::<i32>().value(i)).map(Some)
+                        shapes::parse_binary(values.as_binary::<i32>().value(i)).map(Some)
                     } else {
-                        codec::parse_text(
+                        shapes::parse_text(
                             values.as_string::<i32>().value(i),
                             name == "ST_GEOMFROMEWKT",
                         )
-                        .map(Some)
+                        .and_then(|shape| match (name, &shape) {
+                            ("ST_POLYGON", Shape::Polygon(..))
+                            | ("ST_LINEFROMTEXT", Shape::Line(..)) => Ok(Some(shape)),
+                            ("ST_POLYGON" | "ST_LINEFROMTEXT", _) => {
+                                Err(KaveonError::InvalidFunctionArgument(format!(
+                                    "Unexpected geometry for {name}"
+                                )))
+                            }
+                            _ => Ok(Some(shape)),
+                        })
                     }
                 })
                 .collect::<Result<_>>()?,
@@ -403,8 +457,18 @@ mod tests {
             empty: true,
             ..Default::default()
         };
-        let values = column(vec![None, Some(point), None, Some(empty)]).unwrap();
-        let batch = RecordBatch::try_from_iter([("point", values.slice(1, 3))]).unwrap();
+        let line = shapes::parse_text("SRID=4326;LINESTRING (1 2, 3 4)", true).unwrap();
+        let polygon = shapes::parse_text("POLYGON ((0 0, 1 0, 1 1, 0 0))", false).unwrap();
+        let values = shape_column(vec![
+            None,
+            Some(Shape::Point(point)),
+            None,
+            Some(Shape::Point(empty)),
+            Some(line.clone()),
+            Some(polygon.clone()),
+        ])
+        .unwrap();
+        let batch = RecordBatch::try_from_iter([("point", values.slice(1, 5))]).unwrap();
         let mut data = Vec::new();
         {
             let mut writer =
@@ -423,6 +487,16 @@ mod tests {
         assert_eq!(text(array, 0), "POINT (-1.25 2)");
         assert!(array.is_null(1));
         assert!(get(array, 2).empty);
+        assert_eq!(read_shape(array, 3).unwrap(), line);
+        assert_eq!(read_shape(array, 4).unwrap(), polygon);
+        let counts = evaluate("ST_NUMPOINTS", std::slice::from_ref(array), 5).unwrap();
+        assert_eq!(
+            counts
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(1), None, Some(0), Some(2), Some(4)]
+        );
     }
 
     #[test]

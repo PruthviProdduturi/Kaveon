@@ -1,0 +1,710 @@
+[
+  {
+    "name": "planar line ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326)) AS probe"
+  },
+  {
+    "name": "planar line ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326)) AS probe"
+  },
+  {
+    "name": "planar line ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar line EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon with hole ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon with hole Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar polygon with hole EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar empty line ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('LINESTRING EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "planar empty line ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('LINESTRING EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('LINESTRING EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar empty line EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('LINESTRING EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('POLYGON EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('POLYGON EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('POLYGON EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar empty polygon EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('POLYGON EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "planar ST_StartPoint empty line",
+    "sql": "SELECT ST_StartPoint(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_StartPoint polygon argument",
+    "sql": "SELECT ST_StartPoint(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar ST_EndPoint empty line",
+    "sql": "SELECT ST_EndPoint(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_EndPoint polygon argument",
+    "sql": "SELECT ST_EndPoint(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar ST_IsClosed empty line",
+    "sql": "SELECT ST_IsClosed(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_IsClosed polygon argument",
+    "sql": "SELECT ST_IsClosed(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar ST_IsRing empty line",
+    "sql": "SELECT ST_IsRing(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_IsRing polygon argument",
+    "sql": "SELECT ST_IsRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar ST_Length empty line",
+    "sql": "SELECT ST_Length(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_Length polygon argument",
+    "sql": "SELECT ST_Length(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar ST_ExteriorRing empty polygon",
+    "sql": "SELECT ST_ExteriorRing(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_ExteriorRing no holes",
+    "sql": "SELECT ST_ExteriorRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar ST_ExteriorRing line argument",
+    "sql": "SELECT ST_ExteriorRing(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRings empty polygon",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRings no holes",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRings line argument",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar ST_NumInteriorRing empty polygon",
+    "sql": "SELECT ST_NumInteriorRing(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar ST_NumInteriorRing no holes",
+    "sql": "SELECT ST_NumInteriorRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar ST_NumInteriorRing line argument",
+    "sql": "SELECT ST_NumInteriorRing(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar ST_PointN index -1",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), -1) AS probe"
+  },
+  {
+    "name": "planar ST_PointN index 0",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 0) AS probe"
+  },
+  {
+    "name": "planar ST_PointN index 1",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 1) AS probe"
+  },
+  {
+    "name": "planar ST_PointN index 3",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 3) AS probe"
+  },
+  {
+    "name": "planar ST_PointN index 4",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4) AS probe"
+  },
+  {
+    "name": "planar ST_PointN empty",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "planar ST_PointN wrong geometry",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 1) AS probe"
+  },
+  {
+    "name": "planar ST_PointN null index",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN index -1",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), -1) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN index 0",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 0) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN index 2",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 2) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN empty",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN wrong geometry",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 1) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRingN null index",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "planar second hole",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (1 1, 1 2, 2 2, 2 1, 1 1), (5 5, 5 6, 6 6, 6 5, 5 5))'), 2) AS probe"
+  },
+  {
+    "name": "planar holes in source order",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (1 1, 1 2, 2 2, 2 1, 1 1), (5 5, 5 6, 6 6, 6 5, 5 5))')) AS probe"
+  },
+  {
+    "name": "planar ST_LineString empty",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString singleton",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString repeat",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), ST_Point(1, 2), ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString return to start",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), ST_Point(2, 3), ST_Point(1, 2)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString null element",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), NULL, ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString empty point",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POINT EMPTY'), ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString mixed point and line",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString polygon element",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString SRID",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2, 4326), ST_Point(2, 3, 4326)])) AS probe"
+  },
+  {
+    "name": "planar ST_LineString 3D",
+    "sql": "SELECT ST_AsEWKT(ST_LineString(ARRAY[ST_Point(1, 2, DOUBLE '3'), ST_Point(2, 3, DOUBLE '4')])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine empty",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine singleton",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine repeat",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), ST_Point(1, 2), ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine return to start",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), ST_Point(2, 3), ST_Point(1, 2)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine null element",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), NULL, ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine empty point",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POINT EMPTY'), ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine mixed point and line",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine polygon element",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine SRID",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2, 4326), ST_Point(2, 3, 4326)])) AS probe"
+  },
+  {
+    "name": "planar ST_MakeLine 3D",
+    "sql": "SELECT ST_AsEWKT(ST_MakeLine(ARRAY[ST_Point(1, 2, DOUBLE '3'), ST_Point(2, 3, DOUBLE '4')])) AS probe"
+  },
+  {
+    "name": "planar make polygon open shell",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar make polygon empty shell",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar make polygon point shell",
+    "sql": "SELECT ST_MakePolygon(ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "planar make polygon empty holes array",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[]) AS probe"
+  },
+  {
+    "name": "planar make polygon empty hole",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[ST_GeometryFromText('LINESTRING EMPTY')]) AS probe"
+  },
+  {
+    "name": "planar make polygon open hole",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')]) AS probe"
+  },
+  {
+    "name": "planar make polygon null hole",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[NULL]) AS probe"
+  },
+  {
+    "name": "planar make polygon point hole",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[ST_Point(1, 2)]) AS probe"
+  },
+  {
+    "name": "planar ST_IsClosed open",
+    "sql": "SELECT ST_IsClosed(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar ST_IsRing open",
+    "sql": "SELECT ST_IsRing(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar ST_IsClosed self crossing",
+    "sql": "SELECT ST_IsClosed(ST_GeometryFromText('LINESTRING (0 0, 2 2, 0 2, 2 0, 0 0)')) AS probe"
+  },
+  {
+    "name": "planar ST_IsRing self crossing",
+    "sql": "SELECT ST_IsRing(ST_GeometryFromText('LINESTRING (0 0, 2 2, 0 2, 2 0, 0 0)')) AS probe"
+  },
+  {
+    "name": "planar ST_LineFromText wrong type",
+    "sql": "SELECT ST_LineFromText('POINT (1 2)') AS probe"
+  },
+  {
+    "name": "planar ST_LineFromText empty",
+    "sql": "SELECT ST_LineFromText('LINESTRING EMPTY') AS probe"
+  },
+  {
+    "name": "planar ST_LineFromText null",
+    "sql": "SELECT ST_LineFromText(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "planar ST_Polygon wrong type",
+    "sql": "SELECT ST_Polygon('POINT (1 2)') AS probe"
+  },
+  {
+    "name": "planar ST_Polygon empty",
+    "sql": "SELECT ST_Polygon('POLYGON EMPTY') AS probe"
+  },
+  {
+    "name": "planar ST_Polygon null",
+    "sql": "SELECT ST_Polygon(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "planar polygon interior ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(1, 1)) AS probe"
+  },
+  {
+    "name": "planar polygon interior ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(1, 1), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon interior ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(1, 1)) AS probe"
+  },
+  {
+    "name": "planar polygon outer edge ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(0, 1)) AS probe"
+  },
+  {
+    "name": "planar polygon outer edge ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(0, 1), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon outer edge ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(0, 1)) AS probe"
+  },
+  {
+    "name": "planar polygon hole interior ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(3, 3)) AS probe"
+  },
+  {
+    "name": "planar polygon hole interior ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(3, 3), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon hole interior ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(3, 3)) AS probe"
+  },
+  {
+    "name": "planar polygon hole boundary ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(2, 3)) AS probe"
+  },
+  {
+    "name": "planar polygon hole boundary ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(2, 3), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon hole boundary ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(2, 3)) AS probe"
+  },
+  {
+    "name": "planar polygon outside ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(10, 10)) AS probe"
+  },
+  {
+    "name": "planar polygon outside ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(10, 10), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "planar polygon outside ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), ST_Point(10, 10)) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POLYGON EMPTY'), ST_Point(1, 1)) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(1, 1), ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty polygon ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POLYGON EMPTY'), ST_Point(1, 1)) AS probe"
+  },
+  {
+    "name": "planar line start ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(0, 0)) AS probe"
+  },
+  {
+    "name": "planar line start ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(0, 0), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line start ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(0, 0)) AS probe"
+  },
+  {
+    "name": "planar line internal vertex ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(3, 4)) AS probe"
+  },
+  {
+    "name": "planar line internal vertex ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(3, 4), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line internal vertex ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(3, 4)) AS probe"
+  },
+  {
+    "name": "planar line segment ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(4, 4)) AS probe"
+  },
+  {
+    "name": "planar line segment ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(4, 4), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line segment ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(4, 4)) AS probe"
+  },
+  {
+    "name": "planar line outside ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(2, 1)) AS probe"
+  },
+  {
+    "name": "planar line outside ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(2, 1), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "planar line outside ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(2, 1)) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('LINESTRING EMPTY'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(1, 2), ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "planar empty line ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('LINESTRING EMPTY'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "planar ST_StartPoint SRID",
+    "sql": "SELECT ST_AsEWKT(ST_StartPoint(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326))) AS probe"
+  },
+  {
+    "name": "planar ST_Centroid SRID",
+    "sql": "SELECT ST_AsEWKT(ST_Centroid(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326))) AS probe"
+  },
+  {
+    "name": "planar ST_ExteriorRing SRID",
+    "sql": "SELECT ST_AsEWKT(ST_ExteriorRing(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326))) AS probe"
+  },
+  {
+    "name": "planar ST_MakePolygon SRID",
+    "sql": "SELECT ST_AsEWKT(ST_MakePolygon(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), 4326))) AS probe"
+  },
+  {
+    "name": "planar ST_Length null",
+    "sql": "SELECT ST_Length(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "planar ST_Area null",
+    "sql": "SELECT ST_Area(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "planar ST_Points null",
+    "sql": "SELECT ST_Points(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "planar ST_InteriorRings null",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "planar ST_Centroid null",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "planar properties line ST_GeometryType",
+    "sql": "SELECT ST_GeometryType(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_GeometryType",
+    "sql": "SELECT ST_GeometryType(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_Dimension",
+    "sql": "SELECT ST_Dimension(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_Dimension",
+    "sql": "SELECT ST_Dimension(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_CoordDim",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_CoordDim",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_SRID",
+    "sql": "SELECT ST_SRID(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_SRID",
+    "sql": "SELECT ST_SRID(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_XMin",
+    "sql": "SELECT ST_XMin(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_XMin",
+    "sql": "SELECT ST_XMin(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_XMax",
+    "sql": "SELECT ST_XMax(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_XMax",
+    "sql": "SELECT ST_XMax(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_YMin",
+    "sql": "SELECT ST_YMin(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_YMin",
+    "sql": "SELECT ST_YMin(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_YMax",
+    "sql": "SELECT ST_YMax(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_YMax",
+    "sql": "SELECT ST_YMax(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_IsEmpty",
+    "sql": "SELECT ST_IsEmpty(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_IsEmpty",
+    "sql": "SELECT ST_IsEmpty(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_Force2D",
+    "sql": "SELECT ST_Force2D(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_Force2D",
+    "sql": "SELECT ST_Force2D(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  },
+  {
+    "name": "planar properties line ST_Force3D",
+    "sql": "SELECT ST_Force3D(ST_GeometryFromText('LINESTRING (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "planar properties polygon ST_Force3D",
+    "sql": "SELECT ST_Force3D(ST_GeometryFromText('POLYGON ((0 0, 2 0, 2 1, 0 0))')) AS probe"
+  }
+]
