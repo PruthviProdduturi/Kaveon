@@ -49,6 +49,9 @@ temp
 CLAUDE.md
 
 # Docs & local junk
+benchmarks/
+engine/audit/
+engine/qualification/
 docs/qualification/
 .local/tracking/
 *.md
