@@ -6,6 +6,7 @@ mod decops;
 mod digests;
 mod distributions;
 mod duration;
+mod elapsed;
 mod endian;
 mod epoch;
 mod format_number;
@@ -2070,6 +2071,22 @@ fn arithmetic_operands(left: &ArrayRef, right: &ArrayRef) -> Result<(ArrayRef, A
 }
 
 fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
+    match (left.data_type(), op, right.data_type()) {
+        (DataType::Timestamp(_, a), BinaryOp::Minus, DataType::Timestamp(_, b))
+            if a.is_some() == b.is_some() =>
+        {
+            return elapsed::difference(left, right, a.is_some());
+        }
+        (
+            DataType::Timestamp(..),
+            BinaryOp::Plus | BinaryOp::Minus,
+            DataType::Duration(TimeUnit::Microsecond),
+        ) => return elapsed::shift(left, right, op == BinaryOp::Minus),
+        (DataType::Duration(TimeUnit::Microsecond), BinaryOp::Plus, DataType::Timestamp(..)) => {
+            return elapsed::shift(right, left, false);
+        }
+        _ => {}
+    }
     let (left, right) = arithmetic_operands(left, right)?;
     let result: ArrayRef = match (left.data_type(), right.data_type()) {
         (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs))

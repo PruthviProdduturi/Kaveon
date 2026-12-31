@@ -4828,6 +4828,9 @@ fn trino_output_metadata_with_catalog(
                 {
                     return "HyperLogLog".to_owned();
                 }
+                if let Some(ty) = trino_sorted_projection_type(projected, index, expression) {
+                    return ty;
+                }
                 varchar_bounds
                     .get(index)
                     .cloned()
@@ -4837,6 +4840,43 @@ fn trino_output_metadata_with_catalog(
             (name, trino_format_type(&data_type), aliased)
         })
         .collect())
+}
+
+// ORDER BY can add a hidden sort key and a final projection that drops it.
+// Recover the visible expression's logical type before falling back to Arrow
+// storage precision. Check both position and name to avoid crossing aliases.
+fn trino_sorted_projection_type(plan: &LogicalPlan, index: usize, expr: &Expr) -> Option<String> {
+    let (
+        LogicalPlan::Project {
+            input,
+            columns: visible,
+        },
+        Expr::Column(column),
+    ) = (plan, expr)
+    else {
+        return None;
+    };
+    let mut source = input.as_ref();
+    while let LogicalPlan::Limit { input, .. } | LogicalPlan::Offset { input, .. } = source {
+        source = input;
+    }
+    let LogicalPlan::Sort { input, .. } = source else {
+        return None;
+    };
+    let LogicalPlan::Project { columns, .. } = input.as_ref() else {
+        return None;
+    };
+    if columns.len() <= visible.len() {
+        return None;
+    }
+    let Expr::Alias { name, expr } = columns.get(index)? else {
+        return None;
+    };
+    if name != column {
+        return None;
+    }
+    let ty = trino_expr_type(expr);
+    (ty.starts_with("timestamp(") || ty == "interval day to second").then_some(ty)
 }
 
 fn trino_output_columns(plan: &LogicalPlan) -> Option<Vec<&Expr>> {
@@ -5873,6 +5913,12 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                 .unwrap_or(3);
             format!("timestamp({precision}) with time zone")
         }
+        Expr::Function { name, args } if name == "INTERVAL_SCALE" => args
+            .first()
+            .map(trino_expr_type)
+            .unwrap_or_else(|| "unknown".into()),
+        Expr::Function { name, .. } if name == "INTERVAL_MICROS" => "interval day to second".into(),
+        Expr::Function { name, .. } if name == "INTERVAL_MONTHS" => "interval year to month".into(),
         Expr::Function { name, args } if name.starts_with("DATE_ADD_") => args
             .first()
             .map(trino_expr_type)
@@ -6247,6 +6293,34 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             | BinaryOp::Modulo => {
                 let left_type = trino_expr_type(left);
                 let right_type = trino_expr_type(right);
+                if matches!(op, BinaryOp::Minus)
+                    && left_type.starts_with("timestamp(")
+                    && right_type.starts_with("timestamp(")
+                {
+                    return "interval day to second".into();
+                }
+                if matches!(op, BinaryOp::Plus | BinaryOp::Minus) {
+                    for (timestamp, interval) in
+                        [(&left_type, &right_type), (&right_type, &left_type)]
+                    {
+                        if timestamp.starts_with("timestamp(")
+                            && interval == "interval day to second"
+                        {
+                            let precision = timestamp
+                                .split(['(', ')'])
+                                .nth(1)
+                                .and_then(|p| p.parse::<u8>().ok())
+                                .unwrap_or(3)
+                                .max(3);
+                            let zone = if timestamp.ends_with("with time zone") {
+                                " with time zone"
+                            } else {
+                                ""
+                            };
+                            return format!("timestamp({precision}){zone}");
+                        }
+                    }
+                }
                 if (left_type.starts_with("decimal(") || right_type.starts_with("decimal("))
                     && let (Some((lp, ls)), Some((rp, rs))) = (
                         trino_decimal_operand(&left_type),
@@ -32885,6 +32959,15 @@ mod streamed_root_tests {
         assert_eq!(
             metadata,
             vec![("month_start".to_owned(), "timestamp(3)".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn trino_elapsed_time_retains_precision_after_hidden_sort() {
+        let sql = "SELECT timestamp '2020-01-01 00:00:00 UTC' + x * INTERVAL '2' SECOND AS result FROM (VALUES (-2),(0),(1),(NULL)) t(x) ORDER BY x NULLS LAST LIMIT 2";
+        assert_eq!(
+            trino_output_metadata(sql).unwrap()[0].1,
+            "timestamp(3) with time zone"
         );
     }
 

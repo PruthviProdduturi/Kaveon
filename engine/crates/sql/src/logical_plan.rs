@@ -5878,6 +5878,36 @@ fn interval_arithmetic(
         }
         _ => return Ok(None),
     };
+    // Preserve the duration type for timestamp arithmetic. The runtime can
+    // then handle literal and computed intervals through the same path.
+    if matches!(
+        date,
+        ast::Expr::TypedString {
+            data_type: ast::DataType::Timestamp(..),
+            ..
+        } | ast::Expr::Cast {
+            data_type: ast::DataType::Timestamp(..),
+            ..
+        }
+    ) && matches!(
+        interval.leading_field,
+        Some(
+            ast::DateTimeField::Day
+                | ast::DateTimeField::Hour
+                | ast::DateTimeField::Minute
+                | ast::DateTimeField::Second
+        )
+    ) {
+        return Ok(Some(Expr::BinaryOp {
+            left: Box::new(ast_expr_to_expr(date)?),
+            op: if negate {
+                BinaryOp::Minus
+            } else {
+                BinaryOp::Plus
+            },
+            right: Box::new(interval_literal_to_expr(interval.clone())?),
+        }));
+    }
     let text = match interval.value.as_ref() {
         ast::Expr::Value(ast::Value::SingleQuotedString(text)) => text.trim(),
         ast::Expr::Value(ast::Value::Number(text, _)) => text.as_str(),
@@ -6779,6 +6809,28 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         _ => {}
     }
 
+    // Adding a day-to-second duration promotes the timestamp precision
+    // to at least 3, even when the resulting instant is a whole second.
+    if name == "TIMESTAMP_OBJECTID"
+        && let [
+            Expr::BinaryOp {
+                left,
+                op: BinaryOp::Plus | BinaryOp::Minus,
+                right,
+            },
+        ] = args.as_slice()
+        && [left, right].iter().any(|item| match item.as_ref() {
+            Expr::Function { name, .. } => matches!(
+                name.as_str(),
+                "INTERVAL_MICROS" | "INTERVAL_DAY_TO_SECOND_LITERAL" | "INTERVAL_SCALE"
+            ),
+            _ => false,
+        })
+    {
+        return Err(KaveonError::FunctionNotFound(
+            "TIMESTAMP_OBJECTID requires timestamp(0)".into(),
+        ));
+    }
     if name == "TIMESTAMP_OBJECTID"
         && let [arg] = args.as_slice()
         && let Expr::Cast {
