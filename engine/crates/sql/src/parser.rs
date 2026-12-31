@@ -13,6 +13,32 @@ use sqlparser::dialect::{
 use sqlparser::parser::Parser;
 use std::collections::HashSet;
 
+/// Volatile calls must bypass result caching even inside subqueries.
+pub fn has_volatile_call(sql: &str) -> bool {
+    use std::ops::ControlFlow;
+    let upper = sql.to_ascii_uppercase();
+    if !upper.contains("RAND") && !upper.contains("SHUFFLE") {
+        return false;
+    }
+    let Ok(statements) = parse_sql(sql) else {
+        return true;
+    };
+    sqlparser::ast::visit_expressions(&statements, |expr| {
+        if let sqlparser::ast::Expr::Function(f) = expr
+            && f.name.0.last().is_some_and(|id| {
+                matches!(
+                    id.value.to_ascii_uppercase().as_str(),
+                    "RAND" | "RANDOM" | "SHUFFLE"
+                )
+            })
+        {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })
+    .is_break()
+}
+
 pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     // DuckDB's grammar is close to the generic SQL surface while enabling
     // standard aggregate FILTER (WHERE ...) clauses. Unsupported execution

@@ -1085,6 +1085,10 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
             conjuncts(predicate, &mut parts);
             let (mut pushed, mut remaining) = (Vec::new(), Vec::new());
             for part in parts {
+                if !can_move_across_cardinality_change(&part) {
+                    remaining.push(part);
+                    continue;
+                }
                 let mut references = HashSet::new();
                 collect_columns(&part, &mut references);
                 let direct_group_filter =
@@ -1153,6 +1157,7 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
                 let mut rewritten_parts = Vec::with_capacity(parts.len());
                 for part in parts {
                     if matches!(part, Expr::Or(_, _))
+                        && can_move_across_cardinality_change(&part)
                         && let Some((keys, residual)) =
                             extract_common_disjunctive_join_keys(&part, &left, &right)
                     {
@@ -1166,6 +1171,10 @@ fn push_filter_into(predicate: Expr, input: LogicalPlan) -> LogicalPlan {
             }
             let (mut left_parts, mut right_parts, mut remaining) = (vec![], vec![], vec![]);
             for part in parts {
+                if !can_move_across_cardinality_change(&part) {
+                    remaining.push(part);
+                    continue;
+                }
                 let qualifier = expression_qualifier(&part);
                 if into_left && qualifier.is_some() && qualifier == left_qualifier {
                     left_parts.push(part);
@@ -1529,48 +1538,51 @@ fn push_group_key_input_filter(
     }
 }
 
-/// A deliberately small purity check for moving a computed group-key
-/// predicate from group output to input rows. Function and window calls are
-/// excluded because this layer has no volatility metadata for them.
+/// Computed group keys require a known pure function.
 fn deterministic_pushdown_expr(expression: &Expr) -> bool {
+    pushdown_functions_allowed(expression, |name| matches!(name, "UPPER" | "LOWER"))
+}
+
+/// A join can duplicate rows and an aggregate can combine them. Moving a
+/// random draw below either boundary changes which rows share its outcome.
+fn can_move_across_cardinality_change(expression: &Expr) -> bool {
+    pushdown_functions_allowed(expression, |name| {
+        !["RAND", "RANDOM", "SHUFFLE"]
+            .iter()
+            .any(|f| name.eq_ignore_ascii_case(f))
+    })
+}
+
+fn pushdown_functions_allowed(expression: &Expr, allowed: fn(&str) -> bool) -> bool {
+    let visit = |child: &Expr| pushdown_functions_allowed(child, allowed);
     match expression {
         Expr::Column(_) | Expr::Literal(_) => true,
         Expr::BinaryOp { left, right, .. } | Expr::And(left, right) | Expr::Or(left, right) => {
-            deterministic_pushdown_expr(left) && deterministic_pushdown_expr(right)
+            visit(left) && visit(right)
         }
         Expr::IsNull(inner)
         | Expr::IsNotNull(inner)
         | Expr::Not(inner)
         | Expr::Alias { expr: inner, .. }
         | Expr::Cast { expr: inner, .. }
-        | Expr::Extract { expr: inner, .. } => deterministic_pushdown_expr(inner),
+        | Expr::Extract { expr: inner, .. } => visit(inner),
         Expr::Case {
             operand,
             when_then,
             else_expr,
         } => {
-            operand.as_deref().is_none_or(deterministic_pushdown_expr)
-                && when_then.iter().all(|(when, then)| {
-                    deterministic_pushdown_expr(when) && deterministic_pushdown_expr(then)
-                })
-                && else_expr.as_deref().is_none_or(deterministic_pushdown_expr)
+            operand.as_deref().is_none_or(visit)
+                && when_then
+                    .iter()
+                    .all(|(when, then)| visit(when) && visit(then))
+                && else_expr.as_deref().is_none_or(visit)
         }
-        Expr::Like { expr, pattern, .. } => {
-            deterministic_pushdown_expr(expr) && deterministic_pushdown_expr(pattern)
-        }
+        Expr::Like { expr, pattern, .. } => visit(expr) && visit(pattern),
         Expr::Between {
             expr, low, high, ..
-        } => {
-            deterministic_pushdown_expr(expr)
-                && deterministic_pushdown_expr(low)
-                && deterministic_pushdown_expr(high)
-        }
-        Expr::InList { expr, list, .. } => {
-            deterministic_pushdown_expr(expr) && list.iter().all(deterministic_pushdown_expr)
-        }
-        Expr::Function { name, args } if matches!(name.as_str(), "UPPER" | "LOWER") => {
-            args.iter().all(deterministic_pushdown_expr)
-        }
+        } => visit(expr) && visit(low) && visit(high),
+        Expr::InList { expr, list, .. } => visit(expr) && list.iter().all(visit),
+        Expr::Function { name, args } if allowed(name) => args.iter().all(visit),
         Expr::Function { .. } | Expr::WindowFunction { .. } | Expr::Star => false,
     }
 }
@@ -2246,6 +2258,68 @@ mod tests {
                 if matches!(*input, LogicalPlan::Project { input: ref source, .. }
                     if matches!(source.as_ref(), LogicalPlan::Scan { .. }))
         ));
+    }
+
+    #[test]
+    fn random_group_predicates_stay_above_aggregate_while_safe_terms_move() {
+        for name in ["RAND", "RANDOM"] {
+            let draw = Expr::Function {
+                name: name.into(),
+                args: vec![],
+            };
+            let volatile = compare(column("amount"), BinaryOp::Gt, draw);
+            let safe = compare(column("amount"), BinaryOp::Gt, int(0));
+            let plan = LogicalPlan::Filter {
+                input: Box::new(LogicalPlan::Aggregate {
+                    input: Box::new(scan()),
+                    group_by: vec![column("amount")],
+                    aggregates: vec![],
+                }),
+                predicate: conjunction(vec![volatile.clone(), safe.clone()]),
+            };
+            let LogicalPlan::Filter { predicate, input } = push_filter_down(plan) else {
+                panic!("random comparison must run once per group");
+            };
+            assert_eq!(predicate, volatile);
+            let LogicalPlan::Aggregate { input, .. } = *input else {
+                panic!("expected aggregate");
+            };
+            assert_eq!(filtered_scan(&input).unwrap().0, &safe);
+        }
+    }
+
+    #[test]
+    fn nested_shuffle_stays_above_join_while_safe_terms_move() {
+        let shuffled = Expr::Function {
+            name: "SHUFFLE".into(),
+            args: vec![column("t.items")],
+        };
+        let volatile = Expr::IsNotNull(Box::new(Expr::Function {
+            name: "ELEMENT_AT".into(),
+            args: vec![shuffled, int(1)],
+        }));
+        let plan = LogicalPlan::Filter {
+            input: Box::new(join(
+                aliased("orders", "t"),
+                aliased("users", "u"),
+                JoinType::Inner,
+            )),
+            predicate: conjunction(vec![
+                volatile.clone(),
+                compare(column("t.amount"), BinaryOp::Gt, int(0)),
+            ]),
+        };
+        let LogicalPlan::Filter { predicate, input } = push_filter_down(plan) else {
+            panic!("shuffle must run once per joined row");
+        };
+        assert_eq!(predicate, volatile);
+        let LogicalPlan::Join { left, .. } = *input else {
+            panic!("expected join");
+        };
+        assert_eq!(
+            filtered_scan(&left).unwrap().0,
+            &compare(column("amount"), BinaryOp::Gt, int(0))
+        );
     }
 
     #[test]

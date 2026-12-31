@@ -10,6 +10,7 @@ mod format_number;
 mod isofmt;
 mod isoparse;
 mod radix;
+mod random;
 mod sizes;
 mod utf8;
 use arrow::array::{
@@ -15366,6 +15367,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         {
             crate::number::math(&upper, args, num_rows)
         }
+        "RAND" | "RANDOM" => random::evaluate(&upper, args, num_rows),
         "FORMAT_NUMBER" => format_number::evaluate(args, num_rows),
         "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "TRUNC" | "SIGN"
             if args.first().is_some_and(
