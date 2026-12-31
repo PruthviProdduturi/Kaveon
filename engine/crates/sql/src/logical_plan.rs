@@ -6444,10 +6444,18 @@ fn is_ip_result(expr: &Expr) -> bool {
 
 #[derive(Clone, Copy, PartialEq)]
 enum OpaqueType {
+    ObjectId,
+    Uuid,
     Sketch,
     Ip,
 }
 
+pub fn object_id_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    opaque_expression(input, expr, OpaqueType::ObjectId)
+}
+pub fn uuid_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    opaque_expression(input, expr, OpaqueType::Uuid)
+}
 pub fn ip_expression(input: &LogicalPlan, expr: &Expr) -> bool {
     opaque_expression(input, expr, OpaqueType::Ip)
 }
@@ -6474,6 +6482,12 @@ fn opaque_expression(input: &LogicalPlan, expr: &Expr, kind: OpaqueType) -> bool
         }
         _ => match kind {
             OpaqueType::Ip => is_ip_result(expr),
+            OpaqueType::ObjectId => {
+                matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"OBJECTID"|"TIMESTAMP_OBJECTID"))
+            }
+            OpaqueType::Uuid => {
+                matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"UUID"|"UUID_LITERAL"))
+            }
             OpaqueType::Sketch => is_sketch_result(expr),
         },
     }
@@ -6513,6 +6527,17 @@ fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
 }
 
 fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
+    if let Expr::Cast {
+        expr: inner,
+        data_type: CastTarget::Utf8,
+    } = expr
+        && object_id_expression(input, inner)
+    {
+        *expr = Expr::Function {
+            name: "KAVEON_OBJECTID_TEXT".into(),
+            args: vec![*inner.clone()],
+        };
+    }
     match expr {
         Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_opaque_operations(input, expr),
         Expr::BinaryOp { left, right, .. } => {
@@ -6738,6 +6763,26 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             return Err(sql_err(format!("{name} expects one argument")));
         }
         _ => {}
+    }
+
+    if name == "TIMESTAMP_OBJECTID"
+        && let [arg] = args.as_slice()
+        && let Expr::Cast {
+            expr,
+            data_type: CastTarget::TimestampMicros { .. },
+        } = (match arg {
+            Expr::Function { name, args }
+                if name.starts_with("AT_TIME_ZONE_SESSION__") && args.len() == 1 =>
+            {
+                &args[0]
+            }
+            _ => arg,
+        })
+        && matches!(expr.as_ref(),Expr::Literal(ScalarValue::Utf8(text)) if text.contains('.'))
+    {
+        return Err(KaveonError::FunctionNotFound(
+            "TIMESTAMP_OBJECTID requires timestamp(0)".into(),
+        ));
     }
 
     // JSON_ARRAY_GET already emits the wire representation, including

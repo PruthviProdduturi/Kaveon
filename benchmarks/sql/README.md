@@ -123,3 +123,17 @@ After checking the count and schema, it alternates engine order across six batch
 at one and eight clients for 128 and 10,000 rows. Each batch checks every response.
 The median includes client and transport overhead. Keep build profiles, resource
 limits and host placement comparable before drawing performance conclusions.
+
+## Generated identifiers
+
+Run the deterministic identifier fixtures with the SQL suite above. Run the
+following separate contract for generated values, with the same endpoints.
+
+```powershell
+python benchmarks/sql/identifier_contract.py @endpoints --output out/benchmarks/sql/identifiers.json
+```
+
+Sixteen identical requests at eight clients leave result caching at its default.
+Each engine must return 2,048 distinct version 4 UUIDs and 2,048 distinct
+12-byte ObjectIds with matching column metadata. The contract checks freshness
+within the sample. Random outputs do not contribute to the exact-result count.

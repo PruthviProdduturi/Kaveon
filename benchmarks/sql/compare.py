@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import threading
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import requests
 from dateutil.relativedelta import relativedelta
@@ -57,6 +58,8 @@ def normalize_value(value):
     """Convert Trino DB-API values to deterministic JSON-compatible values."""
     if value is None or isinstance(value, (str, bool, int)):
         return value
+    if isinstance(value, UUID):
+        return {"uuid": str(value)}
     if isinstance(value, Decimal):
         return {"decimal": str(value)}
     if isinstance(value, timedelta):

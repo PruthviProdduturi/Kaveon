@@ -1547,7 +1547,7 @@ fn deterministic_pushdown_expr(expression: &Expr) -> bool {
 /// random draw below either boundary changes which rows share its outcome.
 fn can_move_across_cardinality_change(expression: &Expr) -> bool {
     pushdown_functions_allowed(expression, |name| {
-        !["RAND", "RANDOM", "SHUFFLE"]
+        !["RAND", "RANDOM", "SHUFFLE", "UUID", "OBJECTID"]
             .iter()
             .any(|f| name.eq_ignore_ascii_case(f))
     })

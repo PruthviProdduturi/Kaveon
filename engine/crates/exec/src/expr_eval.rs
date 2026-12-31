@@ -13,6 +13,7 @@ mod isofmt;
 mod isoparse;
 mod network;
 mod normal;
+mod object_id;
 mod probability;
 mod radix;
 mod random;
@@ -16361,6 +16362,11 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 result,
             )))
         }
+        "UUID"
+        | "OBJECTID"
+        | "OBJECTID_TIMESTAMP"
+        | "TIMESTAMP_OBJECTID"
+        | "KAVEON_OBJECTID_TEXT" => object_id::evaluate(&upper, args, num_rows),
         "UUID_LITERAL" => {
             check_arity(name, args, 1)?;
             let values = as_string_array(&args[0])?;

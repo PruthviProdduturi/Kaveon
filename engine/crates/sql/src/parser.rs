@@ -17,7 +17,11 @@ use std::collections::HashSet;
 pub fn has_volatile_call(sql: &str) -> bool {
     use std::ops::ControlFlow;
     let upper = sql.to_ascii_uppercase();
-    if !upper.contains("RAND") && !upper.contains("SHUFFLE") {
+    if !upper.contains("RAND")
+        && !upper.contains("SHUFFLE")
+        && !upper.contains("UUID")
+        && !upper.contains("OBJECTID")
+    {
         return false;
     }
     let Ok(statements) = parse_sql(sql) else {
@@ -28,7 +32,7 @@ pub fn has_volatile_call(sql: &str) -> bool {
             && f.name.0.last().is_some_and(|id| {
                 matches!(
                     id.value.to_ascii_uppercase().as_str(),
-                    "RAND" | "RANDOM" | "SHUFFLE"
+                    "RAND" | "RANDOM" | "SHUFFLE" | "UUID" | "OBJECTID"
                 )
             })
         {
@@ -5072,6 +5076,17 @@ fn sql_error(message: &str) -> KaveonError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_ids_bypass_result_cache() {
+        for sql in [
+            "SELECT uuid()",
+            "SELECT id FROM (SELECT objectid() AS id) AS t",
+        ] {
+            assert!(has_volatile_call(sql));
+        }
+        assert!(!has_volatile_call("SELECT 'objectid()', 'uuid()'"));
+    }
+
     use super::*;
 
     #[test]
