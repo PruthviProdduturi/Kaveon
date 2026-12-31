@@ -2758,6 +2758,13 @@ fn zip_arrays(
 ) -> Result<ArrayRef> {
     let len = mask.len();
     match true_vals.data_type() {
+        DataType::Int8 | DataType::Int16 => {
+            // A NULL predicate selects the ELSE arm, including FILTER lowered to CASE.
+            let selected = BooleanArray::from_iter(mask.iter().map(|v| Some(v.unwrap_or(false))));
+            Ok(arrow::compute::kernels::zip::zip(
+                &selected, true_vals, false_vals,
+            )?)
+        }
         DataType::Int64 => {
             let t = true_vals.as_primitive::<Int64Type>();
             let f = false_vals.as_primitive::<Int64Type>();

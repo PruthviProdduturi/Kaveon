@@ -109,6 +109,9 @@ pub enum AggregateExpr {
     },
     Min(Expr),
     Max(Expr),
+    BitwiseAnd(Expr),
+    BitwiseOr(Expr),
+    BitwiseXor(Expr),
     BoolAnd(Expr),
     BoolOr(Expr),
     Every(Expr),
@@ -153,6 +156,9 @@ impl AggregateExpr {
             Self::ArrayAgg { .. } => "ARRAY_AGG",
             Self::Min(_) => "MIN",
             Self::Max(_) => "MAX",
+            Self::BitwiseAnd(_) => "BITWISE_AND_AGG",
+            Self::BitwiseOr(_) => "BITWISE_OR_AGG",
+            Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
             Self::BoolAnd(_) => "BOOL_AND",
             Self::BoolOr(_) => "BOOL_OR",
             Self::Every(_) => "EVERY",
@@ -178,6 +184,9 @@ impl AggregateExpr {
             | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BitwiseAnd(expr)
+            | Self::BitwiseOr(expr)
+            | Self::BitwiseXor(expr)
             | Self::BoolAnd(expr)
             | Self::BoolOr(expr)
             | Self::Every(expr)
@@ -202,6 +211,9 @@ impl AggregateExpr {
             | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BitwiseAnd(expr)
+            | Self::BitwiseOr(expr)
+            | Self::BitwiseXor(expr)
             | Self::BoolAnd(expr)
             | Self::BoolOr(expr)
             | Self::Every(expr)
@@ -5028,7 +5040,13 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         }
 
         ast::Expr::TypedString {
-            data_type: dt @ (ast::DataType::Real | ast::DataType::Double),
+            data_type:
+                dt @ (ast::DataType::Real
+                | ast::DataType::Double
+                | ast::DataType::TinyInt(_)
+                | ast::DataType::SmallInt(_)
+                | ast::DataType::Integer(_)
+                | ast::DataType::BigInt(_)),
             value,
         } => Ok(Expr::Cast {
             expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
@@ -8061,6 +8079,20 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 if distinct && approximate {
                     return Err(sql_err(format!("DISTINCT is not supported for {name}")));
                 }
+                if matches!(
+                    name.as_str(),
+                    "BITWISE_AND_AGG" | "BITWISE_OR_AGG" | "BITWISE_XOR_AGG"
+                ) {
+                    if matches!(arg, Expr::Star)
+                        || !matches!(&func.args, ast::FunctionArguments::List(args) if args.args.len() == 1 && args.clauses.is_empty())
+                    {
+                        return Err(sql_err(format!("{name} requires one integer expression")));
+                    }
+                    // Repeated values do not affect AND/OR. XOR needs a global distinct set.
+                    if distinct && name == "BITWISE_XOR_AGG" {
+                        return Err(sql_err("DISTINCT is not supported for BITWISE_XOR_AGG"));
+                    }
+                }
                 let array_agg_order = if name == "ARRAY_AGG" {
                     let ast::FunctionArguments::List(args) = &func.args else {
                         return Err(sql_err("ARRAY_AGG requires exactly one value expression"));
@@ -8239,6 +8271,9 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     },
                     "MIN" => AggregateExpr::Min(arg),
                     "MAX" => AggregateExpr::Max(arg),
+                    "BITWISE_AND_AGG" => AggregateExpr::BitwiseAnd(arg),
+                    "BITWISE_OR_AGG" => AggregateExpr::BitwiseOr(arg),
+                    "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "BOOL_AND" => AggregateExpr::BoolAnd(arg),
                     "BOOL_OR" => AggregateExpr::BoolOr(arg),
                     "EVERY" => AggregateExpr::Every(arg),

@@ -2008,6 +2008,9 @@ fn aggregate_bindings(
                 AggregateFunction::Sum => (AggFunc::Sum, false),
                 AggregateFunction::Min => (AggFunc::Min, false),
                 AggregateFunction::Max => (AggFunc::Max, false),
+                AggregateFunction::BitwiseAnd => (AggFunc::BitwiseAnd, false),
+                AggregateFunction::BitwiseOr => (AggFunc::BitwiseOr, false),
+                AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
                 AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),
                 AggregateFunction::BoolOr => (AggFunc::BoolOr, false),
                 AggregateFunction::Avg => (AggFunc::Avg, false),
@@ -3997,12 +4000,17 @@ mod tests {
         let schema = Arc::new(Schema::new(vec![
             Field::new("key", DataType::Utf8, false),
             Field::new("active", DataType::Boolean, true),
+            Field::new("flags", DataType::Int64, true),
         ]));
         let first = RecordBatch::try_new(
             schema.clone(),
             vec![
                 Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
                 Arc::new(arrow::array::BooleanArray::from(vec![Some(true), None])) as ArrayRef,
+                Arc::new(arrow::array::Int64Array::from(vec![
+                    Some(i64::MIN | 13),
+                    None,
+                ])),
             ],
         )
         .unwrap();
@@ -4011,10 +4019,14 @@ mod tests {
             vec![
                 Arc::new(StringArray::from(vec![Some("west"), Some("east")])) as ArrayRef,
                 Arc::new(arrow::array::BooleanArray::from(vec![Some(false), None])) as ArrayRef,
+                Arc::new(arrow::array::Int64Array::from(vec![
+                    Some(i64::MIN | 6),
+                    None,
+                ])),
             ],
         )
         .unwrap();
-        let aggregates = vec![
+        let mut aggregates = vec![
             AggregateSpec {
                 function: AggregateFunction::BoolAnd,
                 argument: Some(Expr::Column("active".into())),
@@ -4036,6 +4048,18 @@ mod tests {
                 array_agg_filter: None,
             },
         ];
+        for (function, output) in [
+            (AggregateFunction::BitwiseAnd, "flags_and"),
+            (AggregateFunction::BitwiseOr, "flags_or"),
+            (AggregateFunction::BitwiseXor, "flags_xor"),
+        ] {
+            aggregates.push(AggregateSpec {
+                function,
+                output: output.into(),
+                argument: Some(Expr::Column("flags".into())),
+                ..aggregates[0].clone()
+            });
+        }
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4100,6 +4124,13 @@ mod tests {
         assert!(any.value(west));
         assert!(all.is_null(east));
         assert!(any.is_null(east));
+        for (index, expected) in [i64::MIN | 4, i64::MIN | 15, 11].into_iter().enumerate() {
+            let flags = result
+                .column(index + 3)
+                .as_primitive::<arrow::datatypes::Int64Type>();
+            assert!(flags.is_null(east));
+            assert_eq!(flags.value(west), expected);
+        }
     }
 
     #[test]
