@@ -8220,48 +8220,6 @@ fn null_safe_equal_value(left: &ArrayRef, right: &ArrayRef) -> Result<bool> {
     Ok(equality.is_valid(0) && equality.value(0))
 }
 
-/// Parse the bounded WKT POINT representation used by Trino's Geometry value
-/// contract. The Engine carries WKT text in Arrow UTF-8, while the Trino
-/// protocol layer reports the logical `Geometry` type for this expression.
-fn geometry_from_wkt_point(value: &str) -> Result<String> {
-    let value = value.trim();
-    let Some((kind, body)) = value.split_once(char::is_whitespace) else {
-        return Err(KaveonError::InvalidFunctionArgument(
-            "ST_GeometryFromText requires a POINT WKT value".into(),
-        ));
-    };
-    if !kind.eq_ignore_ascii_case("POINT") {
-        return Err(KaveonError::InvalidFunctionArgument(
-            "ST_GeometryFromText currently supports POINT WKT values".into(),
-        ));
-    }
-    if body.trim().eq_ignore_ascii_case("EMPTY") {
-        return Ok("POINT EMPTY".to_owned());
-    }
-    let body = body
-        .trim()
-        .strip_prefix('(')
-        .and_then(|body| body.strip_suffix(')'))
-        .ok_or_else(|| {
-            KaveonError::InvalidFunctionArgument(
-                "ST_GeometryFromText received malformed POINT WKT".into(),
-            )
-        })?;
-    let coordinates = body.split_whitespace().collect::<Vec<_>>();
-    if coordinates.len() != 2
-        || coordinates.iter().any(|coordinate| {
-            coordinate
-                .parse::<f64>()
-                .map_or(true, |value| !value.is_finite())
-        })
-    {
-        return Err(KaveonError::InvalidFunctionArgument(
-            "ST_GeometryFromText received malformed POINT coordinates".into(),
-        ));
-    }
-    Ok(format!("POINT ({} {})", coordinates[0], coordinates[1]))
-}
-
 /// Each map has its own key space. Compare encoded keys once per entry
 /// instead of scanning all prior entries. SQL groups signed zeros and NaNs.
 fn validate_map_keys(
@@ -8387,6 +8345,9 @@ fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
+    if upper.starts_with("ST_") {
+        return crate::geometry::evaluate(&upper, args, num_rows);
+    }
     if let Some(spec) = upper.strip_prefix("KAVEON_CAST_TEXT_") {
         let (length, kind) = spec.rsplit_once('_').ok_or_else(|| {
             KaveonError::Execution(format!("invalid sized text cast target: {name}"))
@@ -10447,20 +10408,6 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         return eval_with_timezone(&args[0], &timezone, num_rows);
     }
     match upper.as_str() {
-        "ST_GEOMETRYFROMTEXT" => {
-            check_arity(name, args, 1)?;
-            let mut result = StringBuilder::with_capacity(num_rows, 0);
-            for row in 0..num_rows {
-                match text_value(&args[0], row)? {
-                    Some(value) => {
-                        let value = geometry_from_wkt_point(value)?;
-                        result.append_value(value);
-                    }
-                    None => result.append_null(),
-                }
-            }
-            Ok(Arc::new(result.finish()))
-        }
         "AT_TIME_ZONE" => {
             check_arity(name, args, 2)?;
             if num_rows == 0 {
@@ -21715,16 +21662,16 @@ mod tests {
     }
 
     #[test]
-    fn trino_geometry_from_text_returns_wkt_and_preserves_nulls() {
+    fn trino_geometry_from_text_preserves_type_display_and_nulls() {
         let values: ArrayRef = Arc::new(StringArray::from(vec![
             Some("POINT (1 2)"),
             Some("POINT EMPTY"),
             None,
         ]));
         let result = eval_scalar_function("ST_GeometryFromText", &[values], 3).unwrap();
-        let result = result.as_string::<i32>();
-        assert_eq!(result.value(0), "POINT (1 2)");
-        assert_eq!(result.value(1), "POINT EMPTY");
+        assert!(crate::geometry::is_geometry(result.data_type()));
+        assert_eq!(crate::geometry::text(&result, 0), "POINT (1 2)");
+        assert_eq!(crate::geometry::text(&result, 1), "POINT EMPTY");
         assert!(result.is_null(2));
     }
 

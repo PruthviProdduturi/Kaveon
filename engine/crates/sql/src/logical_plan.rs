@@ -4917,6 +4917,10 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                 return Ok(Expr::Literal(ScalarValue::Int64(i64::MIN)));
             }
             let inner = ast_expr_to_expr(expr)?;
+            // Subtraction from positive zero loses the sign of -0.0.
+            if let Expr::Literal(ScalarValue::Float64(value)) = inner {
+                return Ok(Expr::Literal(ScalarValue::Float64(-value)));
+            }
             Ok(Expr::BinaryOp {
                 left: Box::new(Expr::Literal(ScalarValue::Int64(0))),
                 op: BinaryOp::Minus,

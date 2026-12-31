@@ -5020,9 +5020,9 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "uuid"
             | "ipaddress"
             | "hyperloglog"
-            | "geometry"
             | "interval year to month"
             | "interval day to second" => value,
+            "Geometry" | "geometry" => "Geometry",
             "varchar" => "varchar",
             _ => return None,
         };
@@ -5320,6 +5320,27 @@ fn trino_concat_type(types: &[String]) -> String {
     "varchar".into()
 }
 
+fn trino_geometry_result(name: &str, arity: usize) -> Option<&'static str> {
+    Some(match (name, arity) {
+        ("ST_POINT", 2..=4)
+        | ("ST_GEOMETRYFROMTEXT" | "ST_GEOMFROMEWKT" | "ST_GEOMFROMBINARY" | "ST_FORCE2D", 1)
+        | ("ST_SETSRID", 2)
+        | ("ST_FORCE3D", 1 | 2) => "Geometry",
+        ("ST_ASTEXT" | "ST_ASEWKT" | "ST_GEOMETRYTYPE", 1) => "varchar",
+        ("ST_ASBINARY" | "ST_ASEWKB", 1) => "varbinary",
+        ("ST_SRID" | "ST_NUMGEOMETRIES", 1) => "integer",
+        ("ST_NUMPOINTS", 1) => "bigint",
+        ("ST_DIMENSION" | "ST_COORDDIM", 1) => "tinyint",
+        ("ST_X" | "ST_Y" | "ST_Z" | "ST_XMIN" | "ST_YMIN" | "ST_XMAX" | "ST_YMAX", 1)
+        | ("ST_DISTANCE", 2) => "double",
+        ("ST_ISEMPTY" | "ST_ISVALID" | "ST_ISSIMPLE", 1)
+        | ("ST_EQUALS" | "ST_DISJOINT" | "ST_INTERSECTS" | "ST_WITHIN" | "ST_CONTAINS", 2) => {
+            "boolean"
+        }
+        _ => return None,
+    })
+}
+
 // Resolve TYPEOF after binding, while SQL declarations and the original
 // projection are available. Never infer a column type from a sampled value.
 fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManager) {
@@ -5373,6 +5394,11 @@ fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManag
         }
         if matches!(arg, Expr::Literal(ScalarValue::Null)) {
             return Some("unknown".into());
+        }
+        if let Expr::Function { name, args } = arg
+            && let Some(ty) = trino_geometry_result(name, args.len())
+        {
+            return Some(ty.into());
         }
         if !matches!(arg, Expr::Cast { .. }) && kaveon_core::expr::expression_contains_column(arg) {
             return None;
@@ -5965,8 +5991,10 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
             "HyperLogLog".to_owned()
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("ST_GEOMETRYFROMTEXT") => {
-            "Geometry".to_owned()
+        Expr::Function { name, args } if name.starts_with("ST_") => {
+            trino_geometry_result(name, args.len())
+                .unwrap_or("unknown")
+                .into()
         }
         Expr::Function { name, .. }
             if [
@@ -8041,6 +8069,7 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             "Float64" => "double",
             "Utf8" | "LargeUtf8" | "Utf8View" => "varchar",
             "Varbinary" | "Binary" | "LargeBinary" | "BinaryView" => "varbinary",
+            "Geometry" => "Geometry",
             "Date32" | "Date64" => "date",
             "Interval(YearMonth)" => "interval year to month",
             "Duration(Microsecond)" => "interval day to second",
@@ -19868,6 +19897,7 @@ fn compare_json_scalars(
 /// The type a client sees: a dictionary-encoded column is its value type.
 fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
     match data_type {
+        ty if kaveon_exec::geometry::is_geometry(ty) => "Geometry".into(),
         ty if kaveon_exec::number::is_number(ty) => "number".into(),
         arrow::datatypes::DataType::Binary
         | arrow::datatypes::DataType::LargeBinary
@@ -19952,6 +19982,9 @@ pub(crate) fn batches_to_json(
                     continue;
                 }
                 let val = match arr.data_type() {
+                    ty if kaveon_exec::geometry::is_geometry(ty) => {
+                        serde_json::Value::String(kaveon_exec::geometry::text(arr, row))
+                    }
                     DataType::Null => serde_json::Value::Null,
                     DataType::Boolean => {
                         let v = arr
@@ -20361,6 +20394,9 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
             Err(_) => serde_json::Value::String(format!("{:?}", array.slice(0, 1))),
         },
         DataType::Null => serde_json::Value::Null,
+        ty if kaveon_exec::geometry::is_geometry(ty) => {
+            serde_json::Value::String(kaveon_exec::geometry::text(&array, 0))
+        }
         DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
             let values = match array.data_type() {
                 DataType::List(_) => array.as_list::<i32>().value(0),
@@ -33012,6 +33048,47 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_geometry_metadata_preserves_types_and_nested_signatures() {
+        for (call, expected) in [
+            ("ST_Point(1, 2)", "Geometry"),
+            ("ST_Point(1, 2, 3)", "Geometry"),
+            ("ST_Point(1, 2, 3, 4)", "Geometry"),
+            ("ST_GeomFromEWKT('POINT (1 2)')", "Geometry"),
+            ("ST_GeomFromBinary(ST_AsBinary(pnt))", "Geometry"),
+            ("ST_Force2D(ST_Force3D(pnt, 3))", "Geometry"),
+            ("ST_SetSRID(pnt, 4326)", "Geometry"),
+            ("ST_SRID(pnt)", "integer"),
+            ("ST_AsText(pnt)", "varchar"),
+            ("ST_AsEWKT(pnt)", "varchar"),
+            ("ST_GeometryType(pnt)", "varchar"),
+            ("ST_AsBinary(pnt)", "varbinary"),
+            ("ST_AsEWKB(pnt)", "varbinary"),
+            ("ST_Z(pnt)", "double"),
+            ("ST_XMin(pnt)", "double"),
+            ("ST_Distance(pnt,pnt)", "double"),
+            ("ST_Dimension(pnt)", "tinyint"),
+            ("ST_CoordDim(pnt)", "tinyint"),
+            ("ST_NumPoints(pnt)", "bigint"),
+            ("ST_NumGeometries(pnt)", "integer"),
+            ("ST_IsValid(pnt)", "boolean"),
+            ("ST_Intersects(pnt,pnt)", "boolean"),
+            ("ARRAY[pnt]", "array(Geometry)"),
+        ] {
+            let call = call.replace("pnt", "ST_Point(1, 2)");
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+        let expected = serde_json::json!({"rawType": "Geometry", "arguments": []});
+        assert_eq!(trino_type_signature("Geometry").unwrap(), expected);
+        let sql = super::trino_signature_for_sql_type("array(Geometry)").unwrap();
+        assert_eq!(sql["arguments"][0]["value"], expected);
+        let (name, physical) =
+            super::trino_type_signature_from_presented_type("List(Geometry)").unwrap();
+        assert_eq!(name, "array(Geometry)");
+        assert_eq!(physical, sql);
+    }
+
+    #[test]
     fn trino_typeof_resolves_sql_types_before_evaluation() {
         let catalog = kaveon_core::CatalogManager::new("kaveon", "default");
         for (arg, expected) in [
@@ -33024,6 +33101,9 @@ mod streamed_root_tests {
             ("X'ff'", "varbinary"),
             ("ARRAY[1, 2]", "array(integer)"),
             ("typeof(1)", "varchar"),
+            ("ST_Point(1, 2)", "Geometry"),
+            ("ST_NumPoints(ST_Point(1,2))", "bigint"),
+            ("ARRAY[ST_Point(1,2)]", "array(Geometry)"),
         ] {
             let sql = format!("SELECT typeof({arg})");
             let mut plan =

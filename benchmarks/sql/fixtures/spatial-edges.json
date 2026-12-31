@@ -1,0 +1,326 @@
+[
+  {
+    "name": "spatial point integer SRID",
+    "sql": "SELECT ST_AsEWKT(ST_Point(DOUBLE '1.5', DOUBLE '-2', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point double Z",
+    "sql": "SELECT ST_AsEWKT(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25')) AS probe"
+  },
+  {
+    "name": "spatial point negative SRID",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_Point(DOUBLE '1.5', DOUBLE '-2'), -1)) AS probe"
+  },
+  {
+    "name": "spatial point clear SRID",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)), 0)) AS probe"
+  },
+  {
+    "name": "spatial point replace SRID",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)), 3857)) AS probe"
+  },
+  {
+    "name": "spatial point force 2D",
+    "sql": "SELECT ST_AsEWKT(ST_Force2D(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)))) AS probe"
+  },
+  {
+    "name": "spatial point force 3D default",
+    "sql": "SELECT ST_AsEWKT(ST_Force3D(ST_Point(DOUBLE '1.5', DOUBLE '-2', CAST(4326 AS INTEGER)))) AS probe"
+  },
+  {
+    "name": "spatial point force 3D custom",
+    "sql": "SELECT ST_AsEWKT(ST_Force3D(ST_Point(DOUBLE '1.5', DOUBLE '-2', CAST(4326 AS INTEGER)), DOUBLE '-7.5')) AS probe"
+  },
+  {
+    "name": "spatial point preserve existing Z",
+    "sql": "SELECT ST_AsEWKT(ST_Force3D(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)), DOUBLE '9')) AS probe"
+  },
+  {
+    "name": "spatial point force 3D empty",
+    "sql": "SELECT ST_AsEWKT(ST_Force3D(ST_GeometryFromText('POINT EMPTY'))) AS probe"
+  },
+  {
+    "name": "spatial point read implicit Z",
+    "sql": "SELECT ST_AsEWKT(ST_GeometryFromText('POINT (1 2 3)')) AS probe"
+  },
+  {
+    "name": "spatial point read EWKT",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromEWKT('SRID=3857;POINT Z (1.5 -2 7)')) AS probe"
+  },
+  {
+    "name": "spatial point read little endian WKB",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(X'0101000000000000000000F03F0000000000000040')) AS probe"
+  },
+  {
+    "name": "spatial point WKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))))) AS probe"
+  },
+  {
+    "name": "spatial point EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))))) AS probe"
+  },
+  {
+    "name": "spatial point null coordinate",
+    "sql": "SELECT ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2') AS probe"
+  },
+  {
+    "name": "spatial point null Z",
+    "sql": "SELECT ST_Point(1, 2, CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "spatial point null SRID",
+    "sql": "SELECT ST_Point(1, 2, CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "spatial point null WKT",
+    "sql": "SELECT ST_GeometryFromText(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "spatial point null WKB",
+    "sql": "SELECT ST_GeomFromBinary(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "spatial point null predicate",
+    "sql": "SELECT ST_Contains(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "spatial point null distance",
+    "sql": "SELECT ST_Distance(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2'), ST_Point(DOUBLE '1.5', DOUBLE '-2')) AS probe"
+  },
+  {
+    "name": "spatial point null X",
+    "sql": "SELECT ST_X(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "spatial point 2D missing Z",
+    "sql": "SELECT ST_Z(ST_Point(DOUBLE '1.5', DOUBLE '-2')) AS probe"
+  },
+  {
+    "name": "spatial point default SRID",
+    "sql": "SELECT ST_SRID(ST_Point(DOUBLE '1.5', DOUBLE '-2')) AS probe"
+  },
+  {
+    "name": "spatial point zero SRID EWKB",
+    "sql": "SELECT ST_AsEWKB(ST_Point(DOUBLE '1.5', DOUBLE '-2')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_SRID",
+    "sql": "SELECT ST_SRID(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_X",
+    "sql": "SELECT ST_X(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_Y",
+    "sql": "SELECT ST_Y(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_Z",
+    "sql": "SELECT ST_Z(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_XMin",
+    "sql": "SELECT ST_XMin(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_YMin",
+    "sql": "SELECT ST_YMin(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_XMax",
+    "sql": "SELECT ST_XMax(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_YMax",
+    "sql": "SELECT ST_YMax(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_IsEmpty",
+    "sql": "SELECT ST_IsEmpty(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_IsValid",
+    "sql": "SELECT ST_IsValid(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_IsSimple",
+    "sql": "SELECT ST_IsSimple(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_Dimension",
+    "sql": "SELECT ST_Dimension(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_CoordDim",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point empty ST_GeometryType",
+    "sql": "SELECT ST_GeometryType(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Distance",
+    "sql": "SELECT ST_Distance(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Distance",
+    "sql": "SELECT ST_Distance(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Distance",
+    "sql": "SELECT ST_Distance(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Equals",
+    "sql": "SELECT ST_Equals(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Equals",
+    "sql": "SELECT ST_Equals(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Equals",
+    "sql": "SELECT ST_Equals(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Disjoint",
+    "sql": "SELECT ST_Disjoint(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Disjoint",
+    "sql": "SELECT ST_Disjoint(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Disjoint",
+    "sql": "SELECT ST_Disjoint(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Intersects",
+    "sql": "SELECT ST_Intersects(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Within",
+    "sql": "SELECT ST_Within(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Within",
+    "sql": "SELECT ST_Within(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point two empty ST_Contains",
+    "sql": "SELECT ST_Contains(ST_GeometryFromText('POINT EMPTY'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point one empty ST_Contains",
+    "sql": "SELECT ST_Contains(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "spatial point same XY different Z and SRID ST_Contains",
+    "sql": "SELECT ST_Contains(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "spatial point invalid WKT",
+    "sql": "SELECT ST_GeometryFromText('POINT (1)') AS probe"
+  },
+  {
+    "name": "spatial point EWKT in WKT parser",
+    "sql": "SELECT ST_GeometryFromText('SRID=4326;POINT (1 2)') AS probe"
+  },
+  {
+    "name": "spatial point invalid EWKT SRID",
+    "sql": "SELECT ST_GeomFromEWKT('SRID=abc;POINT (1 2)') AS probe"
+  },
+  {
+    "name": "spatial point truncated WKB",
+    "sql": "SELECT ST_GeomFromBinary(X'0101') AS probe"
+  },
+  {
+    "name": "spatial vector batch null propagation",
+    "sql": "SELECT id, ST_Point(x,y) AS p, ST_X(ST_Point(x,y)) AS lon, ST_Y(ST_Point(x,y)) AS lat FROM (VALUES (1, 12, 22), (2, NULL, 44), (3, 30, NULL), (4, -1, -2)) AS t(id,x,y) ORDER BY id"
+  },
+  {
+    "name": "spatial vector computed distances",
+    "sql": "SELECT x, ST_Distance(ST_Point(x, x*2), ST_Point(2,1)) AS distance FROM UNNEST(sequence(1,256)) AS t(x) ORDER BY x"
+  },
+  {
+    "name": "spatial vector array result",
+    "sql": "SELECT ARRAY[ST_Point(1,2), ST_Point(4,5)] AS probe"
+  },
+  {
+    "name": "spatial vector logical type",
+    "sql": "SELECT typeof(ST_Point(1,2)) AS probe"
+  },
+  {
+    "name": "spatial vector different nonzero SRIDs",
+    "sql": "SELECT ST_Distance(ST_Point(1,2,4326),ST_Point(1,2,3857)) AS probe"
+  },
+  {
+    "name": "spatial vector unknown SRID",
+    "sql": "SELECT ST_Distance(ST_Point(1,2,4326),ST_Point(1,2)) AS probe"
+  },
+  {
+    "name": "spatial vector z NaN",
+    "sql": "SELECT ST_Point(1,2,nan()) AS probe"
+  },
+  {
+    "name": "spatial vector point invalid latitude",
+    "sql": "SELECT ST_IsValid(ST_Point(nan(),30)) AS probe"
+  },
+  {
+    "name": "spatial vector bigint elevation",
+    "sql": "SELECT ST_AsEWKT(ST_Point(1,2,CAST(100 AS BIGINT))) AS probe"
+  },
+  {
+    "name": "spatial vector mixed EWKB roundtrip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_Point(x, y, z, srid)))) AS point FROM (VALUES (1,2,3,4326),(4,5,6,3857)) AS t(x,y,z,srid) ORDER BY x"
+  },
+  {
+    "name": "spatial vector filtered alias",
+    "sql": "SELECT ST_AsEWKT(p) AS point FROM (SELECT ST_Point(x,y,4326) AS p FROM (VALUES (1,2),(3,4)) AS t(x,y)) AS src WHERE ST_X(p) > 1"
+  },
+  {
+    "name": "spatial vector null point",
+    "sql": "SELECT ST_Point(NULL, 1) AS probe"
+  },
+  {
+    "name": "spatial vector negative zero",
+    "sql": "SELECT ST_AsText(ST_Point(-0e0, 0e0)) AS probe"
+  }
+]
