@@ -1,4 +1,4 @@
-//! Delta v1 snapshot reconciliation shared by local and cloud readers.
+//! Delta snapshot reconciliation shared by local and cloud readers.
 //! Unsupported reader features fail explicitly; they are never silently ignored.
 use crate::object_reader::{error, relative_path, storage_error};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
@@ -147,12 +147,30 @@ fn join_path(root: &Path, relative: &str) -> Result<Path> {
 
 #[derive(Default)]
 struct SnapshotState {
+    timestamp_ntz: bool,
     files: BTreeMap<Path, DeltaFileDetail>,
     path_bytes: usize,
     schema: Option<SchemaRef>,
 }
 
 impl SnapshotState {
+    // Metadata and protocol actions can appear in either order within a
+    // commit or checkpoint. Validate after the entire version is applied.
+    fn validate_features(&self) -> Result<()> {
+        if !self.timestamp_ntz
+            && self.schema.as_ref().is_some_and(|s| {
+                s.fields()
+                    .iter()
+                    .any(|f| matches!(f.data_type(), DataType::Timestamp(_, None)))
+            })
+        {
+            return Err(error(
+                "Delta timestamp_ntz requires the timestampNtz reader and writer feature",
+            ));
+        }
+        Ok(())
+    }
+
     fn restore_checkpoint_action(&mut self, action: &Value) -> Result<()> {
         // A checkpoint is a reconciled set, not an ordered transaction log.
         // Remove actions are retained tombstones, never operations to replay.
@@ -168,16 +186,40 @@ impl SnapshotState {
                 .get("minReaderVersion")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| error("Delta protocol is missing minReaderVersion"))?;
-            if minimum != 1
-                || protocol
+            self.timestamp_ntz = match minimum {
+                1 if protocol
                     .get("readerFeatures")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty())
-            {
-                return Err(error(
-                    "Delta reader currently supports reader protocol v1 only; column mapping, deletion vectors, and table features require another reader",
-                ));
-            }
+                    .is_none_or(|f| f.is_null() || f.as_array().is_some_and(Vec::is_empty)) =>
+                {
+                    false
+                }
+                3 if protocol.get("minWriterVersion").and_then(Value::as_u64) == Some(7) => {
+                    let readers = protocol
+                        .get("readerFeatures")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| error("Delta reader protocol 3 requires readerFeatures"))?;
+                    let writers = protocol
+                        .get("writerFeatures")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| error("Delta writer protocol 7 requires writerFeatures"))?;
+                    if readers.iter().any(|f| f.as_str() != Some("timestampNtz")) {
+                        return Err(error(
+                            "unsupported Delta reader feature; only timestampNtz is supported",
+                        ));
+                    }
+                    if writers.iter().any(|f| !f.is_string())
+                        || writers.iter().any(|f| f == "timestampNtz") == readers.is_empty()
+                    {
+                        return Err(error("invalid Delta timestampNtz feature declarations"));
+                    }
+                    !readers.is_empty()
+                }
+                _ => {
+                    return Err(error(
+                        "unsupported Delta reader protocol or invalid feature list",
+                    ));
+                }
+            };
         }
         if action.get("sidecar").is_some_and(|v| !v.is_null())
             || action
@@ -302,6 +344,7 @@ fn parse_schema_with_utf8_view(text: &str, use_utf8_view: bool) -> Result<Schema
                 "string" => DataType::Utf8,
                 "binary" => DataType::Binary,
                 "date" => DataType::Date32,
+                "timestamp_ntz" => DataType::Timestamp(TimeUnit::Microsecond, None),
                 "timestamp" => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
                 value if value.starts_with("decimal(") && value.ends_with(')') => {
                     let (precision, scale) = value[8..value.len() - 1]
@@ -488,6 +531,7 @@ pub async fn resolve_snapshot(
                 }
             }
         }
+        state.validate_features()?;
         v.checked_add(1)
             .ok_or_else(|| error("Delta version overflow"))?
     } else {
@@ -508,6 +552,7 @@ pub async fn resolve_snapshot(
         for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
             state.apply(&serde_json::from_slice::<Value>(line).map_err(storage_error)?)?;
         }
+        state.validate_features()?;
     }
     let mut files = Vec::with_capacity(state.files.len());
     let mut details = Vec::with_capacity(state.files.len());

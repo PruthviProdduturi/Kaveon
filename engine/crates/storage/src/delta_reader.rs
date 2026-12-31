@@ -516,6 +516,65 @@ mod tests {
     }
 
     #[test]
+    fn timestamp_ntz_preserves_epoch_micros_and_requires_both_features() {
+        use arrow::array::TimestampMicrosecondArray;
+        use parquet::arrow::ArrowWriter;
+        use serde_json::json;
+        let table = test_table();
+        let batch = RecordBatch::try_from_iter([(
+            "recorded",
+            Arc::new(TimestampMicrosecondArray::from(vec![
+                Some(-1),
+                None,
+                Some(1_234_567),
+            ])) as arrow::array::ArrayRef,
+        )])
+        .unwrap();
+        let mut writer = ArrowWriter::try_new(
+            fs::File::create(table.join("times.parquet")).unwrap(),
+            batch.schema(),
+            None,
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let schema = json!({"type":"struct","fields":[{"name":"recorded","type":"timestamp_ntz","nullable":true,"metadata":{}}]});
+        let meta = json!({"metaData":{"schemaString":schema.to_string()}});
+        let add = json!({"add":{"path":"times.parquet"}});
+        let protocol = json!({"protocol":{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["timestampNtz"],"writerFeatures":["timestampNtz","appendOnly"]}});
+        let reader = DeltaTableReader::new(&table);
+        write_commit(&table, 0, &format!("{meta}\n{protocol}\n{add}"));
+        let mut scan = reader.read().unwrap();
+        assert_eq!(scan.next_batch().unwrap().unwrap(), batch);
+        assert!(scan.next_batch().unwrap().is_none());
+        drop(scan);
+        for features in [
+            json!([]),
+            json!(["timestampNtz", "deletionVectors"]),
+            json!(["columnMapping"]),
+            json!([null]),
+        ] {
+            let mut bad = protocol.clone();
+            bad["protocol"]["readerFeatures"] = features;
+            write_commit(&table, 1, &bad.to_string());
+            assert!(reader.snapshot().is_err());
+        }
+        let mut bad = protocol.clone();
+        bad["protocol"]["writerFeatures"] = json!([]);
+        write_commit(&table, 1, &bad.to_string());
+        assert!(reader.snapshot().is_err());
+        write_commit(
+            &table,
+            1,
+            r#"{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}"#,
+        );
+        assert!(reader.snapshot().is_err());
+        write_commit(&table, 1, &meta.to_string());
+        assert_eq!(reader.snapshot().unwrap().version, 1);
+        fs::remove_dir_all(table).unwrap();
+    }
+
+    #[test]
     fn grouped_delta_scan_preserves_values_across_dictionary_and_plain_files() {
         use arrow::{
             array::{Array, StringArray},

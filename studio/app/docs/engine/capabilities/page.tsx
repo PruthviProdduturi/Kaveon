@@ -35,7 +35,7 @@ const available = [
   {
     domain: "Lake storage",
     title: "Read supported data in place",
-    body: "Parquet and Delta readers support documented local and object-storage paths. Supported Iceberg snapshots are read-only; unsupported protocol features are rejected.",
+    body: "Read Parquet, pinned Delta snapshots and supported Iceberg snapshots. Delta reads include protocol 1 and a subset of protocol 3 with timestamps without a time zone.",
     href: "/docs/engine/storage",
     link: "Formats and storage boundaries",
   },
