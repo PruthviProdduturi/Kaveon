@@ -5656,6 +5656,14 @@ fn cast_target_name(target: CastTarget) -> String {
         } => "TIMESTAMP_TZ".into(),
         CastTarget::Decimal128 { precision, scale } => format!("DECIMAL_{precision}_{scale}"),
         CastTarget::Array(element) => format!("ARRAY({})", cast_target_name((*element).clone())),
+        CastTarget::Row(fields) => format!(
+            "ROW({})",
+            fields
+                .into_iter()
+                .map(cast_target_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         CastTarget::Map { key, value } => {
             format!(
                 "MAP({}, {})",
@@ -6078,6 +6086,7 @@ fn ast_data_type_to_cast_target(dt: &ast::DataType) -> Result<CastTarget> {
                 ast_data_type_to_cast_target(element)?,
             )))
         }
+        ast::DataType::Custom(name,args) if name.to_string().eq_ignore_ascii_case("ROW") && !args.is_empty()=>Ok(CastTarget::Row(args.iter().map(|s|custom_cast_target(s)).collect::<Result<_>>()?)),
         ast::DataType::Map(key, value) => Ok(CastTarget::Map {
             key: Box::new(ast_data_type_to_cast_target(key)?),
             value: Box::new(ast_data_type_to_cast_target(value)?),

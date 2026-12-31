@@ -226,6 +226,8 @@ pub enum CastTarget {
         key: Box<CastTarget>,
         value: Box<CastTarget>,
     },
+    /// Anonymous, positionally typed ROW fields.
+    Row(Vec<CastTarget>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +298,20 @@ impl CastTarget {
             Self::Array(element) => arrow::datatypes::DataType::List(std::sync::Arc::new(
                 arrow::datatypes::Field::new("item", element.to_arrow_type(), true),
             )),
+            Self::Row(fields) => arrow::datatypes::DataType::Struct(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field)| {
+                        arrow::datatypes::Field::new(
+                            format!("field{i}"),
+                            field.to_arrow_type(),
+                            true,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
             Self::Map { key, value } => arrow::datatypes::DataType::Map(
                 std::sync::Arc::new(arrow::datatypes::Field::new(
                     "entries",

@@ -8352,6 +8352,113 @@ fn validate_map_keys(
     Ok(())
 }
 
+// Group by first key occurrence within each input row. Scatter indices into
+// contiguous runs so nested values are gathered once, in input order.
+fn multimap_from_entries(input: &ArrayRef) -> Result<ArrayRef> {
+    use arrow::row::{RowConverter, SortField};
+    let invalid =
+        || KaveonError::FunctionNotFound("multimap_from_entries expects array(row(K,V))".into());
+    let list = match input.data_type() {
+        DataType::List(_) => Arc::clone(input),
+        DataType::LargeList(field) => compute::cast(input, &DataType::List(field.clone()))?,
+        DataType::Null => arrow::array::new_null_array(
+            &DataType::List(Arc::new(Field::new("item", DataType::Null, true))),
+            input.len(),
+        ),
+        _ => return Err(invalid()),
+    };
+    let list = list.as_list::<i32>();
+    let offsets = list.value_offsets();
+    let start = offsets[0] as usize;
+    let len = offsets[list.len()] as usize - start;
+    let child = list.values().slice(start, len);
+    let (keys, values) = match child.data_type() {
+        DataType::Struct(fields) if fields.len() == 2 => {
+            let pairs = child.as_struct();
+            (Arc::clone(pairs.column(0)), Arc::clone(pairs.column(1)))
+        }
+        DataType::Null => (Arc::clone(&child), Arc::clone(&child)),
+        _ => return Err(invalid()),
+    };
+    reserve_expansion("multimap", (len as u64) * 48, list.len())?;
+    // Arrow sorts signed zero and NaN payloads separately. SQL groups them.
+    let comparable = if matches!(keys.data_type(), DataType::Float32 | DataType::Float64) {
+        let floats = compute::cast(&keys, &DataType::Float64)?;
+        Arc::new(
+            floats
+                .as_primitive::<Float64Type>()
+                .unary::<_, Float64Type>(|v| {
+                    if v == 0. {
+                        0.
+                    } else if v.is_nan() {
+                        f64::NAN
+                    } else {
+                        v
+                    }
+                }),
+        ) as ArrayRef
+    } else {
+        Arc::clone(&keys)
+    };
+    let converter = RowConverter::new(vec![SortField::new(comparable.data_type().clone())])?;
+    let encoded = converter.convert_columns(&[comparable])?;
+    let mut lookup = std::collections::HashMap::new();
+    let mut first = Vec::new();
+    let mut counts = Vec::<i32>::new();
+    let mut assignments = Vec::with_capacity(len);
+    let mut maps = vec![0i32];
+    for (row, bounds) in offsets.windows(2).enumerate() {
+        if list.is_valid(row) {
+            lookup.clear();
+            for index in bounds[0] as usize - start..bounds[1] as usize - start {
+                if child.data_type() == &DataType::Null || child.is_null(index) {
+                    return Err(KaveonError::InvalidFunctionArgument(
+                        "map entry cannot be null".into(),
+                    ));
+                }
+                if keys.data_type() == &DataType::Null || keys.is_null(index) {
+                    return Err(KaveonError::InvalidFunctionArgument(
+                        "map key cannot be null".into(),
+                    ));
+                }
+                let group = *lookup.entry(encoded.row(index)).or_insert_with(|| {
+                    first.push(index as u32);
+                    counts.push(0);
+                    first.len() - 1
+                });
+                counts[group] += 1;
+                assignments.push((index as u32, group));
+            }
+        }
+        maps.push(first.len() as i32);
+    }
+    let mut runs = vec![0i32];
+    for count in &mut counts {
+        let from = *runs.last().unwrap();
+        runs.push(from + *count);
+        *count = from;
+    }
+    let mut order = vec![0u32; assignments.len()];
+    for (index, group) in assignments {
+        order[counts[group] as usize] = index;
+        counts[group] += 1;
+    }
+    let distinct = compute::take(&keys, &UInt32Array::from(first), None)?;
+    let gathered = compute::take(&values, &UInt32Array::from(order), None)?;
+    let grouped = ListArray::try_new(
+        Arc::new(Field::new("item", values.data_type().clone(), true)),
+        OffsetBuffer::new(runs.into()),
+        gathered,
+        None,
+    )?;
+    map_from_columns(
+        distinct,
+        Arc::new(grouped),
+        OffsetBuffer::new(maps.into()),
+        list.nulls().cloned(),
+    )
+}
+
 fn map_from_columns(
     keys: ArrayRef,
     values: ArrayRef,
@@ -8479,6 +8586,45 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 arrow::array::new_empty_array(&DataType::Null),
                 None,
             )?));
+        }
+        // A NULL field in an anonymous row inherits its sibling rows' type.
+        // Resolve all positions together before concatenating the structs.
+        if let Some(DataType::Struct(fields)) = args
+            .iter()
+            .map(|a| a.data_type())
+            .find(|ty| **ty != DataType::Null)
+            && args.iter().all(|a| {
+                matches!(a.data_type(), DataType::Null)
+                    || matches!(a.data_type(),DataType::Struct(f) if f.len()==fields.len())
+            })
+        {
+            let mut common = fields.to_vec();
+            for arg in args {
+                if let DataType::Struct(other) = arg.data_type() {
+                    for (field, next) in common.iter_mut().zip(other) {
+                        if field.data_type() == &DataType::Null {
+                            *field = next.clone();
+                        } else if next.data_type() != &DataType::Null
+                            && next.data_type() != field.data_type()
+                        {
+                            return Err(KaveonError::Execution(
+                                "ARRAY row fields have incompatible types".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            let target = DataType::Struct(common.into());
+            if args
+                .iter()
+                .any(|a| a.data_type() != &target && a.data_type() != &DataType::Null)
+            {
+                let typed = args
+                    .iter()
+                    .map(|a| compute::cast(a, &target))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                return eval_scalar_function("ARRAY", &typed, num_rows);
+            }
         }
         let mut data_type = args
             .iter()
@@ -9588,6 +9734,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             keys.offsets().clone(),
             keys.nulls().cloned(),
         );
+    }
+    if upper == "MULTIMAP_FROM_ENTRIES" {
+        check_arity(name, args, 1)?;
+        return multimap_from_entries(&args[0]);
     }
     if upper == "MAP_FROM_ENTRIES" {
         check_arity(name, args, 1)?;
@@ -27933,6 +28083,51 @@ mod tests {
         let values = values.as_list::<i32>();
         assert_eq!(values.value(0).as_primitive::<Float64Type>().value(0), 1.0);
         assert!(values.is_null(1));
+    }
+
+    #[test]
+    fn multimap_sliced_rows_skip_hidden_null_keys_and_preserve_order() {
+        let keys = Arc::new(Int32Array::from(vec![
+            None,
+            Some(2),
+            Some(1),
+            Some(2),
+            None,
+            Some(2),
+        ])) as ArrayRef;
+        let values = Arc::new(Int32Array::from(vec![0, 10, 20, 30, 40, 50])) as ArrayRef;
+        let pairs = StructArray::from(vec![
+            (Arc::new(Field::new("k", DataType::Int32, true)), keys),
+            (Arc::new(Field::new("v", DataType::Int32, true)), values),
+        ]);
+        let input = ListArray::try_new(
+            Arc::new(Field::new("item", pairs.data_type().clone(), true)),
+            OffsetBuffer::new(vec![0, 1, 4, 5, 6].into()),
+            Arc::new(pairs),
+            Some(arrow::buffer::NullBuffer::from(vec![
+                true, true, false, true,
+            ])),
+        )
+        .unwrap();
+        let sliced = Arc::new(input.slice(1, 3)) as ArrayRef;
+        let result = multimap_from_entries(&sliced).unwrap();
+        let map = result.as_any().downcast_ref::<MapArray>().unwrap();
+        assert_eq!(map.value_offsets(), &[0, 2, 2, 3]);
+        assert!(map.is_null(1));
+        assert_eq!(
+            map.keys().as_primitive::<Int32Type>().values().as_ref(),
+            &[2, 1, 2]
+        );
+        let groups = map.values().as_list::<i32>();
+        assert_eq!(groups.value_offsets(), &[0, 2, 3, 4]);
+        assert_eq!(
+            groups
+                .values()
+                .as_primitive::<Int32Type>()
+                .values()
+                .as_ref(),
+            &[10, 30, 20, 50]
+        );
     }
 
     #[test]

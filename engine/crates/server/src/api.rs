@@ -5747,6 +5747,7 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             kaveon_core::CastTarget::Array(element) => {
                 return format!("array({})", trino_cast_target_type(element));
             }
+            kaveon_core::CastTarget::Row(_) => return trino_cast_target_type(data_type),
             kaveon_core::CastTarget::Map { key, value } => {
                 return format!(
                     "map({},{})",
@@ -6075,6 +6076,36 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                 |types| format!("array(row({}))", types.join(",")),
             )
         }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("MULTIMAP_FROM_ENTRIES") => {
+            if let [
+                Expr::Function {
+                    name,
+                    args: entries,
+                },
+            ] = args.as_slice()
+                && name.eq_ignore_ascii_case("ARRAY")
+                && !entries.is_empty()
+            {
+                let mut keys = Vec::new();
+                let mut values = Vec::new();
+                for entry in entries {
+                    let Expr::Function { name, args } = entry else {
+                        return "unknown".into();
+                    };
+                    if name != "ROW" || args.len() != 2 {
+                        return "unknown".into();
+                    }
+                    keys.push(trino_scoped_expr_type(&args[0], bindings));
+                    values.push(trino_scoped_expr_type(&args[1], bindings));
+                }
+                let k = trino_common_type(&keys);
+                let v = trino_common_type(&values);
+                if !k.contains("unknown") && !v.contains("unknown") {
+                    return format!("map({k},array({v}))");
+                }
+            }
+            "unknown".into()
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("MAP_ENTRIES") => {
             let ty = args.first().map(trino_expr_type).unwrap_or_default();
             ty.strip_prefix("map(")
@@ -6255,6 +6286,14 @@ fn trino_cast_target_type(target: &kaveon_core::CastTarget) -> String {
         kaveon_core::CastTarget::Array(element) => {
             format!("array({})", trino_cast_target_type(element))
         }
+        kaveon_core::CastTarget::Row(fields) => format!(
+            "row({})",
+            fields
+                .iter()
+                .map(trino_cast_target_type)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         kaveon_core::CastTarget::Map { key, value } => {
             format!(
                 "map({},{})",

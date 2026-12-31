@@ -211,6 +211,19 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                         .map(|value| expression(value, input))
                         .collect(),
                 ),
+                ("MULTIMAP_FROM_ENTRIES", [entries]) => {
+                    if let OutputType::Array(item) = expression(entries, input)
+                        && let OutputType::Row(fields) = *item
+                        && let [key, value] = fields.as_slice()
+                    {
+                        OutputType::Map(
+                            Box::new(key.clone()),
+                            Box::new(OutputType::Array(Box::new(value.clone()))),
+                        )
+                    } else {
+                        OutputType::Unknown
+                    }
+                }
                 ("MAP", [keys, values]) => {
                     match (expression(keys, input), expression(values, input)) {
                         (OutputType::Array(key), OutputType::Array(value)) => {
