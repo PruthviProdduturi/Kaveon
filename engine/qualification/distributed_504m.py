@@ -2,7 +2,7 @@
 
 The Engine coordinator and two or four workers share one isolated Docker
 network and the exact staged Delta snapshot. Their combined limits equal the
-single Trino container's 4 CPU / 8 GiB limits. Optional Docker-volume flags
+single reference container's limits (4 CPU / 8 GiB by default). Optional Docker-volume flags
 mount one or both engines on a temporary Linux volume; asymmetric mounts are
 diagnostic only, while enabling both provides a matched local comparison. The
 runner distinguishes distributed execution, exact metadata-only COUNT(*),
@@ -48,15 +48,17 @@ def fixture_query_specs() -> dict[str, dict[str, Any]]:
     return specs
 
 
-def node_shape(worker_count: int, coordinator_cpus: float, coordinator_memory_gib: float) -> list[dict[str, Any]]:
-    total_memory_bytes = 8 * 1024**3
+def node_shape(worker_count: int, coordinator_cpus: float, coordinator_memory_gib: float, capacity: int = 1) -> list[dict[str, Any]]:
+    if capacity not in (1, 2):
+        raise ValueError("capacity multiplier must be 1 or 2")
+    total_memory_bytes = capacity * scale.MEMORY_LIMIT
     coordinator_memory_bytes = int(coordinator_memory_gib * 1024**3)
     return [
         {"node": "coordinator", "cpus": coordinator_cpus, "memory_bytes": coordinator_memory_bytes},
         *[
             {
                 "node": f"worker-{index + 1}",
-                "cpus": (4.0 - coordinator_cpus) / worker_count,
+                "cpus": (capacity * scale.CPU_LIMIT - coordinator_cpus) / worker_count,
                 "memory_bytes": (total_memory_bytes - coordinator_memory_bytes) // worker_count,
             }
             for index in range(worker_count)
@@ -281,7 +283,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if snapshot["version"] != snapshot["latest_version"] or snapshot["active_rows_from_footers"] != scale.TARGET_ROWS:
         raise ValueError("Expected the latest active Delta snapshot with exactly 504,000,000 rows")
     columns = scale.read_schema(delta_root, snapshot)
-    nodes = node_shape(args.worker_count, args.coordinator_cpu, args.coordinator_memory_gib)
+    if args.capacity == 2 and not (args.trino_data_docker_volume and args.engine_data_docker_volume):
+        raise ValueError("Double capacity requires both named-volume flags for isolated, matched limits")
+    cpu_limit = args.capacity * scale.CPU_LIMIT
+    memory_limit = args.capacity * scale.MEMORY_LIMIT
+    nodes = node_shape(args.worker_count, args.coordinator_cpu, args.coordinator_memory_gib, args.capacity)
     query_specs = fixture_query_specs()
     if args.query_id not in query_specs:
         raise ValueError(f"Unknown scale-suite query ID: {args.query_id}")
@@ -313,9 +319,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         except RuntimeError:
             shutil.rmtree(stage_parent, ignore_errors=True)
             raise
-    wanted_trino_limits = {"NanoCpus": scale.CPU_LIMIT * 1_000_000_000, "Memory": scale.MEMORY_LIMIT}
+    # The existing container supplies the pinned image. Only the ephemeral
+    # reference receives a different capacity and is inspected separately.
+    template_limits = {"NanoCpus": scale.CPU_LIMIT * 1_000_000_000, "Memory": scale.MEMORY_LIMIT}
+    wanted_trino_limits = {"NanoCpus": cpu_limit * 1_000_000_000, "Memory": memory_limit}
     actual_trino_limits = {"NanoCpus": trino_info["HostConfig"].get("NanoCpus"), "Memory": trino_info["HostConfig"].get("Memory")}
-    if not trino_info["State"]["Running"] or actual_trino_limits != wanted_trino_limits:
+    if not trino_info["State"]["Running"] or actual_trino_limits != template_limits:
         shutil.rmtree(stage_parent, ignore_errors=True)
         raise RuntimeError(f"Trino reference must be running at 4 CPU/8 GiB; found {actual_trino_limits}")
 
@@ -372,8 +381,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "trino_existing_host_mount": trino_host_data_mount,
         },
         "images": {"kaveon": args.docker_image, "kaveon_image_id": image_id, "trino_image_id": trino_info["Image"], "trino_version": None},
-        "resources": {"kaveon_total_cpu": 4, "kaveon_total_memory_bytes": 8 * 1024**3, "kaveon_node_split": nodes,
-                      "trino_nodes": 1, "trino_cpu": 4, "trino_memory_bytes": 8 * 1024**3,
+        "resources": {"kaveon_total_cpu": cpu_limit, "kaveon_total_memory_bytes": memory_limit, "kaveon_node_split": nodes,
+                      "trino_nodes": 1, "trino_cpu": cpu_limit, "trino_memory_bytes": memory_limit,
                       "fair_total_resource_comparison": True},
         "cache": (
             f"Engine result cache disabled. One initial run, {args.warmups} warmup runs, "
@@ -457,7 +466,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             catalog_file = scale.ROOT / "engine/qualification/catalog/lake.properties"
             trino_command = [
                 "docker", "run", "--detach", "--name", trino_container,
-                "--network", network, "--cpus", "4", "--memory", "8g",
+                "--network", network, "--cpus", str(cpu_limit), "--memory", str(memory_limit),
                 "-p", f"127.0.0.1:{trino_port}:8080",
                 *trino_mount,
                 "--mount", f"type=bind,source={catalog_file},target=/etc/trino/catalog/lake.properties,readonly",
@@ -627,7 +636,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 capture_telemetry=(engine == "kaveon" and capture_telemetry),
             )
             after = sample_nodes(node_names)
-            resources = aggregate_delta(before, after) if engine == "kaveon" else scale.resource_delta(before[trino_container], after[trino_container], scale.CPU_LIMIT)
+            resources = aggregate_delta(before, after) if engine == "kaveon" else scale.resource_delta(before[trino_container], after[trino_container], cpu_limit)
             return result, resources
 
         for phase, phase_repetitions in (("initial", 1), ("warmup", args.warmups), ("measured", args.repetitions)):
@@ -846,7 +855,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                     batch_wall_ms = (time.perf_counter() - batch_started) * 1000
                     after = sample_nodes(node_names)
                     resources = aggregate_delta(before, after) if engine == "kaveon" else scale.resource_delta(
-                        before[trino_container], after[trino_container], scale.CPU_LIMIT
+                        before[trino_container], after[trino_container], cpu_limit
                     )
                     ready = [item["response_ready_ms"] for item in outcomes if "response_ready_ms" in item]
                     latencies = [item["elapsed_ms"] for item in outcomes if "elapsed_ms" in item]
@@ -972,10 +981,12 @@ def main() -> int:
     )
     parser.add_argument("--worker-count", type=int, choices=(2, 4), default=2,
                         help="Distributed qualification requires at least two workers.")
+    parser.add_argument("--capacity", type=int, choices=(1, 2), default=1,
+                        help="Per-engine budget multiplier. 1 = 4 CPU/8 GiB, 2 = 8 CPU/16 GiB on isolated volumes.")
     parser.add_argument("--coordinator-cpu", type=float, choices=(0.25, 0.5, 0.75, 1.0), default=1.0,
-                        help="Coordinator share of the fixed 4-CPU Engine budget.")
+                        help="Coordinator share of the total Engine CPU budget.")
     parser.add_argument("--coordinator-memory-gib", type=float, choices=(0.5, 1.0, 2.0), default=2.0,
-                        help="Coordinator share of the fixed 8-GiB Engine memory budget.")
+                        help="Coordinator share of the total Engine memory budget.")
     parser.add_argument("--local-parallelism", type=int, choices=(1, 2, 4), default=2)
     parser.add_argument("--scan-partitions-per-worker", type=int, choices=(1, 2, 4, 8, 16),
                         help="Override distributed scan fan-out; omit to use work-unit based planning.")
