@@ -2607,7 +2607,10 @@ mod tests {
             .expect("mapped positional range should be readable");
         assert_eq!(range.as_ref(), &expected[64..76]);
         let buffered_read = DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY.min(expected.len() - 32);
-        assert_eq!(metrics.snapshot().local_bytes_read, buffered_read + 12);
+        assert_eq!(
+            metrics.snapshot().local_bytes_read,
+            buffered_read as u64 + 12
+        );
     }
 
     #[test]
