@@ -1,0 +1,6 @@
+[
+  {
+    "name": "merge(hyperloglog) -> hyperloglog",
+    "sql": "SELECT merge(h) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  }
+]

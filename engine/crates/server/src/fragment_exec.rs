@@ -2039,6 +2039,7 @@ fn aggregate_bindings(
                 AggregateFunction::ApproxPercentile => (AggFunc::ApproxPercentile, false),
                 AggregateFunction::ApproxDistinctState => (AggFunc::ApproxDistinctState, false),
                 AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
+                AggregateFunction::MergeHll => (AggFunc::MergeHll, false),
                 AggregateFunction::ColumnStatistics => (AggFunc::ColumnStatistics, false),
             };
             let (argument, delimiter) =

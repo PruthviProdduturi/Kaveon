@@ -281,6 +281,7 @@ pub enum AggregateFunction {
     ColumnStatistics,
     MultimapAgg,
     MapUnion,
+    MergeHll,
 }
 
 impl AggregateFunction {

@@ -4804,12 +4804,8 @@ fn trino_output_metadata_with_catalog(
             // FILTER and computed aggregate inputs are lowered to column
             // references. Recover the logical type from the producing aggregate.
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
-                if let Expr::Column(column) = expression
-                    && let LogicalPlan::Project { input, .. } = projected
-                    && let LogicalPlan::Aggregate { aggregates, .. } = input.as_ref()
-                    && aggregates.iter().any(|agg| {
-                        agg.written_name() == "APPROX_SET" && agg.output_name() == *column
-                    })
+                if let LogicalPlan::Project { input, .. } = projected
+                    && kaveon_sql::logical_plan::sketch_expression(input, expression)
                 {
                     return "HyperLogLog".to_owned();
                 }
@@ -6057,7 +6053,9 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             "bigint".to_owned()
         }
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("APPROX_SET") || name == "EMPTY_APPROX_SET" =>
+            if name.eq_ignore_ascii_case("APPROX_SET")
+                || name == "EMPTY_APPROX_SET"
+                || name == "MERGE" =>
         {
             "HyperLogLog".to_owned()
         }
@@ -19772,6 +19770,7 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::Sum { distinct: true, .. }
             | AggregateExpr::ApproxDistinct { .. }
             | AggregateExpr::ApproxSet(_)
+            | AggregateExpr::MergeHll(_)
             | AggregateExpr::ApproxPercentile { .. }
             | AggregateExpr::ApproxDistinctState(_)
             | AggregateExpr::StringAgg { .. }
