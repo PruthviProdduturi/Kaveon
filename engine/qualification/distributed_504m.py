@@ -38,13 +38,19 @@ DISTINCT_USER_QUERY = {
     "id": "count_distinct_user_id",
     "sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM usage.kaveon_events_enriched",
 }
+DISTINCT_BY_SURFACE = {
+    "id": "distinct_users_by_surface",
+    "sql": "SELECT surface, COUNT(DISTINCT user_id) AS distinct_users "
+           "FROM usage.kaveon_events_enriched GROUP BY surface ORDER BY surface",
+}
 
 
 def fixture_query_specs() -> dict[str, dict[str, Any]]:
-    """Load scale-fixture queries plus the shared large DISTINCT shape."""
+    """Load scale-fixture queries plus global and grouped DISTINCT workloads."""
     fixture = json.loads(scale.DEFAULT_FIXTURE.read_text(encoding="utf-8"))
     specs = {item["id"]: item for item in fixture["statements"]}
     specs.setdefault(DISTINCT_USER_QUERY["id"], DISTINCT_USER_QUERY)
+    specs.setdefault(DISTINCT_BY_SURFACE["id"], DISTINCT_BY_SURFACE)
     return specs
 
 

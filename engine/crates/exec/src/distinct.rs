@@ -26,7 +26,7 @@ const COMPACT_KEY_BYTES: u64 = 40;
 pub struct DistinctOperator {
     source: Box<dyn BatchOperator>,
     int_words: AHashMap<i64, u64>,
-    int_null_seen: bool,
+    group_words: AHashMap<(u64, i64), u64>,
     int_storage: Option<MemoryReservation>,
     seen: HashSet<Vec<AggregateValue>>,
     compact: AHashSet<CompactKey>,
@@ -47,52 +47,137 @@ pub struct DistinctOperator {
 }
 
 impl DistinctOperator {
-    /// A signed word index and six unsigned low bits identify every i64,
-    /// including negative keys. Retain the first row for each bit in input
-    /// order. Runs within one word need just one hash lookup per run.
-    fn keep_int64(&mut self, array: &ArrayRef) -> Result<Vec<u32>> {
+    /// A signed word index and six low bits identify every i64. The
+    /// shifted index can never equal i64::MIN, leaving a separate word
+    /// for NULL within each group. Retain first occurrences in input order.
+    fn keep_words<K: Copy + Eq + std::hash::Hash>(
+        array: &ArrayRef,
+        words: &mut AHashMap<K, u64>,
+        storage: &mut Option<MemoryReservation>,
+        memory: Option<&OperatorMemoryAccount>,
+        key_at: impl Fn(usize, i64) -> K,
+    ) -> Result<Vec<u32>> {
         let values = array.as_primitive::<Int64Type>();
         let keys = values.values();
         let mut keep = Vec::new();
         let mut row = 0;
         while row < keys.len() {
-            if values.is_null(row) {
-                if !self.int_null_seen {
-                    self.int_null_seen = true;
+            let index = if values.is_null(row) {
+                i64::MIN
+            } else {
+                keys[row] >> 6
+            };
+            let key = key_at(row, index);
+            if words.len() == words.capacity() && !words.contains_key(&key) {
+                // Reserve the replacement while the old allocation is live.
+                let slots = (words.len() as u64 + 1)
+                    .next_power_of_two()
+                    .saturating_mul(2)
+                    .max(4);
+                let slot_bytes = std::mem::size_of::<(K, u64)>() as u64 + 1;
+                let next = memory
+                    .map(|m| m.reserve(slots.saturating_mul(slot_bytes).saturating_add(64)))
+                    .transpose()?;
+                words.reserve(1);
+                *storage = next;
+            }
+            let word = words.entry(key).or_default();
+            if index == i64::MIN {
+                if *word == 0 {
+                    *word = 1;
                     keep.push(row as u32);
                 }
                 row += 1;
                 continue;
             }
-            let index = keys[row] >> 6;
-            if self.int_words.len() == self.int_words.capacity()
-                && !self.int_words.contains_key(&index)
-            {
-                // Reserve the replacement table while the old allocation
-                // is still live. Include hash control bytes and padding.
-                let slots = (self.int_words.len() as u64 + 1)
-                    .next_power_of_two()
-                    .saturating_mul(2)
-                    .max(4);
-                let storage = self
-                    .memory
-                    .as_ref()
-                    .map(|m| m.reserve(slots.saturating_mul(17).saturating_add(64)))
-                    .transpose()?;
-                self.int_words.reserve(1);
-                self.int_storage = storage;
-            }
-            let word = self.int_words.entry(index).or_default();
-            while row < keys.len() && keys[row] >> 6 == index && values.is_valid(row) {
+            loop {
                 let bit = 1u64 << (keys[row] & 63);
                 if *word & bit == 0 {
                     *word |= bit;
                     keep.push(row as u32);
                 }
                 row += 1;
+                if row == keys.len()
+                    || keys[row] >> 6 != index
+                    || values.is_null(row)
+                    || key_at(row, index) != key
+                {
+                    break;
+                }
             }
         }
         Ok(keep)
+    }
+
+    fn keep_int64(&mut self, array: &ArrayRef) -> Result<Vec<u32>> {
+        Self::keep_words(
+            array,
+            &mut self.int_words,
+            &mut self.int_storage,
+            self.memory.as_ref(),
+            |_, index| index,
+        )
+    }
+
+    fn keep_grouped_int64(&mut self, batch: &RecordBatch) -> Result<Option<Vec<u32>>> {
+        if batch.num_columns() != 2 {
+            return Ok(None);
+        }
+        let (ids, labels) = match (batch.column(0).data_type(), batch.column(1).data_type()) {
+            (DataType::Int64, _) => (batch.column(0), batch.column(1)),
+            (_, DataType::Int64) => (batch.column(1), batch.column(0)),
+            _ => return Ok(None),
+        };
+        // Only intern referenced labels. A sliced dictionary can still
+        // reference a large backing array, with different codes per batch.
+        let groups = match labels.data_type() {
+            DataType::Utf8 => self.label_ids(labels.as_string::<i32>().iter())?,
+            DataType::Utf8View => self.label_ids(
+                labels
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .expect("Utf8View label array")
+                    .iter(),
+            )?,
+            DataType::Dictionary(key, value)
+                if **key == DataType::Int32 && **value == DataType::Utf8 =>
+            {
+                let dict = labels.as_dictionary::<Int32Type>();
+                let values = dict.values().as_string::<i32>();
+                self.label_ids(dict.keys().iter().map(|code| {
+                    let i = code? as usize;
+                    values.is_valid(i).then(|| values.value(i))
+                }))?
+            }
+            _ => return Ok(None),
+        };
+        Self::keep_words(
+            ids,
+            &mut self.group_words,
+            &mut self.int_storage,
+            self.memory.as_ref(),
+            |row, index| (groups[row], index),
+        )
+        .map(Some)
+    }
+
+    fn label_ids<'a>(&mut self, labels: impl Iterator<Item = Option<&'a str>>) -> Result<Vec<u64>> {
+        // Intern IDs start at zero. Reserve the otherwise unreachable
+        // u64::MAX for NULL, distinct from the empty string.
+        let mut previous = None;
+        let mut id = u64::MAX;
+        let mut ids = Vec::with_capacity(labels.size_hint().0);
+        for label in labels {
+            if previous != label {
+                id = match label {
+                    Some(text) => self.intern(text)?,
+                    None => u64::MAX,
+                };
+                previous = label;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
     }
 
     /// The rows of `batch` that are new to this operator, through the
@@ -162,7 +247,7 @@ impl DistinctOperator {
         Self {
             source,
             int_words: AHashMap::new(),
-            int_null_seen: false,
+            group_words: AHashMap::new(),
             int_storage: None,
             seen: HashSet::new(),
             compact: AHashSet::new(),
@@ -334,7 +419,7 @@ impl BatchOperator for DistinctOperator {
             let Some(batch) = self.source.next_batch()? else {
                 self.int_words = AHashMap::new();
                 self.int_storage = None;
-                self.int_null_seen = false;
+                self.group_words = AHashMap::new();
                 self.seen = HashSet::new();
                 self.compact = AHashSet::new();
                 self.interned = AHashMap::new();
@@ -366,6 +451,8 @@ impl BatchOperator for DistinctOperator {
             // every row.
             let kept = if num_cols == 1 && batch.column(0).data_type() == &DataType::Int64 {
                 Some(self.keep_int64(batch.column(0))?)
+            } else if let Some(kept) = self.keep_grouped_int64(&batch)? {
+                Some(kept)
             } else {
                 match self.keep_by_columnar(&batch)? {
                     Some(kept) => Some(kept),
@@ -887,6 +974,134 @@ mod tests {
         let calls = account.snapshot().reservation_calls;
         assert!(calls < 2_000, "{calls} reservation calls for {rows} keys");
         assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn grouped_words_match_tuple_set_for_sliced_strings_and_views() {
+        use arrow::array::Int64Array;
+        let names = [
+            None,
+            Some(""),
+            Some("東京"),
+            Some("a long out-of-line label"),
+        ];
+        let mut pairs = (0..4096i64)
+            .map(|i| {
+                let label = names[(i as usize / 73) % names.len()];
+                let value = match i % 97 {
+                    0 => None,
+                    1 => Some(i64::MIN),
+                    2 => Some(i64::MAX),
+                    _ => Some(i % 193 - 96),
+                };
+                (label, value)
+            })
+            .collect::<Vec<_>>();
+        pairs.extend_from_within(..);
+        let mut seen = HashSet::new();
+        let expected = pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pair)| seen.insert(*pair).then_some(i))
+            .collect::<Vec<_>>();
+        let labels = pairs.iter().map(|p| p.0).collect::<Vec<_>>();
+        let ids = Int64Array::from_iter(pairs.iter().map(|p| p.1));
+        for text in [
+            Arc::new(StringArray::from(labels.clone())) as ArrayRef,
+            Arc::new(StringViewArray::from(labels.clone())),
+        ] {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("label", text.data_type().clone(), true),
+                Field::new("id", DataType::Int64, true),
+            ]));
+            let batch =
+                RecordBatch::try_new(schema.clone(), vec![text, Arc::new(ids.clone())]).unwrap();
+            let mut op = DistinctOperator::new(Box::new(Input {
+                schema,
+                batches: VecDeque::new(),
+            }));
+            let mut actual = Vec::new();
+            for offset in (0..pairs.len()).step_by(103) {
+                let slice = batch.slice(offset, 103.min(pairs.len() - offset));
+                let selected = op.keep_grouped_int64(&slice).unwrap().unwrap();
+                actual.extend(selected.into_iter().map(|row| offset + row as usize));
+            }
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn grouped_int64_preserves_nulls_and_remapped_dictionary_labels() {
+        use arrow::array::Int64Array;
+        for reverse in [false, true] {
+            let mut fields = vec![
+                Field::new(
+                    "surface",
+                    DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+                    true,
+                ),
+                Field::new("id", DataType::Int64, true),
+            ];
+            if reverse {
+                fields.reverse();
+            }
+            let schema = Arc::new(Schema::new(fields));
+            let make = |labels: ArrayRef, ids: Vec<Option<i64>>| {
+                let mut arrays = vec![labels, Arc::new(Int64Array::from(ids))];
+                if reverse {
+                    arrays.reverse();
+                }
+                RecordBatch::try_new(schema.clone(), arrays).unwrap()
+            };
+            let first = make(
+                dictionary(
+                    vec![Some(0), Some(1), Some(0), None, Some(0), Some(1), None],
+                    &["a", "b"],
+                ),
+                vec![Some(1), Some(1), Some(1), Some(1), None, None, None],
+            );
+            let second = make(
+                dictionary(
+                    vec![Some(0), Some(1), None, None, Some(0), Some(1), Some(1)],
+                    &["b", "a"],
+                ),
+                vec![
+                    Some(1),
+                    None,
+                    None,
+                    Some(1),
+                    Some(i64::MIN),
+                    Some(i64::MIN),
+                    Some(i64::MAX),
+                ],
+            );
+            let mut op = DistinctOperator::new(Box::new(Input {
+                schema,
+                batches: VecDeque::from([first, second]),
+            }));
+            let first = op.next_batch().unwrap().unwrap();
+            assert_eq!(first.num_rows(), 6);
+            let second = op.next_batch().unwrap().unwrap();
+            let id = usize::from(!reverse);
+            assert_eq!(
+                second
+                    .column(id)
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .as_ref(),
+                &[i64::MIN, i64::MIN, i64::MAX]
+            );
+            assert_eq!(
+                second
+                    .column(1 - id)
+                    .as_dictionary::<Int32Type>()
+                    .keys()
+                    .values()
+                    .as_ref(),
+                &[0, 1, 1]
+            );
+            assert!(op.next_batch().unwrap().is_none());
+        }
     }
 
     #[test]
