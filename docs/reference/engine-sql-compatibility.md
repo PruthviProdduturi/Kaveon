@@ -136,8 +136,8 @@ unchanged; nothing is approximated unless the statement writes an
 |---|---|---|---|
 | `APPROX_COUNT_DISTINCT(col)` | `BIGINT` estimate of distinct non-null values | HyperLogLog with 4,096 registers and canonical text hashes. Can use current table statistics. | Relative standard error of about 1.6% |
 | `APPROX_DISTINCT(col [, e])` | `BIGINT` estimate of distinct non-null values | HyperLogLog with typed hashes. Scans input rows even when statistics are current. | Target relative standard error `e` defaults to 0.023. Precision ranges from 4 to 16 bits. |
-| `APPROX_PERCENTILE(col, p)` | `DOUBLE`: the value at fraction `p` of the column's distribution | KLL, k = 200 | `error_kind: rank_error`, 2.446 / k^0.9433 = 1.65 %: the value returned has a true rank within this of `p`, with about 99 % confidence |
-| `APPROX_PERCENTILE(col, ARRAY[p, …])` | `List(Float64)`: one value per fraction, in the order written (a JSON array inline; an Arrow list on a page) | KLL, k = 200 | As above, per value |
+| `APPROX_PERCENTILE(col, p)` | `BIGINT` for integers, `REAL` for single-precision floats and decimals, `DOUBLE` for double-precision floats | KLL, k = 200 | Approximate rank error of 1.65% at about 99% confidence |
+| `APPROX_PERCENTILE(col, ARRAY[p, …])` | An array of the scalar result type. Preserves the order of fractions and repeated fractions. | KLL, k = 200 | Same rank error per fraction |
 | `APPROX_COUNT_DISTINCT_STATE(col)` | `VARCHAR`: the HyperLogLog sketch itself — its compact bytes, base64, the encoding the statistics document stores — so a client merges it with others (register-wise maximum; merges are exact, whatever the partitioning) | HyperLogLog, p = 12 | None: the state is exact; its estimate carries the error above |
 | `COLUMN_STATISTICS(col)` | `VARCHAR`: the column's read profile over the rows aggregated as JSON — `nulls`, `min`, `max` (exact), `distinct` (HyperLogLog, base64), `quantiles` (KLL, base64; null for booleans and text) — what `ANALYZE … WITH (sketches = true)` records per column, over any group | HyperLogLog p = 12, KLL k = 200 | None: the profile is the state |
 
@@ -151,6 +151,17 @@ unchanged; nothing is approximated unless the statement writes an
   fractions are numeric constants in `[0, 1]`; `DISTINCT` inside an
   `APPROX_*` call is refused. Over no non-null values the count is `0` and
   a percentile is null.
+- **Percentile ranks.** For six values from 1 through 6, the median below is
+  4. At a boundary between two ranks, the query selects the upper value.
+  The array result is `[6, 2, 4, 4]`. Larger inputs can require sketch
+  compaction, so an estimated rank can differ from the exact rank.
+
+  ```sql
+  SELECT APPROX_PERCENTILE(x, 0.5) AS median,
+         APPROX_PERCENTILE(x, ARRAY[0.9, 0.2, 0.5, 0.5]) AS percentiles
+  FROM (VALUES (1), (2), (3), (4), (5), (6)) AS samples(x);
+  ```
+
 - **Choosing precision.** Use a numeric constant between 0.0040625 and 0.26
   for `e`. Smaller errors require more memory per group. For example,
   `SELECT APPROX_DISTINCT(user_id, 0.01) FROM events` requests a 1% standard

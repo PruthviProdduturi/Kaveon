@@ -300,11 +300,11 @@ pub struct Percentiles {
 }
 
 impl Percentiles {
-    /// Every fraction must lie in `[0, 1]`; a list must not be empty.
+    /// A scalar needs exactly one fraction. Arrays may be empty.
     pub fn validate(&self) -> crate::Result<()> {
-        if self.fractions.is_empty() {
-            return Err(crate::KaveonError::Sql(
-                "APPROX_PERCENTILE requires at least one percentile".into(),
+        if !self.list && self.fractions.len() != 1 {
+            return Err(crate::KaveonError::InvalidFunctionArgument(
+                "APPROX_PERCENTILE requires one scalar percentile".into(),
             ));
         }
         if let Some(fraction) = self
@@ -312,7 +312,7 @@ impl Percentiles {
             .iter()
             .find(|fraction| !(0.0..=1.0).contains(*fraction))
         {
-            return Err(crate::KaveonError::Sql(format!(
+            return Err(crate::KaveonError::InvalidFunctionArgument(format!(
                 "APPROX_PERCENTILE percentile {fraction} is not between 0 and 1"
             )));
         }

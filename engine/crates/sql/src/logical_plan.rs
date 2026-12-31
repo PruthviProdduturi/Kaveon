@@ -8975,7 +8975,17 @@ fn approx_percentiles(func: &ast::Function) -> Result<Percentiles> {
             "APPROX_PERCENTILE takes a column and one percentile or ARRAY[…] of percentiles",
         ));
     };
+    if matches!(second, ast::Expr::Value(ast::Value::Null)) {
+        return Err(kaveon_core::KaveonError::AmbiguousFunctionCall(
+            "APPROX_PERCENTILE expects a fraction or an array of fractions".into(),
+        ));
+    }
     let fraction = |expr: &ast::Expr| -> Result<f64> {
+        if matches!(expr, ast::Expr::Value(ast::Value::Null)) {
+            return Err(kaveon_core::KaveonError::InvalidFunctionArgument(
+                "APPROX_PERCENTILE fractions cannot contain NULL".into(),
+            ));
+        }
         let (negative, expr) = match expr {
             ast::Expr::UnaryOp {
                 op: ast::UnaryOperator::Minus,
@@ -8983,14 +8993,13 @@ fn approx_percentiles(func: &ast::Function) -> Result<Percentiles> {
             } => (true, expr.as_ref()),
             other => (false, other),
         };
-        let ast::Expr::Value(ast::Value::Number(text, _)) = expr else {
+        let Expr::Literal(ScalarValue::Float64(value)) =
+            normalise_fraction(ast_expr_to_expr(expr)?)
+        else {
             return Err(sql_err(
                 "APPROX_PERCENTILE percentiles must be numeric constants",
             ));
         };
-        let value = text
-            .parse::<f64>()
-            .map_err(|_| sql_err(format!("invalid number: {text}")))?;
         Ok(if negative { -value } else { value })
     };
     let percentiles = match second {
@@ -14629,8 +14638,8 @@ mod tests {
                 "not between 0 and 1",
             ),
             (
-                "SELECT APPROX_PERCENTILE(latency, ARRAY[]) FROM events",
-                "at least one percentile",
+                "SELECT APPROX_PERCENTILE(latency, ARRAY[NULL]) FROM events",
+                "cannot contain NULL",
             ),
             (
                 "SELECT APPROX_PERCENTILE(latency, p) FROM events",

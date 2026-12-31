@@ -2707,7 +2707,27 @@ fn finalized_aggregate_batch(
         columns.push(group_column(groups, index, data_type)?);
     }
     for (index, aggregate) in aggregates.iter().enumerate() {
-        if kaveon_exec::number::is_number(&output_types[index]) {
+        if aggregate.func == AggFunc::ApproxPercentile {
+            let values = groups
+                .iter()
+                .map(|g| match g.values.get(index) {
+                    Some(FinalAggregateValue::Numeric(v)) => Ok(v.map(|value| vec![Some(value)])),
+                    Some(FinalAggregateValue::NumericList(v)) => Ok(v.clone()),
+                    _ => Err(exec_err(
+                        "final percentile state layout does not match its plan",
+                    )),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                output_types[index].clone(),
+                true,
+            ));
+            columns.push(kaveon_exec::aggregate::percentile_column(
+                values,
+                &output_types[index],
+            )?);
+        } else if kaveon_exec::number::is_number(&output_types[index]) {
             let values = groups
                 .iter()
                 .map(|g| match g.values.get(index) {
@@ -2919,33 +2939,17 @@ fn finalized_aggregate_batch(
                 values,
                 &output_types[index],
             )?);
-        } else if let DataType::List(_) = output_types[index] {
-            let column = if matches!(aggregate.func, AggFunc::ArrayAgg) {
-                let values = groups
-                    .iter()
-                    .map(|group| match group.values.get(index) {
-                        Some(FinalAggregateValue::ArrayList(value)) => Ok(value.clone()),
-                        _ => Err(exec_err(
-                            "final ARRAY_AGG state layout does not match its plan",
-                        )),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let DataType::List(field) = &output_types[index] else {
-                    unreachable!("matched list output type")
-                };
-                kaveon_exec::aggregate::array_agg_list_column(values, field.data_type())?
-            } else {
-                let values = groups
-                    .iter()
-                    .map(|group| match group.values.get(index) {
-                        Some(FinalAggregateValue::NumericList(value)) => Ok(value.clone()),
-                        _ => Err(exec_err(
-                            "final aggregate state layout does not match its plan",
-                        )),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                kaveon_exec::aggregate::percentile_list_column(values)
-            };
+        } else if let DataType::List(field) = &output_types[index] {
+            let values = groups
+                .iter()
+                .map(|group| match group.values.get(index) {
+                    Some(FinalAggregateValue::ArrayList(value)) => Ok(value.clone()),
+                    _ => Err(exec_err(
+                        "final ARRAY_AGG state layout does not match its plan",
+                    )),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let column = kaveon_exec::aggregate::array_agg_list_column(values, field.data_type())?;
             fields.push(Field::new(
                 aggregate_output_name(aggregate),
                 output_types[index].clone(),

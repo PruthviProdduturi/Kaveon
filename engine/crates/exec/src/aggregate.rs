@@ -658,6 +658,13 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
             if matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr) {
                 return Ok(DataType::Boolean);
             }
+            if agg.func == AggFunc::ApproxPercentile {
+                let field = input.field_with_name(&agg.column)?;
+                return Ok(percentile_output_type(
+                    field.data_type(),
+                    agg.percentiles()?.list,
+                ));
+            }
             if agg.func.is_sketched() {
                 return Ok(agg.output_type());
             }
@@ -1231,6 +1238,12 @@ impl AggregateState {
                 Ok(())
             }
             Self::ApproxPercentile { sketch, .. } => {
+                if array.data_type() == &DataType::Null {
+                    return Ok(());
+                }
+                for row in 0..array.len() {
+                    check_percentile_value(array, row)?;
+                }
                 kaveon_core::sketch::fold_quantiles(array, sketch)
             }
             Self::ColumnReadProfile(profile) => profile.fold_array(array),
@@ -1254,6 +1267,10 @@ impl AggregateState {
             }
             Self::TrinoHyperLogLog(sketch) => sketch.fold_row(array, row),
             Self::ApproxPercentile { sketch, .. } => {
+                if array.data_type() == &DataType::Null {
+                    return Ok(());
+                }
+                check_percentile_value(array, row)?;
                 kaveon_core::sketch::fold_quantiles_row(array, row, sketch)
             }
             // The profile folds arrays: the row as a one-row slice (its
@@ -2503,10 +2520,19 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 }
                 AggregateState::ApproxDistinct(_) => DataType::Int64,
                 AggregateState::BoolAnd(_) | AggregateState::BoolOr(_) => DataType::Boolean,
-                AggregateState::ApproxPercentile {
-                    percentiles: Percentiles { list: true, .. },
-                    ..
-                } => percentile_list_type(),
+                AggregateState::ApproxPercentile { percentiles, .. } => {
+                    let item = match data_type {
+                        DataType::List(f) => f.data_type(),
+                        other => other,
+                    };
+                    if !matches!(
+                        item,
+                        DataType::Float32 | DataType::Float64 | DataType::Int64
+                    ) {
+                        return Err(exec_err("invalid percentile state output type"));
+                    }
+                    percentile_output_type(item, percentiles.list)
+                }
                 AggregateState::ArrayAgg { .. } if matches!(data_type, DataType::List(_)) => {
                     data_type.clone()
                 }
@@ -7368,7 +7394,7 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
         }
         AggFunc::ApproxPercentile => {
             let logical = logical_data_type(data_type);
-            if !kaveon_core::sketch::quantile_sketchable(data_type)
+            if logical != &DataType::Null && !kaveon_core::sketch::quantile_sketchable(data_type)
                 || matches!(logical, DataType::Date32 | DataType::Timestamp(_, _))
             {
                 return Err(exec_err(format!(
@@ -7382,22 +7408,85 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
     Ok(())
 }
 
-/// The `APPROX_PERCENTILE(col, ARRAY[…])` column: one list per group, null
-/// when the group saw no value.
-pub fn percentile_list_column(values: Vec<Option<Vec<Option<f64>>>>) -> ArrayRef {
-    let mut builder = arrow::array::ListBuilder::new(arrow::array::Float64Builder::new());
-    for value in values {
-        match value {
-            Some(items) => {
-                for item in items {
-                    builder.values().append_option(item);
-                }
-                builder.append(true);
-            }
-            None => builder.append(false),
-        }
+/// SQL percentiles preserve the value domain through partial and final stages.
+pub fn percentile_output_type(input: &DataType, list: bool) -> DataType {
+    let item = match logical_data_type(input) {
+        DataType::Float64 => DataType::Float64,
+        DataType::Float32 | DataType::Decimal128(_, _) => DataType::Float32,
+        _ => DataType::Int64,
+    };
+    if list {
+        DataType::List(Arc::new(Field::new("item", item, true)))
+    } else {
+        item
     }
-    Arc::new(builder.finish())
+}
+
+/// Build the same Arrow column for a local aggregate, merged workers or
+/// a version-pinned statistics answer. Preserve a null list on empty input.
+pub fn percentile_column(
+    values: Vec<Option<Vec<Option<f64>>>>,
+    output: &DataType,
+) -> Result<ArrayRef> {
+    use arrow::array::{ListArray, PrimitiveArray};
+    use arrow::datatypes::{Float32Type, Float64Type, Int64Type};
+    let (item, list) = match output {
+        DataType::List(field) => (field.data_type(), true),
+        other => (other, false),
+    };
+    macro_rules! build {
+        ($ty:ty,$convert:expr) => {{
+            if list {
+                Arc::new(ListArray::from_iter_primitive::<$ty, _, _>(
+                    values
+                        .into_iter()
+                        .map(|group| group.map(|v| v.into_iter().map(|n| n.map($convert)))),
+                )) as ArrayRef
+            } else {
+                Arc::new(PrimitiveArray::<$ty>::from_iter(
+                    values
+                        .into_iter()
+                        .map(|group| group.and_then(|v| v[0]).map($convert)),
+                )) as ArrayRef
+            }
+        }};
+    }
+    Ok(match item {
+        DataType::Float64 => build!(Float64Type, std::convert::identity),
+        DataType::Float32 => build!(Float32Type, |v| v as f32),
+        DataType::Int64 => build!(Int64Type, |v: f64| v.round() as i64),
+        _ => return Err(exec_err(format!("invalid percentile output {output}"))),
+    })
+}
+
+fn check_percentile_value(array: &ArrayRef, row: usize) -> Result<()> {
+    if array.is_null(row) {
+        return Ok(());
+    }
+    use arrow::datatypes::{Float32Type, Float64Type, Int64Type};
+    let invalid = |s: String| kaveon_core::KaveonError::InvalidFunctionArgument(s);
+    match array.data_type() {
+        DataType::Int64 => {
+            let value = array.as_primitive::<Int64Type>().value(row);
+            if (value as f64) as i64 != value {
+                return Err(invalid(format!(
+                    "no exact double representation for long: {value}"
+                )));
+            }
+        }
+        DataType::Float64 if !array.as_primitive::<Float64Type>().value(row).is_finite() => {
+            return Err(invalid("percentile value must be finite".into()));
+        }
+        DataType::Float32 if !array.as_primitive::<Float32Type>().value(row).is_finite() => {
+            return Err(invalid("percentile value must be finite".into()));
+        }
+        DataType::Dictionary(key, _) if key.as_ref() == &DataType::Int32 => {
+            let dict = array.as_dictionary::<arrow::datatypes::Int32Type>();
+            return check_percentile_value(dict.values(), dict.keys().value(row) as usize);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub fn array_agg_list_column(
@@ -7749,6 +7838,13 @@ impl BatchOperator for HashAggregate {
                 .field(self.group_by.len() + ai)
                 .data_type()
             {
+                ty if self.aggregates[ai].func == AggFunc::ApproxPercentile => {
+                    let values = entries
+                        .iter()
+                        .map(|(_, states)| states[ai].percentile_result())
+                        .collect::<Result<Vec<_>>>()?;
+                    columns.push(percentile_column(values, ty)?);
+                }
                 ty if is_number(ty) => {
                     let values = entries
                         .iter()
@@ -7936,19 +8032,11 @@ impl BatchOperator for HashAggregate {
                     columns.push(histogram_column(values, data_type)?);
                 }
                 DataType::List(field) => {
-                    if matches!(self.aggregates[ai].func, AggFunc::ArrayAgg) {
-                        let values = entries
-                            .iter()
-                            .map(|(_, states)| states[ai].array_agg_result())
-                            .collect::<Result<Vec<_>>>()?;
-                        columns.push(array_agg_list_column(values, field.data_type())?);
-                    } else {
-                        let values = entries
-                            .iter()
-                            .map(|(_, states)| states[ai].percentile_result())
-                            .collect::<Result<Vec<_>>>()?;
-                        columns.push(percentile_list_column(values));
-                    }
+                    let values = entries
+                        .iter()
+                        .map(|(_, states)| states[ai].array_agg_result())
+                        .collect::<Result<Vec<_>>>()?;
+                    columns.push(array_agg_list_column(values, field.data_type())?);
                 }
                 _ => {
                     let values: Result<Vec<Option<f64>>> = entries
@@ -12345,8 +12433,8 @@ mod tests {
             vec![
                 DataType::Int64,
                 DataType::Int64,
-                DataType::Float64,
-                percentile_list_type()
+                DataType::Int64,
+                percentile_output_type(&DataType::Int64, true)
             ]
         );
         let mut aggregate = HashAggregate::new(
@@ -12370,16 +12458,19 @@ mod tests {
                 "column {column}: estimate {estimate}, exact {exact_distinct}, error {relative}"
             );
         }
-        let median = result.column(2).as_primitive::<Float64Type>().value(0);
+        let median = result
+            .column(2)
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0) as f64;
         assert!(
             (rank_of(&sorted, median) - 0.5).abs() <= kll_error,
             "median {median} has rank {}",
             rank_of(&sorted, median)
         );
         let list = result.column(3).as_list::<i32>().value(0);
-        let list = list.as_primitive::<Float64Type>();
+        let list = list.as_primitive::<arrow::datatypes::Int64Type>();
         for (index, fraction) in [0.1, 0.9, 0.99].into_iter().enumerate() {
-            let rank = rank_of(&sorted, list.value(index));
+            let rank = rank_of(&sorted, list.value(index) as f64);
             assert!(
                 (rank - fraction).abs() <= kll_error,
                 "p{fraction}: {} has rank {rank}",
