@@ -1,0 +1,438 @@
+[
+  {
+    "name": "abs(bigint) -> bigint",
+    "sql": "SELECT abs(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "abs(double) -> double",
+    "sql": "SELECT abs(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "abs(integer) -> integer",
+    "sql": "SELECT abs(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "abs(real) -> real",
+    "sql": "SELECT abs(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "abs(smallint) -> smallint",
+    "sql": "SELECT abs(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "abs(tinyint) -> tinyint",
+    "sql": "SELECT abs(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "acos(double) -> double",
+    "sql": "SELECT acos(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "asin(double) -> double",
+    "sql": "SELECT asin(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "atan(double) -> double",
+    "sql": "SELECT atan(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "atan2(double, double) -> double",
+    "sql": "SELECT atan2(CAST(0.5 AS double), CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "avg(bigint) -> double",
+    "sql": "SELECT avg(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "avg(double) -> double",
+    "sql": "SELECT avg(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "avg(real) -> real",
+    "sql": "SELECT avg(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "bitwise_and(bigint, bigint) -> bigint",
+    "sql": "SELECT bitwise_and(CAST(2 AS bigint), CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_and_agg(bigint) -> bigint",
+    "sql": "SELECT bitwise_and_agg(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_left_shift(bigint, integer) -> bigint",
+    "sql": "SELECT bitwise_left_shift(CAST(2 AS bigint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_left_shift(integer, integer) -> integer",
+    "sql": "SELECT bitwise_left_shift(CAST(2 AS integer), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_left_shift(smallint, integer) -> smallint",
+    "sql": "SELECT bitwise_left_shift(CAST(2 AS smallint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_left_shift(tinyint, integer) -> tinyint",
+    "sql": "SELECT bitwise_left_shift(CAST(2 AS tinyint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_not(bigint) -> bigint",
+    "sql": "SELECT bitwise_not(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_or(bigint, bigint) -> bigint",
+    "sql": "SELECT bitwise_or(CAST(2 AS bigint), CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_or_agg(bigint) -> bigint",
+    "sql": "SELECT bitwise_or_agg(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift(bigint, integer) -> bigint",
+    "sql": "SELECT bitwise_right_shift(CAST(2 AS bigint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift(integer, integer) -> integer",
+    "sql": "SELECT bitwise_right_shift(CAST(2 AS integer), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift(smallint, integer) -> smallint",
+    "sql": "SELECT bitwise_right_shift(CAST(2 AS smallint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift(tinyint, integer) -> tinyint",
+    "sql": "SELECT bitwise_right_shift(CAST(2 AS tinyint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift_arithmetic(bigint, integer) -> bigint",
+    "sql": "SELECT bitwise_right_shift_arithmetic(CAST(2 AS bigint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift_arithmetic(integer, integer) -> integer",
+    "sql": "SELECT bitwise_right_shift_arithmetic(CAST(2 AS integer), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift_arithmetic(smallint, integer) -> smallint",
+    "sql": "SELECT bitwise_right_shift_arithmetic(CAST(2 AS smallint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_right_shift_arithmetic(tinyint, integer) -> tinyint",
+    "sql": "SELECT bitwise_right_shift_arithmetic(CAST(2 AS tinyint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "bitwise_xor(bigint, bigint) -> bigint",
+    "sql": "SELECT bitwise_xor(CAST(2 AS bigint), CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bitwise_xor_agg(bigint) -> bigint",
+    "sql": "SELECT bitwise_xor_agg(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "bool_and(boolean) -> boolean",
+    "sql": "SELECT bool_and(CAST(TRUE AS boolean)) AS probe"
+  },
+  {
+    "name": "bool_or(boolean) -> boolean",
+    "sql": "SELECT bool_or(CAST(TRUE AS boolean)) AS probe"
+  },
+  {
+    "name": "cbrt(double) -> double",
+    "sql": "SELECT cbrt(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "ceil(bigint) -> bigint",
+    "sql": "SELECT ceil(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "ceil(double) -> double",
+    "sql": "SELECT ceil(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "ceil(integer) -> integer",
+    "sql": "SELECT ceil(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "ceil(real) -> real",
+    "sql": "SELECT ceil(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "ceil(smallint) -> smallint",
+    "sql": "SELECT ceil(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "ceil(tinyint) -> tinyint",
+    "sql": "SELECT ceil(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "ceiling(bigint) -> bigint",
+    "sql": "SELECT ceiling(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "ceiling(double) -> double",
+    "sql": "SELECT ceiling(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "ceiling(integer) -> integer",
+    "sql": "SELECT ceiling(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "ceiling(real) -> real",
+    "sql": "SELECT ceiling(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "ceiling(smallint) -> smallint",
+    "sql": "SELECT ceiling(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "ceiling(tinyint) -> tinyint",
+    "sql": "SELECT ceiling(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "cos(double) -> double",
+    "sql": "SELECT cos(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "cosh(double) -> double",
+    "sql": "SELECT cosh(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "count_if(boolean) -> bigint",
+    "sql": "SELECT count_if(CAST(TRUE AS boolean)) AS probe"
+  },
+  {
+    "name": "degrees(double) -> double",
+    "sql": "SELECT degrees(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "every(boolean) -> boolean",
+    "sql": "SELECT every(CAST(TRUE AS boolean)) AS probe"
+  },
+  {
+    "name": "exp(double) -> double",
+    "sql": "SELECT exp(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "floor(bigint) -> bigint",
+    "sql": "SELECT floor(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "floor(double) -> double",
+    "sql": "SELECT floor(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "floor(integer) -> integer",
+    "sql": "SELECT floor(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "floor(real) -> real",
+    "sql": "SELECT floor(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "floor(smallint) -> smallint",
+    "sql": "SELECT floor(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "floor(tinyint) -> tinyint",
+    "sql": "SELECT floor(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "is_finite(double) -> boolean",
+    "sql": "SELECT is_finite(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "is_finite(real) -> boolean",
+    "sql": "SELECT is_finite(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "is_infinite(double) -> boolean",
+    "sql": "SELECT is_infinite(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "is_nan(double) -> boolean",
+    "sql": "SELECT is_nan(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "is_nan(real) -> boolean",
+    "sql": "SELECT is_nan(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "ln(double) -> double",
+    "sql": "SELECT ln(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "log(double, double) -> double",
+    "sql": "SELECT log(CAST(0.5 AS double), CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "log10(double) -> double",
+    "sql": "SELECT log10(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "log2(double) -> double",
+    "sql": "SELECT log2(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "mod(bigint, bigint) -> bigint",
+    "sql": "SELECT mod(CAST(2 AS bigint), CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "mod(double, double) -> double",
+    "sql": "SELECT mod(CAST(0.5 AS double), CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "mod(integer, integer) -> integer",
+    "sql": "SELECT mod(CAST(2 AS integer), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "mod(real, real) -> real",
+    "sql": "SELECT mod(CAST(0.5 AS real), CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "mod(smallint, smallint) -> smallint",
+    "sql": "SELECT mod(CAST(2 AS smallint), CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "mod(tinyint, tinyint) -> tinyint",
+    "sql": "SELECT mod(CAST(2 AS tinyint), CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "pow(double, double) -> double",
+    "sql": "SELECT pow(CAST(0.5 AS double), CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "power(double, double) -> double",
+    "sql": "SELECT power(CAST(0.5 AS double), CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "radians(double) -> double",
+    "sql": "SELECT radians(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "round(bigint) -> bigint",
+    "sql": "SELECT round(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "round(bigint, integer) -> bigint",
+    "sql": "SELECT round(CAST(2 AS bigint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(double) -> double",
+    "sql": "SELECT round(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "round(double, integer) -> double",
+    "sql": "SELECT round(CAST(0.5 AS double), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(integer) -> integer",
+    "sql": "SELECT round(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(integer, integer) -> integer",
+    "sql": "SELECT round(CAST(2 AS integer), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(real) -> real",
+    "sql": "SELECT round(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "round(real, integer) -> real",
+    "sql": "SELECT round(CAST(0.5 AS real), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(smallint) -> smallint",
+    "sql": "SELECT round(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "round(smallint, integer) -> smallint",
+    "sql": "SELECT round(CAST(2 AS smallint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "round(tinyint) -> tinyint",
+    "sql": "SELECT round(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "round(tinyint, integer) -> tinyint",
+    "sql": "SELECT round(CAST(2 AS tinyint), CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "sign(bigint) -> bigint",
+    "sql": "SELECT sign(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "sign(double) -> double",
+    "sql": "SELECT sign(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "sign(integer) -> integer",
+    "sql": "SELECT sign(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "sign(real) -> real",
+    "sql": "SELECT sign(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "sign(smallint) -> smallint",
+    "sql": "SELECT sign(CAST(2 AS smallint)) AS probe"
+  },
+  {
+    "name": "sign(tinyint) -> tinyint",
+    "sql": "SELECT sign(CAST(2 AS tinyint)) AS probe"
+  },
+  {
+    "name": "sin(double) -> double",
+    "sql": "SELECT sin(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "sinh(double) -> double",
+    "sql": "SELECT sinh(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "sqrt(double) -> double",
+    "sql": "SELECT sqrt(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "sum(bigint) -> bigint",
+    "sql": "SELECT sum(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "sum(double) -> double",
+    "sql": "SELECT sum(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "sum(real) -> real",
+    "sql": "SELECT sum(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "tan(double) -> double",
+    "sql": "SELECT tan(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "tanh(double) -> double",
+    "sql": "SELECT tanh(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "to_big_endian_32(integer) -> varbinary",
+    "sql": "SELECT to_big_endian_32(CAST(2 AS integer)) AS probe"
+  },
+  {
+    "name": "to_big_endian_64(bigint) -> varbinary",
+    "sql": "SELECT to_big_endian_64(CAST(2 AS bigint)) AS probe"
+  },
+  {
+    "name": "to_ieee754_32(real) -> varbinary",
+    "sql": "SELECT to_ieee754_32(CAST(0.5 AS real)) AS probe"
+  },
+  {
+    "name": "to_ieee754_64(double) -> varbinary",
+    "sql": "SELECT to_ieee754_64(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "truncate(double) -> double",
+    "sql": "SELECT truncate(CAST(0.5 AS double)) AS probe"
+  },
+  {
+    "name": "truncate(real) -> real",
+    "sql": "SELECT truncate(CAST(0.5 AS real)) AS probe"
+  }
+]

@@ -26,7 +26,12 @@ from trino.auth import JWTAuthentication
 from trino.dbapi import connect
 from trino.exceptions import HttpError, TrinoDataError, TrinoQueryError
 
-from trino_sql_parity import canonical_json, normalize_columns, normalize_value
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from benchmarks.sql.compare import canonical_json, normalize_columns, normalize_value
 
 
 ROOT = Path(__file__).resolve().parents[2]
