@@ -1,0 +1,134 @@
+[
+  {
+    "name": "at_timezone(timestamp(p) with time zone, varchar(x)) -> timestamp(p) with time zone",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles', 'Asia/Tokyo') AS probe"
+  },
+  {
+    "name": "current_timezone() -> varchar",
+    "sql": "SELECT current_timezone() AS probe"
+  },
+  {
+    "name": "date(timestamp(p) with time zone) -> date",
+    "sql": "SELECT date(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "date(timestamp(p)) -> date",
+    "sql": "SELECT date(TIMESTAMP '2024-02-29 23:45:12.123') AS probe"
+  },
+  {
+    "name": "date(varchar(x)) -> date",
+    "sql": "SELECT date('2024-02-29') AS probe"
+  },
+  {
+    "name": "date_format(timestamp(p) with time zone, varchar(x)) -> varchar",
+    "sql": "SELECT date_format(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles', '%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "date_format(timestamp(p), varchar(x)) -> varchar",
+    "sql": "SELECT date_format(TIMESTAMP '2024-02-29 23:45:12.123', '%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "date_parse(varchar(x), varchar(y)) -> timestamp(3)",
+    "sql": "SELECT date_parse('2024-02-29 23:45:12', '%Y-%m-%d %H:%i:%s') AS probe"
+  },
+  {
+    "name": "format_datetime(timestamp(p) with time zone, varchar(x)) -> varchar",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles', 'yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "format_datetime(timestamp(p), varchar(x)) -> varchar",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-02-29 23:45:12.123', 'yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "from_iso8601_date(varchar(x)) -> date",
+    "sql": "SELECT from_iso8601_date('2024-02-29') AS probe"
+  },
+  {
+    "name": "from_iso8601_timestamp(varchar(x)) -> timestamp(3) with time zone",
+    "sql": "SELECT from_iso8601_timestamp('2024-02-29T23:45:12.123-08:00') AS probe"
+  },
+  {
+    "name": "from_iso8601_timestamp_nanos(varchar(x)) -> timestamp(9) with time zone",
+    "sql": "SELECT from_iso8601_timestamp_nanos('2024-02-29T23:45:12.123456789Z') AS probe"
+  },
+  {
+    "name": "from_unixtime(double) -> timestamp(3) with time zone",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125') AS probe"
+  },
+  {
+    "name": "from_unixtime(double, bigint, bigint) -> timestamp(3) with time zone",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125', 5, 30) AS probe"
+  },
+  {
+    "name": "from_unixtime(double, varchar(x)) -> timestamp(3) with time zone",
+    "sql": "SELECT from_unixtime(DOUBLE '1709251200.125', 'America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "from_unixtime_nanos(bigint) -> timestamp(9) with time zone",
+    "sql": "SELECT from_unixtime_nanos(1709251200123456789) AS probe"
+  },
+  {
+    "name": "from_unixtime_nanos(decimal(p,s)) -> timestamp(9) with time zone",
+    "sql": "SELECT from_unixtime_nanos(DECIMAL '1709251200123456789.123') AS probe"
+  },
+  {
+    "name": "human_readable_seconds(double) -> varchar",
+    "sql": "SELECT human_readable_seconds(DOUBLE '98765.1') AS probe"
+  },
+  {
+    "name": "last_day_of_month(date) -> date",
+    "sql": "SELECT last_day_of_month(DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "last_day_of_month(timestamp(p) with time zone) -> date",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "last_day_of_month(timestamp(p)) -> date",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-02-29 23:45:12.123') AS probe"
+  },
+  {
+    "name": "parse_datetime(varchar(x), varchar(y)) -> timestamp(3) with time zone",
+    "sql": "SELECT parse_datetime('2024-02-29 23:45:12 UTC', 'yyyy-MM-dd HH:mm:ss ZZZ') AS probe"
+  },
+  {
+    "name": "parse_duration(varchar(x)) -> interval day to second",
+    "sql": "SELECT parse_duration('3.5h') AS probe"
+  },
+  {
+    "name": "timezone(timestamp(p) with time zone) -> varchar",
+    "sql": "SELECT timezone(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "to_char(timestamp(p) with time zone, varchar) -> varchar",
+    "sql": "SELECT to_char(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles', 'yyyy-mm-dd hh24:mi:ss') AS probe"
+  },
+  {
+    "name": "to_date(varchar, varchar) -> date",
+    "sql": "SELECT to_date('2024-02-29', 'yyyy-mm-dd') AS probe"
+  },
+  {
+    "name": "to_iso8601(date) -> varchar(16)",
+    "sql": "SELECT to_iso8601(DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "to_iso8601(timestamp(p) with time zone) -> varchar(n)",
+    "sql": "SELECT to_iso8601(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "to_iso8601(timestamp(p)) -> varchar(n)",
+    "sql": "SELECT to_iso8601(TIMESTAMP '2024-02-29 23:45:12.123') AS probe"
+  },
+  {
+    "name": "to_timestamp(varchar, varchar) -> timestamp(3)",
+    "sql": "SELECT to_timestamp('2024-02-29 23:45:12', 'yyyy-mm-dd hh24:mi:ss') AS probe"
+  },
+  {
+    "name": "to_unixtime(timestamp(p) with time zone) -> double",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-02-29 23:45:12.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "with_timezone(timestamp(p), varchar(x)) -> timestamp(p) with time zone",
+    "sql": "SELECT with_timezone(TIMESTAMP '2024-02-29 23:45:12.123', 'America/Los_Angeles') AS probe"
+  }
+]

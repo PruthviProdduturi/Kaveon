@@ -4822,6 +4822,18 @@ fn parse_date_days(value: &str) -> Option<i64> {
     kaveon_core::predicate::date_literal_days(value)
 }
 
+fn split_timestamp_zone(value: &str) -> Option<(&str, &str)> {
+    let value = value.trim();
+    if let Some((local, zone)) = value.rsplit_once(char::is_whitespace)
+        && (is_well_formed_iana_timezone_id(zone) || is_supported_fixed_timezone(zone))
+    {
+        return Some((local.trim_end(), zone));
+    }
+    // ISO timestamps may also attach the offset directly to the clock.
+    let (local, zone) = value.split_at_checked(value.len().checked_sub(6)?)?;
+    (local.len() > 10 && is_supported_fixed_timezone(zone)).then_some((local, zone))
+}
+
 fn timestamp_literal_has_explicit_zone(value: &str) -> bool {
     let value = value.trim();
     value.ends_with('Z')
@@ -5271,15 +5283,27 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         ast::Expr::TypedString {
             data_type: ast::DataType::Timestamp(_, timezone),
             value,
-        } => Ok(Expr::Cast {
-            expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
-            data_type: CastTarget::TimestampMicros {
-                with_timezone: matches!(
+        } => {
+            let timestamp = |text: &str, with_timezone| Expr::Cast {
+                expr: Box::new(Expr::Literal(ScalarValue::Utf8(text.into()))),
+                data_type: CastTarget::TimestampMicros { with_timezone },
+            };
+            if let Some((local, zone)) = split_timestamp_zone(value) {
+                // Resolve the wall clock in the literal's own zone and retain
+                // that same zone as Arrow metadata, independent of the session.
+                return Ok(Expr::Function {
+                    name: format!("AT_TIME_ZONE_SESSION__{zone}__TARGET__{zone}"),
+                    args: vec![timestamp(local, false)],
+                });
+            }
+            Ok(timestamp(
+                value,
+                matches!(
                     timezone,
                     ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz
                 ) || timestamp_literal_has_explicit_zone(value),
-            },
-        }),
+            ))
+        }
 
         // Trino's typed JSON literal (`JSON '{"key": 1}'`) is equivalent to
         // parsing the UTF-8 payload, while Arrow carries JSON values as text.
@@ -5646,7 +5670,8 @@ fn is_supported_fixed_timezone(zone: &str) -> bool {
         return true;
     }
     let bytes = zone.as_bytes();
-    if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
+    if bytes.len() != 6 || !zone.is_ascii() || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':'
+    {
         return false;
     }
     let hour = zone[1..3].parse::<u8>().ok();
@@ -6408,10 +6433,10 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         }
     }
 
-    if name == "WITH_TIMEZONE" {
+    if matches!(name.as_str(), "WITH_TIMEZONE" | "AT_TIMEZONE") {
         if args.len() != 2 {
             return Err(sql_err(
-                "with_timezone requires a timestamp and literal zone",
+                "time zone conversion requires a timestamp and literal zone",
             ));
         }
         let zone = match &args[1] {
@@ -6423,10 +6448,14 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             Expr::Literal(ScalarValue::Utf8(zone)) => {
                 return Err(sql_err(format!("invalid time zone identifier '{zone}'")));
             }
-            _ => return Err(sql_err("with_timezone requires a literal zone")),
+            _ => return Err(sql_err("time zone conversion requires a literal zone")),
         };
         return Ok(Expr::Function {
-            name: format!("WITH_TIMEZONE_{zone}"),
+            name: if name == "AT_TIMEZONE" {
+                format!("AT_TIME_ZONE_{zone}")
+            } else {
+                format!("WITH_TIMEZONE_{zone}")
+            },
             args: vec![args.remove(0)],
         });
     }
@@ -9997,6 +10026,35 @@ mod tests {
                     ..
                 })
         ));
+    }
+
+    #[test]
+    fn timestamp_literals_resolve_and_retain_their_own_zone() {
+        for (suffix, zone) in [
+            (" America/Los_Angeles", "America/Los_Angeles"),
+            (" Etc/GMT+5", "Etc/GMT+5"),
+            (" +05:30", "+05:30"),
+            ("-08:00", "-08:00"),
+            (" UTC", "UTC"),
+        ] {
+            let local = "2024-02-29 23:45:12.123";
+            let sql = format!("SELECT TIMESTAMP '{local}{suffix}'");
+            let LogicalPlan::Project { columns, .. } = sql_to_logical_plan(&sql).unwrap() else {
+                panic!("expected projection");
+            };
+            assert_eq!(
+                columns[0],
+                Expr::Function {
+                    name: format!("AT_TIME_ZONE_SESSION__{zone}__TARGET__{zone}"),
+                    args: vec![Expr::Cast {
+                        expr: Box::new(Expr::Literal(ScalarValue::Utf8(local.into()))),
+                        data_type: CastTarget::TimestampMicros {
+                            with_timezone: false,
+                        },
+                    }],
+                }
+            );
+        }
     }
 
     #[test]
