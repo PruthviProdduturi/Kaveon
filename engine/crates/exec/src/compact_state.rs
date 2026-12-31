@@ -177,6 +177,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                     out.push(u8::from(*value));
                 }
             }
+            AggregateState::Histogram(h) => {
+                out.push(STATE_HISTOGRAM);
+                payload(out, &h.encode()?)?;
+            }
             AggregateState::Keyed(state) => {
                 out.push(state.tag());
                 payload(out, &state.encode()?)?;
@@ -443,6 +447,7 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     }
                 }
             }
+            STATE_HISTOGRAM => AggregateState::Histogram(Histogram::decode(input.payload()?)?),
             STATE_MIN_BY | STATE_MAX_BY => {
                 AggregateState::Keyed(KeyedExtreme::decode(input.payload()?, tag)?)
             }

@@ -112,6 +112,7 @@ pub enum AggregateExpr {
     BitwiseAnd(Expr),
     BitwiseOr(Expr),
     BitwiseXor(Expr),
+    Histogram(Expr),
     MinBy(Expr),
     MaxBy(Expr),
     RegrSlope(Expr),
@@ -163,6 +164,7 @@ impl AggregateExpr {
             Self::BitwiseAnd(_) => "BITWISE_AND_AGG",
             Self::BitwiseOr(_) => "BITWISE_OR_AGG",
             Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
+            Self::Histogram(_) => "HISTOGRAM",
             Self::MinBy(_) => "MIN_BY",
             Self::MaxBy(_) => "MAX_BY",
             Self::RegrSlope(_) => "REGR_SLOPE",
@@ -195,6 +197,7 @@ impl AggregateExpr {
             | Self::BitwiseAnd(expr)
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
+            | Self::Histogram(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::RegrSlope(expr)
@@ -226,6 +229,7 @@ impl AggregateExpr {
             | Self::BitwiseAnd(expr)
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
+            | Self::Histogram(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::RegrSlope(expr)
@@ -8136,6 +8140,13 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 if distinct && matches!(arg, Expr::Star) {
                     return Err(sql_err(format!("{name}(DISTINCT *) is not supported")));
                 }
+                if name == "HISTOGRAM"
+                    && (distinct
+                        || matches!(arg, Expr::Star)
+                        || !matches!(&func.args,ast::FunctionArguments::List(list) if list.args.len()==1 && list.clauses.is_empty()))
+                {
+                    return Err(sql_err("HISTOGRAM requires one non-distinct value"));
+                }
                 if distinct && approximate {
                     return Err(sql_err(format!("DISTINCT is not supported for {name}")));
                 }
@@ -8339,6 +8350,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_AND_AGG" => AggregateExpr::BitwiseAnd(arg),
                     "BITWISE_OR_AGG" => AggregateExpr::BitwiseOr(arg),
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
+                    "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" => AggregateExpr::MaxBy(arg),
                     "REGR_SLOPE" => AggregateExpr::RegrSlope(arg),

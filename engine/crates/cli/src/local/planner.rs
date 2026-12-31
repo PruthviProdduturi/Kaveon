@@ -397,6 +397,7 @@ fn logical_agg_to_exec(
         AggregateExpr::BitwiseAnd(e) => (AggFunc::BitwiseAnd, e, false),
         AggregateExpr::BitwiseOr(e) => (AggFunc::BitwiseOr, e, false),
         AggregateExpr::BitwiseXor(e) => (AggFunc::BitwiseXor, e, false),
+        AggregateExpr::Histogram(e) => (AggFunc::Histogram, e, false),
         AggregateExpr::MinBy(e) => (AggFunc::MinBy, e, false),
         AggregateExpr::MaxBy(e) => (AggFunc::MaxBy, e, false),
         AggregateExpr::RegrSlope(e) => (AggFunc::RegrSlope, e, false),
