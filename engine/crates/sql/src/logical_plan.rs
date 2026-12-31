@@ -5360,7 +5360,12 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             if matches!(data_type, ast::DataType::Varbinary(None)) {
                 // Both casts are lossless for supported text and binary sources.
                 return Ok(Expr::Function {
-                    name: "KAVEON_CAST_VARBINARY".into(),
+                    name: if is_sketch_result(&inner) {
+                        "KAVEON_HLL_BYTES"
+                    } else {
+                        "KAVEON_CAST_VARBINARY"
+                    }
+                    .into(),
                     args: vec![inner],
                 });
             }
@@ -6397,6 +6402,12 @@ fn epoch_offset(hours: &Expr, minutes: &Expr) -> Result<String> {
         total.abs() / 60,
         total.abs() % 60
     ))
+}
+
+// Keep opaque sketch operations distinct from VARCHAR and array operations
+// before aggregate expressions are replaced by physical column references.
+fn is_sketch_result(expr: &Expr) -> bool {
+    matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"APPROX_SET"|"EMPTY_APPROX_SET"))
 }
 
 fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
@@ -7954,6 +7965,9 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             )],
             else_expr: Some(Box::new(repeat)),
         });
+    }
+    if name == "CARDINALITY" && matches!(args.as_slice(),[arg] if is_sketch_result(arg)) {
+        name = "KAVEON_HLL_CARDINALITY".into();
     }
     // LISTAGG's separator is optional and defaults to the empty string.
     // Materialize that default in the normalized expression so the

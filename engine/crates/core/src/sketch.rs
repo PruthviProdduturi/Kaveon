@@ -23,6 +23,7 @@ use arrow::datatypes::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sql::SqlRegisters;
+pub(crate) use sql::estimate_dense;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

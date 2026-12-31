@@ -10848,6 +10848,50 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(out.finish()))
         }
+        "EMPTY_APPROX_SET" => {
+            if !args.is_empty() {
+                return Err(KaveonError::FunctionNotFound(
+                    "empty_approx_set takes no arguments".into(),
+                ));
+            }
+            let empty = kaveon_core::sketch::base64_encode(
+                &kaveon_core::trino_hll::TrinoHyperLogLog::default().serialize(),
+            );
+            Ok(Arc::new(StringArray::from_iter_values(
+                std::iter::repeat_n(empty.as_str(), num_rows),
+            )))
+        }
+        "KAVEON_HLL_CARDINALITY" | "KAVEON_HLL_BYTES" => {
+            check_arity(name, args, 1)?;
+            let decode = |row| -> Result<_> {
+                text_value(&args[0], row)?
+                    .map(|s| {
+                        kaveon_core::sketch::base64_decode(s).ok_or_else(|| {
+                            KaveonError::InvalidFunctionArgument("invalid sketch encoding".into())
+                        })
+                    })
+                    .transpose()
+            };
+            if upper == "KAVEON_HLL_BYTES" {
+                let mut out = BinaryBuilder::new();
+                for row in 0..num_rows {
+                    out.append_option(decode(row)?);
+                }
+                return Ok(Arc::new(out.finish()));
+            }
+            let mut counts = Vec::with_capacity(num_rows);
+            for row in 0..num_rows {
+                counts.push(
+                    decode(row)?
+                        .map(|bytes| {
+                            kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(&bytes)
+                                .map(|h| h.cardinality())
+                        })
+                        .transpose()?,
+                );
+            }
+            Ok(Arc::new(Int64Array::from(counts)))
+        }
         "KAVEON_CAST_VARBINARY" => {
             check_arity(name, args, 1)?;
             if matches!(args[0].data_type(), DataType::Binary) {

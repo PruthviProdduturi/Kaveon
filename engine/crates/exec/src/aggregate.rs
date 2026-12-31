@@ -2323,6 +2323,7 @@ impl AggregateState {
             Self::DistinctSketch(sketch) => {
                 Ok(Some(kaveon_core::sketch::base64_encode(&sketch.to_bytes())))
             }
+            Self::TrinoHyperLogLog(sketch) if sketch.is_empty() => Ok(None),
             Self::TrinoHyperLogLog(sketch) => Ok(Some(kaveon_core::sketch::base64_encode(
                 &sketch.serialize(),
             ))),
@@ -7551,7 +7552,8 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
             let logical = logical_data_type(data_type);
             if !matches!(
                 logical,
-                DataType::Int8
+                DataType::Null
+                    | DataType::Int8
                     | DataType::Int16
                     | DataType::Int32
                     | DataType::Int64
@@ -7564,7 +7566,7 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
                     | DataType::Utf8View
             ) && !matches!(data_type, DataType::Dictionary(_, value) if matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View))
             {
-                return Err(exec_err(format!(
+                return Err(kaveon_core::KaveonError::FunctionNotFound(format!(
                     "APPROX_SET supports BIGINT, DOUBLE, REAL, DECIMAL, and VARCHAR inputs, got {data_type}"
                 )));
             }

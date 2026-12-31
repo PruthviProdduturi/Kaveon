@@ -1,0 +1,22 @@
+[
+  {
+    "name": "approx_set(bigint) -> hyperloglog",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (BIGINT '1'),(2),(NULL),(2),(-1)) t(x)"
+  },
+  {
+    "name": "approx_set(double) -> hyperloglog",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES (DOUBLE '1.1'),(2.5),(NULL),(DOUBLE '-0.0'),(DOUBLE '0.0')) t(x)"
+  },
+  {
+    "name": "approx_set(varchar(x)) -> hyperloglog",
+    "sql": "SELECT approx_set(x) AS probe FROM (VALUES ('foo'),('\u00e9'),('bar'),(NULL),('foo')) t(x)"
+  },
+  {
+    "name": "empty_approx_set() -> hyperloglog",
+    "sql": "SELECT empty_approx_set() AS probe"
+  },
+  {
+    "name": "cardinality(hyperloglog) -> bigint",
+    "sql": "SELECT cardinality(approx_set(x)) AS probe FROM (VALUES (1),(2),(2)) t(x)"
+  }
+]
