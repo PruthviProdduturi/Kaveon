@@ -14,8 +14,8 @@ $fixtures = foreach ($file in Get-ChildItem benchmarks/sql/fixtures/*.json | Sor
         $file.FullName
     }
 }
-New-Item -ItemType Directory -Force engine/audit | Out-Null
-python benchmarks/sql/compare.py @endpoints @fixtures --clients 8 --rounds 3 --signature-coverage --kaveon-binary engine/target/debug/kaveon-server.exe --output engine/audit/comparison.json
+New-Item -ItemType Directory -Force out/benchmarks/sql | Out-Null
+python benchmarks/sql/compare.py @endpoints @fixtures --clients 8 --rounds 3 --signature-coverage --kaveon-binary engine/target/debug/kaveon-server.exe --output out/benchmarks/sql/comparison.json
 ```
 
 A matching signature example covers one expression. It does not establish complete SQL semantics, scalability or a latency advantage. Inspect every difference, including internal errors from the reference.
@@ -25,7 +25,7 @@ A matching signature example covers one expression. It does not establish comple
 Keep the earlier JSON file when you expand the fixtures. To check two runs with the same reference version, client version, concurrency and round count, run
 
 ```powershell
-python benchmarks/sql/regression.py engine/audit/baseline.json engine/audit/comparison.json
+python benchmarks/sql/regression.py out/benchmarks/sql/baseline.json out/benchmarks/sql/comparison.json
 ```
 
 Counts include each round. Missing examples, changed SQL or reference responses, new mismatches and regressions fail this check. Existing differences remain visible. Use the full comparison for exact parity.
@@ -33,7 +33,7 @@ Counts include each round. Missing examples, changed SQL or reference responses,
 ## Random functions
 
 ```powershell
-python benchmarks/sql/random_contract.py @endpoints --output engine/audit/random-contract.json
+python benchmarks/sql/random_contract.py @endpoints --output out/benchmarks/sql/random-contract.json
 ```
 
 Each overload produces 256 samples per engine. The check requires matching column metadata, the expected row count, values inside the half-open interval and more than one distinct value. It cannot establish uniformity or independence. These checks stay separate from exact comparisons. The deterministic suite covers singleton ranges, nulls and invalid arguments.
@@ -43,7 +43,7 @@ Each overload produces 256 samples per engine. The check requires matching colum
 With the same endpoints and binary, run the serial loopback comparison.
 
 ```powershell
-python benchmarks/sql/map_latency.py @endpoints --kaveon-binary engine/target/debug/kaveon-server.exe --output engine/audit/map-latency.json
+python benchmarks/sql/map_latency.py @endpoints --kaveon-binary engine/target/debug/kaveon-server.exe --output out/benchmarks/sql/map-latency.json
 ```
 
 Each query builds a map, transforms its keys or values and returns the entry count. The timer includes the client round trip. Seven samples alternate engine order. The median excludes the first sample, which does not establish a cold start. A separate untimed query verifies the complete transformed map and schema. The report is written only if all checks pass.
@@ -53,7 +53,7 @@ Each query builds a map, transforms its keys or values and returns the entry cou
 The spatial fixtures exercise point geometry through the SQL client. Run them separately using the loopback endpoints above.
 
 ```powershell
-python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/spatial-signatures.json --fixture benchmarks/sql/fixtures/spatial-edges.json --clients 8 --rounds 3 --output engine/audit/points.json
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/spatial-signatures.json --fixture benchmarks/sql/fixtures/spatial-edges.json --clients 8 --rounds 3 --output out/benchmarks/sql/points.json
 ```
 
 The third argument of `ST_Point` selects an overload. An integer supplies a spatial reference identifier (SRID). A double supplies elevation. The four-argument form carries both. This query makes the distinction visible.
@@ -81,7 +81,7 @@ SELECT great_circle_distance(0, 0, 0, 1) AS kilometres,
 The scalar accepts latitude followed by longitude for each location. Point construction uses longitude followed by latitude. Converting a planar point checks coordinate bounds. The conversion does not reproject a coordinate system. GeoJSON parsing and explicit conversion from planar geometry have separate validation rules.
 
 ```powershell
-python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/geography-signatures.json --fixture benchmarks/sql/fixtures/geography-edges.json --fixture benchmarks/sql/fixtures/geography-precision.json --clients 8 --rounds 3 --output engine/audit/geography.json
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/geography-signatures.json --fixture benchmarks/sql/fixtures/geography-edges.json --fixture benchmarks/sql/fixtures/geography-precision.json --clients 8 --rounds 3 --output out/benchmarks/sql/geography.json
 ```
 
 The precision fixture includes 384 coordinate pairs in 12 batches. Each pair produces both distances. To regenerate the coordinates, seed Python's `random.Random` with 483 for the first 128 pairs and 987654 for the next 256. For each pair draw two successive latitude and longitude pairs using inclusive integer bounds of ±900000 and ±1800000 respectively, then divide by 10000. A single differing coordinate result fails the entire batch. Inspect the ordered rows in the report to locate the difference. No floating-point tolerance is applied.
@@ -93,7 +93,7 @@ This suite does not qualify spherical polygon area or line length. It checks the
 Run the signature examples, scalar edge cases and independent precision batches together.
 
 ```powershell
-python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/distribution-signatures.json --fixture benchmarks/sql/fixtures/distribution-edges.json --fixture benchmarks/sql/fixtures/distribution-precision.json --clients 8 --rounds 3 --kaveon-binary engine/target/debug/kaveon-server.exe --output engine/audit/distributions.json
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/distribution-signatures.json --fixture benchmarks/sql/fixtures/distribution-edges.json --fixture benchmarks/sql/fixtures/distribution-precision.json --clients 8 --rounds 3 --kaveon-binary engine/target/debug/kaveon-server.exe --output out/benchmarks/sql/distributions.json
 ```
 
 Each precision batch returns 25 ordered rows with six double results per row. One unequal value fails the entire batch. Use the saved rows to check the magnitude and location of any difference. The target is exact equality, including the sign of zero.

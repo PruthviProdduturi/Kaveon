@@ -3660,6 +3660,8 @@ fn task_execution_user_error_code(message: &str) -> Option<&'static str> {
         Some("DIVISION_BY_ZERO")
     } else if message.starts_with("invalid cast argument: ") {
         Some("INVALID_CAST_ARGUMENT")
+    } else if message.starts_with("invalid parameter usage: ") {
+        Some("INVALID_PARAMETER_USAGE")
     } else if message.starts_with("invalid function argument: ") {
         Some("INVALID_FUNCTION_ARGUMENT")
     } else if message.starts_with("function not found: ") {
@@ -3693,6 +3695,9 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::AmbiguousFunctionCall(_) => {
             (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL")
         }
+        kaveon_core::KaveonError::InvalidParameterUsage(_) => {
+            (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE")
+        }
         kaveon_core::KaveonError::InvalidFunctionArgument(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT")
         }
@@ -3724,6 +3729,7 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
 fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
     match error {
         kaveon_core::KaveonError::FunctionNotFound(_)
+        | kaveon_core::KaveonError::InvalidParameterUsage(_)
         | kaveon_core::KaveonError::InvalidFunctionArgument(_)
         | kaveon_core::KaveonError::NestedAggregation => local_execution_error_code(error),
         kaveon_core::KaveonError::Execution(message)
@@ -8875,6 +8881,9 @@ async fn shape_trino_response_with_metadata(
             (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL") => {
                 Some((32, "AMBIGUOUS_FUNCTION_CALL", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE") => {
+                Some((80, "INVALID_PARAMETER_USAGE", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT") => {
                 Some((7, "INVALID_FUNCTION_ARGUMENT", "USER_ERROR"))
             }
@@ -10157,6 +10166,7 @@ async fn run_statement_dialect(
             if matches!(
                 &e,
                 kaveon_core::KaveonError::FunctionNotFound(_)
+                    | kaveon_core::KaveonError::InvalidParameterUsage(_)
                     | kaveon_core::KaveonError::InvalidFunctionArgument(_)
                     | kaveon_core::KaveonError::AmbiguousFunctionCall(_)
                     | kaveon_core::KaveonError::NestedAggregation

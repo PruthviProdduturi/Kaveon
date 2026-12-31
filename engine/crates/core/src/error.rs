@@ -17,6 +17,9 @@ pub enum KaveonError {
     #[error("invalid function argument: {0}")]
     InvalidFunctionArgument(String),
 
+    #[error("invalid parameter usage: {0}")]
+    InvalidParameterUsage(String),
+
     #[error("ambiguous function call: {0}")]
     AmbiguousFunctionCall(String),
 
