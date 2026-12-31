@@ -397,6 +397,8 @@ fn logical_agg_to_exec(
         AggregateExpr::BitwiseAnd(e) => (AggFunc::BitwiseAnd, e, false),
         AggregateExpr::BitwiseOr(e) => (AggFunc::BitwiseOr, e, false),
         AggregateExpr::BitwiseXor(e) => (AggFunc::BitwiseXor, e, false),
+        AggregateExpr::RegrSlope(e) => (AggFunc::RegrSlope, e, false),
+        AggregateExpr::RegrIntercept(e) => (AggFunc::RegrIntercept, e, false),
         AggregateExpr::BoolAnd(e) | AggregateExpr::Every(e) => (AggFunc::BoolAnd, e, false),
         AggregateExpr::BoolOr(e) => (AggFunc::BoolOr, e, false),
         AggregateExpr::StddevPop { expr, distinct } => (AggFunc::StddevPop, expr, *distinct),

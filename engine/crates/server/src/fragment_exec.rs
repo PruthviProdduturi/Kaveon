@@ -2011,6 +2011,8 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseAnd => (AggFunc::BitwiseAnd, false),
                 AggregateFunction::BitwiseOr => (AggFunc::BitwiseOr, false),
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
+                AggregateFunction::RegrSlope => (AggFunc::RegrSlope, false),
+                AggregateFunction::RegrIntercept => (AggFunc::RegrIntercept, false),
                 AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),
                 AggregateFunction::BoolOr => (AggFunc::BoolOr, false),
                 AggregateFunction::Avg => (AggFunc::Avg, false),
@@ -3994,13 +3996,29 @@ mod tests {
     }
 
     #[test]
-    fn distributed_boolean_aggregates_merge_null_and_non_null_partials() {
+    fn distributed_boolean_bitwise_and_regression_aggregates_merge_partials() {
         use arrow::array::StringArray;
+        let pair = |x: f32| {
+            let values = |v: f32| {
+                Arc::new(arrow::array::Float32Array::from(vec![Some(v), None])) as ArrayRef
+            };
+            Arc::new(arrow::array::StructArray::from(vec![
+                (
+                    Arc::new(Field::new("y", DataType::Float32, true)),
+                    values(2.0 * x + 3.0),
+                ),
+                (
+                    Arc::new(Field::new("x", DataType::Float32, true)),
+                    values(x),
+                ),
+            ])) as ArrayRef
+        };
 
         let schema = Arc::new(Schema::new(vec![
             Field::new("key", DataType::Utf8, false),
             Field::new("active", DataType::Boolean, true),
             Field::new("flags", DataType::Int64, true),
+            Field::new("pair", pair(0.0).data_type().clone(), false),
         ]));
         let first = RecordBatch::try_new(
             schema.clone(),
@@ -4011,6 +4029,7 @@ mod tests {
                     Some(i64::MIN | 13),
                     None,
                 ])),
+                pair(1.0),
             ],
         )
         .unwrap();
@@ -4023,6 +4042,7 @@ mod tests {
                     Some(i64::MIN | 6),
                     None,
                 ])),
+                pair(3.0),
             ],
         )
         .unwrap();
@@ -4057,6 +4077,17 @@ mod tests {
                 function,
                 output: output.into(),
                 argument: Some(Expr::Column("flags".into())),
+                ..aggregates[0].clone()
+            });
+        }
+        for (function, output) in [
+            (AggregateFunction::RegrSlope, "slope"),
+            (AggregateFunction::RegrIntercept, "intercept"),
+        ] {
+            aggregates.push(AggregateSpec {
+                function,
+                output: output.into(),
+                argument: Some(Expr::Column("pair".into())),
                 ..aggregates[0].clone()
             });
         }
@@ -4130,6 +4161,13 @@ mod tests {
                 .as_primitive::<arrow::datatypes::Int64Type>();
             assert!(flags.is_null(east));
             assert_eq!(flags.value(west), expected);
+        }
+        for (index, expected) in [2.0_f32, 3.0].into_iter().enumerate() {
+            let value = result
+                .column(index + 6)
+                .as_primitive::<arrow::datatypes::Float32Type>();
+            assert_eq!(value.value(west), expected);
+            assert!(value.is_null(east));
         }
     }
 

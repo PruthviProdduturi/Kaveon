@@ -123,7 +123,7 @@ python benchmarks/sql/compare.py `
 ```
 
 The report records each fixture name, digest, and case count. Use the following command to replay
-both suites and additional equation probes with eight concurrent sessions.
+both suites and the numeric, bitwise, and regression probes with eight concurrent sessions.
 Each round must match the first reference result. These checks cover correctness
 under load. Use the matched resource harness for performance measurements.
 
@@ -133,6 +133,9 @@ python benchmarks/sql/compare.py `
   --trino http://127.0.0.1:18080 `
   --clients 8 --rounds 3 `
   --fixture benchmarks/sql/fixtures/numeric-signatures.json `
+  --fixture benchmarks/sql/fixtures/numeric-edges.json `
+  --fixture benchmarks/sql/fixtures/bitwise-aggregates.json `
+  --fixture benchmarks/sql/fixtures/regression.json `
   --fixture benchmarks/sql/fixtures/sql-equations.json `
   --fixture benchmarks/sql/fixtures/trino-sql-parity.json `
   --fixture benchmarks/sql/fixtures/trino-relational-parity.json `

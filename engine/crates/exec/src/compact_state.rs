@@ -177,6 +177,14 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                     out.push(u8::from(*value));
                 }
             }
+            AggregateState::Regression(state) => {
+                out.push(if state.intercept {
+                    STATE_INTERCEPT
+                } else {
+                    STATE_SLOPE
+                });
+                out.extend(state.encode());
+            }
             AggregateState::Min(value) | AggregateState::Max(value) => {
                 out.push(if matches!(state, AggregateState::Min(_)) {
                     TAG_MIN
@@ -431,6 +439,10 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     }
                 }
             }
+            STATE_SLOPE | STATE_INTERCEPT => AggregateState::Regression(RegressionState::decode(
+                &input.fixed::<40>()?,
+                tag == STATE_INTERCEPT,
+            )?),
             TAG_COUNT => AggregateState::Count(u64::from_le_bytes(input.fixed()?)),
             TAG_BOOL_AND | TAG_BOOL_OR => {
                 let value = if input.flag()? {

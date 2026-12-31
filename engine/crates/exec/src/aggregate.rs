@@ -174,6 +174,8 @@ pub enum AggFunc {
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
+    RegrSlope,
+    RegrIntercept,
     BoolAnd,
     BoolOr,
     Avg,
@@ -297,6 +299,8 @@ impl AggExpr {
             AggFunc::BitwiseAnd => "bitwise_and_agg",
             AggFunc::BitwiseOr => "bitwise_or_agg",
             AggFunc::BitwiseXor => "bitwise_xor_agg",
+            AggFunc::RegrSlope => "regr_slope",
+            AggFunc::RegrIntercept => "regr_intercept",
             AggFunc::BoolAnd => "bool_and",
             AggFunc::BoolOr => "bool_or",
             AggFunc::Avg => "avg",
@@ -404,6 +408,7 @@ pub enum AggregateState {
     Count(u64),
     Min(Option<f64>),
     Max(Option<f64>),
+    Regression(RegressionState),
     BitwiseAnd(Option<i64>),
     BitwiseOr(Option<i64>),
     BitwiseXor(Option<i64>),
@@ -505,6 +510,17 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
     aggregates
         .iter()
         .map(|agg| {
+            if matches!(agg.func, AggFunc::RegrSlope | AggFunc::RegrIntercept) {
+                let field = input.field_with_name(&agg.column)?;
+                if let DataType::Struct(fields) = field.data_type()
+                    && fields.len() == 2
+                    && fields[0].data_type() == fields[1].data_type()
+                    && matches!(fields[0].data_type(), DataType::Float32 | DataType::Float64)
+                {
+                    return Ok(fields[0].data_type().clone());
+                }
+                return Err(exec_err("regression requires a typed numeric pair"));
+            }
             if matches!(agg.func, AggFunc::ArrayAgg) {
                 let field = input.field_with_name(&agg.column).map_err(|_| {
                     exec_err(format!("aggregate column '{}' not in input", agg.column))
@@ -949,6 +965,12 @@ impl AggregateState {
             (AggFunc::Count, false) => Self::Count(0),
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
+            (AggFunc::RegrSlope | AggFunc::RegrIntercept, false) => {
+                Self::Regression(RegressionState {
+                    intercept: expression.func == AggFunc::RegrIntercept,
+                    ..Default::default()
+                })
+            }
             (AggFunc::BitwiseAnd, false) => Self::BitwiseAnd(None),
             (AggFunc::BitwiseOr, false) => Self::BitwiseOr(None),
             (AggFunc::BitwiseXor, false) => Self::BitwiseXor(None),
@@ -1644,6 +1666,7 @@ impl AggregateState {
                     .checked_add(*other_count)
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
+            (Self::Regression(state), Self::Regression(other)) => state.merge(other)?,
             (Self::BitwiseAnd(value), Self::BitwiseAnd(other)) => {
                 if let Some(n) = other {
                     *value = Some(value.map_or(*n, |old| old & *n));
@@ -1999,6 +2022,7 @@ impl AggregateState {
 
     pub fn numeric_result(&self) -> Result<Option<f64>> {
         match self {
+            Self::Regression(state) => Ok(state.result()),
             Self::Sum { sum, count } => Ok((*count > 0).then_some(*sum)),
             Self::Min(value) | Self::Max(value) => Ok(*value),
             Self::Avg { sum, count } => Ok((*count > 0).then(|| *sum / *count as f64)),
@@ -2352,7 +2376,8 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 {
                     data_type.clone()
                 }
-                AggregateState::Sum { .. }
+                AggregateState::Regression(_)
+                | AggregateState::Sum { .. }
                 | AggregateState::Avg { .. }
                 | AggregateState::Min(_)
                 | AggregateState::Max(_)
@@ -2742,6 +2767,114 @@ const STATE_AVG_DISTINCT: u8 = 8;
 const STATE_BITWISE_AND_AGG: u8 = 32;
 const STATE_BITWISE_OR_AGG: u8 = 33;
 const STATE_BITWISE_XOR_AGG: u8 = 34;
+const STATE_SLOPE: u8 = 35;
+const STATE_INTERCEPT: u8 = 36;
+
+/// Paired centered moments. Merging preserves the between-partition term,
+/// even when neither partition has enough observations for a slope.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegressionState {
+    intercept: bool,
+    count: u64,
+    mean_x: f64,
+    mean_y: f64,
+    xx: f64,
+    xy: f64,
+}
+
+impl RegressionState {
+    fn add_row(&mut self, input: &ArrayRef, row: usize) -> Result<()> {
+        let pair = input.as_struct();
+        let (y, x) = (pair.column(0), pair.column(1));
+        if !pair.is_null(row) && !x.is_null(row) && !y.is_null(row) {
+            self.add(extract_f64(x, row)?, extract_f64(y, row)?)?;
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, x: f64, y: f64) -> Result<()> {
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or_else(|| exec_err("regression count overflow"))?;
+        let dx = x - self.mean_x;
+        self.mean_x += dx / self.count as f64;
+        self.mean_y += (y - self.mean_y) / self.count as f64;
+        self.xx += dx * (x - self.mean_x);
+        self.xy += dx * (y - self.mean_y);
+        Ok(())
+    }
+
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        if self.intercept != other.intercept {
+            return Err(exec_err("regression state mismatch"));
+        }
+        if other.count == 0 {
+            return Ok(());
+        }
+        if self.count == 0 {
+            *self = other.clone();
+            return Ok(());
+        }
+        let count = self
+            .count
+            .checked_add(other.count)
+            .ok_or_else(|| exec_err("regression count overflow"))?;
+        let dx = other.mean_x - self.mean_x;
+        let dy = other.mean_y - self.mean_y;
+        let fraction = other.count as f64 / count as f64;
+        let weight = self.count as f64 * fraction;
+        self.xx += other.xx + dx * dx * weight;
+        self.xy += other.xy + dx * dy * weight;
+        self.mean_x += dx * fraction;
+        self.mean_y += dy * fraction;
+        self.count = count;
+        Ok(())
+    }
+
+    fn result(&self) -> Option<f64> {
+        if self.count < 2 || self.xx <= 0.0 {
+            return None;
+        }
+        let slope = self.xy / self.xx;
+        let v = if self.intercept {
+            self.mean_y - slope * self.mean_x
+        } else {
+            slope
+        };
+        v.is_finite().then_some(v)
+    }
+
+    fn encode(&self) -> [u8; 40] {
+        let mut out = [0; 40];
+        out[..8].copy_from_slice(&self.count.to_le_bytes());
+        for (bytes, v) in out[8..].as_chunks_mut::<8>().0.iter_mut().zip([
+            self.mean_x,
+            self.mean_y,
+            self.xx,
+            self.xy,
+        ]) {
+            bytes.copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    fn decode(bytes: &[u8], intercept: bool) -> Result<Self> {
+        let bytes: &[u8; 40] = bytes
+            .try_into()
+            .map_err(|_| exec_err("invalid regression payload"))?;
+        let val = |i: usize| f64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        Ok(Self {
+            intercept,
+            count: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+            mean_x: val(8),
+            mean_y: val(16),
+            xx: val(24),
+            xy: val(32),
+        })
+    }
+}
+
 const STATE_BOOL_AND: u8 = 23;
 const STATE_BOOL_OR: u8 = 24;
 const STATE_MOMENTS: u8 = 25;
@@ -2773,6 +2906,13 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                         } + u8::from(distinct.is_some()) * 4
                     }
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
+                    AggregateState::Regression(state) => {
+                        if state.intercept {
+                            STATE_INTERCEPT
+                        } else {
+                            STATE_SLOPE
+                        }
+                    }
                     AggregateState::BitwiseAnd(_) => STATE_BITWISE_AND_AGG,
                     AggregateState::BitwiseOr(_) => STATE_BITWISE_OR_AGG,
                     AggregateState::BitwiseXor(_) => STATE_BITWISE_XOR_AGG,
@@ -3193,6 +3333,17 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                     *sum, 0,
                 ))?));
             }
+            AggregateState::Regression(state) => {
+                kinds.push(if state.intercept {
+                    STATE_INTERCEPT
+                } else {
+                    STATE_SLOPE
+                });
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(state.encode().to_vec()));
+            }
             AggregateState::BitwiseAnd(value)
             | AggregateState::BitwiseOr(value)
             | AggregateState::BitwiseXor(value)
@@ -3512,6 +3663,15 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     sum: required_f64(sums, row, "sum")?,
                     count: required_u64(counts, row, "sum count")?,
                 },
+                STATE_SLOPE | STATE_INTERCEPT => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing regression state"));
+                    }
+                    AggregateState::Regression(RegressionState::decode(
+                        distinct.value(row),
+                        kinds.value(row) == STATE_INTERCEPT,
+                    )?)
+                }
                 STATE_COUNT => AggregateState::Count(required_u64(counts, row, "count")?),
                 STATE_BOOL_AND | STATE_BOOL_OR => {
                     let value = if distinct.is_null(row) {
@@ -4197,6 +4357,7 @@ impl HashAggregate {
                         agg.func,
                         AggFunc::BitwiseAnd | AggFunc::BitwiseOr | AggFunc::BitwiseXor
                     )
+                    && !matches!(agg.func, AggFunc::RegrSlope | AggFunc::RegrIntercept)
                     && !is_numeric_type(data_type)
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
@@ -4841,6 +5002,8 @@ impl HashAggregate {
                                     .distinct_values_admitted
                                     .fetch_add(1, Ordering::Relaxed);
                             }
+                        } else if let AggregateState::Regression(summary) = &mut *state {
+                            summary.add_row(array, row)?;
                         } else if matches!(
                             state,
                             AggregateState::BoolAnd(_) | AggregateState::BoolOr(_)
@@ -5385,6 +5548,9 @@ impl HashAggregate {
                             )?;
                         } else if matches!(accumulators[index], AggregateState::Exact { .. }) {
                             accumulators[index].update_exact(extract_key(array, row).into())?;
+                        } else if let AggregateState::Regression(summary) = &mut accumulators[index]
+                        {
+                            summary.add_row(array, row)?;
                         } else if matches!(
                             accumulators[index],
                             AggregateState::BoolAnd(_) | AggregateState::BoolOr(_)
@@ -7169,6 +7335,46 @@ mod tests {
             .as_primitive::<Float64Type>()
             .value(0);
         assert_eq!(ordered_sum, 1.0);
+    }
+
+    #[test]
+    fn regression_merges_constant_partitions_without_losing_covariance() {
+        for intercept in [false, true] {
+            let empty = RegressionState {
+                intercept,
+                ..Default::default()
+            };
+            let mut left = empty.clone();
+            let mut right = empty.clone();
+            for _ in 0..3 {
+                left.add(1.0, 5.0).unwrap();
+            }
+            right.add(3.0, 9.0).unwrap();
+            assert_eq!(left.result(), None);
+            assert_eq!(right.result(), None);
+            let states = vec![
+                AggregateState::Regression(left),
+                AggregateState::Regression(right),
+                AggregateState::Regression(empty),
+            ];
+            let mut bytes = Vec::new();
+            compact_state::encode_into(&states, &mut bytes).unwrap();
+            let restored = compact_state::decode(&bytes).unwrap();
+            assert_eq!(restored, states);
+            assert_eq!(
+                decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+                states
+            );
+            let mut combined = restored[2].clone();
+            for part in &restored {
+                combined.merge(part).unwrap();
+            }
+            assert_eq!(
+                combined.numeric_result().unwrap(),
+                Some(if intercept { 3.0 } else { 2.0 })
+            );
+        }
+        assert!(RegressionState::decode(&[0; 39], false).is_err());
     }
 
     #[test]
