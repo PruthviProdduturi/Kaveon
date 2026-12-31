@@ -1,0 +1,32 @@
+[
+  {
+    "name": "bit_count(integer) -> bigint",
+    "sql": "SELECT BIT_COUNT(CAST(-1 AS INTEGER)) AS probe",
+    "expected": 32
+  },
+  {
+    "name": "get_bit(integer, integer) -> boolean",
+    "sql": "SELECT GET_BIT(CAST(4 AS INTEGER),CAST(2 AS INTEGER)) AS probe",
+    "expected": true
+  },
+  {
+    "name": "set_bit(integer, integer) -> integer",
+    "sql": "SELECT SET_BIT(CAST(0 AS INTEGER),CAST(3 AS INTEGER)) AS probe",
+    "expected": 8
+  },
+  {
+    "name": "set_bit(integer, integer, integer) -> integer",
+    "sql": "SELECT SET_BIT(CAST(7 AS INTEGER),CAST(1 AS INTEGER),CAST(0 AS INTEGER)) AS probe",
+    "expected": 5
+  },
+  {
+    "name": "left_shift(integer, integer) -> integer",
+    "sql": "SELECT LEFT_SHIFT(CAST(8 AS INTEGER),CAST(-1 AS INTEGER)) AS probe",
+    "expected": 4
+  },
+  {
+    "name": "right_shift(integer, integer) -> integer",
+    "sql": "SELECT RIGHT_SHIFT(CAST(-1 AS INTEGER),CAST(1 AS INTEGER)) AS probe",
+    "expected": 2147483647
+  }
+]

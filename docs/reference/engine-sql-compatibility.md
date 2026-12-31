@@ -147,12 +147,15 @@ Other constraint values remain explicitly rejected.
 
 ## Approximate aggregates
 
-Two aggregates answer with an estimate from a mergeable sketch, and say
-so: every query record whose result includes one carries
-`execution.approximate`, a list of `{function, argument, sketch, error,
-error_kind}`. Exact `COUNT(DISTINCT)` and every other function are
-unchanged; nothing is approximated unless the statement writes an
-`APPROX_*` function or sets `approximate = true`.
+### Numeric histograms
+
+`numeric_histogram(buckets, value [, weight])` returns a map from approximate centers to accumulated weights. The default weight is one. NULL observations and NULL weights are skipped. Use a constant integer limit of at least two. The limit bounds the output, while partial states retain all input pairs until the final merge. Results can depend on observation order for large groups. The aggregate supports `FILTER` but rejects `DISTINCT` and window calls.
+
+### Sketch aggregates
+
+The two sketch aggregates below report estimates in the query record through
+`execution.approximate`, a list of `{function, argument, sketch, error, error_kind}`.
+Exact `COUNT(DISTINCT)` remains exact by default.
 
 | Function | Result | Sketch | Error stated |
 |---|---|---|---|
@@ -238,6 +241,16 @@ form still expands at most 1,000 source records. This is not general lake-table
 DML.
 
 ## Bounded compatibility aliases
+
+### Statement time
+
+`CURRENT_DATE` returns the UTC calendar date. `CURRENT_TIMESTAMP` and `now()` return the same zoned UTC timestamp at millisecond precision. The coordinator captures one instant for the statement. `GETDATE()`, `GETUTCDATE()`, `SYSDATETIME()` and `SYSUTCDATETIME()` return the same clock reading as unzoned UTC with microsecond precision.
+
+### Bit operations
+
+`GET_BIT(value, offset)` returns a Boolean. `SET_BIT(value, offset [, bit])` preserves the input width and defaults to setting the bit. Offsets start at zero in the least significant bit of the rightmost byte. Negative and out-of-range offsets fail. Supply zero or one for the optional bit.
+
+`LEFT_SHIFT` and `RIGHT_SHIFT` use logical zero fill. Negative amounts reverse the shift direction. `BIT_COUNT(value)` returns a bigint for the stored width, so `BIT_COUNT(CAST(-1 AS INTEGER))` returns 32. These forms support signed integer and binary inputs. Kaveon uses signed tiny integers and Boolean bit results. Use explicit casts where type widths matter.
 
 ### SQL Server/Fabric compatibility aliases
 

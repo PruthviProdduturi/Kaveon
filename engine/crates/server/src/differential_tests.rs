@@ -9453,6 +9453,20 @@ fn tsql_runtime_golden_local_semantics_not_fabric_reference() {
 
     let cases = [
         GoldenCase {
+            name: "logical_bit_fields",
+            sql: "SELECT BIT_COUNT(CAST(-1 AS INTEGER)) AS n, GET_BIT(CAST(4 AS INTEGER),2) AS flag, SET_BIT(CAST(0 AS INTEGER),3) AS raised, SET_BIT(CAST(7 AS INTEGER),1,0) AS cleared, LEFT_SHIFT(CAST(8 AS INTEGER),-1) AS reverse_shift, RIGHT_SHIFT(CAST(-1 AS INTEGER),1) AS shifted",
+            schema: vec![
+                ("n", DataType::Int64),
+                ("flag", DataType::Boolean),
+                ("raised", DataType::Int32),
+                ("cleared", DataType::Int32),
+                ("reverse_shift", DataType::Int32),
+                ("shifted", DataType::Int32),
+            ],
+            rows: vec!["32\u{1f}true\u{1f}8\u{1f}5\u{1f}4\u{1f}2147483647"],
+            ordered: true,
+        },
+        GoldenCase {
             name: "null_text_isnull",
             sql: "SELECT ISNULL(CAST(NULL AS VARCHAR), 'fallback') AS value",
             schema: vec![("value", DataType::Utf8)],
@@ -9695,6 +9709,33 @@ fn independent_catalog_roots_join_exactly_locally_and_across_workers() {
     assert!(!actual.is_empty());
     assert_eq!(pool.snapshot().current_bytes, 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn distributed_tsql_bit_fields_preserve_signed_width_and_nulls() {
+    let directory = std::env::temp_dir().join(format!("kaveon-tsql-bits-{}", uuid::Uuid::new_v4()));
+    let manager = events_catalog(&directory);
+    let statement = "SELECT user_id, GET_BIT(SET_BIT(actions, 3), 3) AS raised, GET_BIT(SET_BIT(actions, 3, 0), 3) AS cleared, LEFT_SHIFT(actions, -1) AS reverse_shift, RIGHT_SHIFT(actions, 1) AS logical_shift, BIT_COUNT(actions) AS population, GET_BIT(CAST(NULL AS BIGINT), 0) AS absent FROM events ORDER BY user_id, actions LIMIT 5";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("tsql-bits-differential", 64 << 20).unwrap();
+    let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
+        .unwrap_or_else(|error| panic!("{statement} local: {error}"));
+    let expected = canonical_rows(&drain(local.operator.as_mut()), false);
+    drop(local);
+    let actual = canonical_rows(
+        &execute_distributed(statement, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|error| panic!("{statement} distributed: {error}")),
+        false,
+    );
+    assert!(!expected.is_empty());
+    assert_eq!(actual, expected);
+    assert!(
+        actual
+            .iter()
+            .all(|row| row.contains("true") && row.contains("false"))
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]

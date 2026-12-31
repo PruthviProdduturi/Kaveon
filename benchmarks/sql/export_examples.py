@@ -31,7 +31,9 @@ def generated_values():
 def render():
     entries = dict(generated_values())
     entries.update(clock_examples())
-    for path in sorted((HERE / "fixtures").glob("*-signatures.json")):
+    # Keep dialect-specific cases separate from the reference engine inventory.
+    fixtures = HERE / "fixtures"
+    for path in [*sorted(fixtures.glob("*-signatures.json")), fixtures / "bit-fields-tsql.json"]:
         for case in json.loads(path.read_text(encoding="utf-8")):
             name, sql = case["name"], case["sql"]
             if name in entries or not sql.startswith("SELECT "):
