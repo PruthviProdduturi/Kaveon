@@ -1,0 +1,58 @@
+[
+  {
+    "name": "interval arithmetic 0",
+    "sql": "SELECT SUM(v * INTERVAL '1' MONTH) AS total, AVG(INTERVAL '1' MONTH * v) AS mean FROM (VALUES (1),(2)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 1",
+    "sql": "SELECT SUM(v * INTERVAL '1' MONTH) AS total, AVG(INTERVAL '1' MONTH * v) AS mean FROM (VALUES (-1),(-2)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 2",
+    "sql": "SELECT SUM(v * INTERVAL '0.001' SECOND) AS total, AVG(INTERVAL '0.001' SECOND * v) AS mean FROM (VALUES (0),(-1)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 3",
+    "sql": "SELECT SUM(v * INTERVAL '0.001' SECOND) AS total, AVG(INTERVAL '0.001' SECOND * v) AS mean FROM (VALUES (0),(1)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 4",
+    "sql": "SELECT SUM(v * INTERVAL '1' YEAR) AS total, AVG(INTERVAL '1' YEAR * v) AS mean FROM (VALUES (2),(-1),(NULL)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 5",
+    "sql": "SELECT SUM(v * INTERVAL '1' HOUR) AS total, AVG(INTERVAL '1' HOUR * v) AS mean FROM (VALUES (1),(NULL),(2)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 6",
+    "sql": "SELECT SUM(v * INTERVAL '1' MINUTE) AS total, AVG(INTERVAL '1' MINUTE * v) AS mean FROM (VALUES (1),(1),(-2)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 7",
+    "sql": "SELECT SUM(v * INTERVAL '1-2' YEAR TO MONTH) AS total, AVG(INTERVAL '1-2' YEAR TO MONTH * v) AS mean FROM (VALUES (0),(1)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 8",
+    "sql": "SELECT SUM(v * INTERVAL '2 03:04:05.006' DAY TO SECOND) AS total, AVG(INTERVAL '2 03:04:05.006' DAY TO SECOND * v) AS mean FROM (VALUES (-1),(2)) t(v)"
+  },
+  {
+    "name": "interval arithmetic 9",
+    "sql": "SELECT SUM(v * INTERVAL '2' DAY) AS total, AVG(INTERVAL '2' DAY * v) AS mean FROM (VALUES (CAST(NULL AS INTEGER)),(NULL)) t(v)"
+  },
+  {
+    "name": "interval empty",
+    "sql": "SELECT sum(INTERVAL '1' DAY) AS total, avg(INTERVAL '1' MONTH) AS mean FROM (VALUES 1) t(v) WHERE false"
+  },
+  {
+    "name": "interval groups",
+    "sql": "SELECT g, sum(v*INTERVAL '1' DAY) AS total, avg(v*INTERVAL '3' MONTH) AS mean FROM (VALUES (1,1),(1,2),(2,NULL),(3,-1)) t(g,v) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "interval scale numeric",
+    "sql": "SELECT INTERVAL '3' MONTH * 1.5 AS m, 2.5 * INTERVAL '1' HOUR AS h"
+  },
+  {
+    "name": "interval literal columns",
+    "sql": "SELECT SUM(v) AS total, AVG(v) AS mean FROM (VALUES (INTERVAL '1' MONTH),(INTERVAL '1' YEAR)) t(v)"
+  }
+]
