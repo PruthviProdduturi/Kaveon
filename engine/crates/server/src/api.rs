@@ -5316,8 +5316,151 @@ fn trino_concat_type(types: &[String]) -> String {
     "varchar".into()
 }
 
+// Resolve TYPEOF after binding, while SQL declarations and the original
+// projection are available. Never infer a column type from a sampled value.
+fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManager) {
+    fn infer(
+        arg: &Expr,
+        input: &LogicalPlan,
+        catalog: &kaveon_core::CatalogManager,
+    ) -> Option<String> {
+        if let Expr::Column(name) = arg {
+            let bare = name.rsplit('.').next()?;
+            if let Some(table) = trino_wildcard_scan_table(input) {
+                let resolved = catalog
+                    .resolve_table(&kaveon_core::TableReference::parse(table))
+                    .ok()?;
+                let mut fields = resolved
+                    .table
+                    .arrow_schema
+                    .fields()
+                    .iter()
+                    .filter(|field| field.name().eq_ignore_ascii_case(bare));
+                let field = fields.next()?;
+                if fields.next().is_some() {
+                    return None;
+                }
+                return trino_catalog_field_type(field);
+            }
+            match input {
+                LogicalPlan::Project { input, columns } => {
+                    let mut sources = columns.iter().filter_map(|column| match column {
+                        Expr::Alias { name, expr } if name.eq_ignore_ascii_case(bare) => {
+                            Some(expr.as_ref())
+                        }
+                        Expr::Column(key) if key.rsplit('.').next()?.eq_ignore_ascii_case(bare) => {
+                            Some(column)
+                        }
+                        _ => None,
+                    });
+                    let source = sources.next()?;
+                    if sources.next().is_some() {
+                        return None;
+                    }
+                    return infer(source, input, catalog);
+                }
+                LogicalPlan::Filter { input, .. }
+                | LogicalPlan::Sort { input, .. }
+                | LogicalPlan::Offset { input, .. }
+                | LogicalPlan::Limit { input, .. }
+                | LogicalPlan::Distinct { input } => return infer(arg, input, catalog),
+                _ => return None,
+            }
+        }
+        if matches!(arg, Expr::Literal(ScalarValue::Null)) {
+            return Some("unknown".into());
+        }
+        if !matches!(arg, Expr::Cast { .. }) && kaveon_core::expr::expression_contains_column(arg) {
+            return None;
+        }
+        let ty = trino_expr_type(arg);
+        (!ty.contains("unknown")).then_some(ty)
+    }
+
+    fn fold(expr: &mut Expr, input: &LogicalPlan, catalog: &kaveon_core::CatalogManager) {
+        match expr {
+            Expr::Alias { expr, .. }
+            | Expr::Cast { expr, .. }
+            | Expr::Not(expr)
+            | Expr::IsNull(expr)
+            | Expr::IsNotNull(expr) => fold(expr, input, catalog),
+            Expr::And(left, right) | Expr::Or(left, right) | Expr::BinaryOp { left, right, .. } => {
+                fold(left, input, catalog);
+                fold(right, input, catalog);
+            }
+            Expr::Function { name, args } => {
+                for child in args.iter_mut() {
+                    fold(child, input, catalog);
+                }
+                if name == "TYPEOF"
+                    && let [arg] = args.as_slice()
+                    && let Some(ty) = infer(arg, input, catalog)
+                {
+                    // TYPEOF uses compact DECIMAL precision and scale, unlike
+                    // protocol column descriptions. Its own type is VARCHAR.
+                    let label = trino_format_type(&ty);
+                    let label = if label.starts_with("decimal(") {
+                        label.replace(", ", ",")
+                    } else {
+                        label
+                    };
+                    *expr = Expr::Cast {
+                        expr: Box::new(Expr::Literal(ScalarValue::Utf8(label))),
+                        data_type: kaveon_core::CastTarget::Utf8,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match plan {
+        LogicalPlan::Project { input, columns } => {
+            fold_trino_typeof(input, catalog);
+            for column in columns {
+                fold(column, input, catalog);
+            }
+        }
+        LogicalPlan::Filter { input, predicate } => {
+            fold_trino_typeof(input, catalog);
+            fold(predicate, input, catalog);
+        }
+        LogicalPlan::Sort { input, order_by } => {
+            fold_trino_typeof(input, catalog);
+            for (expr, _, _) in order_by {
+                fold(expr, input, catalog);
+            }
+        }
+        LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Distinct { input }
+        | LogicalPlan::Aggregate { input, .. }
+        | LogicalPlan::Window { input, .. } => fold_trino_typeof(input, catalog),
+        LogicalPlan::Union { inputs, .. } => {
+            for input in inputs {
+                fold_trino_typeof(input, catalog);
+            }
+        }
+        LogicalPlan::Join { left, right, .. }
+        | LogicalPlan::SemiJoin { left, right, .. }
+        | LogicalPlan::AntiJoin { left, right, .. }
+        | LogicalPlan::Intersect { left, right, .. }
+        | LogicalPlan::Except { left, right, .. } => {
+            fold_trino_typeof(left, catalog);
+            fold_trino_typeof(right, catalog);
+        }
+        _ => {}
+    }
+}
+
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
+        Expr::Function { name, .. } if name == "CHR" => "varchar(1)".into(),
+        Expr::Function { name, .. } if name == "CHAR2HEXINT" => "varchar".into(),
+        Expr::Function { name, args } if matches!(name.as_str(), "GREATEST" | "LEAST") => {
+            trino_common_type(&args.iter().map(trino_expr_type).collect::<Vec<_>>())
+        }
+        Expr::Function { name, args } if name == "TYPEOF" && args.len() == 1 => "varchar".into(),
         Expr::Function { name, args } if matches!(name.as_str(), "RAND" | "RANDOM") => {
             if args.is_empty() {
                 return "double".into();
@@ -9840,7 +9983,7 @@ async fn run_statement_dialect(
     };
     crate::planner::qualify_tables(&mut plan, &context.catalog, &context.schema);
     let binding_start = planning_phase_timings_enabled().then(Instant::now);
-    let plan = match kaveon_optim::binder::bind(plan, &catalog_snapshot) {
+    let mut plan = match kaveon_optim::binder::bind(plan, &catalog_snapshot) {
         Ok(plan) => plan,
         Err(error) => {
             let code = if matches!(error, kaveon_core::KaveonError::ColumnNotFound(_)) {
@@ -9868,6 +10011,9 @@ async fn run_statement_dialect(
             return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     };
+    if trino {
+        fold_trino_typeof(&mut plan, &catalog_snapshot);
+    }
     let binding_us = binding_start.map(elapsed_us);
     if let Some(binding_us) = binding_us {
         publish_query_planning_phases(
@@ -21141,6 +21287,24 @@ mod tests {
             }),
             columns: vec![Expr::Star],
         };
+        let mut typed = kaveon_sql::logical_plan::trino_logical_plan(
+            "SELECT typeof(flag), typeof(amount) FROM kaveon.default.events",
+            &[],
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        super::fold_trino_typeof(&mut typed, &catalog);
+        let super::LogicalPlan::Project { columns, .. } = typed else {
+            panic!("projection")
+        };
+        for (column, expected) in columns.iter().zip(["varchar(1)", "bigint"]) {
+            assert!(
+                matches!(column, Expr::Cast { expr, .. }
+                if matches!(expr.as_ref(), Expr::Literal(super::ScalarValue::Utf8(s)) if s == expected)),
+                "{column:?}"
+            );
+        }
         let widths = super::trino_source_varchar_widths(&plan, &catalog);
         assert_eq!(
             kaveon_sql::trino_varchar::output_bounds_with_source_widths(&plan, &widths),
@@ -32760,6 +32924,37 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_typeof_resolves_sql_types_before_evaluation() {
+        let catalog = kaveon_core::CatalogManager::new("kaveon", "default");
+        for (arg, expected) in [
+            ("NULL", "unknown"),
+            ("1", "integer"),
+            ("CAST(1 AS BIGINT)", "bigint"),
+            ("DATE '2024-02-29'", "date"),
+            ("CAST(NULL AS CHAR(6))", "char(6)"),
+            ("DECIMAL '1.20'", "decimal(3,2)"),
+            ("X'ff'", "varbinary"),
+            ("ARRAY[1, 2]", "array(integer)"),
+            ("typeof(1)", "varchar"),
+        ] {
+            let sql = format!("SELECT typeof({arg})");
+            let mut plan =
+                kaveon_sql::logical_plan::trino_logical_plan(&sql, &[], &Default::default(), false)
+                    .unwrap();
+            super::fold_trino_typeof(&mut plan, &catalog);
+            let super::LogicalPlan::Project { columns, .. } = plan else {
+                panic!("projection")
+            };
+            assert!(
+                matches!(&columns[0], super::Expr::Cast { expr, .. }
+                if matches!(expr.as_ref(), super::Expr::Literal(super::ScalarValue::Utf8(s)) if s == expected)),
+                "{sql}: {columns:?}"
+            );
+            assert_eq!(trino_output_metadata(&sql).unwrap()[0].1, "varchar");
+        }
     }
 
     #[test]

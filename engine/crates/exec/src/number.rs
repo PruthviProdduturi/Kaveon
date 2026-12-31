@@ -1,7 +1,7 @@
 //! Variable-scale NUMBER values. A tagged Arrow field keeps decimal text
 //! distinct from ordinary strings across projection and IPC boundaries.
 use arrow::{
-    array::{Array, ArrayRef, AsArray, StringArray, StructArray},
+    array::{Array, ArrayRef, AsArray, BooleanBuilder, StringArray, StructArray},
     datatypes::{DataType, Field},
 };
 use bigdecimal::{BigDecimal, Signed, Zero, num_bigint::BigInt};
@@ -153,6 +153,7 @@ pub(crate) fn math(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayRef> 
         (name, args.len()),
         ("ROUND", 1 | 2)
             | ("MOD", 2)
+            | ("IS_FINITE" | "IS_NAN" | "IS_INFINITE", 1)
             | (
                 "ABS" | "SIGN" | "FLOOR" | "CEIL" | "CEILING" | "TRUNCATE",
                 1
@@ -183,6 +184,23 @@ pub(crate) fn math(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayRef> 
         Value::parse(strings(a).value(row))
             .ok_or_else(|| KaveonError::Execution("invalid NUMBER representation".into()))
     };
+    // Classify directly so a finite NUMBER outside DOUBLE's range stays finite.
+    if matches!(name, "IS_FINITE" | "IS_NAN" | "IS_INFINITE") {
+        let mut output = BooleanBuilder::with_capacity(n);
+        for row in 0..n {
+            if input.is_null(row) {
+                output.append_null();
+                continue;
+            }
+            output.append_value(matches!(
+                (name, read(&input, row)?),
+                ("IS_FINITE", Value::Finite(_))
+                    | ("IS_NAN", Value::Nan)
+                    | ("IS_INFINITE", Value::Infinity(_))
+            ));
+        }
+        return Ok(Arc::new(output.finish()));
+    }
     let mut output = Vec::with_capacity(n);
     for row in 0..n {
         if input.is_null(row)
@@ -323,6 +341,35 @@ impl NumberTotal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_predicates_preserve_extreme_finite_values_specials_and_nulls() {
+        let values = column(vec![
+            Some("1e1000".into()),
+            Some("-1e-1000".into()),
+            Some("0".into()),
+            Some("NaN".into()),
+            Some("Infinity".into()),
+            Some("-Infinity".into()),
+            None,
+        ])
+        .unwrap();
+        for (name, expected) in [
+            ("IS_FINITE", [true, true, true, false, false, false]),
+            ("IS_NAN", [false, false, false, true, false, false]),
+            ("IS_INFINITE", [false, false, false, false, true, true]),
+        ] {
+            let result = math(name, std::slice::from_ref(&values), values.len()).unwrap();
+            assert_eq!(result.data_type(), &DataType::Boolean);
+            let expected = expected.into_iter().map(Some).chain([None]);
+            assert!(result.as_boolean().iter().eq(expected), "{name}");
+            assert!(matches!(
+                math(name, &[values.clone(), values.clone()], values.len()),
+                Err(KaveonError::FunctionNotFound(_))
+            ));
+        }
+    }
+
     #[test]
     fn exact_number_rounding_handles_sign_ties_and_extreme_precision() {
         for (text, name, places, expected) in [
