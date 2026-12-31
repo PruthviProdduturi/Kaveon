@@ -17,6 +17,9 @@ kaveon-storage = { path = "../storage" }
 arrow = { workspace = true }
 base64 = { workspace = true }
 crc32fast = "1.5"
+ring = "0.17.14"
+md-5 = "0.10.6"
+hmac = "0.12.1"
 twox-hash = { version = "2.1.4", default-features = false, features = ["xxhash64"] }
 regex = { workspace = true }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }

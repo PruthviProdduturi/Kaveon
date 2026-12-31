@@ -1,0 +1,370 @@
+[
+  {
+    "name": "digest hmac_md5 empty data",
+    "sql": "SELECT hmac_md5(X'', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 embedded zeros",
+    "sql": "SELECT hmac_md5(X'0000FF008000', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 zero byte",
+    "sql": "SELECT hmac_md5(X'00', X'00') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 typed null data",
+    "sql": "SELECT hmac_md5(CAST(NULL AS VARBINARY), X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 standard UTF8",
+    "sql": "SELECT hmac_md5(to_utf8('The quick brown fox jumps over the lazy dog'), to_utf8('key')) AS probe"
+  },
+  {
+    "name": "digest hmac_md5 wrong varchar data",
+    "sql": "SELECT hmac_md5('abc', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 wrong numeric data",
+    "sql": "SELECT hmac_md5(42, X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 null key",
+    "sql": "SELECT hmac_md5(X'616263', CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest hmac_md5 null data empty key",
+    "sql": "SELECT hmac_md5(CAST(NULL AS VARBINARY), X'') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 long key",
+    "sql": "SELECT hmac_md5(X'54657374205573696E67204C6172676572205468616E20426C6F636B2D53697A65204B6579202D2048617368204B6579204669727374', X'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 binary key",
+    "sql": "SELECT hmac_md5(X'616263', X'008000FF') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 wrong varchar key",
+    "sql": "SELECT hmac_md5(X'616263', 'key') AS probe"
+  },
+  {
+    "name": "digest hmac_md5 ordered nullable batch",
+    "sql": "SELECT hmac_md5(payload, secret_bytes) AS probe FROM (VALUES (0, X'616263', X'6B'), (1, CAST(NULL AS VARBINARY), X'62'), (2, X'', X'00'), (3, X'FF00', X'FE00'), (4, X'616263', CAST(NULL AS VARBINARY)), (5, X'616263', X'6B6579')) AS t(id, payload, secret_bytes) ORDER BY id"
+  },
+  {
+    "name": "digest hmac_sha1 empty data",
+    "sql": "SELECT hmac_sha1(X'', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 embedded zeros",
+    "sql": "SELECT hmac_sha1(X'0000FF008000', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 zero byte",
+    "sql": "SELECT hmac_sha1(X'00', X'00') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 typed null data",
+    "sql": "SELECT hmac_sha1(CAST(NULL AS VARBINARY), X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 standard UTF8",
+    "sql": "SELECT hmac_sha1(to_utf8('The quick brown fox jumps over the lazy dog'), to_utf8('key')) AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 wrong varchar data",
+    "sql": "SELECT hmac_sha1('abc', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 wrong numeric data",
+    "sql": "SELECT hmac_sha1(42, X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 null key",
+    "sql": "SELECT hmac_sha1(X'616263', CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 null data empty key",
+    "sql": "SELECT hmac_sha1(CAST(NULL AS VARBINARY), X'') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 long key",
+    "sql": "SELECT hmac_sha1(X'54657374205573696E67204C6172676572205468616E20426C6F636B2D53697A65204B6579202D2048617368204B6579204669727374', X'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 binary key",
+    "sql": "SELECT hmac_sha1(X'616263', X'008000FF') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 wrong varchar key",
+    "sql": "SELECT hmac_sha1(X'616263', 'key') AS probe"
+  },
+  {
+    "name": "digest hmac_sha1 ordered nullable batch",
+    "sql": "SELECT hmac_sha1(payload, secret_bytes) AS probe FROM (VALUES (0, X'616263', X'6B'), (1, CAST(NULL AS VARBINARY), X'62'), (2, X'', X'00'), (3, X'FF00', X'FE00'), (4, X'616263', CAST(NULL AS VARBINARY)), (5, X'616263', X'6B6579')) AS t(id, payload, secret_bytes) ORDER BY id"
+  },
+  {
+    "name": "digest hmac_sha256 empty data",
+    "sql": "SELECT hmac_sha256(X'', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 embedded zeros",
+    "sql": "SELECT hmac_sha256(X'0000FF008000', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 zero byte",
+    "sql": "SELECT hmac_sha256(X'00', X'00') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 typed null data",
+    "sql": "SELECT hmac_sha256(CAST(NULL AS VARBINARY), X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 standard UTF8",
+    "sql": "SELECT hmac_sha256(to_utf8('The quick brown fox jumps over the lazy dog'), to_utf8('key')) AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 wrong varchar data",
+    "sql": "SELECT hmac_sha256('abc', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 wrong numeric data",
+    "sql": "SELECT hmac_sha256(42, X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 null key",
+    "sql": "SELECT hmac_sha256(X'616263', CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 null data empty key",
+    "sql": "SELECT hmac_sha256(CAST(NULL AS VARBINARY), X'') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 long key",
+    "sql": "SELECT hmac_sha256(X'54657374205573696E67204C6172676572205468616E20426C6F636B2D53697A65204B6579202D2048617368204B6579204669727374', X'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 binary key",
+    "sql": "SELECT hmac_sha256(X'616263', X'008000FF') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 wrong varchar key",
+    "sql": "SELECT hmac_sha256(X'616263', 'key') AS probe"
+  },
+  {
+    "name": "digest hmac_sha256 ordered nullable batch",
+    "sql": "SELECT hmac_sha256(payload, secret_bytes) AS probe FROM (VALUES (0, X'616263', X'6B'), (1, CAST(NULL AS VARBINARY), X'62'), (2, X'', X'00'), (3, X'FF00', X'FE00'), (4, X'616263', CAST(NULL AS VARBINARY)), (5, X'616263', X'6B6579')) AS t(id, payload, secret_bytes) ORDER BY id"
+  },
+  {
+    "name": "digest hmac_sha512 empty data",
+    "sql": "SELECT hmac_sha512(X'', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 embedded zeros",
+    "sql": "SELECT hmac_sha512(X'0000FF008000', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 zero byte",
+    "sql": "SELECT hmac_sha512(X'00', X'00') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 typed null data",
+    "sql": "SELECT hmac_sha512(CAST(NULL AS VARBINARY), X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 standard UTF8",
+    "sql": "SELECT hmac_sha512(to_utf8('The quick brown fox jumps over the lazy dog'), to_utf8('key')) AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 wrong varchar data",
+    "sql": "SELECT hmac_sha512('abc', X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 wrong numeric data",
+    "sql": "SELECT hmac_sha512(42, X'6B6579') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 null key",
+    "sql": "SELECT hmac_sha512(X'616263', CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 null data empty key",
+    "sql": "SELECT hmac_sha512(CAST(NULL AS VARBINARY), X'') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 long key",
+    "sql": "SELECT hmac_sha512(X'54657374205573696E67204C6172676572205468616E20426C6F636B2D53697A65204B6579202D2048617368204B6579204669727374', X'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 binary key",
+    "sql": "SELECT hmac_sha512(X'616263', X'008000FF') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 wrong varchar key",
+    "sql": "SELECT hmac_sha512(X'616263', 'key') AS probe"
+  },
+  {
+    "name": "digest hmac_sha512 ordered nullable batch",
+    "sql": "SELECT hmac_sha512(payload, secret_bytes) AS probe FROM (VALUES (0, X'616263', X'6B'), (1, CAST(NULL AS VARBINARY), X'62'), (2, X'', X'00'), (3, X'FF00', X'FE00'), (4, X'616263', CAST(NULL AS VARBINARY)), (5, X'616263', X'6B6579')) AS t(id, payload, secret_bytes) ORDER BY id"
+  },
+  {
+    "name": "digest md5 empty data",
+    "sql": "SELECT md5(X'') AS probe"
+  },
+  {
+    "name": "digest md5 embedded zeros",
+    "sql": "SELECT md5(X'0000FF008000') AS probe"
+  },
+  {
+    "name": "digest md5 zero byte",
+    "sql": "SELECT md5(X'00') AS probe"
+  },
+  {
+    "name": "digest md5 typed null data",
+    "sql": "SELECT md5(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest md5 standard UTF8",
+    "sql": "SELECT md5(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "digest md5 wrong varchar data",
+    "sql": "SELECT md5('abc') AS probe"
+  },
+  {
+    "name": "digest md5 wrong numeric data",
+    "sql": "SELECT md5(42) AS probe"
+  },
+  {
+    "name": "digest md5 long data",
+    "sql": "SELECT md5(X'000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF') AS probe"
+  },
+  {
+    "name": "digest md5 untyped null",
+    "sql": "SELECT md5(NULL) AS probe"
+  },
+  {
+    "name": "digest md5 ordered nullable batch",
+    "sql": "SELECT md5(payload) AS probe FROM (VALUES (0, X'616263'), (1, CAST(NULL AS VARBINARY)), (2, X''), (3, X'FF00'), (4, X'616263'), (5, X'616263')) AS t(id, payload) ORDER BY id"
+  },
+  {
+    "name": "digest sha1 empty data",
+    "sql": "SELECT sha1(X'') AS probe"
+  },
+  {
+    "name": "digest sha1 embedded zeros",
+    "sql": "SELECT sha1(X'0000FF008000') AS probe"
+  },
+  {
+    "name": "digest sha1 zero byte",
+    "sql": "SELECT sha1(X'00') AS probe"
+  },
+  {
+    "name": "digest sha1 typed null data",
+    "sql": "SELECT sha1(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest sha1 standard UTF8",
+    "sql": "SELECT sha1(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "digest sha1 wrong varchar data",
+    "sql": "SELECT sha1('abc') AS probe"
+  },
+  {
+    "name": "digest sha1 wrong numeric data",
+    "sql": "SELECT sha1(42) AS probe"
+  },
+  {
+    "name": "digest sha1 long data",
+    "sql": "SELECT sha1(X'000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF') AS probe"
+  },
+  {
+    "name": "digest sha1 untyped null",
+    "sql": "SELECT sha1(NULL) AS probe"
+  },
+  {
+    "name": "digest sha1 ordered nullable batch",
+    "sql": "SELECT sha1(payload) AS probe FROM (VALUES (0, X'616263'), (1, CAST(NULL AS VARBINARY)), (2, X''), (3, X'FF00'), (4, X'616263'), (5, X'616263')) AS t(id, payload) ORDER BY id"
+  },
+  {
+    "name": "digest sha256 empty data",
+    "sql": "SELECT sha256(X'') AS probe"
+  },
+  {
+    "name": "digest sha256 embedded zeros",
+    "sql": "SELECT sha256(X'0000FF008000') AS probe"
+  },
+  {
+    "name": "digest sha256 zero byte",
+    "sql": "SELECT sha256(X'00') AS probe"
+  },
+  {
+    "name": "digest sha256 typed null data",
+    "sql": "SELECT sha256(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest sha256 standard UTF8",
+    "sql": "SELECT sha256(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "digest sha256 wrong varchar data",
+    "sql": "SELECT sha256('abc') AS probe"
+  },
+  {
+    "name": "digest sha256 wrong numeric data",
+    "sql": "SELECT sha256(42) AS probe"
+  },
+  {
+    "name": "digest sha256 long data",
+    "sql": "SELECT sha256(X'000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF') AS probe"
+  },
+  {
+    "name": "digest sha256 untyped null",
+    "sql": "SELECT sha256(NULL) AS probe"
+  },
+  {
+    "name": "digest sha256 ordered nullable batch",
+    "sql": "SELECT sha256(payload) AS probe FROM (VALUES (0, X'616263'), (1, CAST(NULL AS VARBINARY)), (2, X''), (3, X'FF00'), (4, X'616263'), (5, X'616263')) AS t(id, payload) ORDER BY id"
+  },
+  {
+    "name": "digest sha512 empty data",
+    "sql": "SELECT sha512(X'') AS probe"
+  },
+  {
+    "name": "digest sha512 embedded zeros",
+    "sql": "SELECT sha512(X'0000FF008000') AS probe"
+  },
+  {
+    "name": "digest sha512 zero byte",
+    "sql": "SELECT sha512(X'00') AS probe"
+  },
+  {
+    "name": "digest sha512 typed null data",
+    "sql": "SELECT sha512(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "digest sha512 standard UTF8",
+    "sql": "SELECT sha512(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "digest sha512 wrong varchar data",
+    "sql": "SELECT sha512('abc') AS probe"
+  },
+  {
+    "name": "digest sha512 wrong numeric data",
+    "sql": "SELECT sha512(42) AS probe"
+  },
+  {
+    "name": "digest sha512 long data",
+    "sql": "SELECT sha512(X'000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF') AS probe"
+  },
+  {
+    "name": "digest sha512 untyped null",
+    "sql": "SELECT sha512(NULL) AS probe"
+  },
+  {
+    "name": "digest sha512 ordered nullable batch",
+    "sql": "SELECT sha512(payload) AS probe FROM (VALUES (0, X'616263'), (1, CAST(NULL AS VARBINARY)), (2, X''), (3, X'FF00'), (4, X'616263'), (5, X'616263')) AS t(id, payload) ORDER BY id"
+  }
+]

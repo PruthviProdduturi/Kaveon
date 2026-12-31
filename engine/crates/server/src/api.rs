@@ -5323,6 +5323,9 @@ fn trino_concat_type(types: &[String]) -> String {
 
 fn trino_geometry_result(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
+        ("LINE_INTERPOLATE_POINT", 2) | ("ST_ENVELOPE", 1) => "Geometry",
+        ("LINE_INTERPOLATE_POINTS", 2) | ("ST_ENVELOPEASPTS", 1) => "array(Geometry)",
+        ("LINE_LOCATE_POINT", 2) => "double",
         ("TO_SPHERICAL_GEOGRAPHY" | "FROM_GEOJSON_GEOMETRY", 1) => "SphericalGeography",
         ("TO_GEOJSON_GEOMETRY" | "TO_ENCODED_POLYLINE", 1) => "varchar",
         ("FROM_ENCODED_POLYLINE", 1) => "Geometry",
@@ -5854,6 +5857,14 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                 "FROM_BASE64URL",
                 "FROM_BASE32",
                 "XXHASH64",
+                "MD5",
+                "SHA1",
+                "SHA256",
+                "SHA512",
+                "HMAC_MD5",
+                "HMAC_SHA1",
+                "HMAC_SHA256",
+                "HMAC_SHA512",
                 "KAVEON_CAST_VARBINARY",
                 "FROM_HEX",
                 "TO_UTF8",

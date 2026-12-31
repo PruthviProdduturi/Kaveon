@@ -1,0 +1,266 @@
+[
+  {
+    "name": "linear line_interpolate_point fraction 0",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 0.1",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 0.3",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.3') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 0.625",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.625') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 0.75",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.75') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 1",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction -0.1",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '-0.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point fraction 1.1",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '1.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point null fraction",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point null",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText(CAST(NULL AS VARCHAR)), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point empty",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING EMPTY'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point zero length",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (2 3, 2 3)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point repeated vertex",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 0 0, 3 4, 6 4)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point closed",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point 3D",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING Z (0 0 1, 4 0 5, 4 4 9)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point 3D EWKT",
+    "sql": "SELECT ST_AsEWKT(line_interpolate_point(ST_GeometryFromText('LINESTRING Z (0 0 1, 4 0 5, 4 4 9)'), DOUBLE '0.25')) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point SRID",
+    "sql": "SELECT line_interpolate_point(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point SRID EWKT",
+    "sql": "SELECT ST_AsEWKT(line_interpolate_point(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), DOUBLE '0.25')) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point point",
+    "sql": "SELECT line_interpolate_point(ST_Point(1, 2), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_point polygon",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 0",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 0.1",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 0.3",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.3') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 0.625",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.625') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 0.75",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.75') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 1",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction -0.1",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '-0.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points fraction 1.1",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '1.1') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points null fraction",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points null",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText(CAST(NULL AS VARCHAR)), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points empty",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING EMPTY'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points zero length",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (2 3, 2 3)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points repeated vertex",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 0 0, 3 4, 6 4)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points closed",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points 3D",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING Z (0 0 1, 4 0 5, 4 4 9)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points 3D EWKT",
+    "sql": "SELECT ST_AsEWKT(element_at(line_interpolate_points(ST_GeometryFromText('LINESTRING Z (0 0 1, 4 0 5, 4 4 9)'), DOUBLE '0.25'), 1)) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points SRID",
+    "sql": "SELECT line_interpolate_points(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points SRID EWKT",
+    "sql": "SELECT ST_AsEWKT(element_at(line_interpolate_points(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), DOUBLE '0.25'), 1)) AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points point",
+    "sql": "SELECT line_interpolate_points(ST_Point(1, 2), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear line_interpolate_points polygon",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "linear locate start",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(0, 0)) AS probe"
+  },
+  {
+    "name": "linear locate joint",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(3, 4)) AS probe"
+  },
+  {
+    "name": "linear locate end",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(6, 4)) AS probe"
+  },
+  {
+    "name": "linear locate before start",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(-3, -4)) AS probe"
+  },
+  {
+    "name": "linear locate after end",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(8, 4)) AS probe"
+  },
+  {
+    "name": "linear locate off line",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(5, 6)) AS probe"
+  },
+  {
+    "name": "linear locate 3D point",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(3, 4, DOUBLE '8')) AS probe"
+  },
+  {
+    "name": "linear locate empty point",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "linear locate null point",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "linear locate nonpoint",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "linear locate on null",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText(CAST(NULL AS VARCHAR)), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on empty",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING EMPTY'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on zero length",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (2 3, 2 3)'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on repeated vertex",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 0 0, 3 4, 6 4)'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on closed",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on 3D",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING Z (0 0 1, 4 0 5, 4 4 9)'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on SRID",
+    "sql": "SELECT line_locate_point(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on point",
+    "sql": "SELECT line_locate_point(ST_Point(1, 2), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate on polygon",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))'), ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "linear locate matching SRID",
+    "sql": "SELECT line_locate_point(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), ST_Point(1, 2, 4326)) AS probe"
+  },
+  {
+    "name": "linear locate conflicting SRID",
+    "sql": "SELECT line_locate_point(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), ST_Point(1, 2, 3857)) AS probe"
+  },
+  {
+    "name": "linear locate equal distance tie",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ST_Point(4, 4)) AS probe"
+  },
+  {
+    "name": "linear precision 7395 batch 0",
+    "sql": "SELECT id, ST_Length(g) AS len, line_locate_point(g, ST_GeometryFromText(p)) AS pos, ST_AsText(line_interpolate_point(g, DOUBLE '0.37')) AS ip FROM (SELECT id, ST_GeometryFromText(l) AS g, p FROM (VALUES (0, 'LINESTRING (91.97 78.59, 12.44 77.69, -41.04 -81.49)', 'POINT (8.0 36.65)'), (1, 'LINESTRING (60.38 -44.8, 41.28 54.22, 56.29 -93.35)', 'POINT (38.09 88.59)'), (2, 'LINESTRING (21.17 16.59, 34.13 59.99, 20.5 92.43)', 'POINT (-87.07 98.07)'), (3, 'LINESTRING (-72.05 68.79, -70.94 76.24, 0.76 -77.15)', 'POINT (23.15 1.38)'), (4, 'LINESTRING (87.93 30.56, -56.63 81.82, 1.0 27.69)', 'POINT (-94.44 -48.4)'), (5, 'LINESTRING (-22.59 12.22, 59.72 -39.67, 30.84 34.82)', 'POINT (-57.93 8.48)'), (6, 'LINESTRING (52.48 83.63, 20.93 -83.49, -69.84 -2.44)', 'POINT (78.93 71.77)'), (7, 'LINESTRING (89.33 85.34, 64.01 -40.83, -78.83 44.57)', 'POINT (-19.56 88.27)'), (8, 'LINESTRING (53.08 49.52, 71.89 -41.65, -37.17 69.2)', 'POINT (54.65 -66.35)'), (9, 'LINESTRING (-62.1 54.38, 81.25 52.26, 47.84 25.05)', 'POINT (72.79 -10.24)'), (10, 'LINESTRING (-21.57 7.91, -83.23 -75.5, -46.96 -52.26)', 'POINT (-29.4 -67.9)'), (11, 'LINESTRING (-91.93 -62.69, -43.02 67.1, -89.88 -17.34)', 'POINT (-81.63 -83.56)'), (12, 'LINESTRING (39.56 21.11, 82.1 -62.54, 98.29 -72.32)', 'POINT (-89.16 16.12)'), (13, 'LINESTRING (-42.42 46.47, 31.58 44.07, -43.29 34.53)', 'POINT (32.55 -24.44)'), (14, 'LINESTRING (66.83 76.57, 32.48 50.72, 71.92 66.05)', 'POINT (27.75 -76.9)'), (15, 'LINESTRING (-40.89 35.2, -43.84 -48.15, 16.38 34.21)', 'POINT (4.91 -12.15)'), (16, 'LINESTRING (-55.78 56.52, -21.77 95.33, 11.96 88.72)', 'POINT (69.89 -59.16)'), (17, 'LINESTRING (-69.01 52.2, -28.16 -60.72, -76.88 63.21)', 'POINT (-92.88 47.37)'), (18, 'LINESTRING (91.47 -55.01, -24.18 90.08, 32.52 -70.52)', 'POINT (8.64 -0.82)'), (19, 'LINESTRING (12.58 12.78, 68.37 -18.89, 5.88 43.98)', 'POINT (34.4 -87.11)'), (20, 'LINESTRING (-98.99 46.13, -48.64 -49.9, 18.05 -88.89)', 'POINT (45.31 -54.56)'), (21, 'LINESTRING (-68.93 -82.57, 57.86 40.96, -77.3 -32.17)', 'POINT (-68.48 30.82)'), (22, 'LINESTRING (-56.05 82.93, -79.88 91.22, -5.55 64.23)', 'POINT (-76.31 90.0)'), (23, 'LINESTRING (-61.95 -17.26, 11.13 -70.69, -84.99 93.07)', 'POINT (-1.18 3.93)'), (24, 'LINESTRING (46.38 72.85, -34.95 15.9, 50.64 -31.86)', 'POINT (-60.99 -3.3)')) AS t(id,l,p)) AS shapes ORDER BY id"
+  },
+  {
+    "name": "linear precision 7395 batch 1",
+    "sql": "SELECT id, ST_Length(g) AS len, line_locate_point(g, ST_GeometryFromText(p)) AS pos, ST_AsText(line_interpolate_point(g, DOUBLE '0.37')) AS ip FROM (SELECT id, ST_GeometryFromText(l) AS g, p FROM (VALUES (0, 'LINESTRING (-28.38 -19.51, -69.78 -5.07, -95.77 34.43)', 'POINT (-94.42 -25.93)'), (1, 'LINESTRING (50.44 84.69, -53.56 39.4, -28.66 17.16)', 'POINT (-33.94 -69.18)'), (2, 'LINESTRING (-57.36 -0.81, -66.97 25.61, 95.38 61.15)', 'POINT (-82.78 89.36)'), (3, 'LINESTRING (85.48 28.91, 92.35 92.09, -7.98 45.15)', 'POINT (-5.29 99.98)'), (4, 'LINESTRING (-90.87 -94.7, -26.6 -64.05, -42.78 79.93)', 'POINT (-78.76 22.27)'), (5, 'LINESTRING (-64.22 92.17, 62.92 -2.61, -54.51 21.13)', 'POINT (9.44 28.3)'), (6, 'LINESTRING (-57.21 -73.49, -27.67 72.55, -97.3 -97.43)', 'POINT (-26.75 28.46)'), (7, 'LINESTRING (-11.89 -18.93, 53.37 -97.9, -78.76 -73.41)', 'POINT (90.46 -16.77)'), (8, 'LINESTRING (25.35 -92.42, 80.42 -28.59, -71.63 -11.09)', 'POINT (77.26 66.97)'), (9, 'LINESTRING (3.84 -24.45, 22.63 52.63, -60.75 -93.58)', 'POINT (56.22 -42.51)'), (10, 'LINESTRING (79.24 -24.14, -1.24 -75.97, -32.4 41.25)', 'POINT (-50.78 -95.4)'), (11, 'LINESTRING (-8.22 4.76, 8.88 -13.0, 61.49 12.4)', 'POINT (6.67 6.84)'), (12, 'LINESTRING (89.02 -0.2, -14.26 -18.94, -96.4 46.43)', 'POINT (-72.5 -80.02)'), (13, 'LINESTRING (-23.19 75.27, 30.98 45.85, 75.25 15.66)', 'POINT (-10.62 73.82)'), (14, 'LINESTRING (-1.12 59.14, -13.31 -80.01, 81.32 -93.03)', 'POINT (-86.97 70.18)'), (15, 'LINESTRING (76.77 -11.3, 53.28 7.97, 28.21 -99.93)', 'POINT (-10.37 -54.62)'), (16, 'LINESTRING (27.87 60.49, 83.27 -18.66, 37.46 93.22)', 'POINT (76.91 -94.0)'), (17, 'LINESTRING (-90.5 68.63, -36.82 53.1, 27.94 -19.78)', 'POINT (-71.11 -57.94)'), (18, 'LINESTRING (17.79 -95.45, 24.56 63.07, 52.47 -14.22)', 'POINT (-93.77 79.24)'), (19, 'LINESTRING (-12.2 17.92, 53.44 -85.7, 1.35 51.01)', 'POINT (-82.5 19.88)'), (20, 'LINESTRING (86.56 -48.07, -25.63 -34.82, 67.05 28.34)', 'POINT (-39.1 31.23)'), (21, 'LINESTRING (-82.89 29.44, -85.63 74.25, -59.23 -24.29)', 'POINT (59.36 -9.76)'), (22, 'LINESTRING (-30.05 -49.33, 81.1 -36.67, 53.3 -45.03)', 'POINT (24.16 47.27)'), (23, 'LINESTRING (-64.99 13.08, -62.65 -94.73, 68.73 5.46)', 'POINT (35.69 27.09)'), (24, 'LINESTRING (50.38 54.95, 97.1 35.52, -65.66 -73.89)', 'POINT (-19.29 26.86)')) AS t(id,l,p)) AS shapes ORDER BY id"
+  },
+  {
+    "name": "linear precision 7395 batch 2",
+    "sql": "SELECT id, ST_Length(g) AS len, line_locate_point(g, ST_GeometryFromText(p)) AS pos, ST_AsText(line_interpolate_point(g, DOUBLE '0.37')) AS ip FROM (SELECT id, ST_GeometryFromText(l) AS g, p FROM (VALUES (0, 'LINESTRING (85.68 55.65, -75.36 84.3, 96.02 -94.07)', 'POINT (43.72 55.78)'), (1, 'LINESTRING (-39.39 64.01, -17.09 -3.52, 88.99 -48.43)', 'POINT (-61.75 -61.76)'), (2, 'LINESTRING (72.78 -38.44, 70.68 -73.62, -9.99 92.03)', 'POINT (-56.29 -14.48)'), (3, 'LINESTRING (-4.83 55.62, 26.73 -55.85, -17.5 -83.42)', 'POINT (29.3 -54.37)'), (4, 'LINESTRING (71.83 63.85, 87.68 37.97, -78.96 -29.95)', 'POINT (35.25 -92.32)'), (5, 'LINESTRING (-14.57 91.18, 8.02 -27.5, 23.59 25.2)', 'POINT (31.49 62.79)'), (6, 'LINESTRING (29.31 5.02, 76.96 -19.05, -82.45 89.8)', 'POINT (-25.59 78.35)'), (7, 'LINESTRING (-35.21 95.58, -43.23 93.95, -15.76 49.72)', 'POINT (74.42 -63.23)'), (8, 'LINESTRING (-50.67 -9.39, 45.46 87.7, -81.21 -49.74)', 'POINT (46.9 -74.35)'), (9, 'LINESTRING (-2.49 41.82, -93.49 97.36, 10.6 -91.14)', 'POINT (-44.02 91.91)'), (10, 'LINESTRING (-64.77 -11.44, -15.5 85.3, -18.76 -76.79)', 'POINT (92.17 3.34)'), (11, 'LINESTRING (44.37 60.93, -79.64 -23.0, 18.5 40.72)', 'POINT (-44.42 -73.16)'), (12, 'LINESTRING (-93.09 3.23, 50.8 -97.03, -40.65 72.48)', 'POINT (-14.24 -45.38)'), (13, 'LINESTRING (72.68 -47.58, 48.38 59.34, 35.35 -39.95)', 'POINT (-14.99 -46.75)'), (14, 'LINESTRING (-79.73 69.71, 88.54 -29.74, -44.97 5.0)', 'POINT (-82.08 -5.82)'), (15, 'LINESTRING (18.21 -40.27, 38.63 0.66, 70.65 -38.51)', 'POINT (-94.15 79.5)'), (16, 'LINESTRING (-33.64 31.45, 59.92 -51.05, -43.26 -10.82)', 'POINT (-32.29 -97.63)'), (17, 'LINESTRING (2.64 -50.01, -78.25 -15.04, -94.92 12.14)', 'POINT (21.35 45.47)'), (18, 'LINESTRING (-51.88 42.1, 63.83 -2.04, 95.07 -86.36)', 'POINT (28.81 61.74)'), (19, 'LINESTRING (35.97 -43.86, 7.13 63.07, 84.44 -22.58)', 'POINT (42.96 -99.67)'), (20, 'LINESTRING (-1.55 -18.24, 75.54 67.94, -43.71 37.75)', 'POINT (67.88 90.1)'), (21, 'LINESTRING (64.33 -47.08, -81.04 -45.93, 5.52 -66.64)', 'POINT (-67.68 81.28)'), (22, 'LINESTRING (79.51 36.5, -88.22 -46.23, -79.81 -28.7)', 'POINT (27.12 -50.55)'), (23, 'LINESTRING (-6.9 -3.12, -79.26 -99.31, 20.12 -15.07)', 'POINT (-95.48 -72.45)'), (24, 'LINESTRING (-99.65 56.63, -89.75 30.99, -78.18 95.35)', 'POINT (71.82 -63.21)')) AS t(id,l,p)) AS shapes ORDER BY id"
+  },
+  {
+    "name": "linear precision 7395 batch 3",
+    "sql": "SELECT id, ST_Length(g) AS len, line_locate_point(g, ST_GeometryFromText(p)) AS pos, ST_AsText(line_interpolate_point(g, DOUBLE '0.37')) AS ip FROM (SELECT id, ST_GeometryFromText(l) AS g, p FROM (VALUES (0, 'LINESTRING (-96.53 97.39, -81.74 -30.64, -53.37 93.03)', 'POINT (57.27 -41.58)'), (1, 'LINESTRING (-55.44 -48.74, 87.9 -29.09, -47.11 10.66)', 'POINT (-51.78 -41.21)'), (2, 'LINESTRING (90.34 -14.29, 62.67 -57.67, 85.19 -57.53)', 'POINT (-99.12 50.01)'), (3, 'LINESTRING (48.52 -95.71, -26.08 39.26, 70.14 -75.04)', 'POINT (65.6 -59.89)'), (4, 'LINESTRING (62.19 -81.88, 3.85 -83.18, 29.22 30.52)', 'POINT (68.16 -94.3)'), (5, 'LINESTRING (-55.95 69.35, -43.31 -0.11, 74.74 38.89)', 'POINT (53.06 -19.97)'), (6, 'LINESTRING (-0.2 -84.54, 70.54 95.55, 46.46 28.82)', 'POINT (-90.36 -46.11)'), (7, 'LINESTRING (67.45 -90.58, -92.98 -12.45, -3.9 -4.87)', 'POINT (-33.25 -44.65)'), (8, 'LINESTRING (-25.48 -97.14, 34.17 78.68, 80.46 88.43)', 'POINT (67.77 1.73)'), (9, 'LINESTRING (40.65 87.06, -52.53 -36.67, 51.56 58.32)', 'POINT (-45.12 91.34)'), (10, 'LINESTRING (-87.9 -17.97, 28.2 72.09, 75.39 -81.1)', 'POINT (-53.74 -71.84)'), (11, 'LINESTRING (24.01 -87.34, 16.45 -59.16, -26.29 -14.53)', 'POINT (4.53 -30.09)'), (12, 'LINESTRING (-70.19 -51.83, 72.06 -39.66, 0.43 -48.31)', 'POINT (0.01 85.95)'), (13, 'LINESTRING (-6.48 63.77, 56.32 -56.6, 72.3 29.9)', 'POINT (-44.19 50.48)'), (14, 'LINESTRING (56.13 8.31, 89.2 60.63, 8.7 -36.82)', 'POINT (4.77 92.02)'), (15, 'LINESTRING (-68.24 -9.03, -9.81 -63.19, 63.7 -41.78)', 'POINT (-56.62 70.44)'), (16, 'LINESTRING (-44.69 -93.48, -16.83 81.26, -7.74 27.31)', 'POINT (46.01 43.18)'), (17, 'LINESTRING (-83.09 -44.97, 96.98 99.99, -31.46 60.22)', 'POINT (-89.05 35.43)'), (18, 'LINESTRING (55.19 -45.61, -51.84 62.6, 96.85 39.16)', 'POINT (27.95 56.17)'), (19, 'LINESTRING (27.35 -37.64, 54.3 47.78, -2.6 -35.22)', 'POINT (-20.29 -73.0)'), (20, 'LINESTRING (54.48 99.12, -24.6 -52.69, -32.48 -56.42)', 'POINT (-82.53 -27.28)'), (21, 'LINESTRING (-12.92 23.24, 46.9 -88.76, -88.35 -16.59)', 'POINT (59.46 -24.48)'), (22, 'LINESTRING (7.51 50.78, 73.56 61.15, 93.51 63.97)', 'POINT (0.28 -57.02)'), (23, 'LINESTRING (75.53 53.99, 99.71 93.03, 12.21 -87.25)', 'POINT (99.43 -19.29)'), (24, 'LINESTRING (72.02 82.55, 88.83 31.47, -14.33 4.55)', 'POINT (-78.61 89.35)')) AS t(id,l,p)) AS shapes ORDER BY id"
+  }
+]

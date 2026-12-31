@@ -3,6 +3,7 @@ mod binops;
 mod calendar;
 mod date_patterns;
 mod decops;
+mod digests;
 mod duration;
 mod endian;
 mod epoch;
@@ -8351,6 +8352,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             "TO_SPHERICAL_GEOGRAPHY"
                 | "TO_GEOMETRY"
                 | "GREAT_CIRCLE_DISTANCE"
+                | "LINE_INTERPOLATE_POINT"
+                | "LINE_INTERPOLATE_POINTS"
+                | "LINE_LOCATE_POINT"
                 | "TO_ENCODED_POLYLINE"
                 | "FROM_ENCODED_POLYLINE"
                 | "FROM_GEOJSON_GEOMETRY"
@@ -10537,6 +10541,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         {
             binops::evaluate(&upper, args, num_rows)
         }
+        "MD5" | "SHA1" | "SHA256" | "SHA512" | "HMAC_MD5" | "HMAC_SHA1" | "HMAC_SHA256"
+        | "HMAC_SHA512" => digests::evaluate(&upper, args, num_rows),
         "CRC32" => {
             check_arity(name, args, 1)?;
             let mut out = Int64Builder::with_capacity(num_rows);

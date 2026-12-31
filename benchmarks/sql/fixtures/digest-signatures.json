@@ -1,0 +1,34 @@
+[
+  {
+    "name": "hmac_md5(varbinary, varbinary) -> varbinary",
+    "sql": "SELECT hmac_md5(X'4869205468657265', X'0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B') AS probe"
+  },
+  {
+    "name": "hmac_sha1(varbinary, varbinary) -> varbinary",
+    "sql": "SELECT hmac_sha1(X'4869205468657265', X'0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B') AS probe"
+  },
+  {
+    "name": "hmac_sha256(varbinary, varbinary) -> varbinary",
+    "sql": "SELECT hmac_sha256(X'4869205468657265', X'0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B') AS probe"
+  },
+  {
+    "name": "hmac_sha512(varbinary, varbinary) -> varbinary",
+    "sql": "SELECT hmac_sha512(X'4869205468657265', X'0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B') AS probe"
+  },
+  {
+    "name": "md5(varbinary) -> varbinary",
+    "sql": "SELECT md5(X'616263') AS probe"
+  },
+  {
+    "name": "sha1(varbinary) -> varbinary",
+    "sql": "SELECT sha1(X'616263') AS probe"
+  },
+  {
+    "name": "sha256(varbinary) -> varbinary",
+    "sql": "SELECT sha256(X'616263') AS probe"
+  },
+  {
+    "name": "sha512(varbinary) -> varbinary",
+    "sql": "SELECT sha512(X'616263') AS probe"
+  }
+]

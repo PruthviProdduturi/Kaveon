@@ -1,0 +1,14 @@
+[
+  {
+    "name": "line_interpolate_point(geometry, double) -> geometry",
+    "sql": "SELECT line_interpolate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "line_interpolate_points(geometry, double) -> array(geometry)",
+    "sql": "SELECT line_interpolate_points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "line_locate_point(geometry, geometry) -> double",
+    "sql": "SELECT line_locate_point(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), ST_Point(1, 2)) AS probe"
+  }
+]
