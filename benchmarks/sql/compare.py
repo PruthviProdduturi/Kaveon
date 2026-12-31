@@ -278,6 +278,16 @@ def signature_coverage(rows, results, rounds):
     return {"counts": {key: len(values) for key, values in groups.items()}, **groups}
 
 
+def print_case(exact, name):
+    line = f"{'PASS' if exact else 'FAIL'}  {name}"
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        # Redirected Windows consoles may use a legacy encoding. Keep the
+        # original name in the UTF-8 report and escape only the progress line.
+        print(line.encode("ascii", "backslashreplace").decode("ascii"))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kaveon", required=True, type=local_endpoint, help="Loopback Kaveon coordinator origin.")
@@ -374,7 +384,7 @@ def main(argv=None):
                 "reference": reference,
                 "kaveon": candidate,
             })
-            print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
+            print_case(exact, case["name"])
 
     passed = sum(case["outcome"] == "exact" for case in report["cases"])
     if args.signature_coverage:

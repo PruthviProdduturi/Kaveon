@@ -178,9 +178,21 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                         _ => OutputType::Unknown,
                     }
                 }
-                ("LOWER" | "UPPER" | "LTRIM" | "RTRIM" | "TRIM" | "SPLIT_PART", [source, ..]) => {
-                    expression(source, input)
-                }
+                (
+                    "LOWER"
+                    | "UPPER"
+                    | "LTRIM"
+                    | "RTRIM"
+                    | "TRIM"
+                    | "SPLIT_PART"
+                    | "URL_EXTRACT_HOST"
+                    | "URL_EXTRACT_PROTOCOL"
+                    | "URL_EXTRACT_QUERY"
+                    | "URL_EXTRACT_PATH"
+                    | "URL_EXTRACT_FRAGMENT"
+                    | "URL_EXTRACT_PARAMETER",
+                    [source, ..],
+                ) => expression(source, input),
                 ("REVERSE", [source]) => match expression(source, input) {
                     source @ OutputType::Varchar(_) => source,
                     _ => OutputType::Unknown,
