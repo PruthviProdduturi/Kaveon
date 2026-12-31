@@ -526,6 +526,26 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
         } => eval_in_list(expr, list, *negated, batch),
         Expr::Cast { expr, data_type } => eval_cast(expr, data_type.clone(), batch),
         Expr::Function { name, args } => {
+            // A membership test consumes the address immediately. Feed it
+            // the parsed bits without formatting and reparsing a text array.
+            if name == "KAVEON_NETWORK_CONTAINS"
+                && let [
+                    net,
+                    Expr::Function {
+                        name: kind,
+                        args: inputs,
+                    },
+                ] = args.as_slice()
+                && matches!(
+                    kind.as_str(),
+                    "IPADDRESS_LITERAL" | "KAVEON_CAST_IP" | "KAVEON_TRY_CAST_IP"
+                )
+                && let [address] = inputs.as_slice()
+            {
+                let networks = decode_dictionary(&evaluate(net, batch)?)?;
+                let addresses = decode_dictionary(&evaluate(address, batch)?)?;
+                return network::evaluate_membership(&networks, &addresses, kind, batch.num_rows());
+            }
             if name == "TRY_ARITHMETIC"
                 && let [argument] = args.as_slice()
             {

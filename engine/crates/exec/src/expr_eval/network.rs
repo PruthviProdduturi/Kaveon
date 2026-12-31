@@ -12,22 +12,22 @@ pub(super) fn address(name: &str, args: &[ArrayRef], rows: usize) -> Result<Arra
             out.append_null();
             continue;
         };
-        match text.parse::<IpAddr>() {
-            Ok(ip) => out.append_value(ip.to_canonical().to_string()),
-            Err(_) if name == "KAVEON_TRY_CAST_IP" => out.append_null(),
-            Err(_) if name == "IPADDRESS_LITERAL" => {
-                return Err(KaveonError::InvalidLiteral(
-                    "invalid IPADDRESS literal".into(),
-                ));
-            }
-            Err(_) => {
-                return Err(KaveonError::InvalidCastArgument(
-                    "invalid IP address".into(),
-                ));
-            }
-        }
+        out.append_option(parse_address(name, text)?.map(|ip| ip.to_canonical().to_string()));
     }
     Ok(Arc::new(out.finish()))
+}
+
+fn parse_address(kind: &str, text: &str) -> Result<Option<IpAddr>> {
+    match text.parse::<IpAddr>() {
+        Ok(ip) => Ok(Some(ip)),
+        Err(_) if kind == "KAVEON_TRY_CAST_IP" => Ok(None),
+        Err(_) if kind == "IPADDRESS_LITERAL" => Err(KaveonError::InvalidLiteral(
+            "invalid IPADDRESS literal".into(),
+        )),
+        Err(_) => Err(KaveonError::InvalidCastArgument(
+            "invalid IP address".into(),
+        )),
+    }
 }
 
 fn bits(ip: IpAddr) -> u128 {
@@ -72,13 +72,35 @@ impl Prefix {
 
 pub(super) fn contains(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
     check_arity("CONTAINS", args, 2)?;
-    if args.iter().any(|arg| arg.data_type() == &DataType::Null) {
+    evaluate_membership(&args[0], &args[1], "KAVEON_CAST_IP", rows)
+}
+
+pub(super) fn evaluate_membership(
+    networks: &ArrayRef,
+    addresses: &ArrayRef,
+    kind: &str,
+    rows: usize,
+) -> Result<ArrayRef> {
+    if addresses.data_type() == &DataType::Null {
         return Ok(arrow::array::new_null_array(&DataType::Boolean, rows));
     }
     let mut out = arrow::array::BooleanBuilder::with_capacity(rows);
     let mut cached = None;
     for row in 0..rows {
-        let Some((network, ip)) = text_value(&args[0], row)?.zip(text_value(&args[1], row)?) else {
+        let Some(text) = text_value(addresses, row)? else {
+            out.append_null();
+            continue;
+        };
+        // Keep cast errors observable even for a NULL prefix.
+        let Some(addr) = parse_address(kind, text)? else {
+            out.append_null();
+            continue;
+        };
+        if networks.data_type() == &DataType::Null {
+            out.append_null();
+            continue;
+        }
+        let Some(network) = text_value(networks, row)? else {
             out.append_null();
             continue;
         };
@@ -90,9 +112,6 @@ pub(super) fn contains(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
                 p
             }
         };
-        let addr = ip
-            .parse()
-            .map_err(|_| KaveonError::InvalidCastArgument("invalid IP address".into()))?;
         out.append_value(prefix.includes(addr));
     }
     Ok(Arc::new(out.finish()))
@@ -138,5 +157,33 @@ mod tests {
                 Err(KaveonError::InvalidFunctionArgument(_))
             ));
         }
+    }
+
+    #[test]
+    fn fused_membership_preserves_cast_semantics() {
+        let nets: ArrayRef = Arc::new(arrow::array::StringArray::from(vec![
+            "10.0.0.0/8",
+            "10.0.0.0/8",
+            "::1/128",
+            "::/0",
+            "::/0",
+        ]));
+        let ips: ArrayRef = Arc::new(arrow::array::StringArray::from(vec![
+            Some("::ffff:10.0.0.1"),
+            Some("11.0.0.1"),
+            Some("::1"),
+            Some("bad"),
+            None,
+        ]));
+        let kind = "KAVEON_TRY_CAST_IP";
+        let fused = evaluate_membership(&nets, &ips, kind, 5).unwrap();
+        let cast = address(kind, std::slice::from_ref(&ips), 5).unwrap();
+        let original = contains(&[nets, cast], 5).unwrap();
+        assert_eq!(fused.to_data(), original.to_data());
+        let nulls = arrow::array::new_null_array(&DataType::Null, 5);
+        assert!(matches!(
+            evaluate_membership(&nulls, &ips, "KAVEON_CAST_IP", 5),
+            Err(KaveonError::InvalidCastArgument(_))
+        ));
     }
 }
