@@ -1484,9 +1484,10 @@ fn arithmetic_with_literal(
     }
     let integer_like =
         |data_type: &DataType| is_integer(data_type) || matches!(data_type, DataType::Date32);
-    // The same meeting types as coerce_numeric_pair: integers with an
-    // integer literal meet as Int64, anything else numeric as Float64.
-    let meet = if integer_like(array.data_type()) && literal_type == DataType::Int64 {
+    // A BIGINT literal must round to REAL before arithmetic, as in the array kernel.
+    let meet = if array.data_type() == &DataType::Float32 && literal_type == DataType::Int64 {
+        DataType::Float32
+    } else if integer_like(array.data_type()) && literal_type == DataType::Int64 {
         DataType::Int64
     } else if is_numeric(array.data_type()) || integer_like(array.data_type()) {
         DataType::Float64
@@ -1504,6 +1505,7 @@ fn arithmetic_with_literal(
     };
     let scalar: ArrayRef = match (literal, &meet) {
         (ScalarValue::Int64(v), DataType::Int64) => Arc::new(Int64Array::from(vec![*v])),
+        (ScalarValue::Int64(v), DataType::Float32) => Arc::new(Float32Array::from(vec![*v as f32])),
         (ScalarValue::Int64(v), _) => Arc::new(Float64Array::from(vec![*v as f64])),
         (ScalarValue::Float64(v), _) => Arc::new(Float64Array::from(vec![*v])),
         _ => return Ok(None),
@@ -1765,20 +1767,20 @@ fn arithmetic_operands(left: &ArrayRef, right: &ArrayRef) -> Result<(ArrayRef, A
         DataType::Int8 => Some(0),
         DataType::Int16 => Some(1),
         DataType::Int32 => Some(2),
-        DataType::Int64 => Some(3),
+        DataType::Int64 | DataType::Decimal128(..) => Some(3),
         DataType::Float32 => Some(4),
         DataType::Float64 => Some(5),
         _ => None,
     };
+    if let Some(pair) = mixed_integer_decimal(left, right)? {
+        return Ok(pair);
+    }
     if let (Some(a), Some(b)) = (rank(l), rank(r)) {
         return if a < b {
             Ok((compute::cast(left, r)?, Arc::clone(right)))
         } else {
             Ok((Arc::clone(left), compute::cast(right, l)?))
         };
-    }
-    if let Some(pair) = mixed_integer_decimal(left, right)? {
-        return Ok(pair);
     }
     coerce_numeric_pair(left, right)
 }
