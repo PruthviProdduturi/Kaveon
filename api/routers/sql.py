@@ -437,8 +437,10 @@ def _assert_engine_execute_permission(data: SqlExecuteBody, ctx: UserContext) ->
 
 @router.post("/sql/generate")
 @allowed_in_demo
-def generate_sql(data: SqlGenerateBody, ctx=Depends(require_min_role("Analyst"))):
-    user = ctx.email
+def generate_sql(data: SqlGenerateBody, ctx: UserContext = Depends(require_user_context)):
+    allowed = settings.demo_query_catalogs() if ctx.role == "Viewer" else ()
+    if ctx.role == "Viewer" and not allowed:
+        raise HTTPException(403, detail="Analyst role required to generate SQL")
     dataset_id = data.dataset_id
     chart_type = data.chart_type
     config = data.config
@@ -446,6 +448,12 @@ def generate_sql(data: SqlGenerateBody, ctx=Depends(require_min_role("Analyst"))
     dataset = datasets_svc.get_dataset_by_id(str(dataset_id), ctx.email, ctx.role)
     if not dataset:
         raise HTTPException(status_code=400, detail="Dataset not found")
+
+    if ctx.role == "Viewer":
+        catalog = dataset.get("database_name")
+        source = _engine_source_for_catalog(catalog) if catalog in allowed else None
+        if not source or source.get("engine_catalog") != catalog:
+            raise HTTPException(403, detail="Dataset outside the demo catalogs")
 
     dimensions = [
         {
