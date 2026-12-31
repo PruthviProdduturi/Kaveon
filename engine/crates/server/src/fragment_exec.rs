@@ -2012,6 +2012,7 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseOr => (AggFunc::BitwiseOr, false),
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
                 AggregateFunction::Histogram => (AggFunc::Histogram, false),
+                AggregateFunction::MapAgg => (AggFunc::MapAgg, false),
                 AggregateFunction::MinBy => (AggFunc::MinBy, false),
                 AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
                 AggregateFunction::Corr => (AggFunc::Corr, false),
@@ -2844,6 +2845,23 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
+        } else if matches!(aggregate.func, AggFunc::MapAgg) {
+            let values = groups
+                .iter()
+                .map(|g| match g.values.get(index) {
+                    Some(FinalAggregateValue::MapAgg(pairs)) => Ok(pairs.clone()),
+                    _ => Err(exec_err("invalid final map aggregate state")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                output_types[index].clone(),
+                true,
+            ));
+            columns.push(kaveon_exec::aggregate::map_agg_column(
+                values,
+                &output_types[index],
+            )?);
         } else if matches!(aggregate.func, AggFunc::Histogram) {
             let values = groups
                 .iter()
@@ -4053,11 +4071,27 @@ mod tests {
             ])) as ArrayRef
         };
 
+        let entry = |key: i64| {
+            Arc::new(arrow::array::StructArray::from(vec![
+                (
+                    Arc::new(Field::new("k", DataType::Int64, true)),
+                    Arc::new(arrow::array::Int64Array::from(vec![Some(key), None])) as ArrayRef,
+                ),
+                (
+                    Arc::new(Field::new("v", DataType::Utf8, true)),
+                    Arc::new(StringArray::from(vec![
+                        if key == 1 { Some("one") } else { None },
+                        Some("ignored"),
+                    ])) as ArrayRef,
+                ),
+            ])) as ArrayRef
+        };
         let schema = Arc::new(Schema::new(vec![
             Field::new("key", DataType::Utf8, false),
             Field::new("active", DataType::Boolean, true),
             Field::new("flags", DataType::Int64, true),
             Field::new("pair", pair(0.0).data_type().clone(), false),
+            Field::new("entry", entry(1).data_type().clone(), false),
         ]));
         let first = RecordBatch::try_new(
             schema.clone(),
@@ -4069,6 +4103,7 @@ mod tests {
                     None,
                 ])),
                 pair(1.0),
+                entry(1),
             ],
         )
         .unwrap();
@@ -4082,6 +4117,7 @@ mod tests {
                     None,
                 ])),
                 pair(3.0),
+                entry(2),
             ],
         )
         .unwrap();
@@ -4150,6 +4186,12 @@ mod tests {
                 ..aggregates[0].clone()
             });
         }
+        aggregates.push(AggregateSpec {
+            function: AggregateFunction::MapAgg,
+            output: "entries".into(),
+            argument: Some(Expr::Column("entry".into())),
+            ..aggregates[0].clone()
+        });
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4235,6 +4277,24 @@ mod tests {
             assert_eq!(values.value(west), expected);
             assert!(values.is_null(east));
         }
+        let map = result
+            .column(14)
+            .as_any()
+            .downcast_ref::<arrow::array::MapArray>()
+            .unwrap();
+        assert!(map.is_null(east));
+        let west_map = map.value(west);
+        assert_eq!(
+            west_map
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .as_ref(),
+            &[1, 2]
+        );
+        let values = west_map.column(1).as_string::<i32>();
+        assert_eq!(values.value(0), "one");
+        assert!(values.is_null(1));
         let histogram = result
             .column(10)
             .as_any()

@@ -14,6 +14,7 @@ pub type SourceColumnWidths = HashMap<String, Vec<(String, Option<u32>)>>;
 #[derive(Clone, PartialEq, Eq)]
 enum OutputType {
     Null,
+    Primitive(&'static str),
     Varchar(Option<u32>),
     Char(u32),
     /// A VARCHAR whose common type was selected with a CHAR input. Keep the
@@ -29,6 +30,7 @@ impl OutputType {
     fn common(self, other: Self) -> Self {
         match (self, other) {
             (Self::Null, ty) | (ty, Self::Null) => ty,
+            (Self::Primitive(a), Self::Primitive(b)) if a == b => Self::Primitive(a),
             (Self::Varchar(Some(a)), Self::Varchar(Some(b))) => Self::Varchar(Some(a.max(b))),
             (Self::Varchar(_), Self::Varchar(_)) => Self::Varchar(None),
             (Self::Char(a), Self::Char(b)) => Self::Char(a.max(b)),
@@ -69,13 +71,14 @@ impl OutputType {
             Self::Array(element) => element.contains_char(),
             Self::Map(key, value) => key.contains_char() || value.contains_char(),
             Self::Row(fields) => fields.iter().any(Self::contains_char),
-            Self::Null | Self::Varchar(_) | Self::Unknown => false,
+            Self::Null | Self::Primitive(_) | Self::Varchar(_) | Self::Unknown => false,
         }
     }
 
     fn trino_type(&self) -> Option<String> {
         match self {
             Self::Char(width) => Some(format!("char({width})")),
+            Self::Primitive(name) => Some((*name).into()),
             Self::Varchar(Some(width)) | Self::CharCoercedVarchar(Some(width)) => {
                 Some(format!("varchar({width})"))
             }
@@ -112,6 +115,20 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
     match expr {
         Expr::Literal(ScalarValue::Utf8(s)) => OutputType::Varchar(Some(s.chars().count() as u32)),
         Expr::Literal(ScalarValue::Null) => OutputType::Null,
+        Expr::Literal(ScalarValue::Int64(_))
+        | Expr::Cast {
+            data_type: CastTarget::Int64,
+            ..
+        } => OutputType::Primitive("bigint"),
+        Expr::Cast {
+            data_type: CastTarget::Int32,
+            ..
+        } => OutputType::Primitive("integer"),
+        Expr::Literal(ScalarValue::Bool(_))
+        | Expr::Cast {
+            data_type: CastTarget::Boolean,
+            ..
+        } => OutputType::Primitive("boolean"),
         Expr::Column(key) => {
             let mut fields = input.iter().filter(|(name, _)| {
                 name.eq_ignore_ascii_case(key)
@@ -162,6 +179,10 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 };
             }
             match (name.as_str(), args.as_slice()) {
+                ("__KAVEON_MAP_PAIR", [k, v, ..]) => OutputType::Map(
+                    Box::new(expression(k, input)),
+                    Box::new(expression(v, input)),
+                ),
                 ("JSON_EXTRACT_SCALAR", [source, _]) => match expression(source, input) {
                     OutputType::Varchar(width) => OutputType::Varchar(width),
                     OutputType::Char(width) => OutputType::Varchar(Some(width)),
@@ -432,6 +453,7 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                     .chain(aggregates.iter().map(|a| {
                         let width = match a {
                             AggregateExpr::Min(e) | AggregateExpr::Max(e) => expression(e, &input),
+                            AggregateExpr::MapAgg(e) => expression(e, &input),
                             AggregateExpr::ArrayAgg { expr, .. } => {
                                 OutputType::Array(Box::new(expression(expr, &input)))
                             }
@@ -547,6 +569,12 @@ pub fn bounded_text_types(
         .into_iter()
         .map(|(_, ty)| match &ty {
             OutputType::Varchar(Some(_)) => ty.trino_type(),
+            OutputType::Map(key, value)
+                if matches!(key.as_ref(), OutputType::Varchar(Some(_)))
+                    || matches!(value.as_ref(), OutputType::Varchar(Some(_))) =>
+            {
+                ty.trino_type()
+            }
             OutputType::Array(item) if matches!(item.as_ref(), OutputType::Varchar(Some(_))) => {
                 ty.trino_type()
             }
@@ -579,6 +607,26 @@ mod tests {
     };
     use crate::logical_plan::trino_logical_plan;
 
+    #[test]
+    fn map_agg_retains_bounded_text() {
+        for (values, expected) in [
+            ("(1,'a'),(2,'bb')", "map(integer, varchar(2))"),
+            ("('a',1),('b',2)", "map(varchar(1), integer)"),
+        ] {
+            let plan = trino_logical_plan(
+                &format!("SELECT map_agg(k,v) AS probe FROM (VALUES {values}) t(k,v)"),
+                &[],
+                &Default::default(),
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                super::bounded_text_types(&plan, &Default::default()),
+                vec![Some(expected.into())],
+                "{plan:?}"
+            );
+        }
+    }
     #[test]
     fn top_n_retains_bounded_text() {
         let plan = trino_logical_plan(

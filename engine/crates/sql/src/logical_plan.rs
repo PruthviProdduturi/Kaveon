@@ -113,6 +113,7 @@ pub enum AggregateExpr {
     BitwiseOr(Expr),
     BitwiseXor(Expr),
     Histogram(Expr),
+    MapAgg(Expr),
     MinBy(Expr),
     MaxBy(Expr),
     Corr(Expr),
@@ -171,6 +172,7 @@ impl AggregateExpr {
             Self::BitwiseOr(_) => "BITWISE_OR_AGG",
             Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
             Self::Histogram(_) => "HISTOGRAM",
+            Self::MapAgg(_) => "MAP_AGG",
             Self::MinBy(_) => "MIN_BY",
             Self::MaxBy(_) => "MAX_BY",
             Self::Corr(_) => "CORR",
@@ -210,6 +212,7 @@ impl AggregateExpr {
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
+            | Self::MapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::Corr(expr)
@@ -248,6 +251,7 @@ impl AggregateExpr {
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
+            | Self::MapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::Corr(expr)
@@ -7279,7 +7283,14 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
 
     if matches!(
         name.as_str(),
-        "CORR" | "COVAR_POP" | "COVAR_SAMP" | "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+        "CORR"
+            | "COVAR_POP"
+            | "COVAR_SAMP"
+            | "MAP_AGG"
+            | "MIN_BY"
+            | "MAX_BY"
+            | "REGR_SLOPE"
+            | "REGR_INTERCEPT"
     ) {
         args = vec![paired_argument(func, &name)?];
     }
@@ -7322,6 +7333,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             "CORR"
                 | "COVAR_POP"
                 | "COVAR_SAMP"
+                | "MAP_AGG"
                 | "MIN_BY"
                 | "MAX_BY"
                 | "REGR_SLOPE"
@@ -8010,7 +8022,9 @@ fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
         pair.push(ast_expr_to_expr(filter)?);
     }
     Ok(Expr::Function {
-        name: if matches!(name, "MIN_BY" | "MAX_BY") {
+        name: if name == "MAP_AGG" {
+            "__KAVEON_MAP_PAIR"
+        } else if matches!(name, "MIN_BY" | "MAX_BY") {
             "__KAVEON_EXTREME_PAIR"
         } else {
             "__KAVEON_REGRESSION_PAIR"
@@ -8453,6 +8467,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "CORR"
                         | "COVAR_POP"
                         | "COVAR_SAMP"
+                        | "MAP_AGG"
                         | "MIN_BY"
                         | "MAX_BY"
                         | "REGR_SLOPE"
@@ -8569,6 +8584,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_OR_AGG" => AggregateExpr::BitwiseOr(arg),
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
+                    "MAP_AGG" => AggregateExpr::MapAgg(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" | "ANY_VALUE" | "ARBITRARY" => AggregateExpr::MaxBy(arg),
                     "CORR" => AggregateExpr::Corr(arg),

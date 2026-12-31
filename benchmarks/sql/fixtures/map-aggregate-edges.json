@@ -1,0 +1,66 @@
+[
+  {
+    "name": "map aggregate scalar 0",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,10),(1,11),(2,NULL)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 1",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (NULL,1),(2,NULL)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 2",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (NULL,1)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 3",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,NULL)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 4",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,'a'),(2,'bb')) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 5",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES ('a',1),('b',2)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 6",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES ('a','aa'),('b','bb')) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 7",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,DECIMAL '1.20'),(2,NULL)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 8",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (true,false),(false,true)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 9",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,CAST(NULL AS integer)),(1,5)) t(k,v)"
+  },
+  {
+    "name": "map aggregate scalar 10",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (CAST(NULL AS integer),1),(CAST(NULL AS integer),2)) t(k,v)"
+  },
+  {
+    "name": "map aggregate empty",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (1,2)) t(k,v) WHERE false"
+  },
+  {
+    "name": "map aggregate grouped",
+    "sql": "SELECT g, map_agg(k,v) AS probe FROM (VALUES (1,1,2),(1,2,3),(2,1,4),(3,NULL,5)) t(g,k,v) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "map aggregate filtered",
+    "sql": "SELECT map_agg(k,v) FILTER (WHERE k>1) AS probe FROM (VALUES (1,2),(2,3)) t(k,v)"
+  },
+  {
+    "name": "map aggregate expression",
+    "sql": "SELECT map_agg(k+1,v*2) AS probe FROM (VALUES (1,2),(2,3)) t(k,v)"
+  },
+  {
+    "name": "map aggregate lookup",
+    "sql": "SELECT element_at(map_agg(k,v),2) AS probe FROM (VALUES (1,2),(2,3)) t(k,v)"
+  }
+]

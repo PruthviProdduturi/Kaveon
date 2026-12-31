@@ -240,6 +240,7 @@ pub enum AggregateFunction {
     BitwiseOr,
     BitwiseXor,
     Histogram,
+    MapAgg,
     MinBy,
     MaxBy,
     Corr,
