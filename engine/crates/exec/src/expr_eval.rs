@@ -10294,8 +10294,26 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
-        "__KAVEON_REGRESSION_PAIR" | "__KAVEON_EXTREME_PAIR" => {
-            let (fields, values) = if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR") {
+        "__KAVEON_REGRESSION_PAIR" | "__KAVEON_EXTREME_PAIR" | "__KAVEON_ANY_PAIR" => {
+            let arbitrary = name.eq_ignore_ascii_case("__KAVEON_ANY_PAIR");
+            let (fields, values) = if arbitrary {
+                if !(1..=2).contains(&args.len()) {
+                    return Err(KaveonError::Execution(
+                        "expected a value and optional filter".into(),
+                    ));
+                }
+                let fields = vec![
+                    Arc::new(Field::new("value", args[0].data_type().clone(), true)),
+                    Arc::new(Field::new("key", DataType::Boolean, false)),
+                ];
+                (
+                    fields,
+                    vec![
+                        args[0].clone(),
+                        Arc::new(compute::is_not_null(&args[0])?) as ArrayRef,
+                    ],
+                )
+            } else if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR") {
                 if !(2..=3).contains(&args.len()) {
                     return Err(KaveonError::Execution("expected a value and key".into()));
                 }
@@ -10334,7 +10352,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 (fields, values)
             };
             let mask = args
-                .get(2)
+                .get(if arbitrary { 1 } else { 2 })
                 .map(|a| {
                     let flags = compute::cast(a, &DataType::Boolean)?;
                     Ok::<_, KaveonError>(arrow::buffer::NullBuffer::from(

@@ -541,8 +541,8 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
             if matches!(agg.func, AggFunc::MinBy | AggFunc::MaxBy) {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
                     && fields.len() == 2
-                    && fields.iter().enumerate().all(|(i, f)| {
-                        (i == 1 && f.data_type() == &DataType::Null)
+                    && fields.iter().all(|f| {
+                        f.data_type() == &DataType::Null
                             || array_agg_scalar_type(&execution_data_type(f.data_type()))
                             || matches!(f.data_type(), DataType::Date32 | DataType::Float32)
                     })
@@ -704,6 +704,7 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinalAggregateValue {
+    Null,
     Histogram(Vec<(AggregateValue, i64)>),
     Count(u64),
     Numeric(Option<f64>),
@@ -3025,6 +3026,7 @@ impl KeyedExtreme {
             DataType::Int64 => 3,
             DataType::Float32 | DataType::Float64 => 4,
             DataType::Utf8 => 5,
+            DataType::Null => 6,
             DataType::Decimal128(_, scale) => 256 + i32::from(*scale),
             _ => 0,
         }
@@ -3147,6 +3149,7 @@ impl KeyedExtreme {
             (4, Null) => F::Numeric(None),
             (5, Utf8(s)) => F::Utf8(Some(s.clone())),
             (5, Null) => F::Utf8(None),
+            (6, Null) => F::Null,
             (k, Decimal128(v, scale)) if k == 256 + i32::from(*scale) => {
                 F::Decimal(Some(*v), *scale)
             }
@@ -7401,6 +7404,15 @@ impl BatchOperator for HashAggregate {
                             .collect::<Vec<_>>(),
                     )));
                 }
+                DataType::Null => {
+                    for (_, states) in &entries {
+                        if !matches!(&states[ai], AggregateState::Keyed(state) if state.kind == KeyedExtreme::kind(&DataType::Null) && state.pair[1] == AggregateValue::Null)
+                        {
+                            return Err(exec_err("expected a null keyed aggregate"));
+                        }
+                    }
+                    columns.push(arrow::array::new_null_array(&DataType::Null, entries.len()));
+                }
                 DataType::Boolean => {
                     let values = entries
                         .iter()
@@ -8142,6 +8154,28 @@ mod tests {
         };
         assert_eq!(h.pairs(), vec![(key.clone(), 40)]);
         assert!(h.add(key, i64::MAX, None, &mut reservations).is_err());
+    }
+
+    #[test]
+    fn arbitrary_merges_valid_values_before_nulls_in_either_order() {
+        let mut missing = KeyedExtreme::new(true, &DataType::Int32);
+        missing.pair = [AggregateValue::Bool(false), AggregateValue::Null];
+        let mut present = missing.clone();
+        present.pair = [AggregateValue::Bool(true), AggregateValue::Int32(42)];
+        let states = vec![
+            AggregateState::Keyed(missing),
+            AggregateState::Keyed(present),
+            AggregateState::Keyed(KeyedExtreme::new(true, &DataType::Null)),
+        ];
+        let mut bytes = Vec::new();
+        compact_state::encode_into(&states, &mut bytes).unwrap();
+        let restored = compact_state::decode(&bytes).unwrap();
+        assert_eq!(states, restored);
+        for (a, b) in [(0, 1), (1, 0)] {
+            let mut merged = restored[a].clone();
+            merged.merge(&restored[b]).unwrap();
+            assert_eq!(merged, states[1]);
+        }
     }
 
     #[test]

@@ -139,9 +139,12 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 .iter()
                 .fold(default, |w, (_, e)| w.common(expression(e, input)))
         }
-        Expr::Function { name, args } if name == "__KAVEON_EXTREME_PAIR" => args
-            .first()
-            .map_or(OutputType::Unknown, |v| expression(v, input)),
+        Expr::Function { name, args }
+            if matches!(name.as_str(), "__KAVEON_EXTREME_PAIR" | "__KAVEON_ANY_PAIR") =>
+        {
+            args.first()
+                .map_or(OutputType::Unknown, |v| expression(v, input))
+        }
         Expr::Function { name, args } => {
             if let Some((width, fixed)) = name
                 .strip_prefix("KAVEON_CAST_TEXT_")

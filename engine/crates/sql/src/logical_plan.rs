@@ -7182,6 +7182,11 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         args = vec![paired_argument(func, &name)?];
     }
 
+    if matches!(name.as_str(), "ANY_VALUE" | "ARBITRARY") {
+        args = vec![arbitrary_argument(func)?];
+        name = "MAX_BY".to_owned();
+    }
+
     // Trino's COUNT_IF(predicate) is COUNT(*) FILTER (WHERE predicate).
     // Lower it to the existing null-preserving COUNT path so local,
     // distributed, spill, and window execution retain one implementation.
@@ -7852,6 +7857,30 @@ fn normalize_tsql_time_literal(value: &str, style: u32) -> Option<String> {
     Some(format!("{hour:02}:{minute:02}:{second:02}{fraction}"))
 }
 
+// Reuse the mergeable MAX_BY state with a validity key. Build the key from
+// the evaluated array so a volatile argument is never evaluated twice.
+fn arbitrary_argument(func: &ast::Function) -> Result<Expr> {
+    let ast::FunctionArguments::List(list) = &func.args else {
+        return Err(sql_err("expected one value expression"));
+    };
+    if func.over.is_some() || !list.clauses.is_empty() || list.args.len() != 1 {
+        return Err(sql_err(
+            "expected one unordered, non-window value expression",
+        ));
+    }
+    let value = argument_expressions(func)
+        .next()
+        .ok_or_else(|| sql_err("expected one value expression"))?;
+    let mut args = vec![ast_expr_to_expr(value)?];
+    if let Some(filter) = &func.filter {
+        args.push(ast_expr_to_expr(filter)?);
+    }
+    Ok(Expr::Function {
+        name: "__KAVEON_ANY_PAIR".into(),
+        args,
+    })
+}
+
 /// Lower a supported aggregate `FILTER (WHERE predicate)` into the existing
 /// null-preserving CASE expression. This keeps aggregate execution and merge
 /// semantics unchanged: rows that fail the predicate contribute NULL, while
@@ -8323,6 +8352,8 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         | "REGR_INTERCEPT"
                 ) {
                     paired_argument(func, &name)?
+                } else if matches!(name.as_str(), "ANY_VALUE" | "ARBITRARY") {
+                    arbitrary_argument(func)?
                 } else if name == "ARRAY_AGG" {
                     arg
                 } else if let Some(filter) = &func.filter {
@@ -8432,7 +8463,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
-                    "MAX_BY" => AggregateExpr::MaxBy(arg),
+                    "MAX_BY" | "ANY_VALUE" | "ARBITRARY" => AggregateExpr::MaxBy(arg),
                     "CORR" => AggregateExpr::Corr(arg),
                     "COVAR_POP" => AggregateExpr::CovarPop(arg),
                     "COVAR_SAMP" => AggregateExpr::CovarSamp(arg),

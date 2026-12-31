@@ -1,0 +1,42 @@
+[
+  {
+    "name": "Arbitrary grouped nulls",
+    "sql": "SELECT g,any_value(v) AS probe FROM (VALUES (1,NULL),(1,7),(2,NULL)) t(g,v) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "Arbitrary empty",
+    "sql": "SELECT arbitrary(v) AS probe FROM (VALUES (1)) t(v) WHERE false"
+  },
+  {
+    "name": "Arbitrary filtered varchar",
+    "sql": "SELECT arbitrary(v) FILTER (WHERE k=1) AS probe FROM (VALUES (2,'no'),(1,NULL),(1,'yes')) t(k,v)"
+  },
+  {
+    "name": "Arbitrary none eligible",
+    "sql": "SELECT any_value(v) FILTER (WHERE k=3) AS probe FROM (VALUES (2,1),(1,2)) t(k,v)"
+  },
+  {
+    "name": "Arbitrary distinct",
+    "sql": "SELECT arbitrary(DISTINCT v) AS probe FROM (VALUES (NULL),(7),(7)) t(v)"
+  },
+  {
+    "name": "Arbitrary multiple",
+    "sql": "SELECT arbitrary(v) AS a,any_value(k) AS b FROM (VALUES (NULL,1),(2,NULL)) t(v,k)"
+  },
+  {
+    "name": "Arbitrary boolean",
+    "sql": "SELECT any_value(v) AS probe FROM (VALUES (NULL),(false)) t(v)"
+  },
+  {
+    "name": "Arbitrary decimal",
+    "sql": "SELECT arbitrary(v) AS probe FROM (VALUES (NULL),(DECIMAL '1.20')) t(v)"
+  },
+  {
+    "name": "Arbitrary null literal",
+    "sql": "SELECT any_value(NULL) AS probe"
+  },
+  {
+    "name": "Arbitrary constant",
+    "sql": "SELECT any_value(3) AS probe"
+  }
+]

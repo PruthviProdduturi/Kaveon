@@ -1,6 +1,7 @@
 """Unit tests for local Trino SQL differential normalization and safety."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from dateutil.relativedelta import relativedelta
 from decimal import Decimal
 import argparse
 import sys
@@ -21,6 +22,19 @@ from benchmarks.sql import compare as parity
 
 
 class TrinoSqlParityTests(unittest.TestCase):
+    def test_interval_units_and_precision(self):
+        self.assertEqual(parity.normalize_value([
+            timedelta(days=999999, microseconds=1), timedelta(microseconds=-1),
+            relativedelta(years=-2, months=-3), relativedelta(months=14),
+        ]), [
+            {"interval_microseconds": 999999 * 86400000000 + 1},
+            {"interval_microseconds": -1},
+            {"interval_months": -27}, {"interval_months": 14},
+        ])
+        for mixed in (relativedelta(months=2, days=1), relativedelta(year=2000)):
+            with self.assertRaises(TypeError):
+                parity.normalize_value(mixed)
+
     def test_progress_survives_legacy_windows_stdout(self):
         with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stream:
             with mock.patch.object(sys, "stdout", stream):
@@ -34,11 +48,11 @@ class TrinoSqlParityTests(unittest.TestCase):
             *parity.DEFAULT_FIXTURES, fixtures / "sql-equations.json", *sorted(fixtures.glob("*-signatures.json")),
             fixtures / "statistical-edges.json", fixtures / "padding-edges.json", fixtures / "text-edges.json",
             fixtures / "url-edges.json", fixtures / "text-overloads.json", fixtures / "json-edges.json",
-            fixtures / "array-edges.json",
+            fixtures / "array-edges.json", fixtures / "arbitrary-edges.json",
             fixtures / "keyed-extrema.json", fixtures / "histogram.json",
             fixtures / "numeric-edges.json", fixtures / "bitwise-aggregates.json", fixtures / "regression.json",
         ])
-        self.assertGreaterEqual(len(cases), 1063)
+        self.assertGreaterEqual(len(cases), 1087)
         for case in cases:
             self.assertTrue(case["sql"].strip().upper().startswith(("SELECT ", "WITH ", "VALUES ", "(")),
                             case["name"])
