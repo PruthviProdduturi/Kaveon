@@ -50,3 +50,11 @@ Receipts and detailed local ledger are currently under `C:/temp/kaveon-arrow60-p
 - Worktree has about 150 modified tracked files, 49 additional untracked source/doc files, plus 1,280 untracked generated files under root `qualification-lake/`.
 - Do not stage the generated `qualification-lake/` data. Preserve the existing dirty worktree, reconcile source changes on top of current `origin/dev`, review for secrets, run gates, then push and merge only after checks pass.
 - No source changes have been pushed or merged by this handoff update.
+
+## Checkpoint status — 2026-12-30
+
+- The full source/documentation snapshot is committed as `ca965e226f9d206fc822ee2f831367d00a825dd1` on `codex/engine-qualification-handoff-20261230`, and that branch is pushed to `origin`.
+- Draft PR: https://github.com/PruthviProdduturi/Kaveon/pull/62. It is currently marked conflicting against `dev`; a local merge trial found conflicts in product docs, Engine server and qualification code, Helm charts, and Studio docs. The trial was aborted, leaving the pushed checkpoint intact.
+- GitHub currently reports no checks for the draft PR. The complete workspace and release gates still need to be rerun after reconciling against current `dev`.
+- The generated local `qualification-lake/` Parquet fixture is excluded by `.gitignore`; raw reports and the detailed ledger remain under `C:/temp` and are not in the Git snapshot. The summary metrics and reproducibility limits above are tracked, but the raw receipts will need to be transferred separately if the next machine needs them.
+- The worktree is clean after pushing the snapshot. No merge to `dev` has happened yet.
