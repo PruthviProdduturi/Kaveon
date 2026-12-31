@@ -1,0 +1,150 @@
+[
+  {
+    "name": "ST_Point(double, double) -> geometry",
+    "sql": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2') AS probe"
+  },
+  {
+    "name": "ST_Point(double, double, double) -> geometry",
+    "sql": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25') AS probe"
+  },
+  {
+    "name": "ST_Point(double, double, double, integer) -> geometry",
+    "sql": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_Point(double, double, integer) -> geometry",
+    "sql": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2', CAST(4326 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_GeometryFromText(varchar) -> geometry",
+    "sql": "SELECT ST_GeometryFromText('POINT (1.5 -2)') AS probe"
+  },
+  {
+    "name": "ST_GeomFromEWKT(varchar) -> geometry",
+    "sql": "SELECT ST_GeomFromEWKT('SRID=4326;POINT Z (1.5 -2 3.25)') AS probe"
+  },
+  {
+    "name": "ST_GeomFromBinary(varbinary) -> geometry",
+    "sql": "SELECT ST_GeomFromBinary(X'00000000013ff8000000000000c000000000000000') AS probe"
+  },
+  {
+    "name": "ST_AsText(geometry) -> varchar",
+    "sql": "SELECT ST_AsText(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_AsEWKT(geometry) -> varchar",
+    "sql": "SELECT ST_AsEWKT(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_AsBinary(geometry) -> varbinary",
+    "sql": "SELECT ST_AsBinary(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_AsEWKB(geometry) -> varbinary",
+    "sql": "SELECT ST_AsEWKB(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_SetSRID(geometry, integer) -> geometry",
+    "sql": "SELECT ST_SetSRID(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25'), CAST(4326 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_SRID(geometry) -> integer",
+    "sql": "SELECT ST_SRID(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_X(geometry) -> double",
+    "sql": "SELECT ST_X(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_Y(geometry) -> double",
+    "sql": "SELECT ST_Y(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_Z(geometry) -> double",
+    "sql": "SELECT ST_Z(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_XMin(geometry) -> double",
+    "sql": "SELECT ST_XMin(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_YMin(geometry) -> double",
+    "sql": "SELECT ST_YMin(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_XMax(geometry) -> double",
+    "sql": "SELECT ST_XMax(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_YMax(geometry) -> double",
+    "sql": "SELECT ST_YMax(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_IsEmpty(geometry) -> boolean",
+    "sql": "SELECT ST_IsEmpty(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_IsValid(geometry) -> boolean",
+    "sql": "SELECT ST_IsValid(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_IsSimple(geometry) -> boolean",
+    "sql": "SELECT ST_IsSimple(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_Dimension(geometry) -> tinyint",
+    "sql": "SELECT ST_Dimension(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_CoordDim(geometry) -> tinyint",
+    "sql": "SELECT ST_CoordDim(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_NumPoints(geometry) -> bigint",
+    "sql": "SELECT ST_NumPoints(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_NumGeometries(geometry) -> integer",
+    "sql": "SELECT ST_NumGeometries(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_GeometryType(geometry) -> varchar",
+    "sql": "SELECT ST_GeometryType(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_Distance(geometry, geometry) -> double",
+    "sql": "SELECT ST_Distance(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Equals(geometry, geometry) -> boolean",
+    "sql": "SELECT ST_Equals(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Disjoint(geometry, geometry) -> boolean",
+    "sql": "SELECT ST_Disjoint(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Intersects(geometry, geometry) -> boolean",
+    "sql": "SELECT ST_Intersects(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Within(geometry, geometry) -> boolean",
+    "sql": "SELECT ST_Within(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Contains(geometry, geometry) -> boolean",
+    "sql": "SELECT ST_Contains(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "ST_Force2D(geometry) -> geometry",
+    "sql": "SELECT ST_Force2D(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe"
+  },
+  {
+    "name": "ST_Force3D(geometry) -> geometry",
+    "sql": "SELECT ST_Force3D(ST_Point(DOUBLE '1.5', DOUBLE '-2')) AS probe"
+  },
+  {
+    "name": "ST_Force3D(geometry, double) -> geometry",
+    "sql": "SELECT ST_Force3D(ST_Point(DOUBLE '1.5', DOUBLE '-2'), DOUBLE '4.5') AS probe"
+  }
+]

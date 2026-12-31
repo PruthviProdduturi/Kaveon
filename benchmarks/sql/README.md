@@ -37,3 +37,23 @@ python benchmarks/sql/map_latency.py @endpoints --kaveon-binary engine/target/de
 ```
 
 Each query builds a map, transforms its keys or values and returns the entry count. The timer includes the client round trip. Seven samples alternate engine order. The median excludes the first sample, which does not establish a cold start. A separate untimed query verifies the complete transformed map and schema. The report is written only if all checks pass.
+
+## Spatial point comparisons
+
+The spatial fixtures exercise point geometry through the SQL client. Run them separately using the loopback endpoints above.
+
+```powershell
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/spatial-signatures.json --fixture benchmarks/sql/fixtures/spatial-edges.json --clients 8 --rounds 3 --output engine/audit/points.json
+```
+
+The third argument of `ST_Point` selects an overload. An integer supplies a spatial reference identifier (SRID). A double supplies elevation. The four-argument form carries both. This query makes the distinction visible.
+
+```sql
+SELECT ST_AsEWKT(ST_Point(1, 2, 4326)) AS with_srid,
+       ST_AsEWKT(ST_Point(1, 2, 3e0)) AS with_z,
+       ST_AsEWKT(ST_Point(1, 2, 3e0, 4326)) AS with_both
+```
+
+Raw point display uses XY coordinates. The fixtures check elevation and SRID separately through accessors and extended text and binary formats. Distance uses planar XY coordinates in the supplied units. Matching an SRID does not reproject coordinates or convert degrees into metres.
+
+The examples cover points only. A signature that accepts geometry also needs independent tests for lines, polygons and collections before any broader compatibility claim. Spherical geography, measure coordinates (M and ZM) and distributed spatial joins remain outside this suite.

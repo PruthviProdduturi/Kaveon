@@ -5,6 +5,7 @@ pub mod exchange;
 pub mod expr_eval;
 pub mod filter;
 pub mod final_merge;
+pub mod geometry;
 pub mod incremental_aggregate;
 pub mod join;
 pub mod lateral_unnest;
