@@ -5748,6 +5748,17 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
                     }],
                 });
             }
+            // Use the spatial constructor to retain the Arrow geometry tag
+            // for a typed NULL without allowing unrelated casts to geometry.
+            if matches!(inner, Expr::Literal(ScalarValue::Null))
+                && matches!(data_type, ast::DataType::Custom(name, params)
+                    if params.is_empty() && name.to_string().eq_ignore_ascii_case("geometry"))
+            {
+                return Ok(Expr::Function {
+                    name: "ST_GEOMETRYFROMTEXT".into(),
+                    args: vec![inner],
+                });
+            }
             if matches!(data_type,ast::DataType::Custom(name,params) if params.is_empty() && name.to_string().eq_ignore_ascii_case("ipaddress"))
             {
                 return Ok(Expr::Function {

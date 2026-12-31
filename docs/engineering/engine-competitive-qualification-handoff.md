@@ -1,12 +1,34 @@
 # Engine competitive qualification handoff
 
-Updated: 2026-12-30
+Updated December 31, 2026
 
-## Objective
+## Resume from dev
 
-Qualify Kaveon Engine against Trino and Fabric Warehouse on declared workloads. Require exact result, schema, and error compatibility; compare matched cold and warm latency, throughput, failures, and resource use. Keep performance claims scoped to the workloads and environments actually measured.
+Use the personal repository and local Docker. The active comparison is Trino 483. Fabric is deferred. Keep raw reports under ignored `engine/audit/`. PR #62 has merged. Earlier candidate notes below are historical.
 
-## Verified local 504M-row evidence
+- **SQL correctness.** The last full run before the surface-point addition matched 15,567 of 15,627 executions across three rounds. Investigate 19 reference errors and one spherical distance difference per round. The latter is the pair (-85.5648, -48.414) to (21.0056, -155.2275) in latitude/longitude order. The reference sine at latitude 21.0056 differs by one rounding step from the high-precision calculation. Keep the discrepancy in the exact comparison.
+- **New coverage.** `ST_PointOnSurface` and typed geometry NULLs passed 66 of 66 focused comparisons, including schemas. Next cover missing spatial operations, set and quantile digests, and higher-order aggregates. Check non-deterministic functions separately for type and invariants.
+- **T-SQL.** The 201-case read corpus includes 196 planner cases and five expected rejections. Verify results and errors against a live SQL Server before making a broader claim. Federation, client type coverage and transaction recovery still require separate execution tests.
+- **Delta.** Snapshot 1 is the second table commit. The personal storage inventory recorded 17 Delta tables and 142 active files with none missing. Recheck current manifests on the target installation. Reader protocol 3 support is limited to the [documented subset](../engine/storage-and-catalogs.md#delta-table-versions).
+- **Performance.** PR #155 ran the 504M grouped checksum with 2 and 4 workers, matching aggregate limits at 4 CPU / 8 GiB and 8 CPU / 16 GiB respectively. Both configurations passed all 12 mixed requests with exact schemas and rows. At four workers Kaveon and Trino handled 1.93 and 1.14 queries/s respectively. Warm medians were 1.029 and 1.042 seconds. Guest-cache-evicted medians were 1.096 and 0.984 seconds. Repeat cold reads, concurrency, spill, worker loss and resource-cost measurements before generalizing.
+
+### Replay on a new machine
+
+Follow the [SQL harness setup](../../benchmarks/sql/README.md) to start the local servers. From the repository root, supply the two local endpoints and the path to the exact server binary in the environment variables below. The known-gaps file is metadata and the T-SQL bit tests use a separate dialect.
+
+```powershell
+$fixtures = Get-ChildItem benchmarks/sql/fixtures/*.json |
+    Where-Object Name -NotIn 'bit-fields-tsql.json','trino-sql-known-gaps.json' |
+    Sort-Object Name | ForEach-Object { '--fixture', $_.FullName }
+python benchmarks/sql/compare.py --kaveon $env:KAVEON_URL --trino $env:TRINO_URL --kaveon-binary $env:KAVEON_BINARY --clients 8 --rounds 3 --signature-coverage @fixtures --output engine/audit/replay.json
+python scripts/validate-tsql-compatibility-tracker.py
+python benchmarks/sql/export_examples.py --check
+node scripts/validate-docs.mjs
+```
+
+Compare failures by query and response, including types, NULLs and error codes. A nonzero replay exit requires inspection. See [distributed qualification](../../engine/qualification/README.md) for the separate 504M setup.
+
+## Earlier isolated candidate (historical)
 
 All listed runs use the same Delta snapshot version 1 manifest (`bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92`), pinned Trino 483, four Kaveon workers, and matched aggregate limits of 4 CPU / 8 GiB. Every completed run below passed exact result and schema comparison on the distributed Engine path. “Cold” means verified guest page-cache eviction on a shared Docker volume; Docker Desktop host, filesystem, and device caches were not controlled.
 
@@ -34,7 +56,7 @@ Receipts and detailed local ledger are currently under `C:/temp/kaveon-arrow60-p
 - After the buffer tweak, the storage crate suite passed (199 passed, 3 ignored), its focused test passed, formatting passed, and the listed 504M comparisons passed.
 - The full workspace suite and release checks have not been rerun after the buffer tweak on the candidate as a whole.
 
-## Open work, in order
+## Earlier candidate work (historical)
 
 1. Finish the `F08` buffer/parallelism investigation. The attempted 4-way fanout repeat is incomplete after Docker Desktop restarted; its report must not be treated as evidence.
 2. Reconcile the isolated candidate and local changes against current `origin/dev`; inspect conflicts and preserve all work before any branch movement.
@@ -58,16 +80,3 @@ Receipts and detailed local ledger are currently under `C:/temp/kaveon-arrow60-p
 - GitHub currently reports no checks for the draft PR. The complete workspace and release gates still need to be rerun after reconciling against current `dev`.
 - Sanitized machine-readable receipts are tracked in `docs/engineering/evidence/engine-504m-local-receipts-2026-12-09.json`. They retain run IDs, SQL, exact result hashes, per-sample timings, image digests, resource limits, fixture manifest hashes, and validation flags while omitting local filesystem paths. The original detailed ledger and raw reports remain under `C:/temp`; they are optional for the handoff. The 504M fixture/data mirror is machine-local and excluded from Git; restore it from the authorized source or regenerate it before rerunning the workload.
 - The worktree is clean after pushing the snapshot. No merge to `dev` has happened yet.
-
-## Latest continuation status — 2026-12-30
-
-- Work is on the personal GitHub remote `PruthviProdduturi/Kaveon`, branch `codex/engine-qualification-handoff-20261230`. No work Azure account or Azure resource was used.
-- The branch was reconciled with `origin/dev` in merge commit `b9fbd67d5`, then pushed. PR #62 is open and marked ready for review. A Trino response-shape fix is in `9a852c3b4`; Clippy cleanup is in `a7c80043c`.
-- Local evidence after reconciliation: 110 Trino-focused Rust tests passed; 104 qualification Python tests passed; workspace Clippy and formatting passed; documentation validation passed (128 Markdown files, 54 routes, 10 SVGs). GitHub CI passed API, web, Helm, and secret scan on the latest pushed commit.
-- The latest Engine CI run failed one Linux storage test, not a result comparison: buffered mmap reads count bytes fetched into the buffer, while the old assertion counted only the bytes consumed by the caller (1058 observed versus 28 expected). The output bytes were correct. The assertion is being updated to check the buffer prefetch plus the explicit 12-byte range; the Linux-only test still needs a green CI run.
-- The full Docker/Trino client contract workflow was still running at the last check. Merge to `dev` is pending a green Engine run and completion of that workflow; Engine build/release jobs were skipped after the test failure.
-- Studio's “Reading compiled context” label is a pending read, not proof an artifact was deleted. The affected reads are `GET /api/v1/dlm/coverage` and `GET /api/v1/datasets/{id}/dlm`. The dataset hook had no timeout and treated non-404 failures as “not built.” Local changes now add a 15-second timeout, a retry action, and a separate unavailable state; a last successfully read artifact stays visible during refresh or a transient failure. Verify the actual personal deployment's Network response before regenerating any dataset; no personal deployment credentials or URL were available in this handoff session.
-- Compiled context persistence is split: KaveonDB owns dataset, definition, and ready-run records; a run points to an immutable artifact object in ADLS (or the persistent product volume in local Docker). Lake table files alone do not include DLM context. A read returning HTTP 500 is an operational failure, not a valid “no context” result.
-- Local Docker inspection found 10 dataset, 10 definition, and 10 run records, but each current ready run pointed to an absent artifact version in the configured persistent volume. Other DLM object versions existed for some IDs but did not match the run records' referenced versions. This proves the local product-record and artifact copies are out of sync; it does not establish the personal deployment's state. Before claiming DLM state was migrated, reconcile or regenerate the artifacts against their current KaveonDB definitions and verify each run's path and SHA-256.
-- A local force-generation pilot for dataset 15 was invoked outside an authenticated request context. Artifact publication wrote an unreferenced immutable `v5` object, then KaveonDB correctly rejected the run transaction because the test invocation lacked the caller's Entra principal. The existing run record was unchanged; the normal authenticated generation path skips occupied orphan versions. Do not reuse the diagnostic identity for a repair run.
-- Current closure: finish local type/format checks, push the Linux assertion and loading-state fix to the personal GitHub branch, rerun CI, confirm the container stock-Trino contract, then merge PR #62 into `dev`. Keep the 504M evidence scoped to the exact local workload; the broad comparison goal remains open.

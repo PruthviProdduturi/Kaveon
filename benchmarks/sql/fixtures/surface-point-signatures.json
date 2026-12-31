@@ -1,0 +1,6 @@
+[
+  {
+    "name": "ST_PointOnSurface(geometry) -> geometry",
+    "sql": "SELECT ST_PointOnSurface(ST_GeometryFromText('POLYGON ((0 0,0 10,10 10,10 0,0 0),(2 2,2 8,8 8,8 2,2 2))')) AS probe"
+  }
+]

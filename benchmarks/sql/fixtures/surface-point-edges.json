@@ -1,0 +1,86 @@
+[
+  {
+    "name": "surface point POINT EMPTY",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POINT EMPTY'))) AS anchor"
+  },
+  {
+    "name": "surface point MULTIPOINT EMPTY",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;MULTIPOINT EMPTY'))) AS anchor"
+  },
+  {
+    "name": "surface point LINESTRING EMPTY",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;LINESTRING EMPTY'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON EMPTY",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON EMPTY'))) AS anchor"
+  },
+  {
+    "name": "surface point POINT (1 2)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POINT (1 2)'))) AS anchor"
+  },
+  {
+    "name": "surface point MULTIPOINT ((1 2),(3 4))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;MULTIPOINT ((1 2),(3 4))'))) AS anchor"
+  },
+  {
+    "name": "surface point LINESTRING (1 2,3 4)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;LINESTRING (1 2,3 4)'))) AS anchor"
+  },
+  {
+    "name": "surface point LINESTRING (1 2,4 5,3 4)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;LINESTRING (1 2,4 5,3 4)'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON ((0 0,0 10,10 10,10 0,0 0),(2 2,2 8,8 8,8 2,2 2))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON ((0 0,0 10,10 10,10 0,0 0),(2 2,2 8,8 8,8 2,2 2))'))) AS anchor"
+  },
+  {
+    "name": "surface point POINT Z (1 2 3)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POINT Z (1 2 3)'))) AS anchor"
+  },
+  {
+    "name": "surface point LINESTRING Z (1 2 3,3 4 5)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;LINESTRING Z (1 2 3,3 4 5)'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON ((0 0,0 0,0 0,0 0))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON ((0 0,0 0,0 0,0 0))'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON ((0 0,6 0,6 5,4 5,4 2,2 2,2 5,0 5,0 0))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON ((0 0,6 0,6 5,4 5,4 2,2 2,2 5,0 5,0 0))'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON ((0 0,6 0,1 5,0 0))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON ((0 0,6 0,1 5,0 0))'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON Z ((0 0 1,6 0 1,1 5 1,0 0 1))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON Z ((0 0 1,6 0 1,1 5 1,0 0 1))'))) AS anchor"
+  },
+  {
+    "name": "surface point POLYGON ((0 0,4 0,4 2,0 4,0 0))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;POLYGON ((0 0,4 0,4 2,0 4,0 0))'))) AS anchor"
+  },
+  {
+    "name": "surface point MULTIPOINT ((10 10),(1 1),(3 4))",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;MULTIPOINT ((10 10),(1 1),(3 4))'))) AS anchor"
+  },
+  {
+    "name": "surface point LINESTRING (0 0,1 1,2 2,3 3)",
+    "sql": "SELECT ST_AsEWKT(ST_PointOnSurface(ST_GeomFromEWKT('SRID=4326;LINESTRING (0 0,1 1,2 2,3 3)'))) AS anchor"
+  },
+  {
+    "name": "surface point null",
+    "sql": "SELECT ST_PointOnSurface(CAST(NULL AS Geometry)) AS anchor"
+  },
+  {
+    "name": "geometry null type",
+    "sql": "SELECT CAST(NULL AS Geometry) AS anchor"
+  },
+  {
+    "name": "surface point mixed rows",
+    "sql": "SELECT id, ST_AsText(ST_PointOnSurface(ST_GeometryFromText(wkt))) AS anchor FROM (VALUES (1,'POINT EMPTY'), (2,NULL), (3,'LINESTRING (0 0,1 1,2 2,0 0)'), (4,'POLYGON ((0 0,4 0,4 2,0 4,0 0))'), (5,'MULTIPOINT ((1 1),(3 3))')) AS t(id,wkt) ORDER BY id"
+  }
+]
