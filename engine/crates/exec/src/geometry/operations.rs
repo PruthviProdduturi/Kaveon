@@ -4,22 +4,25 @@ impl Shape {
     pub(super) fn srid(&self) -> i32 {
         match self {
             Self::Point(p) => p.srid,
-            Self::Line(_, id) | Self::Polygon(_, id) => *id,
+            Self::MultiPoint(_, id) | Self::Line(_, id) | Self::Polygon(_, id) => *id,
         }
     }
     pub(super) fn vertices(&self) -> impl Iterator<Item = &Point> {
         let (points, rings): (&[Point], &[Vec<Point>]) = match self {
             Self::Point(p) if p.empty => (&[], &[]),
             Self::Point(p) => (std::slice::from_ref(p), &[]),
-            Self::Line(v, _) => (v, &[]),
+            Self::MultiPoint(v, _) | Self::Line(v, _) => (v, &[]),
             Self::Polygon(v, _) => (&[], v),
         };
-        points.iter().chain(rings.iter().flatten())
+        points
+            .iter()
+            .filter(|p| !p.empty)
+            .chain(rings.iter().flatten())
     }
     pub(super) fn transform(&mut self, mut f: impl FnMut(&mut Point)) {
         match self {
             Self::Point(p) => f(p),
-            Self::Line(v, _) => v.iter_mut().for_each(f),
+            Self::MultiPoint(v, _) | Self::Line(v, _) => v.iter_mut().for_each(f),
             Self::Polygon(v, _) => v.iter_mut().flatten().for_each(f),
         }
     }
@@ -127,6 +130,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         "ST_GEOMETRYTYPE" => Ok(Arc::new(StringArray::from_iter(iter.map(|s| {
             s.map(|s| match s {
                 Shape::Point(_) => "ST_Point",
+                Shape::MultiPoint(..) => "ST_MultiPoint",
                 Shape::Line(..) => "ST_LineString",
                 Shape::Polygon(..) => "ST_Polygon",
             })
@@ -134,6 +138,30 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         "ST_NUMPOINTS" => Ok(Arc::new(Int64Array::from_iter(
             iter.map(|s| s.map(|s| s.vertices().count() as i64)),
         ))),
+        "ST_ISSIMPLE" | "ST_ISVALID" => {
+            let mut results = Vec::with_capacity(n);
+            for row in rows.iter() {
+                let Some(s) = row else {
+                    results.push(None);
+                    continue;
+                };
+                let simple = match s {
+                    Shape::Point(_) | Shape::MultiPoint(..) if name == "ST_ISVALID" => {
+                        s.vertices().all(|p| p.x.is_finite() && p.y.is_finite())
+                    }
+                    Shape::Point(_) => true,
+                    Shape::MultiPoint(..) => {
+                        let key = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
+                        let mut seen = std::collections::HashSet::new();
+                        s.vertices().all(|p| seen.insert((key(p.x), key(p.y))))
+                    }
+                    Shape::Line(line, _) if name == "ST_ISSIMPLE" => planar::is_simple(line),
+                    _ => return Err(invalid()),
+                };
+                results.push(Some(simple))
+            }
+            Ok(Arc::new(BooleanArray::from(results)))
+        }
         "ST_ISEMPTY" => Ok(Arc::new(BooleanArray::from_iter(
             iter.map(|s| s.map(|s| s.vertices().next().is_none())),
         ))),
@@ -141,6 +169,12 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             s.map(|s| {
                 if name == "ST_SRID" {
                     s.srid()
+                } else if let Shape::MultiPoint(points, _) = s {
+                    if s.vertices().next().is_some() {
+                        points.len() as i32
+                    } else {
+                        0
+                    }
                 } else {
                     i32::from(s.vertices().next().is_some())
                 }
@@ -150,7 +184,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             s.map(|s| {
                 if name == "ST_DIMENSION" {
                     match s {
-                        Shape::Point(_) => 0,
+                        Shape::Point(_) | Shape::MultiPoint(..) => 0,
                         Shape::Line(..) => 1,
                         Shape::Polygon(..) => 2,
                     }
@@ -186,7 +220,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                 let Some(s) = s else { continue };
                 if name == "ST_SETSRID" {
                     let id = param.as_ref().unwrap().as_primitive::<Int32Type>().value(i);
-                    if let Shape::Line(_, v) | Shape::Polygon(_, v) = s {
+                    if let Shape::MultiPoint(_, v) | Shape::Line(_, v) | Shape::Polygon(_, v) = s {
                         *v = id
                     }
                     s.transform(|p| p.srid = id);

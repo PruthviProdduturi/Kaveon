@@ -1,0 +1,158 @@
+[
+  {
+    "name": "polyline encode classic",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (-120.2 38.5, -120.95 40.7, -126.453 43.252)')) AS probe"
+  },
+  {
+    "name": "polyline round trip classic",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (-120.2 38.5, -120.95 40.7, -126.453 43.252)'))) AS probe"
+  },
+  {
+    "name": "polyline encode negative coordinates",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (-1.234567 -8.765432, -1.234564 -8.765437)')) AS probe"
+  },
+  {
+    "name": "polyline round trip negative coordinates",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (-1.234567 -8.765432, -1.234564 -8.765437)'))) AS probe"
+  },
+  {
+    "name": "polyline encode negative deltas",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (12 15, 10 3, -5 -12)')) AS probe"
+  },
+  {
+    "name": "polyline round trip negative deltas",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (12 15, 10 3, -5 -12)'))) AS probe"
+  },
+  {
+    "name": "polyline encode duplicate coordinates",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 0 0, 1 1, 1 1)')) AS probe"
+  },
+  {
+    "name": "polyline round trip duplicate coordinates",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 0 0, 1 1, 1 1)'))) AS probe"
+  },
+  {
+    "name": "polyline encode half units",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 0.000005 -0.000005, 0.000015 -0.000015)')) AS probe"
+  },
+  {
+    "name": "polyline round trip half units",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 0.000005 -0.000005, 0.000015 -0.000015)'))) AS probe"
+  },
+  {
+    "name": "polyline encode precision collapse",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (1.000001 2.000001, 1.000002 2.000002)')) AS probe"
+  },
+  {
+    "name": "polyline round trip precision collapse",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (1.000001 2.000001, 1.000002 2.000002)'))) AS probe"
+  },
+  {
+    "name": "polyline encode dateline",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (180 -90, -180 90)')) AS probe"
+  },
+  {
+    "name": "polyline round trip dateline",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (180 -90, -180 90)'))) AS probe"
+  },
+  {
+    "name": "polyline encode outside geographic range",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 181 91)')) AS probe"
+  },
+  {
+    "name": "polyline round trip outside geographic range",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 181 91)'))) AS probe"
+  },
+  {
+    "name": "polyline encode closed",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 1 1, 2 0, 0 0)')) AS probe"
+  },
+  {
+    "name": "polyline round trip closed",
+    "sql": "SELECT from_encoded_polyline(to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 1 1, 2 0, 0 0)'))) AS probe"
+  },
+  {
+    "name": "polyline encode empty",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "polyline encode Z",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING Z (0 0 1, 1 2 3)')) AS probe"
+  },
+  {
+    "name": "polyline encode SRID",
+    "sql": "SELECT to_encoded_polyline(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326)) AS probe"
+  },
+  {
+    "name": "polyline encode null",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "polyline decode null",
+    "sql": "SELECT from_encoded_polyline(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "polyline decode nullable batch",
+    "sql": "SELECT from_encoded_polyline(value_text) AS probe FROM (VALUES (1, '??_seK_ibE'), (2, NULL), (3, ''), (4, '@@BB')) AS t(id, value_text) ORDER BY id"
+  },
+  {
+    "name": "polyline decode empty",
+    "sql": "SELECT from_encoded_polyline('') AS probe"
+  },
+  {
+    "name": "polyline decode one origin",
+    "sql": "SELECT from_encoded_polyline('??') AS probe"
+  },
+  {
+    "name": "polyline decode one nonzero point",
+    "sql": "SELECT from_encoded_polyline('_seK_ibE') AS probe"
+  },
+  {
+    "name": "polyline decode two identical points",
+    "sql": "SELECT from_encoded_polyline('????') AS probe"
+  },
+  {
+    "name": "polyline decode classic",
+    "sql": "SELECT from_encoded_polyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@') AS probe"
+  },
+  {
+    "name": "polyline decode negative steps",
+    "sql": "SELECT from_encoded_polyline('@@BB') AS probe"
+  },
+  {
+    "name": "polyline decode longitude changes",
+    "sql": "SELECT from_encoded_polyline('?A?B') AS probe"
+  },
+  {
+    "name": "polyline decode low ASCII punctuation",
+    "sql": "SELECT from_encoded_polyline('!!!!') AS probe"
+  },
+  {
+    "name": "polyline decode low ASCII digits",
+    "sql": "SELECT from_encoded_polyline('1234') AS probe"
+  },
+  {
+    "name": "polyline decode spaces",
+    "sql": "SELECT from_encoded_polyline('    ') AS probe"
+  },
+  {
+    "name": "polyline decode overlong zero",
+    "sql": "SELECT from_encoded_polyline('_??_??') AS probe"
+  },
+  {
+    "name": "polyline reject point",
+    "sql": "SELECT to_encoded_polyline(ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "polyline reject empty point",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "polyline reject polygon",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')) AS probe"
+  },
+  {
+    "name": "polyline reject empty polygon",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  }
+]

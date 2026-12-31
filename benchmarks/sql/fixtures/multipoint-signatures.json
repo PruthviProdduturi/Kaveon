@@ -1,0 +1,14 @@
+[
+  {
+    "name": "ST_Geometries(geometry) -> array(geometry)",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "ST_GeometryN(geometry, integer) -> geometry",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))'), CAST(2 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_MultiPoint(array(geometry)) -> geometry",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(0, 0), ST_Point(3, 4), ST_Point(6, 4)]) AS probe"
+  }
+]

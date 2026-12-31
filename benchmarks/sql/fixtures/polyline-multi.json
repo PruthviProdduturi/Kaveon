@@ -1,0 +1,30 @@
+[
+  {
+    "name": "polyline multipoint empty",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "polyline multipoint single",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTIPOINT ((-1.5 0.25))')) AS probe"
+  },
+  {
+    "name": "polyline multipoint ordinary",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTIPOINT ((0 0), (1 2))')) AS probe"
+  },
+  {
+    "name": "polyline multipoint negative",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTIPOINT ((-1 -2), (-4 -6), (0 0))')) AS probe"
+  },
+  {
+    "name": "polyline multipoint duplicate",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTIPOINT ((0 0), (0 0))')) AS probe"
+  },
+  {
+    "name": "polyline reject multiline",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('MULTILINESTRING ((0 0, 1 2))')) AS probe"
+  },
+  {
+    "name": "polyline reject collection",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('GEOMETRYCOLLECTION EMPTY')) AS probe"
+  }
+]

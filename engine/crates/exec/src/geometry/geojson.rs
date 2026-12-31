@@ -36,7 +36,7 @@ pub(super) fn parse_shape(input: &str) -> Result<Option<Shape>> {
     };
     match geometry.get("type").and_then(Value::as_str) {
         Some("Point") => {}
-        Some("LineString") | Some("Polygon") => {
+        Some("MultiPoint") | Some("LineString") | Some("Polygon") => {
             let bad = || invalid("Expected coordinate arrays");
             let coords = match geometry.get("coordinates") {
                 None | Some(Value::Null) => &[][..],
@@ -44,7 +44,7 @@ pub(super) fn parse_shape(input: &str) -> Result<Option<Shape>> {
                 _ => return Err(bad()),
             };
             let line = |values: &[Value]| -> Result<Vec<Point>> {
-                if values.len() == 1 {
+                if values.len() == 1 && geometry["type"] != "MultiPoint" {
                     return Err(invalid("Line needs two vertices"));
                 }
                 values
@@ -62,6 +62,9 @@ pub(super) fn parse_shape(input: &str) -> Result<Option<Shape>> {
                     })
                     .collect()
             };
+            if geometry["type"] == "MultiPoint" {
+                return Ok(Some(Shape::MultiPoint(line(coords)?, srid)));
+            }
             if geometry["type"] == "LineString" {
                 return Ok(Some(Shape::Line(line(coords)?, srid)));
             }
@@ -167,6 +170,10 @@ pub(super) fn render_shape(s: &Shape) -> Result<Option<String>> {
             if i > 0 {
                 out.push(',')
             }
+            if p.empty {
+                out.push_str("[]");
+                continue;
+            }
             out.push('[');
             out.push_str(&ordinate(p.x));
             out.push(',');
@@ -182,6 +189,7 @@ pub(super) fn render_shape(s: &Shape) -> Result<Option<String>> {
     }
     let (kind, coords) = match s {
         Shape::Point(p) => return render(*p),
+        Shape::MultiPoint(v, _) => ("MultiPoint", line(v)),
         Shape::Line(v, _) => ("LineString", line(v)),
         Shape::Polygon(rings, _) => (
             "Polygon",

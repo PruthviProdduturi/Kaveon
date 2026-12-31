@@ -4,6 +4,7 @@ mod access;
 mod construct;
 mod operations;
 mod planar;
+mod polyline;
 mod shapes;
 use operations::{read_shape, shape_column};
 use shapes::Shape;
@@ -160,12 +161,17 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         ));
     }
     match name {
-        "ST_LINESTRING" | "ST_MAKELINE" | "ST_MAKEPOLYGON" => {
+        "TO_ENCODED_POLYLINE" | "FROM_ENCODED_POLYLINE" => {
+            return polyline::evaluate(name, args, n);
+        }
+        "ST_MULTIPOINT" | "ST_LINESTRING" | "ST_MAKELINE" | "ST_MAKEPOLYGON" => {
             return construct::evaluate(name, args, n);
         }
-        "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN"
-        | "ST_EXTERIORRING" | "ST_INTERIORRINGN" | "ST_NUMINTERIORRING" | "ST_ISCLOSED"
-        | "ST_ISRING" | "ST_CENTROID" => return access::evaluate(name, args, n),
+        "ST_GEOMETRIES" | "ST_GEOMETRYN" | "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT"
+        | "ST_ENDPOINT" | "ST_POINTN" | "ST_EXTERIORRING" | "ST_INTERIORRINGN"
+        | "ST_NUMINTERIORRING" | "ST_ISCLOSED" | "ST_ISRING" | "ST_CENTROID" => {
+            return access::evaluate(name, args, n);
+        }
         "ST_AREA" | "ST_LENGTH" if args.first().is_some_and(|a| is_geometry(a.data_type())) => {
             return access::evaluate(name, args, n);
         }

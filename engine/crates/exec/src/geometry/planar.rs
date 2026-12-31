@@ -75,6 +75,20 @@ fn line_centroid<'a>(lines: impl Iterator<Item = &'a [Point]>, srid: i32) -> Opt
 pub(super) fn centroid(shape: &Shape) -> Option<Point> {
     match shape {
         Shape::Point(p) => (!p.empty).then_some(*p),
+        Shape::MultiPoint(points, srid) => {
+            let (mut x, mut y, mut count) = (0., 0., 0.);
+            for p in points.iter().filter(|p| !p.empty) {
+                x += p.x;
+                y += p.y;
+                count += 1.;
+            }
+            (count > 0.).then(|| Point {
+                x: x / count,
+                y: y / count,
+                srid: *srid,
+                ..Point::default()
+            })
+        }
         Shape::Line(points, srid) => line_centroid(std::iter::once(points.as_slice()), *srid),
         Shape::Polygon(rings, srid) => {
             let origin = *rings.first()?.first()?;
@@ -191,6 +205,13 @@ fn locate(shape: &Shape, p: Point) -> Location {
                 Outside
             }
         }
+        Shape::MultiPoint(points, _) => {
+            if points.iter().any(|&q| !q.empty && same(p, q)) {
+                Inside
+            } else {
+                Outside
+            }
+        }
         Shape::Line(line, _) => {
             let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
                 return Outside;
@@ -293,6 +314,28 @@ mod tests {
         assert!(!is_simple(&[a, b, p(1., 0.)]));
         assert!(!is_simple(&[a, p(2., 2.), p(0., 2.), b]));
         assert!(!is_simple(&[a, b, p(1., 1.), p(1., 0.)]));
+    }
+
+    #[test]
+    fn multipoint_centroid_counts_duplicates_and_skips_empty_members() {
+        let a = p(1., 2.);
+        let empty = Point {
+            empty: true,
+            ..Point::default()
+        };
+        let shape = Shape::MultiPoint(vec![a, empty, a, p(4., 5.)], 4326);
+        assert_eq!(
+            centroid(&shape),
+            Some(Point {
+                srid: 4326,
+                ..p(2., 3.)
+            })
+        );
+        assert_eq!(area(&shape), 0.);
+        assert!(contains_point(&shape, a));
+        assert!(!intersects_point(&shape, p(2., 3.)));
+        assert!(!intersects_point(&shape, p(0., 0.)));
+        assert_eq!(centroid(&Shape::MultiPoint(vec![], 0)), None);
     }
 
     #[test]

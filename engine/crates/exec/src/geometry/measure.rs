@@ -7,6 +7,7 @@ const EARTH_RADIUS_M: f64 = 6_371_010.;
 fn unsupported(shape: &Shape, function: &str, types: &str) -> KaveonError {
     let actual = match shape {
         Shape::Point(_) => "POINT",
+        Shape::MultiPoint(..) => "MULTI_POINT",
         Shape::Line(..) => "LINE_STRING",
         Shape::Polygon(..) => "POLYGON",
     };
@@ -133,13 +134,21 @@ mod tests {
 
     #[test]
     fn spherical_lengths_and_empty_inputs() {
-        for wkt in ["POINT EMPTY", "LINESTRING EMPTY", "POLYGON EMPTY"] {
+        for wkt in [
+            "POINT EMPTY",
+            "MULTIPOINT EMPTY",
+            "LINESTRING EMPTY",
+            "POLYGON EMPTY",
+        ] {
             assert_eq!(area(&shape(wkt)).unwrap(), None);
             assert_eq!(length(&shape(wkt)).unwrap(), None);
         }
         let point = shape("POINT (0 0)");
         assert!(length(&point).is_err());
         assert!(area(&point).is_err());
+        let multi = shape("MULTIPOINT ((1 2), (3 4))");
+        assert!(length(&multi).is_err());
+        assert!(area(&multi).is_err());
         let line = shape("LINESTRING (1 2, 3 4, 5 6)");
         assert_eq!(length(&line).unwrap(), Some(628184.980351043));
         assert!(area(&line).is_err());

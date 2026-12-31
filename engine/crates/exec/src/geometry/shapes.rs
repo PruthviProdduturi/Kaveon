@@ -6,6 +6,7 @@ use std::fmt::Write;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shape {
     Point(Point),
+    MultiPoint(Vec<Point>, i32),
     Line(Vec<Point>, i32),
     Polygon(Vec<Vec<Point>>, i32),
 }
@@ -32,6 +33,59 @@ fn polygon(mut rings: Vec<Vec<Point>>, srid: i32) -> Result<Shape> {
     Ok(Shape::Polygon(rings, srid))
 }
 
+fn text_vertex(item: &str, srid: i32, z: bool) -> Option<Point> {
+    let mut parts = item.split_whitespace();
+    let x = coordinate(parts.next()?)?;
+    let y = coordinate(parts.next()?)?;
+    let height = match parts.next() {
+        Some(raw) => Some(coordinate(raw)?),
+        None if z => return None,
+        None => None,
+    };
+    parts.next().is_none().then_some(Point {
+        x,
+        y,
+        z: height.filter(|v| !v.is_nan()),
+        srid,
+        empty: false,
+    })
+}
+
+fn text_multipoint(body: &str, srid: i32, z: bool, wkt: &str) -> Result<Shape> {
+    let invalid = || KaveonError::InvalidFunctionArgument(format!("Invalid WKT: {wkt}"));
+    let mut rest = body.trim_start();
+    // The legacy unparenthesized form accepts coordinates directly. The
+    // standard form uses a pair of parentheses or EMPTY for each member.
+    let wrapped = rest.starts_with('(') || strip_tag(rest, "EMPTY").is_some();
+    let mut points = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(tail) = rest.strip_prefix('(') {
+            let (item, tail) = tail.split_once(')').ok_or_else(invalid)?;
+            points.push(text_vertex(item, srid, z).ok_or_else(invalid)?);
+            rest = tail.trim_start();
+        } else if wrapped {
+            rest = strip_tag(rest, "EMPTY").ok_or_else(invalid)?.trim_start();
+            points.push(Point {
+                x: f64::NAN,
+                y: f64::NAN,
+                z: None,
+                srid,
+                empty: true,
+            });
+        } else {
+            let end = rest.find([',', ')']).ok_or_else(invalid)?;
+            points.push(text_vertex(&rest[..end], srid, z).ok_or_else(invalid)?);
+            rest = &rest[end..];
+        }
+        if rest.starts_with(')') {
+            break;
+        }
+        rest = rest.strip_prefix(',').ok_or_else(invalid)?;
+    }
+    Ok(Shape::MultiPoint(points, srid))
+}
+
 fn text_points<'a>(input: &'a str, srid: i32, z: bool, wkt: &str) -> Result<(Vec<Point>, &'a str)> {
     let invalid = || KaveonError::InvalidFunctionArgument(format!("Invalid WKT: {wkt}"));
     if let Some(rest) = strip_tag(input, "EMPTY") {
@@ -43,24 +97,7 @@ fn text_points<'a>(input: &'a str, srid: i32, z: bool, wkt: &str) -> Result<(Vec
         .ok_or_else(invalid)?;
     let mut points = Vec::new();
     for item in body.split(',') {
-        let mut parts = item.split_whitespace();
-        let x = parts.next().and_then(coordinate).ok_or_else(invalid)?;
-        let y = parts.next().and_then(coordinate).ok_or_else(invalid)?;
-        let height = match parts.next() {
-            Some(raw) => Some(coordinate(raw).ok_or_else(invalid)?),
-            None if z => return Err(invalid()),
-            None => None,
-        };
-        if parts.next().is_some() {
-            return Err(invalid());
-        }
-        points.push(Point {
-            x,
-            y,
-            z: height.filter(|v| !v.is_nan()),
-            srid,
-            empty: false,
-        });
+        points.push(text_vertex(item, srid, z).ok_or_else(invalid)?);
     }
     if points.len() == 1 {
         return Err(KaveonError::Execution(
@@ -79,11 +116,10 @@ pub(super) fn parse_text(input: &str, extended: bool) -> Result<Shape> {
         (0, input)
     };
     let invalid = || KaveonError::InvalidFunctionArgument(format!("Invalid WKT: {wkt}"));
-    let (line, rest) = if let Some(rest) = strip_tag(wkt.trim_start(), "LINESTRING") {
-        (true, rest)
-    } else if let Some(rest) = strip_tag(wkt.trim_start(), "POLYGON") {
-        (false, rest)
-    } else {
+    let Some((tag, rest)) = ["LINESTRING", "POLYGON", "MULTIPOINT"]
+        .into_iter()
+        .find_map(|tag| strip_tag(wkt.trim_start(), tag).map(|rest| (tag, rest)))
+    else {
         return codec::parse_text(input, extended).map(Shape::Point);
     };
     let after_z = strip_tag(rest.trim_start(), "Z");
@@ -94,17 +130,20 @@ pub(super) fn parse_text(input: &str, extended: bool) -> Result<Shape> {
             .next()
             .is_some_and(|word| word.eq_ignore_ascii_case("EMPTY"))
     {
-        return Ok(if line {
-            Shape::Line(Vec::new(), srid)
-        } else {
-            Shape::Polygon(Vec::new(), srid)
+        return Ok(match tag {
+            "LINESTRING" => Shape::Line(Vec::new(), srid),
+            "MULTIPOINT" => Shape::MultiPoint(Vec::new(), srid),
+            _ => Shape::Polygon(Vec::new(), srid),
         });
     }
     let body = rest.trim_start();
     if !body.starts_with('(') {
         return Err(invalid());
     }
-    if line {
+    if tag == "MULTIPOINT" {
+        return text_multipoint(&body[1..], srid, after_z.is_some(), wkt);
+    }
+    if tag == "LINESTRING" {
         let (points, _) = text_points(body, srid, after_z.is_some(), wkt)?;
         return Ok(Shape::Line(points, srid));
     }
@@ -187,7 +226,7 @@ pub(super) fn decode_binary(input: &[u8], repair_rings: bool) -> Result<Shape> {
     let little = order == 1;
     let kind = u32::from_be_bytes(read(&mut data, little)?);
     let base = kind & !(SRID | Z);
-    if !matches!(base, 2 | 3 | 1002 | 1003) {
+    if !matches!(base, 2..=4 | 1002..=1004) {
         return codec::parse_binary(input).map(Shape::Point);
     }
     let z = kind & Z != 0 || base >= 1000;
@@ -196,6 +235,29 @@ pub(super) fn decode_binary(input: &[u8], repair_rings: bool) -> Result<Shape> {
     } else {
         0
     };
+    if matches!(base, 4 | 1004) {
+        // Every member has a complete point header with its own byte order.
+        // Restrict children to points, without recursing on untrusted types.
+        let n = count(&mut data, little, 21)?;
+        let mut points = Vec::new();
+        points.try_reserve_exact(n).map_err(|_| invalid_wkb())?;
+        for _ in 0..n {
+            let (&order, mut child) = data.split_first().ok_or_else(invalid_wkb)?;
+            let kind = u32::from_be_bytes(read(&mut child, order == 1)?);
+            let child_base = kind & !(SRID | Z);
+            if !matches!(child_base, 1 | 1001) {
+                return Err(invalid_wkb());
+            }
+            let has_z = kind & Z != 0 || child_base == 1001;
+            let len = 21 + 4 * usize::from(kind & SRID != 0) + 8 * usize::from(has_z);
+            let (member, remaining) = data.split_at_checked(len).ok_or_else(invalid_wkb)?;
+            let mut point = codec::parse_binary(member)?;
+            point.srid = srid;
+            points.push(point);
+            data = remaining;
+        }
+        return Ok(Shape::MultiPoint(points, srid));
+    }
     if matches!(base, 2 | 1002) {
         return Ok(Shape::Line(
             binary_points(&mut data, little, srid, z, false)?,
@@ -238,6 +300,7 @@ fn write_points(out: &mut String, points: &[Point], z: bool) {
 pub(super) fn as_text(shape: &Shape, extended: bool) -> String {
     let (tag, srid, z) = match shape {
         Shape::Point(p) => return codec::as_text(*p, extended),
+        Shape::MultiPoint(points, srid) => ("MULTIPOINT", *srid, has_z(points)),
         Shape::Line(points, srid) => ("LINESTRING", *srid, has_z(points)),
         Shape::Polygon(rings, srid) => ("POLYGON", *srid, rings.iter().any(|ring| has_z(ring))),
     };
@@ -248,6 +311,21 @@ pub(super) fn as_text(shape: &Shape, extended: bool) -> String {
     out.push_str(tag);
     out.push_str(if z { " Z " } else { " " });
     match shape {
+        Shape::MultiPoint(points, _) if points.is_empty() => out.push_str("EMPTY"),
+        Shape::MultiPoint(points, _) => {
+            out.push('(');
+            for (i, point) in points.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if point.empty {
+                    out.push_str("EMPTY");
+                } else {
+                    write_points(&mut out, std::slice::from_ref(point), z);
+                }
+            }
+            out.push(')');
+        }
         Shape::Line(points, _) => write_points(&mut out, points, z),
         Shape::Polygon(rings, _) if rings.is_empty() => out.push_str("EMPTY"),
         Shape::Polygon(rings, _) => {
@@ -265,22 +343,31 @@ pub(super) fn as_text(shape: &Shape, extended: bool) -> String {
     out
 }
 
+fn write_vertex(out: &mut Vec<u8>, point: &Point, z: bool) {
+    for value in [point.x, point.y]
+        .into_iter()
+        .chain(z.then_some(point.z.unwrap_or(f64::NAN)))
+    {
+        let value = if point.empty || value.is_nan() {
+            f64::NAN
+        } else {
+            value
+        };
+        out.extend_from_slice(&value.to_be_bytes());
+    }
+}
+
 fn write_binary_points(out: &mut Vec<u8>, points: &[Point], z: bool) {
     out.extend_from_slice(&(points.len() as u32).to_be_bytes());
     for point in points {
-        for value in [point.x, point.y]
-            .into_iter()
-            .chain(z.then_some(point.z.unwrap_or(f64::NAN)))
-        {
-            let value = if value.is_nan() { f64::NAN } else { value };
-            out.extend_from_slice(&value.to_be_bytes());
-        }
+        write_vertex(out, point, z);
     }
 }
 
 pub(super) fn as_binary(shape: &Shape, extended: bool) -> Vec<u8> {
     let (base, srid, z) = match shape {
         Shape::Point(p) => return codec::as_binary(*p, extended),
+        Shape::MultiPoint(points, srid) => (4, *srid, has_z(points)),
         Shape::Line(points, srid) => (2, *srid, has_z(points)),
         Shape::Polygon(rings, srid) => (3, *srid, rings.iter().any(|ring| has_z(ring))),
     };
@@ -295,6 +382,21 @@ pub(super) fn as_binary(shape: &Shape, extended: bool) -> Vec<u8> {
         out.extend_from_slice(&srid.to_be_bytes());
     }
     match shape {
+        Shape::MultiPoint(points, _) => {
+            out.extend_from_slice(&(points.len() as u32).to_be_bytes());
+            let tag = if !z {
+                1
+            } else if extended {
+                Z | 1
+            } else {
+                1001
+            };
+            for point in points {
+                out.push(0);
+                out.extend_from_slice(&tag.to_be_bytes());
+                write_vertex(&mut out, point, z);
+            }
+        }
         Shape::Line(points, _) => write_binary_points(&mut out, points, z),
         Shape::Polygon(rings, _) => {
             out.extend_from_slice(&(rings.len() as u32).to_be_bytes());
@@ -315,6 +417,10 @@ mod tests {
     fn round_trip_shapes_and_reject_truncated_wkb() {
         for text in [
             "POINT (1 2)",
+            "MULTIPOINT EMPTY",
+            "MULTIPOINT ((1 2))",
+            "MULTIPOINT ((1 2), (3 4))",
+            "MULTIPOINT Z ((1 2 3), (4 5 6))",
             "LINESTRING EMPTY",
             "POLYGON EMPTY",
             "LINESTRING (1 2, 3 4)",
@@ -340,6 +446,51 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn multipoint_normalizes_text_and_emits_nested_point_headers() {
+        let shape = parse_text("srid=4326;multipoint(1 2,3 4 5)", true).unwrap();
+        assert_eq!(
+            as_text(&shape, true),
+            "SRID=4326;MULTIPOINT Z ((1 2 NaN), (3 4 5))"
+        );
+        let ewkb = as_binary(&shape, true);
+        assert_eq!(
+            &ewkb[..18],
+            &[0, 160, 0, 0, 4, 0, 0, 16, 230, 0, 0, 0, 2, 0, 128, 0, 0, 1]
+        );
+        assert_eq!(parse_binary(&ewkb).unwrap(), shape);
+        let wkb = as_binary(&shape, false);
+        assert_eq!(&wkb[..14], &[0, 0, 0, 3, 236, 0, 0, 0, 2, 0, 0, 0, 3, 233]);
+    }
+
+    #[test]
+    fn multipoint_keeps_empty_members_and_handles_mixed_endianness() {
+        let text = "MULTIPOINT Z (EMPTY, (1 2 3), EMPTY)";
+        let shape = parse_text(text, false).unwrap();
+        for extended in [true, false] {
+            let bytes = as_binary(&shape, extended);
+            assert_eq!(as_text(&parse_binary(&bytes).unwrap(), false), text);
+        }
+        let mut bytes = vec![0, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 0, 0, 0];
+        bytes.extend_from_slice(&1.0f64.to_le_bytes());
+        bytes.extend_from_slice(&2.0f64.to_le_bytes());
+        assert_eq!(
+            as_text(&parse_binary(&bytes).unwrap(), false),
+            "MULTIPOINT ((1 2))"
+        );
+        bytes[10] = 4;
+        assert!(parse_binary(&bytes).is_err());
+        for text in [
+            "MULTIPOINT ()",
+            "MULTIPOINT ((1 2),3 4)",
+            "MULTIPOINT Z (1 2)",
+            "MULTIPOINT (1 2,EMPTY)",
+            "MULTIPOINT ((1 2)",
+        ] {
+            assert!(parse_text(text, false).is_err(), "{text}");
         }
     }
 
@@ -389,7 +540,7 @@ mod tests {
         ] {
             assert!(parse_text(bad, false).is_err(), "{bad}");
         }
-        for kind in [2, 3] {
+        for kind in [2, 3, 4] {
             assert!(parse_binary(&[0, 0, 0, 0, kind, 255, 255, 255, 255]).is_err());
         }
         assert!(parse_binary(&[0, 0, 0, 0, 3, 0, 0, 0, 1, 255, 255, 255, 255]).is_err());

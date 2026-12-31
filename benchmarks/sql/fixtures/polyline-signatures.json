@@ -1,0 +1,10 @@
+[
+  {
+    "name": "from_encoded_polyline(varchar) -> geometry",
+    "sql": "SELECT from_encoded_polyline('??_seK_ibE') AS probe"
+  },
+  {
+    "name": "to_encoded_polyline(geometry) -> varchar",
+    "sql": "SELECT to_encoded_polyline(ST_GeometryFromText('LINESTRING (0 0, 1 2)')) AS probe"
+  }
+]

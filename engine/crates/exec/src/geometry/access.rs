@@ -5,6 +5,7 @@ use arrow::{array::ListArray, buffer::OffsetBuffer};
 fn wrong_shape(name: &str, shape: &Shape) -> KaveonError {
     let actual = match shape {
         Shape::Point(_) => "POINT",
+        Shape::MultiPoint(..) => "MULTI_POINT",
         Shape::Line(..) => "LINE_STRING",
         Shape::Polygon(..) => "POLYGON",
     };
@@ -38,13 +39,23 @@ fn lists(name: &str, input: &ArrayRef, n: usize) -> Result<ArrayRef> {
             let srid = shape.srid();
             let point = |p: Point| Some(Shape::Point(Point { srid, ..p }));
             match (name, shape) {
+                ("ST_GEOMETRIES", Shape::MultiPoint(points, _)) => {
+                    if points.iter().any(|p| !p.empty) {
+                        items.extend(points.into_iter().map(point));
+                    }
+                }
+                ("ST_GEOMETRIES", shape) => {
+                    if shape.vertices().next().is_some() {
+                        items.push(Some(shape));
+                    }
+                }
                 ("ST_POINTS", Shape::Point(p)) => {
                     if !p.empty {
                         items.push(point(p));
                     }
                 }
-                ("ST_POINTS", Shape::Line(points, _)) => {
-                    items.extend(points.into_iter().map(point))
+                ("ST_POINTS", Shape::Line(points, _) | Shape::MultiPoint(points, _)) => {
+                    items.extend(points.into_iter().filter(|p| !p.empty).map(point))
                 }
                 ("ST_POINTS", Shape::Polygon(rings, _)) => {
                     items.extend(rings.into_iter().flatten().map(point))
@@ -79,7 +90,7 @@ fn lists(name: &str, input: &ArrayRef, n: usize) -> Result<ArrayRef> {
 
 pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayRef> {
     let invalid = || KaveonError::FunctionNotFound(format!("No matching overload for {name}"));
-    let indexed = matches!(name, "ST_POINTN" | "ST_INTERIORRINGN");
+    let indexed = matches!(name, "ST_POINTN" | "ST_INTERIORRINGN" | "ST_GEOMETRYN");
     if args.len() != 1 + usize::from(indexed)
         || !(is_geometry(args[0].data_type()) || args[0].data_type() == &DataType::Null)
         || (indexed
@@ -95,7 +106,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             "Geometry argument length mismatch".into(),
         ));
     }
-    if matches!(name, "ST_POINTS" | "ST_INTERIORRINGS") {
+    if matches!(name, "ST_POINTS" | "ST_INTERIORRINGS" | "ST_GEOMETRIES") {
         return lists(name, &args[0], n);
     }
     let indexes = if indexed {
@@ -152,7 +163,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             ))
         }),
         "ST_CENTROID" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN" | "ST_EXTERIORRING"
-        | "ST_INTERIORRINGN" => {
+        | "ST_INTERIORRINGN" | "ST_GEOMETRYN" => {
             let mut values = Vec::with_capacity(n);
             for row in rows {
                 let Some((shape, index)) = row? else {
@@ -160,7 +171,16 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                     continue;
                 };
                 let srid = shape.srid();
+                let position = usize::try_from(index).ok().and_then(|n| n.checked_sub(1));
                 let value = match (name, shape) {
+                    ("ST_GEOMETRYN", Shape::MultiPoint(points, _)) => position
+                        .filter(|_| points.iter().any(|p| !p.empty))
+                        .and_then(|n| points.get(n))
+                        .map(|p| Shape::Point(Point { srid, ..*p })),
+                    ("ST_GEOMETRYN", shape) => {
+                        let present = index == 1 && shape.vertices().next().is_some();
+                        present.then_some(shape)
+                    }
                     ("ST_CENTROID", shape) => {
                         Some(Shape::Point(planar::centroid(&shape).unwrap_or(Point {
                             empty: true,
@@ -172,10 +192,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                         let point = match name {
                             "ST_STARTPOINT" => points.first(),
                             "ST_ENDPOINT" => points.last(),
-                            _ => usize::try_from(index)
-                                .ok()
-                                .and_then(|n| n.checked_sub(1))
-                                .and_then(|n| points.get(n)),
+                            _ => position.and_then(|n| points.get(n)),
                         };
                         point.map(|p| Shape::Point(Point { srid, ..*p }))
                     }
@@ -201,6 +218,38 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometries_expand_multipoints_but_keep_lines_whole() {
+        let a = Point {
+            x: 1.,
+            y: 2.,
+            ..Point::default()
+        };
+        let b = Point {
+            x: 3.,
+            y: 4.,
+            ..Point::default()
+        };
+        let line = Shape::Line(vec![a, b], 0);
+        let multi = Shape::MultiPoint(vec![a, b], 0);
+        let input = shape_column(vec![
+            Some(line.clone()),
+            Some(multi.clone()),
+            Some(multi),
+            Some(Shape::MultiPoint(vec![], 0)),
+        ])
+        .unwrap();
+        let rows = evaluate("ST_GEOMETRIES", std::slice::from_ref(&input), 4).unwrap();
+        assert_eq!(rows.as_list::<i32>().value_length(0), 1);
+        assert_eq!(rows.as_list::<i32>().value_length(1), 2);
+        assert!(rows.is_null(3));
+        let indexes = Arc::new(Int32Array::from(vec![1, 0, 2, 1]));
+        let parts = evaluate("ST_GEOMETRYN", &[input, indexes], 4).unwrap();
+        assert_eq!(read_shape(&parts, 0).unwrap(), line);
+        assert_eq!(read_shape(&parts, 2).unwrap(), Shape::Point(b));
+        assert!(parts.is_null(1) && parts.is_null(3));
+    }
 
     #[test]
     fn empty_polygon_and_polygon_without_holes_are_distinct() {
