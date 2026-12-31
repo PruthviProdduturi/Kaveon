@@ -1,0 +1,98 @@
+[
+  {
+    "name": "regex lambda swap",
+    "sql": "SELECT regexp_replace('ab cd','([a-z])([a-z])', m -> concat(m[2],m[1])) AS probe"
+  },
+  {
+    "name": "regex lambda uppercase",
+    "sql": "SELECT regexp_replace('one two','([a-z]+)', m -> upper(m[1])) AS probe"
+  },
+  {
+    "name": "regex lambda literal dollar",
+    "sql": "SELECT regexp_replace('abc','b', m -> '$1') AS probe"
+  },
+  {
+    "name": "regex lambda null result",
+    "sql": "SELECT regexp_replace('abc','b', m -> CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "regex lambda no matches",
+    "sql": "SELECT regexp_replace('abc','z', m -> CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "regex lambda optional",
+    "sql": "SELECT regexp_replace('b ab','(a)?b', m -> coalesce(m[1],'x')) AS probe"
+  },
+  {
+    "name": "regex lambda optional null",
+    "sql": "SELECT regexp_replace('ab b','(a)?b', m -> m[1]) AS probe"
+  },
+  {
+    "name": "regex lambda empty",
+    "sql": "SELECT regexp_replace('abc','', m -> '-') AS probe"
+  },
+  {
+    "name": "regex lambda unicode",
+    "sql": "SELECT regexp_replace('\u00e9\ud83d\ude42\u00df','(.)', m -> concat('[',m[1],']')) AS probe"
+  },
+  {
+    "name": "regex lambda null input",
+    "sql": "SELECT regexp_replace(CAST(NULL AS VARCHAR),'(.)', m -> m[1]) AS probe"
+  },
+  {
+    "name": "regex lambda null pattern",
+    "sql": "SELECT regexp_replace('abc',CAST(NULL AS VARCHAR), m -> m[1]) AS probe"
+  },
+  {
+    "name": "regex lambda no captures",
+    "sql": "SELECT regexp_replace('abc','.', m -> CAST(cardinality(m) AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "regex lambda bad index",
+    "sql": "SELECT regexp_replace('abc','(.)', m -> m[2]) AS probe"
+  },
+  {
+    "name": "regex lambda zero index",
+    "sql": "SELECT regexp_replace('abc','(.)', m -> m[0]) AS probe"
+  },
+  {
+    "name": "regex lambda negative index",
+    "sql": "SELECT regexp_replace('abc','(.)', m -> m[-1]) AS probe"
+  },
+  {
+    "name": "regex lambda bad pattern",
+    "sql": "SELECT regexp_replace('abc','(', m -> 'x') AS probe"
+  },
+  {
+    "name": "regex lambda empty input",
+    "sql": "SELECT regexp_replace('','()', m -> 'x') AS probe"
+  },
+  {
+    "name": "regex lambda constant null",
+    "sql": "SELECT regexp_replace('hello','l', m -> NULL) AS probe"
+  },
+  {
+    "name": "regex lambda nested",
+    "sql": "SELECT regexp_replace('abc','([a-z])', m -> regexp_replace(m[1], '(b)', n -> upper(n[1]))) AS probe"
+  },
+  {
+    "name": "regex lambda anchor",
+    "sql": "SELECT regexp_replace('x','^|$', m -> '-') AS probe"
+  },
+  {
+    "name": "regex lambda no match bad index",
+    "sql": "SELECT regexp_replace('foo','(b)', m -> m[2]) AS probe"
+  },
+  {
+    "name": "regex lambda bad return",
+    "sql": "SELECT regexp_replace('foo','(o)', m -> 42) AS probe"
+  },
+  {
+    "name": "regex lambda two parameters",
+    "sql": "SELECT regexp_replace('foo','(o)', (m,n) -> 'x') AS probe"
+  },
+  {
+    "name": "regex lambda per row",
+    "sql": "SELECT id, regexp_replace(txt, pat, m -> concat(prefix,m[1])) AS probe FROM (VALUES (1,'abca','(a)','x'),(2,'bbb','(b)','y'),(3,'def','(z)','u'),(4,NULL,'(c)','v')) t(id,txt,pat,prefix) ORDER BY id"
+  }
+]

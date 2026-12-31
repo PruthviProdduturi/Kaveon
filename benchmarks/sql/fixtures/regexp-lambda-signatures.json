@@ -1,0 +1,6 @@
+[
+  {
+    "name": "regexp_replace(varchar, joniregexp, function(array(varchar),varchar(x))) -> varchar",
+    "sql": "SELECT regexp_replace('ab12cd','([0-9]+)', x -> concat(x[1],x[1])) AS probe"
+  }
+]

@@ -15,6 +15,7 @@ mod normal;
 mod probability;
 mod radix;
 mod random;
+mod regexp_lambda;
 mod sizes;
 mod utf8;
 use arrow::array::{
@@ -527,6 +528,19 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
                 && let [argument] = args.as_slice()
             {
                 return try_arithmetic(argument, batch);
+            }
+            if name.eq_ignore_ascii_case("REGEXP_REPLACE")
+                && let [
+                    source,
+                    pattern,
+                    Expr::Function {
+                        name: lambda,
+                        args: params,
+                    },
+                ] = args.as_slice()
+                && lambda == "__KAVEON_LAMBDA"
+            {
+                return regexp_lambda::evaluate_replace(source, pattern, params, batch);
             }
             if name.eq_ignore_ascii_case("ARRAY_SORT")
                 && args.len() == 2
@@ -10296,6 +10310,14 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
     }
     if upper == "MAP_ELEMENT_AT" {
         check_arity(name, args, 2)?;
+        // The parser also emits map access for bracketed lambda parameters.
+        // Their concrete list type is only available at evaluation time.
+        if matches!(
+            args[0].data_type(),
+            DataType::List(_) | DataType::LargeList(_)
+        ) {
+            return eval_scalar_function("SUBSCRIPT", args, num_rows);
+        }
         let map = args[0]
             .as_any()
             .downcast_ref::<MapArray>()
