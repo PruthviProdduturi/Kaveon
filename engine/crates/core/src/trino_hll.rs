@@ -338,6 +338,19 @@ impl TrinoHyperLogLog {
 /// Murmur3 x64 128-bit hash, returning h1 + h2 as used by Airlift's
 /// `Murmur3Hash128.hash64(Slice)`.
 fn murmur3_hash64(bytes: &[u8]) -> u64 {
+    murmur3_lanes(bytes).0
+}
+
+/// Seed-zero Murmur3 x64-128, serialized in little-endian lane order.
+pub fn murmur3_128(bytes: &[u8]) -> [u8; 16] {
+    let (first, second) = murmur3_lanes(bytes);
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&first.to_le_bytes());
+    out[8..].copy_from_slice(&second.to_le_bytes());
+    out
+}
+
+fn murmur3_lanes(bytes: &[u8]) -> (u64, u64) {
     const C1: u64 = 0x87c3_7b91_1142_53d5;
     const C2: u64 = 0x4cf5_ad43_2745_937f;
     let mut h1 = 0u64;
@@ -385,7 +398,8 @@ fn murmur3_hash64(bytes: &[u8]) -> u64 {
     h2 = h2.wrapping_add(h1);
     h1 = mix64(h1);
     h2 = mix64(h2);
-    h1.wrapping_add(h2)
+    h1 = h1.wrapping_add(h2);
+    (h1, h2.wrapping_add(h1))
 }
 
 /// Murmur3's special-purpose 64-bit hash for a single little-endian `long`.

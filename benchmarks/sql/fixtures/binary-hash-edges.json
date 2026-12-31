@@ -1,0 +1,306 @@
+[
+  {
+    "name": "binary hashes length 0",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'')) t(b)"
+  },
+  {
+    "name": "binary hashes length 1",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17')) t(b)"
+  },
+  {
+    "name": "binary hashes length 2",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c2')) t(b)"
+  },
+  {
+    "name": "binary hashes length 3",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d')) t(b)"
+  },
+  {
+    "name": "binary hashes length 4",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18')) t(b)"
+  },
+  {
+    "name": "binary hashes length 5",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c3')) t(b)"
+  },
+  {
+    "name": "binary hashes length 6",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e')) t(b)"
+  },
+  {
+    "name": "binary hashes length 7",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19')) t(b)"
+  },
+  {
+    "name": "binary hashes length 8",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c4')) t(b)"
+  },
+  {
+    "name": "binary hashes length 9",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f')) t(b)"
+  },
+  {
+    "name": "binary hashes length 10",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1a')) t(b)"
+  },
+  {
+    "name": "binary hashes length 11",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5')) t(b)"
+  },
+  {
+    "name": "binary hashes length 12",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac570')) t(b)"
+  },
+  {
+    "name": "binary hashes length 13",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701b')) t(b)"
+  },
+  {
+    "name": "binary hashes length 14",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6')) t(b)"
+  },
+  {
+    "name": "binary hashes length 15",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc671')) t(b)"
+  },
+  {
+    "name": "binary hashes length 16",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 17",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7')) t(b)"
+  },
+  {
+    "name": "binary hashes length 18",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc772')) t(b)"
+  },
+  {
+    "name": "binary hashes length 19",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721d')) t(b)"
+  },
+  {
+    "name": "binary hashes length 20",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8')) t(b)"
+  },
+  {
+    "name": "binary hashes length 21",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc873')) t(b)"
+  },
+  {
+    "name": "binary hashes length 22",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731e')) t(b)"
+  },
+  {
+    "name": "binary hashes length 23",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9')) t(b)"
+  },
+  {
+    "name": "binary hashes length 24",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec974')) t(b)"
+  },
+  {
+    "name": "binary hashes length 25",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741f')) t(b)"
+  },
+  {
+    "name": "binary hashes length 26",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca')) t(b)"
+  },
+  {
+    "name": "binary hashes length 27",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca75')) t(b)"
+  },
+  {
+    "name": "binary hashes length 28",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520')) t(b)"
+  },
+  {
+    "name": "binary hashes length 29",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb')) t(b)"
+  },
+  {
+    "name": "binary hashes length 30",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb76')) t(b)"
+  },
+  {
+    "name": "binary hashes length 31",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621')) t(b)"
+  },
+  {
+    "name": "binary hashes length 32",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc')) t(b)"
+  },
+  {
+    "name": "binary hashes length 33",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc77')) t(b)"
+  },
+  {
+    "name": "binary hashes length 47",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d1')) t(b)"
+  },
+  {
+    "name": "binary hashes length 48",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 63",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd681')) t(b)"
+  },
+  {
+    "name": "binary hashes length 64",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 95",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e1')) t(b)"
+  },
+  {
+    "name": "binary hashes length 96",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 97",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37')) t(b)"
+  },
+  {
+    "name": "binary hashes length 127",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641')) t(b)"
+  },
+  {
+    "name": "binary hashes length 128",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec')) t(b)"
+  },
+  {
+    "name": "binary hashes length 159",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a1')) t(b)"
+  },
+  {
+    "name": "binary hashes length 160",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 190",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab56')) t(b)"
+  },
+  {
+    "name": "binary hashes length 191",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601')) t(b)"
+  },
+  {
+    "name": "binary hashes length 192",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac')) t(b)"
+  },
+  {
+    "name": "binary hashes length 193",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac57')) t(b)"
+  },
+  {
+    "name": "binary hashes length 207",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b1')) t(b)"
+  },
+  {
+    "name": "binary hashes length 223",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb661')) t(b)"
+  },
+  {
+    "name": "binary hashes length 224",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610c')) t(b)"
+  },
+  {
+    "name": "binary hashes length 255",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c1')) t(b)"
+  },
+  {
+    "name": "binary hashes length 287",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621')) t(b)"
+  },
+  {
+    "name": "binary hashes length 288",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc')) t(b)"
+  },
+  {
+    "name": "binary hashes length 289",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc77')) t(b)"
+  },
+  {
+    "name": "binary hashes length 384",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec')) t(b)"
+  },
+  {
+    "name": "binary hashes length 1025",
+    "sql": "SELECT murmur3(b) AS v0, spooky_hash_v2_32(b) AS v1, spooky_hash_v2_64(b) AS v2 FROM (VALUES (X'17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17c26d18c36e19c46f1ac5701bc6711cc7721dc8731ec9741fca7520cb7621cc7722cd7823ce7924cf7a25d07b26d17c27d27d28d37e29d47f2ad5802bd6812cd7822dd8832ed9842fda8530db8631dc8732dd8833de8934df8a35e08b36e18c37e28d38e38e39e48f3ae5903be6913ce7923de8933ee9943fea9540eb9641ec9742ed9843ee9944ef9a45f09b46f19c47f29d48f39e49f49f4af5a04bf6a14cf7a24df8a34ef9a44ffaa550fba651fca752fda853fea954ffaa5500ab5601ac5702ad5803ae5904af5a05b05b06b15c07b25d08b35e09b45f0ab5600bb6610cb7620db8630eb9640fba6510bb6611bc6712bd6813be6914bf6a15c06b16c16c17')) t(b)"
+  },
+  {
+    "name": "binary murmur3 NULL",
+    "sql": "SELECT murmur3(NULL) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 NULL",
+    "sql": "SELECT spooky_hash_v2_32(NULL) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 NULL",
+    "sql": "SELECT spooky_hash_v2_64(NULL) AS probe"
+  },
+  {
+    "name": "binary murmur3 CAST(NULL AS VARBINARY)",
+    "sql": "SELECT murmur3(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 CAST(NULL AS VARBINARY)",
+    "sql": "SELECT spooky_hash_v2_32(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 CAST(NULL AS VARBINARY)",
+    "sql": "SELECT spooky_hash_v2_64(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "binary murmur3 'abc'",
+    "sql": "SELECT murmur3('abc') AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 'abc'",
+    "sql": "SELECT spooky_hash_v2_32('abc') AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 'abc'",
+    "sql": "SELECT spooky_hash_v2_64('abc') AS probe"
+  },
+  {
+    "name": "binary murmur3 123",
+    "sql": "SELECT murmur3(123) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 123",
+    "sql": "SELECT spooky_hash_v2_32(123) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 123",
+    "sql": "SELECT spooky_hash_v2_64(123) AS probe"
+  },
+  {
+    "name": "binary murmur3 to_utf8('\u00e9\ud83d\ude42')",
+    "sql": "SELECT murmur3(to_utf8('\u00e9\ud83d\ude42')) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 to_utf8('\u00e9\ud83d\ude42')",
+    "sql": "SELECT spooky_hash_v2_32(to_utf8('\u00e9\ud83d\ude42')) AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 to_utf8('\u00e9\ud83d\ude42')",
+    "sql": "SELECT spooky_hash_v2_64(to_utf8('\u00e9\ud83d\ude42')) AS probe"
+  },
+  {
+    "name": "binary murmur3 X'AB', X'00'",
+    "sql": "SELECT murmur3(X'AB', X'00') AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_32 X'AB', X'00'",
+    "sql": "SELECT spooky_hash_v2_32(X'AB', X'00') AS probe"
+  },
+  {
+    "name": "binary spooky_hash_v2_64 X'AB', X'00'",
+    "sql": "SELECT spooky_hash_v2_64(X'AB', X'00') AS probe"
+  }
+]

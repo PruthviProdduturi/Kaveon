@@ -1,0 +1,14 @@
+[
+  {
+    "name": "murmur3(varbinary) -> varbinary",
+    "sql": "SELECT murmur3(X'AB') AS probe"
+  },
+  {
+    "name": "spooky_hash_v2_32(varbinary) -> varbinary",
+    "sql": "SELECT spooky_hash_v2_32(X'AB') AS probe"
+  },
+  {
+    "name": "spooky_hash_v2_64(varbinary) -> varbinary",
+    "sql": "SELECT spooky_hash_v2_64(X'AB') AS probe"
+  }
+]
