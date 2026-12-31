@@ -10042,6 +10042,25 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
+        "TO_BIG_ENDIAN_32" | "TO_BIG_ENDIAN_64" | "TO_IEEE754_32" | "TO_IEEE754_64" => {
+            check_arity(name, args, 1)?;
+            let mut result = BinaryBuilder::with_capacity(num_rows, 0);
+            macro_rules! encode {
+                ($ty:ident, $array:ty) => {{
+                    let values = compute::cast(&args[0], &DataType::$ty)?;
+                    for value in values.as_any().downcast_ref::<$array>().unwrap().iter() {
+                        result.append_option(value.map(|v| v.to_be_bytes()));
+                    }
+                }};
+            }
+            match upper.as_str() {
+                "TO_BIG_ENDIAN_32" => encode!(Int32, Int32Array),
+                "TO_BIG_ENDIAN_64" => encode!(Int64, Int64Array),
+                "TO_IEEE754_32" => encode!(Float32, Float32Array),
+                _ => encode!(Float64, Float64Array),
+            }
+            Ok(Arc::new(result.finish()))
+        }
         "TO_HEX" => {
             check_arity(name, args, 1)?;
             const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -14375,13 +14394,21 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         {
             decimal_math(&upper, &args[0], args.get(1))
         }
-        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND"
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "SIGN"
+            if (args.len() == 1 || (args.len() == 2 && upper == "ROUND"))
+                && args[0].data_type().is_signed_integer() =>
+        {
+            signed_math(&upper, &args[0], args.get(1))
+        }
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "SIGN" | "TRUNCATE"
             if args.len() == 1 && args[0].data_type() == &DataType::Float32 =>
         {
             let op = match upper.as_str() {
                 "ABS" => f32::abs,
                 "CEIL" | "CEILING" => f32::ceil,
                 "FLOOR" => f32::floor,
+                "SIGN" => |x: f32| if x == 0.0 { x } else { x.signum() },
+                "TRUNCATE" => f32::trunc,
                 _ => f32::round,
             };
             Ok(Arc::new(
@@ -14593,6 +14620,42 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 2)?;
             arithmetic(&args[0], BinaryOp::Modulo, &args[1])
         }
+        "BITWISE_LEFT_SHIFT" | "BITWISE_RIGHT_SHIFT" | "BITWISE_RIGHT_SHIFT_ARITHMETIC" => {
+            check_arity(name, args, 2)?;
+            let shifts = compute::cast(&args[1], &DataType::Int32)?;
+            let shifts = shifts.as_primitive::<Int32Type>();
+            macro_rules! shift {
+                ($array:ty, $signed:ty, $unsigned:ty) => {{
+                    let values = args[0].as_any().downcast_ref::<$array>().unwrap();
+                    let out: $array = values
+                        .iter()
+                        .zip(shifts.iter())
+                        .map(|(v, n)| {
+                            let (v, n) = (v?, n?);
+                            // Negative counts use the low six bits of the promoted long.
+                            let count = if n < 0 { (n & 63) as u32 } else { n as u32 };
+                            Some(match upper.as_str() {
+                                "BITWISE_LEFT_SHIFT" => v.checked_shl(count).unwrap_or(0),
+                                "BITWISE_RIGHT_SHIFT" => {
+                                    (v as $unsigned).checked_shr(count).unwrap_or(0) as $signed
+                                }
+                                _ => v >> count.min(<$signed>::BITS - 1),
+                            })
+                        })
+                        .collect();
+                    Ok(Arc::new(out) as ArrayRef)
+                }};
+            }
+            match args[0].data_type() {
+                DataType::Int8 => shift!(Int8Array, i8, u8),
+                DataType::Int16 => shift!(Int16Array, i16, u16),
+                DataType::Int32 => shift!(Int32Array, i32, u32),
+                DataType::Int64 => shift!(Int64Array, i64, u64),
+                other => Err(KaveonError::Execution(format!(
+                    "{name} requires a signed integer, got {other}"
+                ))),
+            }
+        }
         "BITWISE_AND" | "BITWISE_OR" | "BITWISE_XOR" => {
             check_arity(name, args, 2)?;
             let left = compute::cast(&args[0], &DataType::Int64)?;
@@ -14664,7 +14727,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "SIGN" | "SIGNUM" => {
             check_arity(name, args, 1)?;
-            unary_float_fn(&args[0], f64::signum)
+            unary_float_fn(&args[0], |x| if x == 0.0 { x } else { x.signum() })
         }
         "IS_FINITE" | "IS_INFINITE" | "IS_NAN" => {
             check_arity(name, args, 1)?;
@@ -20076,6 +20139,49 @@ fn format_message_template(template: &str, values: &[Option<String>]) -> Result<
     Ok(output)
 }
 
+/// Preserve integer width and avoid rounding large BIGINTs through binary64.
+fn signed_math(name: &str, input: &ArrayRef, places: Option<&ArrayRef>) -> Result<ArrayRef> {
+    if matches!(name, "CEIL" | "CEILING" | "FLOOR") || (name == "ROUND" && places.is_none()) {
+        return Ok(Arc::clone(input));
+    }
+    let places = places
+        .map(|p| compute::cast(p, &DataType::Int64))
+        .transpose()?;
+    let places = places.as_ref().map(|p| p.as_primitive::<Int64Type>());
+    let values = compute::cast(input, &DataType::Int64)?;
+    let mut result = Int64Array::builder(input.len());
+    for (idx, value) in values.as_primitive::<Int64Type>().iter().enumerate() {
+        let Some(value) = value.filter(|_| !places.is_some_and(|p| p.is_null(idx))) else {
+            result.append_null();
+            continue;
+        };
+        let v = i128::from(value);
+        let out = match name {
+            "ABS" => v.abs(),
+            "SIGN" => v.signum(),
+            _ => match places.map_or(0, |p| p.value(idx)) {
+                0.. => v,
+                ..=-20 => 0,
+                n => {
+                    let factor = 10_i128.pow((-n) as u32);
+                    v.signum() * ((v.abs() + factor / 2) / factor) * factor
+                }
+            },
+        };
+        result.append_value(i64::try_from(out).map_err(|_| {
+            arrow::error::ArrowError::ArithmeticOverflow(format!("{name} overflow"))
+        })?);
+    }
+    Ok(compute::cast_with_options(
+        &result.finish(),
+        input.data_type(),
+        &compute::CastOptions {
+            safe: false,
+            ..Default::default()
+        },
+    )?)
+}
+
 /// Unary rounding removes the fractional digits. With a places argument
 /// the wire type retains the input scale, including trailing zeros.
 fn decimal_math(name: &str, input: &ArrayRef, places: Option<&ArrayRef>) -> Result<ArrayRef> {
@@ -20188,6 +20294,50 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_math_shift_width_and_big_endian_bytes() {
+        let v: ArrayRef = Arc::new(Int8Array::from(vec![Some(-5), Some(-5), None]));
+        let n: ArrayRef = Arc::new(Int32Array::from(vec![1, 8, 1]));
+        for (op, expected) in [
+            ("BITWISE_RIGHT_SHIFT", [125, 0]),
+            ("BITWISE_RIGHT_SHIFT_ARITHMETIC", [-3, -1]),
+            ("BITWISE_LEFT_SHIFT", [-10, 0]),
+        ] {
+            let out = eval_scalar_function(op, &[v.clone(), n.clone()], 3).unwrap();
+            assert_eq!(
+                out.as_any().downcast_ref::<Int8Array>().unwrap(),
+                &Int8Array::from(vec![Some(expected[0]), Some(expected[1]), None])
+            );
+        }
+        let floats: ArrayRef = Arc::new(Float32Array::from(vec![Some(-0.0), None]));
+        let out = eval_scalar_function("TO_IEEE754_32", &[floats], 2).unwrap();
+        assert_eq!(binary_value(&out, 0).unwrap().unwrap(), &[128, 0, 0, 0]);
+        assert!(out.is_null(1));
+    }
+
+    #[test]
+    fn signed_math_preserves_width_precision_and_nulls() {
+        let input: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(-9007199254740993),
+            None,
+            Some(0),
+        ]));
+        let output = eval_scalar_function("ABS", &[input], 3).unwrap();
+        assert_eq!(
+            output.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![Some(9007199254740993), None, Some(0)])
+        );
+        let values: ArrayRef = Arc::new(Int16Array::from(vec![-15, 15, 9]));
+        let digits: ArrayRef = Arc::new(Int32Array::from(vec![Some(-1), Some(-1), None]));
+        let rounded = eval_scalar_function("ROUND", &[values, digits], 3).unwrap();
+        assert_eq!(
+            rounded.as_any().downcast_ref::<Int16Array>().unwrap(),
+            &Int16Array::from(vec![Some(-20), Some(20), None])
+        );
+        let min: ArrayRef = Arc::new(Int8Array::from(vec![i8::MIN]));
+        assert!(eval_scalar_function("ABS", &[min], 1).is_err());
+    }
 
     #[test]
     fn text_value_reads_utf8_view_values() {
