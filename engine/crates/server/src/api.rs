@@ -5513,14 +5513,16 @@ fn trino_expr_type(expression: &Expr) -> String {
                     };
                     return format!("decimal({p},{s})");
                 }
-                if left_type == "double" || right_type == "double" {
+                let numeric = |ty: &str| {
+                    matches!(
+                        ty,
+                        "tinyint" | "smallint" | "integer" | "bigint" | "real" | "double"
+                    )
+                };
+                if numeric(&left_type) && numeric(&right_type) {
+                    trino_common_type(&[left_type, right_type])
+                } else if left_type == "double" || right_type == "double" {
                     "double".to_owned()
-                } else if left_type == right_type
-                    && matches!(left_type.as_str(), "tinyint" | "smallint")
-                {
-                    left_type
-                } else if left_type == "integer" && right_type == "integer" {
-                    "integer".to_owned()
                 } else if left_type == "bigint" || right_type == "bigint" {
                     "bigint".to_owned()
                 } else {

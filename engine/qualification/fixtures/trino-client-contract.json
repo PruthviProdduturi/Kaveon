@@ -204,6 +204,47 @@
     "sql": "SELECT ST_GeometryFromText('POINT (1 2)') AS shape"
   },
   {
+    "name": "numeric widening from tinyint",
+    "sql": "SELECT CAST(1 AS TINYINT) + CAST(2 AS TINYINT), CAST(1 AS TINYINT) + CAST(2 AS SMALLINT), CAST(1 AS TINYINT) + CAST(2 AS INTEGER), CAST(1 AS TINYINT) + CAST(2 AS BIGINT), CAST(1 AS TINYINT) + CAST(2 AS REAL), CAST(1 AS TINYINT) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "numeric widening from smallint",
+    "sql": "SELECT CAST(1 AS SMALLINT) + CAST(2 AS TINYINT), CAST(1 AS SMALLINT) + CAST(2 AS SMALLINT), CAST(1 AS SMALLINT) + CAST(2 AS INTEGER), CAST(1 AS SMALLINT) + CAST(2 AS BIGINT), CAST(1 AS SMALLINT) + CAST(2 AS REAL), CAST(1 AS SMALLINT) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "numeric widening from integer",
+    "sql": "SELECT CAST(1 AS INTEGER) + CAST(2 AS TINYINT), CAST(1 AS INTEGER) + CAST(2 AS SMALLINT), CAST(1 AS INTEGER) + CAST(2 AS INTEGER), CAST(1 AS INTEGER) + CAST(2 AS BIGINT), CAST(1 AS INTEGER) + CAST(2 AS REAL), CAST(1 AS INTEGER) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "numeric widening from bigint",
+    "sql": "SELECT CAST(1 AS BIGINT) + CAST(2 AS TINYINT), CAST(1 AS BIGINT) + CAST(2 AS SMALLINT), CAST(1 AS BIGINT) + CAST(2 AS INTEGER), CAST(1 AS BIGINT) + CAST(2 AS BIGINT), CAST(1 AS BIGINT) + CAST(2 AS REAL), CAST(1 AS BIGINT) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "numeric widening from real",
+    "sql": "SELECT CAST(1 AS REAL) + CAST(2 AS TINYINT), CAST(1 AS REAL) + CAST(2 AS SMALLINT), CAST(1 AS REAL) + CAST(2 AS INTEGER), CAST(1 AS REAL) + CAST(2 AS BIGINT), CAST(1 AS REAL) + CAST(2 AS REAL), CAST(1 AS REAL) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "numeric widening from double",
+    "sql": "SELECT CAST(1 AS DOUBLE) + CAST(2 AS TINYINT), CAST(1 AS DOUBLE) + CAST(2 AS SMALLINT), CAST(1 AS DOUBLE) + CAST(2 AS INTEGER), CAST(1 AS DOUBLE) + CAST(2 AS BIGINT), CAST(1 AS DOUBLE) + CAST(2 AS REAL), CAST(1 AS DOUBLE) + CAST(2 AS DOUBLE)"
+  },
+  {
+    "name": "mixed width overflow",
+    "sql": "SELECT CAST(32767 AS SMALLINT) + CAST(1 AS TINYINT)",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "mixed width row-local overflow",
+    "sql": "SELECT TRY(CAST(n AS SMALLINT) + CAST(1 AS TINYINT)) FROM (VALUES (1), (32767)) t(n) ORDER BY n"
+  },
+  {
+    "name": "real rounding at mantissa boundary",
+    "sql": "SELECT CAST(16777216 AS REAL) + CAST(1 AS INTEGER), CAST(16777217 AS BIGINT) - CAST(16777216 AS REAL)"
+  },
+  {
     "name": "decimal division integral capacity",
     "sql": "SELECT CAST(1.23 AS DECIMAL(5,2)) / CAST(2 AS DECIMAL(3,0))"
   },

@@ -1553,8 +1553,22 @@ fn mask_arithmetic_errors(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Re
             | arrow::error::ArrowError::DivideByZero,
         )) if !left.is_empty() => {
             check_expression_cancelled()?;
-            let (l, r) = coerce_numeric_pair(left, right)?;
+            let (l, r) = arithmetic_operands(left, right)?;
             match l.data_type() {
+                DataType::Int8 => {
+                    return Ok(checked_integer_rows(
+                        l.as_primitive::<Int8Type>(),
+                        op,
+                        r.as_primitive(),
+                    ));
+                }
+                DataType::Int16 => {
+                    return Ok(checked_integer_rows(
+                        l.as_primitive::<Int16Type>(),
+                        op,
+                        r.as_primitive(),
+                    ));
+                }
                 DataType::Int32 => {
                     return Ok(checked_integer_rows(
                         l.as_primitive::<Int32Type>(),
@@ -1739,19 +1753,38 @@ fn decimal_quotient(
     Ok(Arc::new(values))
 }
 
-fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
-    // Arrow decimal arithmetic uses both declared precisions and scales to
-    // derive the result type. Aligning or widening them here changes it.
-    let (left, right) = if matches!(
-        (left.data_type(), right.data_type()),
-        (DataType::Decimal128(..), DataType::Decimal128(..))
-    ) {
-        (Arc::clone(left), Arc::clone(right))
-    } else if let Some(pair) = mixed_integer_decimal(left, right)? {
-        pair
-    } else {
-        coerce_numeric_pair(left, right)?
+fn arithmetic_operands(left: &ArrayRef, right: &ArrayRef) -> Result<(ArrayRef, ArrayRef)> {
+    let (l, r) = (left.data_type(), right.data_type());
+    // Preserve both decimal scales. Arithmetic derives its output from both.
+    if l == r || matches!((l, r), (DataType::Decimal128(..), DataType::Decimal128(..))) {
+        return Ok((Arc::clone(left), Arc::clone(right)));
+    }
+    // Widen only the narrower operand. Using the comparison coercion here
+    // changes both the result signature and the width at which overflow occurs.
+    let rank = |t: &DataType| match t {
+        DataType::Int8 => Some(0),
+        DataType::Int16 => Some(1),
+        DataType::Int32 => Some(2),
+        DataType::Int64 => Some(3),
+        DataType::Float32 => Some(4),
+        DataType::Float64 => Some(5),
+        _ => None,
     };
+    if let (Some(a), Some(b)) = (rank(l), rank(r)) {
+        return if a < b {
+            Ok((compute::cast(left, r)?, Arc::clone(right)))
+        } else {
+            Ok((Arc::clone(left), compute::cast(right, l)?))
+        };
+    }
+    if let Some(pair) = mixed_integer_decimal(left, right)? {
+        return Ok(pair);
+    }
+    coerce_numeric_pair(left, right)
+}
+
+fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
+    let (left, right) = arithmetic_operands(left, right)?;
     let result: ArrayRef = match (left.data_type(), right.data_type()) {
         (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs))
             if op == BinaryOp::TrinoMultiply && *ls >= 0 && *rs >= 0 =>
@@ -1773,6 +1806,7 @@ fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRe
         }
         (DataType::Int8, DataType::Int8)
         | (DataType::Int16, DataType::Int16)
+        | (DataType::Float32, DataType::Float32)
         | (DataType::Int32, DataType::Int32)
         | (DataType::Int64, DataType::Int64)
         | (DataType::Float64, DataType::Float64)
