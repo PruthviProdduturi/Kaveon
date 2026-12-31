@@ -1,0 +1,10 @@
+[
+  {
+    "name": "width_bucket(double, double, double, bigint) -> bigint",
+    "sql": "SELECT width_bucket(DOUBLE '3',DOUBLE '0',DOUBLE '10',BIGINT '5') AS bucket"
+  },
+  {
+    "name": "width_bucket(double, array(double)) -> bigint",
+    "sql": "SELECT width_bucket(DOUBLE '3',CAST(ARRAY[0,2,4,8] AS ARRAY(DOUBLE))) AS bucket"
+  }
+]

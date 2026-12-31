@@ -7703,10 +7703,10 @@ fn array_first_last<L: OffsetSizeTrait>(
 
 // Convert the child buffer once for the batch, then work on row ranges.
 // This also handles sliced lists whose first offset is nonzero.
-fn vector_values(values: &ArrayRef) -> Result<ArrayRef> {
+fn numeric_values_f64(values: &ArrayRef) -> Result<ArrayRef> {
     if !values.data_type().is_numeric() && values.data_type() != &DataType::Null {
         return Err(KaveonError::FunctionNotFound(
-            "expected numeric vector elements".into(),
+            "expected numeric values".into(),
         ));
     }
     Ok(compute::cast(values, &DataType::Float64)?)
@@ -7736,8 +7736,8 @@ fn sparse_cosine(metric: &str, left: &MapArray, right: &MapArray) -> Result<Arra
     let lk = compute::cast(left.keys(), &DataType::Utf8)?;
     let rk = compute::cast(right.keys(), &DataType::Utf8)?;
     let (lk, rk) = (lk.as_string::<i32>(), rk.as_string::<i32>());
-    let lv = vector_values(left.values())?;
-    let rv = vector_values(right.values())?;
+    let lv = numeric_values_f64(left.values())?;
+    let rv = numeric_values_f64(right.values())?;
     let (lv, rv) = (
         lv.as_primitive::<Float64Type>(),
         rv.as_primitive::<Float64Type>(),
@@ -7800,8 +7800,8 @@ fn array_vector_metric(metric: &str, args: &[ArrayRef], num_rows: usize) -> Resu
     }
     let (x, lo) = parts(&args[0])?;
     let (y, ro) = parts(&args[1])?;
-    let x = vector_values(x)?;
-    let y = vector_values(y)?;
+    let x = numeric_values_f64(x)?;
+    let y = numeric_values_f64(y)?;
     let (x, y) = (
         x.as_primitive::<Float64Type>(),
         y.as_primitive::<Float64Type>(),
@@ -7943,6 +7943,128 @@ fn array_zip<L: OffsetSizeTrait>(arrays: &[&GenericListArray<L>]) -> Result<Arra
         values,
         Some(arrow::buffer::NullBuffer::from(valid)),
     )?))
+}
+
+fn bucket_error(reason: &str) -> KaveonError {
+    KaveonError::InvalidFunctionArgument(format!("WIDTH_BUCKET {reason}"))
+}
+
+fn uniform_bucket(value: f64, first: f64, last: f64, count: i64) -> Result<i64> {
+    if value.is_nan() || !first.is_finite() || !last.is_finite() || first == last || count <= 0 {
+        return Err(bucket_error(
+            "requires a non-NaN operand, distinct finite bounds and a positive bucket count",
+        ));
+    }
+    let (min, max) = (first.min(last), first.max(last));
+    let bucket = if value < min {
+        0
+    } else if value >= max {
+        count.checked_add(1).ok_or_else(|| {
+            arrow::error::ArrowError::ArithmeticOverflow(
+                "WIDTH_BUCKET result exceeds BIGINT".into(),
+            )
+        })?
+    } else {
+        // Multiply before dividing. For example 29/100 * 100 rounds below 29.
+        (count as f64 * (value - min) / (max - min) + 1.0) as i64
+    };
+    // Reverse the ordinal only after applying the same open upper boundary.
+    Ok(if first > last {
+        count.wrapping_sub(bucket).wrapping_add(1)
+    } else {
+        bucket
+    })
+}
+
+fn explicit_bucket(value: f64, bins: &Float64Array, mut lo: usize, mut hi: usize) -> Result<i64> {
+    if value.is_nan() || lo == hi {
+        return Err(bucket_error("requires a non-NaN operand and nonempty bins"));
+    }
+    let start = lo;
+    // Null numeric boundaries compare as zero. Do not inspect the underlying
+    // value slot of a null, which Arrow leaves unspecified.
+    let at = |i| if bins.is_null(i) { 0.0 } else { bins.value(i) };
+    while lo < hi {
+        if at(lo) > at(hi - 1) {
+            return Err(bucket_error("bins must be sorted in ascending order"));
+        }
+        let mid = lo + (hi - lo) / 2;
+        let boundary = at(mid);
+        if !boundary.is_finite() {
+            return Err(bucket_error("bin value must be finite"));
+        }
+        if value < boundary {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok((lo - start) as i64)
+}
+
+fn width_bucket(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    if !matches!(args.len(), 2 | 4) {
+        return Err(KaveonError::FunctionNotFound(
+            "WIDTH_BUCKET expects two or four arguments".into(),
+        ));
+    }
+    if args.iter().any(|a| a.len() != rows) {
+        return Err(KaveonError::Execution(
+            "WIDTH_BUCKET row count mismatch".into(),
+        ));
+    }
+    let operand = numeric_values_f64(&args[0])?;
+    let operand = operand.as_primitive::<Float64Type>();
+    let mut out = Int64Builder::with_capacity(rows);
+    if args.len() == 2 {
+        if args[1].data_type() == &DataType::Null {
+            return Ok(arrow::array::new_null_array(&DataType::Int64, rows));
+        }
+        let bins = normalize_large_list(&args[1])?;
+        let list = bins.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+            KaveonError::FunctionNotFound("WIDTH_BUCKET expects an array of numeric bins".into())
+        })?;
+        let values = numeric_values_f64(list.values())?;
+        let values = values.as_primitive::<Float64Type>();
+        let offsets = list.value_offsets();
+        for i in 0..rows {
+            if operand.is_null(i) || list.is_null(i) {
+                out.append_null();
+                continue;
+            }
+            out.append_value(explicit_bucket(
+                operand.value(i),
+                values,
+                offsets[i] as usize,
+                offsets[i + 1] as usize,
+            )?);
+        }
+    } else {
+        let first = numeric_values_f64(&args[1])?;
+        let last = numeric_values_f64(&args[2])?;
+        if !args[3].data_type().is_integer() && args[3].data_type() != &DataType::Null {
+            return Err(KaveonError::FunctionNotFound(
+                "WIDTH_BUCKET expects an integer count".into(),
+            ));
+        }
+        let count = strict_cast(&args[3], &DataType::Int64)?;
+        let first = first.as_primitive::<Float64Type>();
+        let last = last.as_primitive::<Float64Type>();
+        let count = count.as_primitive::<Int64Type>();
+        for i in 0..rows {
+            if operand.is_null(i) || first.is_null(i) || last.is_null(i) || count.is_null(i) {
+                out.append_null();
+                continue;
+            }
+            out.append_value(uniform_bucket(
+                operand.value(i),
+                first.value(i),
+                last.value(i),
+                count.value(i),
+            )?);
+        }
+    }
+    Ok(Arc::new(out.finish()))
 }
 
 const MAX_SEQUENCE_ELEMENTS: usize = 10_000;
@@ -8332,9 +8454,13 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
     }
     if upper == "ARRAY" {
         if args.is_empty() {
-            return Err(KaveonError::Execution(
-                "ARRAY requires at least one element".into(),
-            ));
+            // Empty arrays are non-null lists of unknown element type.
+            return Ok(Arc::new(ListArray::try_new(
+                Arc::new(Field::new("item", DataType::Null, true)),
+                OffsetBuffer::new_zeroed(num_rows),
+                arrow::array::new_empty_array(&DataType::Null),
+                None,
+            )?));
         }
         let mut data_type = args
             .iter()
@@ -15986,66 +16112,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let unit_arr = as_string_array(&args[0])?;
             eval_date_diff(unit_arr, &args[1], &args[2], num_rows)
         }
-        "WIDTH_BUCKET" => {
-            if args.len() != 4 {
-                return Err(KaveonError::Execution(
-                    "WIDTH_BUCKET requires 4 arguments (value, min, max, buckets)".into(),
-                ));
-            }
-            let value = compute::cast(&args[0], &DataType::Float64)?;
-            let min = compute::cast(&args[1], &DataType::Float64)?;
-            let max = compute::cast(&args[2], &DataType::Float64)?;
-            let buckets = compute::cast(&args[3], &DataType::Int64)?;
-            let value = value
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| {
-                    KaveonError::Execution("WIDTH_BUCKET value must be numeric".into())
-                })?;
-            let min = min
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| KaveonError::Execution("WIDTH_BUCKET min must be numeric".into()))?;
-            let max = max
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| KaveonError::Execution("WIDTH_BUCKET max must be numeric".into()))?;
-            let buckets = buckets
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| {
-                    KaveonError::Execution("WIDTH_BUCKET buckets must be an integer".into())
-                })?;
-            let mut result = Int64Builder::with_capacity(num_rows);
-            for row in 0..num_rows {
-                if value.is_null(row)
-                    || min.is_null(row)
-                    || max.is_null(row)
-                    || buckets.is_null(row)
-                {
-                    result.append_null();
-                    continue;
-                }
-                let value = value.value(row);
-                let min = min.value(row);
-                let max = max.value(row);
-                let buckets = buckets.value(row);
-                if buckets <= 0 || !min.is_finite() || !max.is_finite() || min >= max {
-                    return Err(KaveonError::Execution(
-                        "WIDTH_BUCKET requires min < max and a positive bucket count".into(),
-                    ));
-                }
-                let bucket = if value < min {
-                    0
-                } else if value >= max {
-                    buckets.saturating_add(1)
-                } else {
-                    (((value - min) / (max - min)) * buckets as f64).floor() as i64 + 1
-                };
-                result.append_value(bucket);
-            }
-            Ok(Arc::new(result.finish()))
-        }
+        "WIDTH_BUCKET" => width_bucket(args, num_rows),
         "TO_CHAR" | "DATE_FORMAT" => {
             check_arity(name, args, 2)?;
             let source = &args[0];
@@ -22912,6 +22979,40 @@ mod tests {
     }
 
     #[test]
+    fn width_bucket_respects_direction_duplicates_and_sliced_offsets() {
+        assert_eq!(uniform_bucket(29., 0., 100., 100).unwrap(), 30);
+        assert_eq!(uniform_bucket(29., 100., 0., 100).unwrap(), 71);
+        assert!(matches!(
+            uniform_bucket(1., 0., 1., i64::MAX),
+            Err(KaveonError::Arrow(_))
+        ));
+        let bins = LargeListArray::from_iter_primitive::<Float64Type, _, _>([
+            Some(vec![Some(99.)]),
+            Some(vec![Some(0.), Some(2.), Some(2.), Some(4.)]),
+            None,
+            Some(vec![Some(5.)]),
+        ]);
+        let result = width_bucket(
+            &[
+                Arc::new(Float64Array::from(vec![2., 1., 3.])),
+                Arc::new(bins.slice(1, 3)),
+            ],
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            result
+                .as_primitive::<Int64Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(3), None, Some(0)]
+        );
+        let empty = eval_scalar_function("ARRAY", &[], 2).unwrap();
+        assert_eq!(empty.as_list::<i32>().value_offsets(), &[0, 0, 0]);
+        assert_eq!(empty.null_count(), 0);
+    }
+
+    #[test]
     fn width_bucket_matches_trino_boundaries_and_nulls() {
         let values: ArrayRef = Arc::new(Float64Array::from(vec![
             Some(-1.0),
@@ -22944,7 +23045,7 @@ mod tests {
             1,
         )
         .unwrap_err();
-        assert!(error.to_string().contains("min < max"), "{error}");
+        assert!(matches!(error, KaveonError::InvalidFunctionArgument(_)));
     }
 
     #[test]
