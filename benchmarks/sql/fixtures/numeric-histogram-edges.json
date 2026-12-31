@@ -1,0 +1,150 @@
+[
+  {
+    "name": "numeric histogram buckets 0",
+    "sql": "SELECT numeric_histogram(0,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram buckets 1",
+    "sql": "SELECT numeric_histogram(1,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram buckets 2",
+    "sql": "SELECT numeric_histogram(2,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram buckets 3",
+    "sql": "SELECT numeric_histogram(3,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram buckets 4",
+    "sql": "SELECT numeric_histogram(4,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram buckets 5000",
+    "sql": "SELECT numeric_histogram(5000,x) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE)),(1,CAST(5 AS double),CAST(1 AS DOUBLE)),(1,CAST(6 AS double),CAST(1 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric histogram nulls",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(NULL AS double),CAST(2 AS DOUBLE)),(1,CAST(3 AS double),CAST(NULL AS DOUBLE)),(2,CAST(2 AS double),CAST(1 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram ties",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(1 AS DOUBLE)),(1,CAST(1 AS double),CAST(1 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(1,CAST(3 AS double),CAST(1 AS DOUBLE)),(1,CAST(4 AS double),CAST(1 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram negative",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(1 AS double),CAST(-1 AS DOUBLE)),(1,CAST(2 AS double),CAST(2 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram zero",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(0 AS double),CAST(0 AS DOUBLE)),(1,CAST(1 AS double),CAST(2 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram weighted",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(1 AS double),CAST(5 AS DOUBLE)),(1,CAST(3 AS double),CAST(2 AS DOUBLE)),(1,CAST(6 AS double),CAST(4 AS DOUBLE)),(1,CAST(11 AS double),CAST(3 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram mixed",
+    "sql": "SELECT g, numeric_histogram(2,x,w) AS probe FROM (VALUES (1,CAST(2 AS double),CAST(3 AS DOUBLE)),(2,CAST(5 AS double),CAST(3 AS DOUBLE)),(1,CAST(2 AS double),CAST(1 AS DOUBLE)),(2,CAST(7 AS double),CAST(1 AS DOUBLE))) t(g,x,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "numeric histogram integer",
+    "sql": "SELECT numeric_histogram(3,x) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "numeric histogram empty",
+    "sql": "SELECT numeric_histogram(3,CAST(x AS DOUBLE)) FILTER (WHERE false) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "numeric histogram null count",
+    "sql": "SELECT numeric_histogram(CAST(NULL AS BIGINT),CAST(x AS DOUBLE)) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "numeric histogram filtered",
+    "sql": "SELECT numeric_histogram(2,CAST(x AS DOUBLE)) FILTER (WHERE x>1) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "numeric histogram decimal",
+    "sql": "SELECT numeric_histogram(3,CAST(x AS DECIMAL(8,2))) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "numeric histogram typedreal",
+    "sql": "SELECT numeric_histogram(3,CAST(x AS REAL),1.5) AS probe FROM (VALUES (1),(2),(3)) t(x)"
+  },
+  {
+    "name": "nh distinct 25",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,25)) t(x)"
+  },
+  {
+    "name": "nh distinct 100",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,100)) t(x)"
+  },
+  {
+    "name": "nh distinct 300",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,300)) t(x)"
+  },
+  {
+    "name": "nh distinct 1000",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,1000)) t(x)"
+  },
+  {
+    "name": "nh distinct 3000",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,3000)) t(x)"
+  },
+  {
+    "name": "nh distinct 10000",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,10000)) t(x)"
+  },
+  {
+    "name": "nh fractions 3",
+    "sql": "SELECT numeric_histogram(3,x,w) AS probe FROM (VALUES (0.1e0,0.2e0),(0.7e0,0.3e0),(1.7e0,0.12e0),(2.1e0,0.27e0)) t(x,w)"
+  },
+  {
+    "name": "nh fractions 2",
+    "sql": "SELECT numeric_histogram(2,x,w) AS probe FROM (VALUES (0.1e0,0.2e0),(0.7e0,0.3e0),(1.7e0,0.12e0),(2.1e0,0.27e0)) t(x,w)"
+  },
+  {
+    "name": "nh batch boundary 8192",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,8192)) t(x)"
+  },
+  {
+    "name": "nh batch boundary 8193",
+    "sql": "SELECT numeric_histogram(8,CAST(x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,8193)) t(x)"
+  },
+  {
+    "name": "nh 101-x",
+    "sql": "SELECT numeric_histogram(8,CAST(-x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,101)) t(x)"
+  },
+  {
+    "name": "nh 101mod(x*37,307)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x*37,307) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,101)) t(x)"
+  },
+  {
+    "name": "nh 101mod(x,11)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x,11) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,101)) t(x)"
+  },
+  {
+    "name": "nh 300-x",
+    "sql": "SELECT numeric_histogram(8,CAST(-x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,300)) t(x)"
+  },
+  {
+    "name": "nh 300mod(x*37,307)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x*37,307) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,300)) t(x)"
+  },
+  {
+    "name": "nh 300mod(x,11)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x,11) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,300)) t(x)"
+  },
+  {
+    "name": "nh 1000-x",
+    "sql": "SELECT numeric_histogram(8,CAST(-x AS DOUBLE)) AS probe FROM UNNEST(sequence(1,1000)) t(x)"
+  },
+  {
+    "name": "nh 1000mod(x*37,307)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x*37,307) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,1000)) t(x)"
+  },
+  {
+    "name": "nh 1000mod(x,11)",
+    "sql": "SELECT numeric_histogram(8,CAST(mod(x,11) AS DOUBLE)) AS probe FROM UNNEST(sequence(1,1000)) t(x)"
+  }
+]

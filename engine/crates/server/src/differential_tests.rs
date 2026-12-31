@@ -3312,6 +3312,44 @@ fn distributed_sequence_unnest_matches_trino_rows() {
 }
 
 #[test]
+fn distributed_numeric_histogram_preserves_weights_and_real_keys() {
+    use arrow::array::AsArray;
+    use arrow::datatypes::Float32Type;
+    let directory =
+        std::env::temp_dir().join(format!("kaveon-numeric-histogram-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT numeric_histogram(2, CAST(x AS REAL), CAST(w AS DOUBLE)) AS h FROM (VALUES (1,1),(1,2),(2,3),(9,4),(NULL,8),(6,NULL)) AS t(x,w)";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("distributed-histogram", 16 << 20).unwrap();
+    let batches = execute_distributed(statement, &plan, &manager, 3, &pool).unwrap();
+    let result = batches
+        .iter()
+        .find(|b| b.num_rows() > 0)
+        .unwrap()
+        .column(0)
+        .as_map();
+    assert_eq!(
+        result
+            .keys()
+            .as_primitive::<Float32Type>()
+            .values()
+            .as_ref(),
+        &[1.5, 9.0]
+    );
+    assert_eq!(
+        result
+            .values()
+            .as_primitive::<Float32Type>()
+            .values()
+            .as_ref(),
+        &[6.0, 4.0]
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn distributed_listagg_orders_before_concatenating() {
     let directory = std::env::temp_dir().join(format!("kaveon-listagg-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&directory).unwrap();

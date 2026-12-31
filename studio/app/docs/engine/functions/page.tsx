@@ -16,6 +16,12 @@ export default function FunctionsPage() {
 FROM (VALUES ('b',2), ('a',2), ('z',1), (NULL,3)) AS t(v,n)`}</Code>
     <p>The result is <code>a|b|z</code>. The second key breaks ties. NULL values are skipped. A group with no non-NULL values returns NULL.</p>
     <p>The default is an error if the result exceeds 1 MiB. Use <code>ON OVERFLOW TRUNCATE</code> with a marker and <code>WITH COUNT</code> to show how many values were omitted. Use <code>WITHOUT COUNT</code> for the marker alone. Truncation limits the output. The ordered aggregate still needs memory to sort the inputs.</p>
+    <h2 id="numeric-histogram">Summarize a distribution</h2>
+    <p><code>numeric_histogram</code> returns a map from approximate bucket centers to total weights. Omit the weight to count each observation once.</p>
+    <Code lang="sql">{`SELECT numeric_histogram(2, CAST(x AS DOUBLE), w)
+FROM (VALUES (1, 3), (2, 3), (9, 4)) AS t(x, w)`}</Code>
+    <p>The first two observations form a bucket centered at 1.5 with weight 6. The other bucket stays at 9 with weight 4. Rows with a NULL value or weight are skipped.</p>
+    <p>Use a constant integer limit of at least two. The limit controls the number of output buckets. The aggregate retains input pairs until the final merge, so memory grows with group size. For large groups, the order in which workers deliver observations can affect bucket centers. Window calls and <code>DISTINCT</code> are unsupported.</p>
     <h2 id="sequence">Generate rows or an array</h2>
     <Code lang="sql">{`SELECT sequential_number
 FROM TABLE(sequence(start => 2, stop => 8, step => 3))
