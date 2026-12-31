@@ -730,6 +730,9 @@ pub fn trino_logical_plan_with_session_timezone(
                 "CURRENT_TIMEZONE" => Some("__KAVEON_CURRENT_ZONE_"),
                 "FROM_UNIXTIME" => Some("__KAVEON_EPOCH_MS_"),
                 "FROM_UNIXTIME_NANOS" => Some("__KAVEON_EPOCH_NS_"),
+                "FROM_ISO8601_TIMESTAMP" => Some("__KAVEON_ISO_MS_"),
+                "FROM_ISO8601_TIMESTAMP_NANOS" => Some("__KAVEON_ISO_NS_"),
+                "PARSE_DATETIME" => Some("__KAVEON_PARSE_DT_"),
                 _ => None,
             };
             if let Some(prefix) = prefix {
@@ -6302,6 +6305,33 @@ fn lower_ceil_floor(
     })
 }
 
+/// Arrow carries one zone per column. Resolve literal offsets before
+/// evaluating an empty batch for the output schema.
+fn literal_timestamp_zone(text: &str, pattern: Option<&str>) -> Option<String> {
+    let text = text.trim();
+    if pattern.is_some_and(|p| p.ends_with("ZZZ")) {
+        let zone = text.split_whitespace().next_back()?;
+        return (is_well_formed_iana_timezone_id(zone) || is_supported_fixed_timezone(zone))
+            .then(|| zone.to_owned());
+    }
+    if pattern.is_some_and(|p| !p.ends_with('Z')) {
+        return None;
+    }
+    let time = text.split_once(['T', ' '])?.1;
+    if time.ends_with(['Z', 'z']) {
+        return Some("UTC".into());
+    }
+    let offset = &time[time.rfind(['+', '-'])?..];
+    if !offset.is_ascii() {
+        return None;
+    }
+    let zone = match offset.len() {
+        3 => format!("{offset}:00"),
+        5 => format!("{}:{}", &offset[..3], &offset[3..]),
+        _ => offset.to_owned(),
+    };
+    is_supported_fixed_timezone(&zone).then_some(zone)
+}
 fn epoch_offset(hours: &Expr, minutes: &Expr) -> Result<String> {
     // The integer binder wraps signed literals in an INTEGER cast.
     let component = |value: &Expr| {
@@ -6461,6 +6491,29 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
     // identifiers, including the case-sensitive IANA zone embedded by the session binder.
     if let [identifier] = func.name.0.as_slice() {
         let original = &identifier.value;
+        for prefix in ["__KAVEON_ISO_MS_", "__KAVEON_ISO_NS_", "__KAVEON_PARSE_DT_"] {
+            if let Some(session) = original.strip_prefix(prefix) {
+                let pattern = match (prefix, args.as_slice()) {
+                    ("__KAVEON_PARSE_DT_", [_, Expr::Literal(ScalarValue::Utf8(fmt))]) => {
+                        Some(fmt.as_str())
+                    }
+                    ("__KAVEON_PARSE_DT_", _) => {
+                        return Err(sql_err("PARSE_DATETIME requires a literal format"));
+                    }
+                    (_, [_]) => None,
+                    _ => return Err(sql_err("ISO timestamp parser expects one string")),
+                };
+                let zone = match &args[0] {
+                    Expr::Literal(ScalarValue::Utf8(text)) => literal_timestamp_zone(text, pattern),
+                    _ => None,
+                }
+                .unwrap_or_else(|| session.to_owned());
+                return Ok(Expr::Function {
+                    name: format!("{prefix}{zone}"),
+                    args,
+                });
+            }
+        }
         if let Some(session) = original.strip_prefix("__KAVEON_EPOCH_MS_") {
             let zone = match args.as_slice() {
                 [_] => session.to_owned(),
@@ -6519,6 +6572,28 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         }
     }
 
+    if name == "TO_ISO8601" {
+        if args.len() != 1 {
+            return Err(sql_err("TO_ISO8601 expects one temporal input"));
+        }
+        if let Some(ast::Expr::TypedString { data_type, value }) = argument_expressions(func).next()
+        {
+            match data_type {
+                ast::DataType::Date => name = "__KAVEON_FORMAT_ISO_DATE".into(),
+                ast::DataType::Timestamp(_, _) => {
+                    let precision = value
+                        .split_once('.')
+                        .map_or(0, |(_, s)| s.bytes().take_while(u8::is_ascii_digit).count());
+                    if precision > 6 {
+                        return Err(sql_err("timestamp literal precision exceeds six digits"));
+                    }
+                    name = format!("__KAVEON_FORMAT_ISO_{precision}");
+                }
+                _ => {}
+            }
+        }
+        return Ok(Expr::Function { name, args });
+    }
     if matches!(name.as_str(), "WITH_TIMEZONE" | "AT_TIMEZONE") {
         if args.len() != 2 {
             return Err(sql_err(

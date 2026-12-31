@@ -7,7 +7,7 @@ fn date_field(text: &str, width: usize) -> Option<u32> {
     text.parse().ok()
 }
 
-fn parse_date(text: &str, iso: bool) -> Option<i32> {
+pub(super) fn parse_date(text: &str, iso: bool) -> Option<i32> {
     let text = if iso { text } else { text.trim() };
     let sign = usize::from(text.starts_with(['+', '-']));
     let end = text[sign..].find('-').map_or(text.len(), |n| n + sign);
