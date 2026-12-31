@@ -1,0 +1,110 @@
+[
+  {
+    "name": "avg(decimal(p,s)) -> decimal(p,s)",
+    "sql": "SELECT avg(CAST(x AS decimal(10,2))) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "corr(double, double) -> double",
+    "sql": "SELECT corr(CAST(x AS double), CAST(y AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "corr(real, real) -> real",
+    "sql": "SELECT corr(CAST(x AS real), CAST(y AS real)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "covar_pop(double, double) -> double",
+    "sql": "SELECT covar_pop(CAST(x AS double), CAST(y AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "covar_pop(real, real) -> real",
+    "sql": "SELECT covar_pop(CAST(x AS real), CAST(y AS real)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "covar_samp(double, double) -> double",
+    "sql": "SELECT covar_samp(CAST(x AS double), CAST(y AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "covar_samp(real, real) -> real",
+    "sql": "SELECT covar_samp(CAST(x AS real), CAST(y AS real)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "geometric_mean(bigint) -> double",
+    "sql": "SELECT geometric_mean(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "geometric_mean(double) -> double",
+    "sql": "SELECT geometric_mean(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "geometric_mean(real) -> real",
+    "sql": "SELECT geometric_mean(CAST(x AS real)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "kurtosis(bigint) -> double",
+    "sql": "SELECT kurtosis(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "kurtosis(double) -> double",
+    "sql": "SELECT kurtosis(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "skewness(bigint) -> double",
+    "sql": "SELECT skewness(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "skewness(double) -> double",
+    "sql": "SELECT skewness(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev(bigint) -> double",
+    "sql": "SELECT stddev(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev(double) -> double",
+    "sql": "SELECT stddev(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev_pop(bigint) -> double",
+    "sql": "SELECT stddev_pop(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev_pop(double) -> double",
+    "sql": "SELECT stddev_pop(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev_samp(bigint) -> double",
+    "sql": "SELECT stddev_samp(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "stddev_samp(double) -> double",
+    "sql": "SELECT stddev_samp(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "sum(decimal(p,s)) -> decimal(38,s)",
+    "sql": "SELECT sum(CAST(x AS decimal(10,2))) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "var_pop(bigint) -> double",
+    "sql": "SELECT var_pop(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "var_pop(double) -> double",
+    "sql": "SELECT var_pop(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "var_samp(bigint) -> double",
+    "sql": "SELECT var_samp(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "var_samp(double) -> double",
+    "sql": "SELECT var_samp(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "variance(bigint) -> double",
+    "sql": "SELECT variance(CAST(x AS bigint)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  },
+  {
+    "name": "variance(double) -> double",
+    "sql": "SELECT variance(CAST(x AS double)) AS probe FROM (VALUES (1,4),(2,3),(3,2),(4,1),(NULL,7)) t(x,y)"
+  }
+]

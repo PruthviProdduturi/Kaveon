@@ -1,0 +1,130 @@
+[
+  {
+    "name": "paired real missing",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,NULL),(NULL,2)) t(a,b)) v"
+  },
+  {
+    "name": "moments real missing",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,NULL),(NULL,2)) t(a,b)) v"
+  },
+  {
+    "name": "paired real one",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,2)) t(a,b)) v"
+  },
+  {
+    "name": "moments real one",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,2)) t(a,b)) v"
+  },
+  {
+    "name": "paired real constant",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,1),(1,2),(1,3),(1,4)) t(a,b)) v"
+  },
+  {
+    "name": "moments real constant",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,1),(1,2),(1,3),(1,4)) t(a,b)) v"
+  },
+  {
+    "name": "paired real mixed",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,4),(2,1),(3,3),(7,2),(11,7)) t(a,b)) v"
+  },
+  {
+    "name": "moments real mixed",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (1,4),(2,1),(3,3),(7,2),(11,7)) t(a,b)) v"
+  },
+  {
+    "name": "paired real negative",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (-1,1),(2,2),(3,3)) t(a,b)) v"
+  },
+  {
+    "name": "moments real negative",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (-1,1),(2,2),(3,3)) t(a,b)) v"
+  },
+  {
+    "name": "paired real zero",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (0,2),(3,4)) t(a,b)) v"
+  },
+  {
+    "name": "moments real zero",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (0,2),(3,4)) t(a,b)) v"
+  },
+  {
+    "name": "paired real translated",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (10001,102),(10002,104),(10003,106),(10004,108)) t(a,b)) v"
+  },
+  {
+    "name": "moments real translated",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS real) AS x, CAST(b AS real) AS y FROM (VALUES (10001,102),(10002,104),(10003,106),(10004,108)) t(a,b)) v"
+  },
+  {
+    "name": "paired double missing",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,NULL),(NULL,2)) t(a,b)) v"
+  },
+  {
+    "name": "moments double missing",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,NULL),(NULL,2)) t(a,b)) v"
+  },
+  {
+    "name": "paired double one",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,2)) t(a,b)) v"
+  },
+  {
+    "name": "moments double one",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,2)) t(a,b)) v"
+  },
+  {
+    "name": "paired double constant",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,1),(1,2),(1,3),(1,4)) t(a,b)) v"
+  },
+  {
+    "name": "moments double constant",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,1),(1,2),(1,3),(1,4)) t(a,b)) v"
+  },
+  {
+    "name": "paired double mixed",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,4),(2,1),(3,3),(7,2),(11,7)) t(a,b)) v"
+  },
+  {
+    "name": "moments double mixed",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (1,4),(2,1),(3,3),(7,2),(11,7)) t(a,b)) v"
+  },
+  {
+    "name": "paired double negative",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (-1,1),(2,2),(3,3)) t(a,b)) v"
+  },
+  {
+    "name": "moments double negative",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (-1,1),(2,2),(3,3)) t(a,b)) v"
+  },
+  {
+    "name": "paired double zero",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (0,2),(3,4)) t(a,b)) v"
+  },
+  {
+    "name": "moments double zero",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (0,2),(3,4)) t(a,b)) v"
+  },
+  {
+    "name": "paired double translated",
+    "sql": "SELECT corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (10001,102),(10002,104),(10003,106),(10004,108)) t(a,b)) v"
+  },
+  {
+    "name": "moments double translated",
+    "sql": "SELECT skewness(x) AS sk, kurtosis(x) AS ku, geometric_mean(x) AS gm FROM (SELECT CAST(a AS double) AS x, CAST(b AS double) AS y FROM (VALUES (10001,102),(10002,104),(10003,106),(10004,108)) t(a,b)) v"
+  },
+  {
+    "name": "distribution filtered",
+    "sql": "SELECT corr(x,y) FILTER (WHERE x<4) AS r, geometric_mean(x) FILTER (WHERE y>1) AS gm, skewness(x) FILTER (WHERE x<4) AS sk FROM (VALUES (1,4),(2,3),(3,2),(4,100)) t(x,y)"
+  },
+  {
+    "name": "distribution empty",
+    "sql": "SELECT corr(x,x) AS r, skewness(x) AS s, geometric_mean(x) AS g, kurtosis(x) AS k FROM (VALUES 1) t(x) WHERE x>2"
+  },
+  {
+    "name": "distribution grouped",
+    "sql": "SELECT g, corr(x,y) AS r, covar_pop(x,y) AS p, covar_samp(x,y) AS s, geometric_mean(x) AS gm, skewness(x) AS sk, kurtosis(x) AS ku FROM (VALUES (1,1,2),(1,2,4),(1,3,6),(1,4,8),(2,NULL,1),(3,2,NULL)) t(g,x,y) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "paired sixty groups asymmetric precision",
+    "sql": "SELECT g,corr(CAST(x AS double),CAST(y AS double)) AS r,covar_pop(CAST(x AS double),CAST(y AS double)) AS p FROM (VALUES (0,20,-36),(0,-19,44),(0,-3,-19),(0,-6,-33),(0,-14,36),(0,14,-39),(0,17,4),(0,-18,-47),(1,-15,-23),(1,-6,14),(1,18,-47),(1,15,-25),(1,14,3),(1,-6,7),(1,17,-15),(1,-20,47),(2,-10,39),(2,7,-7),(2,-3,-31),(2,-7,47),(2,1,-37),(2,-15,-2),(2,-14,-5),(2,2,27),(3,-4,-45),(3,9,18),(3,-13,-2),(3,-15,20),(3,-2,30),(3,19,-4),(3,16,-26),(3,-16,-45),(4,-6,48),(4,-2,-40),(4,-6,-38),(4,4,-15),(4,9,31),(4,3,-30),(4,3,-5),(4,-7,35),(5,-3,39),(5,-16,27),(5,20,-29),(5,14,43),(5,-5,-30),(5,9,-2),(5,-3,31),(5,15,-22),(6,0,48),(6,-17,-21),(6,-18,-10),(6,5,-16),(6,-16,-23),(6,16,41),(6,0,-23),(6,11,0),(7,9,-32),(7,-4,-33),(7,-5,45),(7,15,18),(7,-4,45),(7,17,4),(7,17,1),(7,3,-22),(8,-12,15),(8,11,-39),(8,-17,-36),(8,-11,30),(8,-10,37),(8,7,26),(8,-16,-1),(8,4,26),(9,9,17),(9,-4,20),(9,-20,37),(9,-13,37),(9,14,46),(9,-3,48),(9,1,-36),(9,-2,5),(10,-10,8),(10,-20,42),(10,-4,14),(10,-9,14),(10,-14,30),(10,-1,31),(10,12,27),(10,-8,-31),(11,3,47),(11,-10,19),(11,13,-50),(11,18,-9),(11,11,-48),(11,-13,-4),(11,-1,-20),(11,-17,-20),(12,16,-40),(12,-15,43),(12,11,-42),(12,14,48),(12,-12,-34),(12,10,20),(12,-10,-17),(12,13,27),(13,7,-23),(13,14,46),(13,-8,41),(13,-1,1),(13,3,6),(13,13,7),(13,-13,-19),(13,-6,-42),(14,1,-48),(14,17,20),(14,-6,25),(14,-6,-50),(14,-16,40),(14,20,-43),(14,-6,-42),(14,-18,-8),(15,-16,15),(15,-5,-15),(15,11,-23),(15,14,-34),(15,16,23),(15,10,-19),(15,10,2),(15,-8,-38),(16,-14,34),(16,7,-5),(16,7,2),(16,9,43),(16,-17,36),(16,-14,-43),(16,5,43),(16,1,-37),(17,-5,-26),(17,-8,18),(17,8,-33),(17,7,-27),(17,-3,9),(17,-5,-41),(17,8,20),(17,-14,-44),(18,14,-49),(18,-15,46),(18,-5,-29),(18,6,12),(18,10,-23),(18,5,-43),(18,-10,-2),(18,-20,-1),(19,-4,50),(19,9,-14),(19,7,39),(19,15,34),(19,11,-31),(19,-8,-13),(19,-7,-43),(19,17,44),(20,14,-43),(20,0,-43),(20,-17,24),(20,10,14),(20,13,-30),(20,-17,15),(20,-15,-27),(20,-16,26),(21,-16,36),(21,-5,1),(21,-13,22),(21,-5,24),(21,18,-45),(21,19,-40),(21,6,34),(21,17,22),(22,13,-10),(22,-4,-24),(22,0,-20),(22,-4,0),(22,-12,35),(22,-1,8),(22,0,46),(22,-16,-49),(23,9,29),(23,16,-38),(23,-16,18),(23,-7,14),(23,-4,-34),(23,2,-42),(23,-5,-3),(23,-2,-30),(24,8,19),(24,-1,28),(24,13,-49),(24,15,-12),(24,-14,-33),(24,-4,-36),(24,-14,45),(24,15,-31),(25,-3,-14),(25,18,-24),(25,1,-24),(25,20,-17),(25,12,12),(25,-4,-44),(25,-15,31),(25,7,-15),(26,-18,-50),(26,1,48),(26,-12,31),(26,-4,-30),(26,8,20),(26,7,21),(26,-20,-36),(26,-16,38),(27,-11,19),(27,-18,-3),(27,17,20),(27,-11,5),(27,-12,-45),(27,-1,-4),(27,-18,-5),(27,-7,37),(28,-5,35),(28,-14,-5),(28,15,2),(28,19,45),(28,-11,-20),(28,-10,-28),(28,6,-47),(28,-9,44),(29,1,50),(29,6,35),(29,-5,-16),(29,-10,50),(29,-14,-2),(29,-18,10),(29,-6,-25),(29,9,-6),(30,-1,-21),(30,-6,-47),(30,-8,1),(30,1,-15),(30,-16,48),(30,-3,-6),(30,12,1),(30,14,-8),(31,-19,-36),(31,-4,-28),(31,17,-17),(31,-18,-37),(31,18,5),(31,2,43),(31,0,5),(31,18,15),(32,-13,-1),(32,16,-26),(32,-4,-45),(32,7,-50),(32,13,18),(32,-8,-4),(32,7,-42),(32,1,29),(33,0,34),(33,-13,42),(33,-1,14),(33,-1,35),(33,6,-9),(33,5,39),(33,-2,20),(33,-12,-26),(34,6,35),(34,4,36),(34,-9,28),(34,16,-12),(34,5,20),(34,-20,-12),(34,-2,-24),(34,7,50),(35,17,27),(35,0,9),(35,8,6),(35,-7,15),(35,10,44),(35,-10,34),(35,-15,-14),(35,12,34),(36,20,29),(36,1,-39),(36,-5,36),(36,-1,-22),(36,-8,-32),(36,-19,-45),(36,-5,10),(36,19,48),(37,-16,8),(37,6,30),(37,16,-26),(37,4,13),(37,5,-19),(37,-11,33),(37,-20,46),(37,-14,49),(38,7,-22),(38,-9,39),(38,13,9),(38,-17,21),(38,-5,-35),(38,9,-33),(38,9,35),(38,13,21),(39,18,-10),(39,8,28),(39,12,4),(39,15,7),(39,-10,45),(39,10,7),(39,-4,46),(39,-5,31),(40,-3,48),(40,13,12),(40,20,-20),(40,-3,6),(40,-16,41),(40,-2,-20),(40,-3,-8),(40,0,19),(41,-15,-33),(41,-11,-21),(41,4,38),(41,-11,40),(41,-7,-42),(41,6,2),(41,1,19),(41,9,3),(42,-17,-24),(42,6,-1),(42,17,39),(42,-19,47),(42,16,-2),(42,10,-50),(42,2,-12),(42,4,3),(43,14,45),(43,14,27),(43,-6,12),(43,-6,-16),(43,7,12),(43,-19,-1),(43,1,35),(43,5,42),(44,-10,9),(44,-12,29),(44,14,-47),(44,5,25),(44,16,34),(44,-19,-40),(44,7,-33),(44,9,-27),(45,-17,-17),(45,4,-9),(45,-7,8),(45,0,-7),(45,4,-15),(45,6,-18),(45,-15,10),(45,-19,45),(46,14,-44),(46,2,-22),(46,-16,49),(46,-18,46),(46,-19,-19),(46,-8,-48),(46,19,-31),(46,-5,-34),(47,10,35),(47,-13,22),(47,-7,9),(47,-4,48),(47,3,-29),(47,18,27),(47,-13,49),(47,-10,-11),(48,-14,24),(48,-19,-11),(48,16,36),(48,4,0),(48,-8,-41),(48,17,38),(48,20,-19),(48,-14,39),(49,-1,37),(49,18,-35),(49,16,50),(49,-18,-6),(49,14,4),(49,3,-42),(49,12,32),(49,1,-49),(50,6,12),(50,-14,5),(50,3,31),(50,9,40),(50,-11,5),(50,-9,43),(50,13,33),(50,-3,28),(51,14,49),(51,10,9),(51,7,43),(51,17,-16),(51,0,-19),(51,-15,-15),(51,8,-19),(51,9,22),(52,19,35),(52,4,-7),(52,-19,13),(52,0,-27),(52,11,-23),(52,2,-17),(52,1,-15),(52,18,39),(53,-3,21),(53,-20,16),(53,-8,-40),(53,-5,42),(53,6,12),(53,15,47),(53,-5,38),(53,10,32),(54,11,7),(54,-19,-39),(54,-2,-22),(54,5,38),(54,-5,-11),(54,17,-3),(54,10,20),(54,13,-6),(55,7,45),(55,15,-8),(55,2,39),(55,9,-16),(55,-1,-18),(55,-6,-35),(55,-8,-10),(55,-13,45),(56,14,47),(56,-9,-26),(56,-7,44),(56,10,-15),(56,17,47),(56,13,26),(56,-2,-38),(56,-8,-13),(57,-6,-4),(57,-9,-12),(57,-20,40),(57,14,-34),(57,-3,-45),(57,-17,20),(57,-2,39),(57,-12,31),(58,11,-37),(58,-20,23),(58,-2,10),(58,10,6),(58,1,-27),(58,-17,-18),(58,10,-36),(58,-16,1),(59,11,-41),(59,16,30),(59,-17,-31),(59,-11,22),(59,-1,-40),(59,-5,-35),(59,15,47),(59,6,27)) t(g,x,y) GROUP BY g ORDER BY g"
+  }
+]

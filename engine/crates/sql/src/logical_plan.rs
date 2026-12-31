@@ -115,6 +115,12 @@ pub enum AggregateExpr {
     Histogram(Expr),
     MinBy(Expr),
     MaxBy(Expr),
+    Corr(Expr),
+    CovarPop(Expr),
+    CovarSamp(Expr),
+    GeometricMean(Expr),
+    Skewness(Expr),
+    Kurtosis(Expr),
     RegrSlope(Expr),
     RegrIntercept(Expr),
     BoolAnd(Expr),
@@ -167,6 +173,12 @@ impl AggregateExpr {
             Self::Histogram(_) => "HISTOGRAM",
             Self::MinBy(_) => "MIN_BY",
             Self::MaxBy(_) => "MAX_BY",
+            Self::Corr(_) => "CORR",
+            Self::CovarPop(_) => "COVAR_POP",
+            Self::CovarSamp(_) => "COVAR_SAMP",
+            Self::GeometricMean(_) => "GEOMETRIC_MEAN",
+            Self::Skewness(_) => "SKEWNESS",
+            Self::Kurtosis(_) => "KURTOSIS",
             Self::RegrSlope(_) => "REGR_SLOPE",
             Self::RegrIntercept(_) => "REGR_INTERCEPT",
             Self::BoolAnd(_) => "BOOL_AND",
@@ -200,6 +212,12 @@ impl AggregateExpr {
             | Self::Histogram(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
+            | Self::Corr(expr)
+            | Self::CovarPop(expr)
+            | Self::CovarSamp(expr)
+            | Self::GeometricMean(expr)
+            | Self::Skewness(expr)
+            | Self::Kurtosis(expr)
             | Self::RegrSlope(expr)
             | Self::RegrIntercept(expr)
             | Self::BoolAnd(expr)
@@ -232,6 +250,12 @@ impl AggregateExpr {
             | Self::Histogram(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
+            | Self::Corr(expr)
+            | Self::CovarPop(expr)
+            | Self::CovarSamp(expr)
+            | Self::GeometricMean(expr)
+            | Self::Skewness(expr)
+            | Self::Kurtosis(expr)
             | Self::RegrSlope(expr)
             | Self::RegrIntercept(expr)
             | Self::BoolAnd(expr)
@@ -7111,7 +7135,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
 
     if matches!(
         name.as_str(),
-        "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+        "CORR" | "COVAR_POP" | "COVAR_SAMP" | "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
     ) {
         args = vec![paired_argument(func, &name)?];
     }
@@ -7146,7 +7170,13 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         && !is_count_if
         && !matches!(
             name.as_str(),
-            "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+            "CORR"
+                | "COVAR_POP"
+                | "COVAR_SAMP"
+                | "MIN_BY"
+                | "MAX_BY"
+                | "REGR_SLOPE"
+                | "REGR_INTERCEPT"
         )
     {
         if !is_aggregate_function(&name) {
@@ -8140,12 +8170,14 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 if distinct && matches!(arg, Expr::Star) {
                     return Err(sql_err(format!("{name}(DISTINCT *) is not supported")));
                 }
-                if name == "HISTOGRAM"
-                    && (distinct
-                        || matches!(arg, Expr::Star)
-                        || !matches!(&func.args,ast::FunctionArguments::List(list) if list.args.len()==1 && list.clauses.is_empty()))
+                if matches!(
+                    name.as_str(),
+                    "HISTOGRAM" | "SKEWNESS" | "KURTOSIS" | "GEOMETRIC_MEAN"
+                ) && (distinct
+                    || matches!(arg, Expr::Star)
+                    || !matches!(&func.args,ast::FunctionArguments::List(list) if list.args.len()==1 && list.clauses.is_empty()))
                 {
-                    return Err(sql_err("HISTOGRAM requires one non-distinct value"));
+                    return Err(sql_err(format!("{name} requires one non-distinct value")));
                 }
                 if distinct && approximate {
                     return Err(sql_err(format!("DISTINCT is not supported for {name}")));
@@ -8240,7 +8272,13 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     }
                 } else if matches!(
                     name.as_str(),
-                    "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+                    "CORR"
+                        | "COVAR_POP"
+                        | "COVAR_SAMP"
+                        | "MIN_BY"
+                        | "MAX_BY"
+                        | "REGR_SLOPE"
+                        | "REGR_INTERCEPT"
                 ) {
                     paired_argument(func, &name)?
                 } else if name == "ARRAY_AGG" {
@@ -8353,6 +8391,12 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" => AggregateExpr::MaxBy(arg),
+                    "CORR" => AggregateExpr::Corr(arg),
+                    "COVAR_POP" => AggregateExpr::CovarPop(arg),
+                    "COVAR_SAMP" => AggregateExpr::CovarSamp(arg),
+                    "GEOMETRIC_MEAN" => AggregateExpr::GeometricMean(arg),
+                    "SKEWNESS" => AggregateExpr::Skewness(arg),
+                    "KURTOSIS" => AggregateExpr::Kurtosis(arg),
                     "REGR_SLOPE" => AggregateExpr::RegrSlope(arg),
                     "REGR_INTERCEPT" => AggregateExpr::RegrIntercept(arg),
                     "BOOL_AND" => AggregateExpr::BoolAnd(arg),

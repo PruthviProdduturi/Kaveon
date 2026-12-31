@@ -2014,6 +2014,12 @@ fn aggregate_bindings(
                 AggregateFunction::Histogram => (AggFunc::Histogram, false),
                 AggregateFunction::MinBy => (AggFunc::MinBy, false),
                 AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
+                AggregateFunction::Corr => (AggFunc::Corr, false),
+                AggregateFunction::CovarPop => (AggFunc::CovarPop, false),
+                AggregateFunction::CovarSamp => (AggFunc::CovarSamp, false),
+                AggregateFunction::GeometricMean => (AggFunc::GeometricMean, false),
+                AggregateFunction::Skewness => (AggFunc::Skewness, false),
+                AggregateFunction::Kurtosis => (AggFunc::Kurtosis, false),
                 AggregateFunction::RegrSlope => (AggFunc::RegrSlope, false),
                 AggregateFunction::RegrIntercept => (AggFunc::RegrIntercept, false),
                 AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),
@@ -4119,6 +4125,18 @@ mod tests {
             argument: Some(Expr::Column("flags".into())),
             ..aggregates[0].clone()
         });
+        for (function, output) in [
+            (AggregateFunction::Corr, "r"),
+            (AggregateFunction::CovarPop, "p"),
+            (AggregateFunction::CovarSamp, "s"),
+        ] {
+            aggregates.push(AggregateSpec {
+                function,
+                output: output.into(),
+                argument: Some(Expr::Column("pair".into())),
+                ..aggregates[0].clone()
+            });
+        }
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4196,6 +4214,13 @@ mod tests {
                 .as_primitive::<arrow::datatypes::Float32Type>();
             assert_eq!(value.value(west), expected);
             assert!(value.is_null(east));
+        }
+        for (index, expected) in [1_f32, 2., 4.].into_iter().enumerate() {
+            let values = result
+                .column(index + 11)
+                .as_primitive::<arrow::datatypes::Float32Type>();
+            assert_eq!(values.value(west), expected);
+            assert!(values.is_null(east));
         }
         let histogram = result
             .column(10)

@@ -177,6 +177,12 @@ pub enum AggFunc {
     Histogram,
     MinBy,
     MaxBy,
+    Corr,
+    CovarPop,
+    CovarSamp,
+    GeometricMean,
+    Skewness,
+    Kurtosis,
     RegrSlope,
     RegrIntercept,
     BoolAnd,
@@ -305,6 +311,12 @@ impl AggExpr {
             AggFunc::Histogram => "histogram",
             AggFunc::MinBy => "min_by",
             AggFunc::MaxBy => "max_by",
+            AggFunc::Corr => "corr",
+            AggFunc::CovarPop => "covar_pop",
+            AggFunc::CovarSamp => "covar_samp",
+            AggFunc::GeometricMean => "geometric_mean",
+            AggFunc::Skewness => "skewness",
+            AggFunc::Kurtosis => "kurtosis",
             AggFunc::RegrSlope => "regr_slope",
             AggFunc::RegrIntercept => "regr_intercept",
             AggFunc::BoolAnd => "bool_and",
@@ -416,6 +428,7 @@ pub enum AggregateState {
     Max(Option<f64>),
     Histogram(Histogram),
     Keyed(KeyedExtreme),
+    Distribution(DistributionState),
     Regression(RegressionState),
     BitwiseAnd(Option<i64>),
     BitwiseOr(Option<i64>),
@@ -540,7 +553,14 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     "MIN_BY/MAX_BY requires a supported value and order key",
                 ));
             }
-            if matches!(agg.func, AggFunc::RegrSlope | AggFunc::RegrIntercept) {
+            if matches!(
+                agg.func,
+                AggFunc::Corr
+                    | AggFunc::CovarPop
+                    | AggFunc::CovarSamp
+                    | AggFunc::RegrSlope
+                    | AggFunc::RegrIntercept
+            ) {
                 let field = input.field_with_name(&agg.column)?;
                 if let DataType::Struct(fields) = field.data_type()
                     && fields.len() == 2
@@ -623,7 +643,11 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                 && logical_data_type(field.data_type()) == &DataType::Float32
                 && matches!(
                     agg.func,
-                    AggFunc::Sum | AggFunc::Avg | AggFunc::Min | AggFunc::Max
+                    AggFunc::GeometricMean
+                        | AggFunc::Sum
+                        | AggFunc::Avg
+                        | AggFunc::Min
+                        | AggFunc::Max
                 )
             {
                 return Ok(DataType::Float32);
@@ -1010,6 +1034,15 @@ impl AggregateState {
             (AggFunc::MinBy | AggFunc::MaxBy, false) => {
                 Self::new_typed(expression, &DataType::Float64)
             }
+            (
+                function @ (AggFunc::Corr
+                | AggFunc::CovarPop
+                | AggFunc::CovarSamp
+                | AggFunc::Skewness
+                | AggFunc::Kurtosis
+                | AggFunc::GeometricMean),
+                false,
+            ) => Self::Distribution(DistributionState::new(function)),
             (AggFunc::RegrSlope | AggFunc::RegrIntercept, false) => {
                 Self::Regression(RegressionState {
                     intercept: expression.func == AggFunc::RegrIntercept,
@@ -1713,6 +1746,7 @@ impl AggregateState {
             }
             (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
             (Self::Keyed(left), Self::Keyed(right)) => left.merge(right)?,
+            (Self::Distribution(a), Self::Distribution(b)) => a.merge(b)?,
             (Self::Regression(state), Self::Regression(other)) => state.merge(other)?,
             (Self::BitwiseAnd(value), Self::BitwiseAnd(other)) => {
                 if let Some(n) = other {
@@ -2073,6 +2107,7 @@ impl AggregateState {
                 FinalAggregateValue::Numeric(value) => Ok(value),
                 _ => Err(exec_err("keyed result type mismatch")),
             },
+            Self::Distribution(state) => Ok(state.result()),
             Self::Regression(state) => Ok(state.result()),
             Self::Sum { sum, count } => Ok((*count > 0).then_some(*sum)),
             Self::Min(value) | Self::Max(value) => Ok(*value),
@@ -2441,7 +2476,10 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::Keyed(state) if state.kind == KeyedExtreme::kind(data_type) => {
                     data_type.clone()
                 }
-                AggregateState::Regression(_)
+                AggregateState::Distribution(
+                    DistributionState::Paired { .. } | DistributionState::LogMean { .. },
+                )
+                | AggregateState::Regression(_)
                 | AggregateState::Sum { .. }
                 | AggregateState::Avg { .. }
                 | AggregateState::Min(_)
@@ -3118,6 +3156,298 @@ impl KeyedExtreme {
     }
 }
 
+/// Mergeable statistics. Each accumulator takes constant space per group.
+/// Tags are shared by the compact and Arrow partial-state formats.
+const STATE_CORR: u8 = 40;
+const STATE_COVAR_POP: u8 = 41;
+const STATE_COVAR_SAMP: u8 = 42;
+const STATE_GEOMETRIC_MEAN: u8 = 43;
+const STATE_SKEWNESS: u8 = 44;
+const STATE_KURTOSIS: u8 = 45;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DistributionState {
+    Paired {
+        function: AggFunc,
+        moments: RegressionState,
+        yy: f64,
+    },
+    LogMean {
+        count: u64,
+        sum: f64,
+    },
+    Higher {
+        kurtosis: bool,
+        count: u64,
+        mean: f64,
+        m2: f64,
+        m3: f64,
+        m4: f64,
+    },
+}
+
+impl DistributionState {
+    fn new(function: AggFunc) -> Self {
+        match function {
+            AggFunc::Corr | AggFunc::CovarPop | AggFunc::CovarSamp => Self::Paired {
+                function,
+                moments: RegressionState::default(),
+                yy: 0.0,
+            },
+            AggFunc::GeometricMean => Self::LogMean { count: 0, sum: 0.0 },
+            AggFunc::Kurtosis | AggFunc::Skewness => Self::Higher {
+                kurtosis: function == AggFunc::Kurtosis,
+                count: 0,
+                mean: 0.0,
+                m2: 0.0,
+                m3: 0.0,
+                m4: 0.0,
+            },
+            _ => unreachable!("validated statistical aggregate"),
+        }
+    }
+
+    fn add_row(&mut self, array: &ArrayRef, row: usize) -> Result<()> {
+        if array.is_null(row) {
+            return Ok(());
+        }
+        match self {
+            Self::Paired { moments, yy, .. } => {
+                let pair = array.as_struct();
+                // SQL passes (dependent, independent), matching the regression state.
+                let (y, x) = (pair.column(0), pair.column(1));
+                if x.is_null(row) || y.is_null(row) {
+                    return Ok(());
+                }
+                let (x, y) = (extract_f64(x, row)?, extract_f64(y, row)?);
+                let dy = y - moments.mean_y;
+                moments.add(x, y)?;
+                *yy += dy * (y - moments.mean_y);
+            }
+            Self::LogMean { count, sum } => {
+                let x = extract_f64(array, row)?;
+                *count = count
+                    .checked_add(1)
+                    .ok_or_else(|| exec_err("geometric mean count overflow"))?;
+                *sum += x.ln();
+            }
+            Self::Higher {
+                count,
+                mean,
+                m2,
+                m3,
+                m4,
+                ..
+            } => {
+                let delta = extract_f64(array, row)? - *mean;
+                let previous = *count as f64;
+                *count = count
+                    .checked_add(1)
+                    .ok_or_else(|| exec_err("moment count overflow"))?;
+                let n = *count as f64;
+                let step = delta / n;
+                let square = step * step;
+                let term = delta * step * previous;
+                // Update in descending order so every term reads the previous moments.
+                *m4 +=
+                    term * square * (n * n - 3.0 * n + 3.0) + 6.0 * square * *m2 - 4.0 * step * *m3;
+                *m3 += term * step * (n - 2.0) - 3.0 * step * *m2;
+                *m2 += term;
+                *mean += step;
+            }
+        }
+        Ok(())
+    }
+
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        if self.tag() != other.tag() {
+            return Err(exec_err("statistical aggregate state mismatch"));
+        }
+        match (self, other) {
+            (
+                Self::Paired { moments: a, yy, .. },
+                Self::Paired {
+                    moments: b, yy: by, ..
+                },
+            ) => {
+                if b.count == 0 {
+                    return Ok(());
+                }
+                let delta = b.mean_y - a.mean_y;
+                let left = a.count;
+                a.merge(b)?;
+                if left == 0 {
+                    *yy = *by
+                } else {
+                    *yy += by + delta * delta * (left as f64 * (b.count as f64 / a.count as f64));
+                }
+            }
+            (Self::LogMean { count, sum }, Self::LogMean { count: n, sum: s }) => {
+                *count = count
+                    .checked_add(*n)
+                    .ok_or_else(|| exec_err("geometric mean count overflow"))?;
+                *sum += s;
+            }
+            (
+                Self::Higher {
+                    count,
+                    mean,
+                    m2,
+                    m3,
+                    m4,
+                    ..
+                },
+                Self::Higher {
+                    count: k,
+                    mean: other_mean,
+                    m2: b2,
+                    m3: b3,
+                    m4: b4,
+                    ..
+                },
+            ) => {
+                if *k == 0 {
+                    return Ok(());
+                }
+                if *count == 0 {
+                    (*count, *mean, *m2, *m3, *m4) = (*k, *other_mean, *b2, *b3, *b4);
+                    return Ok(());
+                }
+                let a = *count as f64;
+                let b = *k as f64;
+                *count = count
+                    .checked_add(*k)
+                    .ok_or_else(|| exec_err("moment count overflow"))?;
+                let n = *count as f64;
+                let d = other_mean - *mean;
+                let step = d / n;
+                let sq = step * step;
+                let term = d * step * a * b;
+                // Combine centered sums, including the separation between partition means.
+                *m4 += b4
+                    + term * sq * (a * a - a * b + b * b)
+                    + 6.0 * sq * (a * a * b2 + b * b * *m2)
+                    + 4.0 * step * (a * b3 - b * *m3);
+                *m3 += b3 + term * step * (a - b) + 3.0 * step * (a * b2 - b * *m2);
+                *m2 += b2 + term;
+                *mean += step * b;
+            }
+            _ => return Err(exec_err("statistical aggregate layout mismatch")),
+        }
+        Ok(())
+    }
+
+    fn result(&self) -> Option<f64> {
+        match self {
+            Self::Paired {
+                moments: m,
+                function,
+                yy,
+            } => match function {
+                AggFunc::Corr => {
+                    // Separate divisions preserve the client-visible rounding order.
+                    let corr = m.xy / m.xx.sqrt() / yy.sqrt();
+                    corr.is_finite().then_some(corr)
+                }
+                AggFunc::CovarPop if m.count > 0 => Some(m.xy / m.count as f64),
+                AggFunc::CovarSamp if m.count > 1 => Some(m.xy / (m.count - 1) as f64),
+                _ => None,
+            },
+            Self::LogMean { count, sum } => (*count > 0).then(|| (sum / *count as f64).exp()),
+            Self::Higher {
+                count,
+                kurtosis,
+                m2,
+                m3,
+                m4,
+                ..
+            } => {
+                let n = *count as f64;
+                if *kurtosis {
+                    (n >= 4.0).then(|| {
+                        (n - 1.0) * n * (n + 1.0) / ((n - 2.0) * (n - 3.0)) * m4 / (m2 * m2)
+                            - 3.0 * (n - 1.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0))
+                    })
+                } else {
+                    (n >= 3.0).then(|| n.sqrt() * m3 / m2.powf(1.5))
+                }
+            }
+        }
+    }
+
+    fn tag(&self) -> u8 {
+        match self {
+            Self::Paired {
+                function: AggFunc::Corr,
+                ..
+            } => STATE_CORR,
+            Self::Paired {
+                function: AggFunc::CovarPop,
+                ..
+            } => STATE_COVAR_POP,
+            Self::Paired { .. } => STATE_COVAR_SAMP,
+            Self::LogMean { .. } => STATE_GEOMETRIC_MEAN,
+            Self::Higher { kurtosis: true, .. } => STATE_KURTOSIS,
+            Self::Higher { .. } => STATE_SKEWNESS,
+        }
+    }
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        match self {
+            Self::Paired { moments, yy, .. } => {
+                bytes.extend(moments.encode());
+                bytes.extend(yy.to_le_bytes());
+            }
+            Self::LogMean { count, sum } => {
+                bytes.extend(count.to_le_bytes());
+                bytes.extend(sum.to_le_bytes());
+            }
+            Self::Higher {
+                count,
+                mean,
+                m2,
+                m3,
+                m4,
+                ..
+            } => {
+                bytes.extend(count.to_le_bytes());
+                for v in [mean, m2, m3, m4] {
+                    bytes.extend(v.to_le_bytes());
+                }
+            }
+        }
+        bytes
+    }
+    fn decode(tag: u8, bytes: &[u8]) -> Result<Self> {
+        let val = |i: usize| f64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let count = || u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        Ok(match (tag, bytes.len()) {
+            (STATE_CORR | STATE_COVAR_POP | STATE_COVAR_SAMP, 48) => Self::Paired {
+                function: match tag {
+                    STATE_CORR => AggFunc::Corr,
+                    STATE_COVAR_POP => AggFunc::CovarPop,
+                    _ => AggFunc::CovarSamp,
+                },
+                moments: RegressionState::decode(&bytes[..40], false)?,
+                yy: val(40),
+            },
+            (STATE_GEOMETRIC_MEAN, 16) => Self::LogMean {
+                count: count(),
+                sum: val(8),
+            },
+            (STATE_SKEWNESS | STATE_KURTOSIS, 40) => Self::Higher {
+                kurtosis: tag == STATE_KURTOSIS,
+                count: count(),
+                mean: val(8),
+                m2: val(16),
+                m3: val(24),
+                m4: val(32),
+            },
+            _ => return Err(exec_err("invalid statistical state payload")),
+        })
+    }
+}
+
 /// Paired centered moments. Merging preserves the between-partition term,
 /// even when neither partition has enough observations for a slope.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -3256,6 +3586,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
                     AggregateState::Histogram(_) => STATE_HISTOGRAM,
                     AggregateState::Keyed(state) => state.tag(),
+                    AggregateState::Distribution(state) => state.tag(),
                     AggregateState::Regression(state) => {
                         if state.intercept {
                             STATE_INTERCEPT
@@ -3699,6 +4030,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 extrema.push(None);
                 distinct_payloads.push(Some(state.encode()?));
             }
+            AggregateState::Distribution(state) => {
+                kinds.push(state.tag());
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(state.encode()));
+            }
             AggregateState::Regression(state) => {
                 kinds.push(if state.intercept {
                     STATE_INTERCEPT
@@ -4042,6 +4380,15 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     AggregateState::Keyed(KeyedExtreme::decode(
                         distinct.value(row),
                         kinds.value(row),
+                    )?)
+                }
+                STATE_CORR..=STATE_KURTOSIS => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing statistical state"));
+                    }
+                    AggregateState::Distribution(DistributionState::decode(
+                        kinds.value(row),
+                        distinct.value(row),
                     )?)
                 }
                 STATE_SLOPE | STATE_INTERCEPT => {
@@ -4743,6 +5090,9 @@ impl HashAggregate {
                         AggFunc::Histogram
                             | AggFunc::MinBy
                             | AggFunc::MaxBy
+                            | AggFunc::Corr
+                            | AggFunc::CovarPop
+                            | AggFunc::CovarSamp
                             | AggFunc::RegrSlope
                             | AggFunc::RegrIntercept
                     )
@@ -5399,6 +5749,8 @@ impl HashAggregate {
                             )?;
                         } else if let AggregateState::Keyed(k) = &mut *state {
                             k.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
+                        } else if let AggregateState::Distribution(stats) = &mut *state {
+                            stats.add_row(array, row)?;
                         } else if let AggregateState::Regression(summary) = &mut *state {
                             summary.add_row(array, row)?;
                         } else if matches!(
@@ -5954,6 +6306,9 @@ impl HashAggregate {
                             )?;
                         } else if let AggregateState::Keyed(k) = &mut accumulators[index] {
                             k.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
+                        } else if let AggregateState::Distribution(stats) = &mut accumulators[index]
+                        {
+                            stats.add_row(array, row)?;
                         } else if let AggregateState::Regression(summary) = &mut accumulators[index]
                         {
                             summary.add_row(array, row)?;
@@ -7819,6 +8174,57 @@ mod tests {
             }
         }
         assert!(KeyedExtreme::decode(&[0; 3], STATE_MIN_BY).is_err());
+    }
+
+    #[test]
+    fn statistical_partials_merge_with_different_means_and_empty_partitions() {
+        let values: ArrayRef = Arc::new(Float64Array::from(vec![1., 2., 3., 4.]));
+        let pair: ArrayRef = Arc::new(arrow::array::StructArray::from(vec![
+            (
+                Arc::new(Field::new("x", DataType::Float64, true)),
+                values.clone(),
+            ),
+            (
+                Arc::new(Field::new("y", DataType::Float64, true)),
+                Arc::new(Float64Array::from(vec![4., 3., 2., 1.])) as ArrayRef,
+            ),
+        ]));
+        let mut states = Vec::new();
+        for (func, arr, expected) in [
+            (AggFunc::CovarPop, &pair, -1.25),
+            (AggFunc::CovarSamp, &pair, -5. / 3.),
+            (AggFunc::Corr, &pair, -1.),
+            (AggFunc::GeometricMean, &values, 24_f64.powf(0.25)),
+            (AggFunc::Skewness, &values, 0.),
+            (AggFunc::Kurtosis, &values, -1.2),
+        ] {
+            let mut left = DistributionState::new(func);
+            let mut right = left.clone();
+            let empty = left.clone();
+            for row in 0..4 {
+                let target = if row == 0 { &mut left } else { &mut right };
+                target.add_row(arr, row).unwrap();
+            }
+            let mut reversed = right.clone();
+            reversed.merge(&left).unwrap();
+            left.merge(&empty).unwrap();
+            left.merge(&right).unwrap();
+            for state in [left, reversed] {
+                assert!((state.result().unwrap() - expected).abs() < 1e-12);
+                let bytes = state.encode();
+                assert!(DistributionState::decode(state.tag(), &bytes[..bytes.len() - 1]).is_err());
+                states.push(AggregateState::Distribution(state));
+            }
+        }
+        let mut compact = Vec::new();
+        compact_state::encode_into(&states, &mut compact).unwrap();
+        assert_eq!(compact_state::decode(&compact).unwrap(), states);
+        assert_eq!(
+            decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+            states
+        );
+        let mut mixed = states[0].clone();
+        assert!(mixed.merge(&states[2]).is_err());
     }
 
     #[test]
