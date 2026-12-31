@@ -1,0 +1,170 @@
+[
+  {
+    "name": "elapsed add seconds",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00 UTC' + INTERVAL '1' SECOND AS result"
+  },
+  {
+    "name": "elapsed multiply seconds",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00 UTC' + 2 * INTERVAL '1' SECOND AS result"
+  },
+  {
+    "name": "elapsed subtract seconds",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00' - INTERVAL '1' SECOND AS result"
+  },
+  {
+    "name": "elapsed commuted seconds",
+    "sql": "SELECT INTERVAL '1' SECOND + timestamp '1970-01-01 00:00:00 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference seconds",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00 UTC' - timestamp '1970-01-01 00:00:01 UTC' AS result"
+  },
+  {
+    "name": "elapsed fractional seconds",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00.123456 UTC' + INTERVAL '0.125' SECOND AS result"
+  },
+  {
+    "name": "elapsed elapsed day",
+    "sql": "SELECT timestamp '1970-01-01 00:00:00 UTC' + INTERVAL '1' DAY AS result"
+  },
+  {
+    "name": "elapsed reject projected milliseconds",
+    "sql": "SELECT timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + INTERVAL '1' SECOND) AS result"
+  },
+  {
+    "name": "elapsed reject scaled milliseconds",
+    "sql": "SELECT timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + 2 * INTERVAL '1' SECOND) AS result"
+  },
+  {
+    "name": "elapsed difference UTC 1499 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001499 UTC' - timestamp '1970-01-01 00:00:00.000500 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 1500 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001500 UTC' - timestamp '1970-01-01 00:00:00.000500 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 900 100",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000900 UTC' - timestamp '1970-01-01 00:00:00.000100 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 0 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000000 UTC' - timestamp '1970-01-01 00:00:00.000500 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 500 0",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500 UTC' - timestamp '1970-01-01 00:00:00.000000 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 500 999",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500 UTC' - timestamp '1970-01-01 00:00:00.000999 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 1000 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001000 UTC' - timestamp '1970-01-01 00:00:00.000500 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 500 1000",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500 UTC' - timestamp '1970-01-01 00:00:00.001000 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 0 1500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000000 UTC' - timestamp '1970-01-01 00:00:00.001500 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference UTC 1200 700",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001200 UTC' - timestamp '1970-01-01 00:00:00.000700 UTC' AS result"
+  },
+  {
+    "name": "elapsed difference 1499 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001499' - timestamp '1970-01-01 00:00:00.000500' AS result"
+  },
+  {
+    "name": "elapsed difference 1500 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001500' - timestamp '1970-01-01 00:00:00.000500' AS result"
+  },
+  {
+    "name": "elapsed difference 900 100",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000900' - timestamp '1970-01-01 00:00:00.000100' AS result"
+  },
+  {
+    "name": "elapsed difference 0 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000000' - timestamp '1970-01-01 00:00:00.000500' AS result"
+  },
+  {
+    "name": "elapsed difference 500 0",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500' - timestamp '1970-01-01 00:00:00.000000' AS result"
+  },
+  {
+    "name": "elapsed difference 500 999",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500' - timestamp '1970-01-01 00:00:00.000999' AS result"
+  },
+  {
+    "name": "elapsed difference 1000 500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001000' - timestamp '1970-01-01 00:00:00.000500' AS result"
+  },
+  {
+    "name": "elapsed difference 500 1000",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000500' - timestamp '1970-01-01 00:00:00.001000' AS result"
+  },
+  {
+    "name": "elapsed difference 0 1500",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.000000' - timestamp '1970-01-01 00:00:00.001500' AS result"
+  },
+  {
+    "name": "elapsed difference 1200 700",
+    "sql": "SELECT TIMESTAMP '1970-01-01 00:00:00.001200' - timestamp '1970-01-01 00:00:00.000700' AS result"
+  },
+  {
+    "name": "elapsed spring forward",
+    "sql": "SELECT timestamp '2024-03-10 01:30:00 America/New_York' + INTERVAL '1' DAY AS result"
+  },
+  {
+    "name": "elapsed fall back",
+    "sql": "SELECT timestamp '2024-11-03 00:30:00 America/New_York' + INTERVAL '1' DAY AS result"
+  },
+  {
+    "name": "elapsed negative offset",
+    "sql": "SELECT timestamp '2020-02-29 23:59:59.9 -03:30' + INTERVAL '1' SECOND AS result"
+  },
+  {
+    "name": "elapsed before epoch",
+    "sql": "SELECT timestamp '1969-12-31 23:59:59.999999 UTC' - INTERVAL '0.001' SECOND AS result"
+  },
+  {
+    "name": "elapsed scaled left",
+    "sql": "SELECT 3 * INTERVAL '2' SECOND + timestamp '2020-01-01 00:00:00' AS result"
+  },
+  {
+    "name": "elapsed scaled null",
+    "sql": "SELECT timestamp '2020-01-01 00:00:00' + CAST(NULL AS INTEGER) * INTERVAL '2' SECOND AS result"
+  },
+  {
+    "name": "elapsed variable",
+    "sql": "SELECT timestamp '2020-01-01 00:00:00 UTC' + x * INTERVAL '2' SECOND AS result FROM (VALUES (-2),(0),(1),(NULL)) t(x) ORDER BY x NULLS LAST"
+  },
+  {
+    "name": "elapsed derived ObjectId 0",
+    "sql": "SELECT count(DISTINCT id) AS n FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t"
+  },
+  {
+    "name": "elapsed derived ObjectId 1",
+    "sql": "SELECT id, count(*) AS n FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t GROUP BY id ORDER BY id"
+  },
+  {
+    "name": "elapsed derived ObjectId 2",
+    "sql": "SELECT count(*) AS n FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t JOIN (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) u ON t.id=u.id"
+  },
+  {
+    "name": "elapsed derived ObjectId 3",
+    "sql": "SELECT x,row_number() OVER (PARTITION BY id ORDER BY x) AS r FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  },
+  {
+    "name": "elapsed derived ObjectId 4",
+    "sql": "SELECT objectid_timestamp(id) AS ts FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  },
+  {
+    "name": "elapsed derived ObjectId 5",
+    "sql": "SELECT cast(id AS varchar) AS txt FROM (SELECT x, timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC' + (x % 17) * INTERVAL '1' SECOND) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  }
+]

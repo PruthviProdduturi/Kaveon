@@ -6,6 +6,7 @@ mod decops;
 mod digests;
 mod distributions;
 mod duration;
+mod elapsed;
 mod endian;
 mod epoch;
 mod format_number;
@@ -2070,6 +2071,22 @@ fn arithmetic_operands(left: &ArrayRef, right: &ArrayRef) -> Result<(ArrayRef, A
 }
 
 fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
+    match (left.data_type(), op, right.data_type()) {
+        (DataType::Timestamp(_, a), BinaryOp::Minus, DataType::Timestamp(_, b))
+            if a.is_some() == b.is_some() =>
+        {
+            return elapsed::difference(left, right, a.is_some());
+        }
+        (
+            DataType::Timestamp(..),
+            BinaryOp::Plus | BinaryOp::Minus,
+            DataType::Duration(TimeUnit::Microsecond),
+        ) => return elapsed::shift(left, right, op == BinaryOp::Minus),
+        (DataType::Duration(TimeUnit::Microsecond), BinaryOp::Plus, DataType::Timestamp(..)) => {
+            return elapsed::shift(right, left, false);
+        }
+        _ => {}
+    }
     let (left, right) = arithmetic_operands(left, right)?;
     let result: ArrayRef = match (left.data_type(), right.data_type()) {
         (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs))
@@ -16408,6 +16425,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             eval_time_from_parts(&args[0], &args[1], &args[2], &args[3], &args[4], num_rows)
         }
         "DATE_ADD_DAYS"
+        | "INTERVAL_ADD_DAYS"
+        | "INTERVAL_ADD_SECONDS"
         | "DATE_ADD_SECONDS"
         | "DATE_ADD_MILLISECONDS"
         | "DATE_ADD_MICROSECONDS"
@@ -16423,8 +16442,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     )));
                 };
             let evaluate = match upper.as_str() {
-                "DATE_ADD_DAYS" => eval_date_add_days,
-                "DATE_ADD_SECONDS" => eval_date_add_seconds,
+                "DATE_ADD_DAYS" | "INTERVAL_ADD_DAYS" => eval_date_add_days,
+                "DATE_ADD_SECONDS" | "INTERVAL_ADD_SECONDS" => eval_date_add_seconds,
                 "DATE_ADD_MILLISECONDS" => eval_date_add_milliseconds,
                 "DATE_ADD_MICROSECONDS" => eval_date_add_microseconds,
                 "DATE_ADD_NANOSECONDS" => eval_date_add_nanoseconds,

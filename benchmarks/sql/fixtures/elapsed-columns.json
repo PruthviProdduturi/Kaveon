@@ -1,0 +1,62 @@
+[
+  {
+    "name": "column fraction",
+    "sql": "SELECT t + interval '0.25' second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column diff",
+    "sql": "SELECT t - timestamp '2019-12-31 23:59:59 UTC' AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column scaled",
+    "sql": "SELECT t + i * interval '2' second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column day",
+    "sql": "SELECT t + interval '1' day AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column chain",
+    "sql": "SELECT t + interval '1' day + interval '1' second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column reject",
+    "sql": "SELECT timestamp_objectid(t + interval '1' second) AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "column range",
+    "sql": "SELECT t + interval '1 02:03:04.005' day to second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "literal zone-diff",
+    "sql": "SELECT timestamp '2020-01-01 10:00:00 +02:00' - timestamp '2020-01-01 08:00:00 UTC' AS probe"
+  },
+  {
+    "name": "literal chain",
+    "sql": "SELECT timestamp '2001-01-01 00:00:00' + interval '2' day + interval '0.25' second AS probe"
+  },
+  {
+    "name": "literal year",
+    "sql": "SELECT timestamp '2001-01-01 00:00:00' + interval '1' year AS probe"
+  },
+  {
+    "name": "derived timestamp function day",
+    "sql": "SELECT date_add('day',1,t) AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "derived timestamp function seconds",
+    "sql": "SELECT date_add('second',1,t) AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "derived timestamp fraction subtract",
+    "sql": "SELECT t - interval '0.1' second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "derived timestamp variable subtract",
+    "sql": "SELECT t - i * interval '0.250' second AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  },
+  {
+    "name": "derived timestamp commuted",
+    "sql": "SELECT interval '1' hour + t AS probe FROM (SELECT timestamp '2020-01-01 00:00:00 UTC' AS t, 2 AS i) x"
+  }
+]
