@@ -44,6 +44,11 @@ root = "/tmp/spill"
 bytes = 10737418240`}</Code>
     <p>These values illustrate the configuration shape; they are not a recommended production profile. Defaults and chart overrides can differ. Read the <a href="/docs/engine/configuration">Configuration guide</a> and the <a href="https://github.com/PruthviProdduturi/Kaveon/blob/dev/docs/engine/settings.md">complete settings inventory</a>, then inspect the rendered deployment values and effective process environment before changing a live installation.</p>
 
+    <h2 id="scan-admission">Why scan tasks can run one at a time</h2>
+    <p>Compare tasks in the same scan stage on the same worker. If one task waits about as long as another takes to finish, check <code>admission_wait_us</code> before adding partitions. The worker reserves the task budget up front, even when the scan uses little memory.</p>
+    <p>For example, a worker with 2 GiB available for admission can admit only one task requesting 1.25 GiB. With 768 MiB per task it can admit two, assuming no other reservations. CPU availability and scheduling still determine how much work overlaps.</p>
+    <p>Test a smaller default budget on representative scans and memory-intensive joins. Keep the same worker count and scan partitions. Compare cold and warm latency, throughput, spill bytes and failed requests. A smaller budget can reduce queueing while increasing spills or causing larger queries to fail.</p>
+
     <h2>Operational checks</h2>
     <ol>
       <li>Set the process/container limit first and reserve headroom for memory outside query accounting.</li>
