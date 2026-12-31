@@ -1,5 +1,70 @@
 [
   {
+    "name": "nullable real math preserves width",
+    "sql": "SELECT floor(x), ceil(x), ceiling(x), round(x), abs(x), round(x, 1) FROM (VALUES (REAL '-1.5'), (REAL '1.25'), (CAST(NULL AS REAL))) t(x) ORDER BY 1"
+  },
+  {
+    "name": "typed floating literals",
+    "sql": "SELECT REAL '1.5' AS r, DOUBLE '-1.25' AS d"
+  },
+  {
+    "name": "integer cast decimal ties above double precision",
+    "sql": "SELECT CAST(1.6 AS INTEGER) AS a, CAST(-1.5 AS INTEGER) AS b, CAST(DECIMAL '9007199254740992.5' AS BIGINT) AS c"
+  },
+  {
+    "name": "integer cast floating ties",
+    "sql": "SELECT CAST(REAL '-2.5' AS SMALLINT) AS a, CAST(DOUBLE '2.5' AS TINYINT) AS b"
+  },
+  {
+    "name": "try cast rounds before narrowing per row",
+    "sql": "SELECT TRY_CAST(x AS TINYINT) AS rounded FROM (VALUES (DECIMAL '127.5'),(DECIMAL '-128.4'),(DECIMAL '2.5'),(NULL)) t(x) ORDER BY rounded"
+  },
+  {
+    "name": "integer narrowing overflow",
+    "sql": "SELECT CAST(128 AS TINYINT)",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "decimal rounding overflow",
+    "sql": "SELECT CAST(DECIMAL '127.5' AS TINYINT)",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "real rounding overflow",
+    "sql": "SELECT CAST(REAL '-128.5' AS TINYINT)",
+    "expected_error": {
+      "name": "NUMERIC_VALUE_OUT_OF_RANGE",
+      "code": 19,
+      "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "nan is an invalid integer",
+    "sql": "SELECT CAST(DOUBLE 'NaN' AS INTEGER)",
+    "expected_error": {
+      "name": "INVALID_CAST_ARGUMENT",
+      "code": 9,
+      "type": "USER_ERROR"
+    }
+  },
+  {
+    "name": "text out of range is an invalid integer",
+    "sql": "SELECT CAST('128' AS TINYINT)",
+    "expected_error": {
+      "name": "INVALID_CAST_ARGUMENT",
+      "code": 9,
+      "type": "USER_ERROR"
+    }
+  },
+  {
     "name": "group and nulls",
     "sql": "SELECT k, COUNT(*), SUM(v) FROM (VALUES ('a',1),('a',NULL),('b',2)) t(k,v) GROUP BY k ORDER BY k"
   },
