@@ -1,0 +1,78 @@
+[
+  {
+    "name": "map union null values",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[CAST(NULL AS INTEGER)])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union bounded keys",
+    "sql": "SELECT map_union(map(ARRAY['key'],ARRAY[y])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union bounded values",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY['a'])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union empty",
+    "sql": "SELECT map_union(map()) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union typed empty",
+    "sql": "SELECT map_union(CAST(map() AS map(integer,integer))) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union null map",
+    "sql": "SELECT map_union(CAST(NULL AS map(integer,integer))) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union untyped null",
+    "sql": "SELECT map_union(NULL) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union multiple entries",
+    "sql": "SELECT map_union(map(ARRAY[x,x+10],ARRAY[y,y+10])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union duplicate across rows",
+    "sql": "SELECT map_union(map(ARRAY[1],ARRAY[y])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union filter",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y])) FILTER (WHERE x>1) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union filter all",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y])) FILTER (WHERE false) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union invalid type",
+    "sql": "SELECT map_union(x) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union same values",
+    "sql": "SELECT map_union(map(ARRAY[1],ARRAY[7])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union decimal",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[CAST(y AS DECIMAL(6,2))])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union booleans",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y>2])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  },
+  {
+    "name": "map union grouped",
+    "sql": "SELECT g,map_union(map(ARRAY[x],ARRAY[y])) AS probe FROM (VALUES (1,1,2),(1,2,3),(2,1,4)) t(g,x,y) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "map union no rows",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y) WHERE false"
+  },
+  {
+    "name": "map union nullable filter",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y])) FILTER (WHERE flag) AS probe FROM (VALUES (1,2,true),(2,3,NULL),(3,4,false)) t(x,y,flag)"
+  },
+  {
+    "name": "map union conditional input",
+    "sql": "SELECT map_union(CASE WHEN x=1 THEN map(ARRAY[x],ARRAY[y]) ELSE map(ARRAY[y],ARRAY[x]) END) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  }
+]

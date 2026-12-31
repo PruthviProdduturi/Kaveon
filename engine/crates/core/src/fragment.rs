@@ -280,6 +280,7 @@ pub enum AggregateFunction {
     /// document's own rendering.
     ColumnStatistics,
     MultimapAgg,
+    MapUnion,
 }
 
 impl AggregateFunction {

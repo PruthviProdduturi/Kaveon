@@ -1,0 +1,6 @@
+[
+  {
+    "name": "map_union(map(K,V)) -> map(K,V)",
+    "sql": "SELECT map_union(map(ARRAY[x],ARRAY[y])) AS probe FROM (VALUES (1,2),(2,3)) t(x,y)"
+  }
+]

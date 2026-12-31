@@ -469,7 +469,9 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                     .chain(aggregates.iter().map(|a| {
                         let width = match a {
                             AggregateExpr::Min(e) | AggregateExpr::Max(e) => expression(e, &input),
-                            AggregateExpr::MapAgg(e) => expression(e, &input),
+                            AggregateExpr::MapAgg(e) | AggregateExpr::MapUnion(e) => {
+                                expression(e, &input)
+                            }
                             AggregateExpr::MultimapAgg(e) => match expression(e, &input) {
                                 OutputType::Map(k, v) => {
                                     OutputType::Map(k, Box::new(OutputType::Array(v)))
