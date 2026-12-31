@@ -166,6 +166,7 @@ const VALUE_UINT64: u8 = 6;
 // The prefix's little-endian value is far larger than a valid legacy element
 // count for any realistically sized payload.
 const DISTINCT_FIXED_MAGIC: &[u8; 8] = b"KVDST\0\0\x01";
+const VALUE_BINARY: u8 = 8;
 const VALUE_DECIMAL128: u8 = 7;
 pub(crate) const VALUE_NULL: u8 = 0;
 
@@ -403,6 +404,7 @@ pub fn percentile_list_type() -> DataType {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AggregateValue {
+    Binary(Vec<u8>),
     Null,
     Bool(bool),
     Int32(i32),
@@ -867,6 +869,7 @@ fn compare_array_agg_scalar(
                     AggregateValue::Decimal128(a, left_scale),
                     AggregateValue::Decimal128(b, right_scale),
                 ) if left_scale == right_scale => a.cmp(b),
+                (AggregateValue::Binary(a), AggregateValue::Binary(b)) => a.cmp(b),
                 (AggregateValue::Utf8(a), AggregateValue::Utf8(b)) => a.cmp(b),
                 (AggregateValue::Float64Bits(a), AggregateValue::Float64Bits(b)) => {
                     f64::from_bits(*a).total_cmp(&f64::from_bits(*b))
@@ -2407,6 +2410,7 @@ pub fn grouped_aggregate_states_to_batch(groups: &[GroupedAggregateState]) -> Re
                     AggregateValue::Int32(_) => Some(DataType::Int32),
                     AggregateValue::Int64(_) => Some(DataType::Int64),
                     AggregateValue::Float64Bits(_) => Some(DataType::Float64),
+                    AggregateValue::Binary(_) => Some(DataType::Binary),
                     AggregateValue::Utf8(_) => Some(DataType::Utf8),
                     AggregateValue::UInt64(_) => Some(DataType::UInt64),
                     AggregateValue::Decimal128(_, scale) => Some(DataType::Decimal128(38, *scale)),
@@ -2772,6 +2776,7 @@ pub(crate) fn validate_group_key_types(
                         )
                         | (AggregateValue::UInt64(_), DataType::UInt64)
                         | (AggregateValue::Float64Bits(_), DataType::Float64)
+                        | (AggregateValue::Binary(_), DataType::Binary)
                         | (
                             AggregateValue::Utf8(_),
                             DataType::Utf8 | DataType::LargeUtf8
@@ -3694,6 +3699,7 @@ impl KeyedExtreme {
             let bytes = next
                 .iter()
                 .map(|v| match v {
+                    AggregateValue::Binary(s) => s.len() as u64,
                     AggregateValue::Utf8(s) => s.len() as u64,
                     _ => 0,
                 })
@@ -5501,6 +5507,10 @@ fn encode_aggregate_value_into(value: &AggregateValue, output: &mut Vec<u8>) -> 
             output.push(VALUE_INT64);
             output.extend_from_slice(&value.to_le_bytes());
         }
+        AggregateValue::Binary(value) => {
+            output.push(VALUE_BINARY);
+            output.extend_from_slice(value);
+        }
         AggregateValue::Utf8(value) => {
             output.push(VALUE_UTF8);
             output.extend_from_slice(value.as_bytes());
@@ -5604,6 +5614,7 @@ fn decode_aggregate_value(bytes: &[u8]) -> Result<AggregateValue> {
         VALUE_INT64 if payload.len() == size_of::<i64>() => Ok(AggregateValue::Int64(
             i64::from_le_bytes(payload.try_into().expect("validated i64 length")),
         )),
+        VALUE_BINARY => Ok(AggregateValue::Binary(payload.to_vec())),
         VALUE_UTF8 => Ok(AggregateValue::Utf8(
             std::str::from_utf8(payload)
                 .map_err(|_| exec_err("distinct string is not valid UTF-8"))?
@@ -8301,6 +8312,7 @@ impl BatchOperator for HashAggregate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum GroupKey {
+    Binary(Arc<[u8]>),
     Null,
     Bool(bool),
     Int32(i32),
@@ -8525,6 +8537,7 @@ fn estimated_group_bytes(key: &[GroupKey], aggregate_count: usize) -> u64 {
     let key_bytes = key
         .iter()
         .map(|value| match value {
+            GroupKey::Binary(value) => value.len() as u64,
             GroupKey::Utf8(value) => value.len() as u64,
             GroupKey::Null => 0,
             GroupKey::Bool(_) => 1,
@@ -8593,6 +8606,7 @@ fn array_agg_pair_bytes(order_keys: &[AggregateValue], value: &AggregateValue) -
 
 fn estimated_distinct_value_bytes(value: &AggregateValue) -> u64 {
     let payload = match value {
+        AggregateValue::Binary(value) => value.len() as u64,
         AggregateValue::Utf8(value) => value.len() as u64,
         AggregateValue::Null => 0,
         AggregateValue::Bool(_) => 1,
@@ -8614,6 +8628,7 @@ impl From<GroupKey> for AggregateValue {
             GroupKey::Int64(value) => Self::Int64(value),
             GroupKey::UInt64(value) => Self::UInt64(value),
             GroupKey::Decimal128(value, scale) => Self::Decimal128(value, scale),
+            GroupKey::Binary(value) => Self::Binary(value.to_vec()),
             GroupKey::Utf8(value) => Self::Utf8(value.to_string()),
             GroupKey::Float64Bits(value) => Self::Float64Bits(value),
         }
@@ -8674,6 +8689,7 @@ fn extract_key(arr: &ArrayRef, row: usize) -> GroupKey {
                 value.to_bits()
             })
         }
+        DataType::Binary => GroupKey::Binary(Arc::from(arr.as_binary::<i32>().value(row))),
         DataType::Utf8 => GroupKey::Utf8(Arc::from(arr.as_string::<i32>().value(row))),
         DataType::LargeUtf8 => GroupKey::Utf8(Arc::from(arr.as_string::<i64>().value(row))),
         DataType::Utf8View => GroupKey::Utf8(Arc::from(
@@ -8747,6 +8763,9 @@ fn execution_data_type(data_type: &DataType) -> DataType {
 }
 
 fn supported_group_key_type(data_type: &DataType) -> bool {
+    if data_type == &DataType::Binary {
+        return true;
+    }
     matches!(
         logical_data_type(data_type),
         DataType::Null
@@ -8874,6 +8893,15 @@ pub fn aggregate_key_column(keys: &[AggregateValue], data_type: &DataType) -> Re
                 })
                 .collect::<Vec<_>>(),
         )),
+        DataType::Binary => Arc::new(
+            keys.iter()
+                .map(|key| match key {
+                    AggregateValue::Binary(bytes) => Ok(Some(bytes.as_slice())),
+                    AggregateValue::Null => Ok(None),
+                    _ => Err(exec_err("expected binary grouping key")),
+                })
+                .collect::<Result<arrow::array::BinaryArray>>()?,
+        ),
         DataType::Utf8 => Arc::new(StringArray::from(
             keys.iter()
                 .map(|key| match key {
@@ -8905,6 +8933,27 @@ pub(crate) fn exec_err(msg: impl Into<String>) -> KaveonError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn binary_keys_round_trip_arbitrary_bytes_and_do_not_alias_text() {
+        let keys = vec![
+            AggregateValue::Binary(vec![0, 255, 0, 128]),
+            AggregateValue::Binary(vec![]),
+            AggregateValue::Null,
+            AggregateValue::Utf8(String::new()),
+        ];
+        let bytes = encode_group_keys(&keys).unwrap();
+        assert_eq!(decode_group_keys(&bytes).unwrap(), keys);
+        assert_ne!(keys[1], keys[3]);
+        let values: DistinctSet = keys
+            .into_iter()
+            .filter(|key| !matches!(key, AggregateValue::Null))
+            .collect();
+        assert_eq!(
+            decode_distinct_values(&encode_distinct_values(&values).unwrap()).unwrap(),
+            values
+        );
+    }
+
     use super::*;
 
     #[test]

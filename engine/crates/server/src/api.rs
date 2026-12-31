@@ -4809,6 +4809,16 @@ fn trino_output_metadata_with_catalog(
             // references. Recover the logical type from the producing aggregate.
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
                 if let LogicalPlan::Project { input, .. } = projected
+                    && kaveon_sql::logical_plan::object_id_expression(input, expression)
+                {
+                    return "ObjectId".to_owned();
+                }
+                if let LogicalPlan::Project { input, .. } = projected
+                    && kaveon_sql::logical_plan::uuid_expression(input, expression)
+                {
+                    return "uuid".to_owned();
+                }
+                if let LogicalPlan::Project { input, .. } = projected
                     && kaveon_sql::logical_plan::ip_expression(input, expression)
                 {
                     return "ipaddress".to_owned();
@@ -5044,6 +5054,7 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "hyperloglog"
             | "interval year to month"
             | "interval day to second" => value,
+            "ObjectId" | "objectid" => "ObjectId",
             "Geometry" | "geometry" => "Geometry",
             "SphericalGeography" | "sphericalgeography" => "SphericalGeography",
             "varchar" => "varchar",
@@ -5830,7 +5841,18 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             let precision = trino_time_literal_precision(args.first());
             format!("time({precision}) with time zone")
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("UUID_LITERAL") => {
+        Expr::Function { name, .. }
+            if matches!(name.as_str(), "OBJECTID" | "TIMESTAMP_OBJECTID") =>
+        {
+            "ObjectId".into()
+        }
+        Expr::Function { name, .. } if name == "OBJECTID_TIMESTAMP" => {
+            "timestamp(3) with time zone".into()
+        }
+        Expr::Function { name, .. } if name == "KAVEON_OBJECTID_TEXT" => "varchar".into(),
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("UUID_LITERAL") || name == "UUID" =>
+        {
             "uuid".to_owned()
         }
         Expr::Function { name, .. }
@@ -7820,7 +7842,7 @@ fn trino_type_from_presented(native: &str) -> Option<String> {
             Some("varbinary")
         }
         "tinyint" | "smallint" | "real" | "double" | "date" | "json" | "uuid" | "ipaddress"
-        | "unknown" | "HyperLogLog" | "Geometry" | "SphericalGeography" => {
+        | "unknown" | "ObjectId" | "HyperLogLog" | "Geometry" | "SphericalGeography" => {
             return Some(native.to_owned());
         }
         "Time32(Second)" => Some("time(0)"),
@@ -8001,6 +8023,7 @@ fn trino_type_signature(data_type: &str) -> Option<serde_json::Value> {
             false,
         )
         | ("json" | "unknown" | "varchar" | "char" | "decimal", false) => base,
+        ("ObjectId", false) => "ObjectId",
         ("HyperLogLog", false) => "HyperLogLog",
         ("Geometry", false) => "Geometry",
         ("SphericalGeography", false) => "SphericalGeography",
@@ -8233,6 +8256,9 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
 
 fn trino_format_type(data_type: &str) -> String {
     let data_type = data_type.trim();
+    if data_type.eq_ignore_ascii_case("ObjectId") {
+        return "ObjectId".to_owned();
+    }
     if data_type.eq_ignore_ascii_case("HyperLogLog") {
         return "HyperLogLog".to_owned();
     }

@@ -327,6 +327,7 @@ impl BatchOperator for DistinctOperator {
                     if let Some(memory) = &self.memory {
                         let bytes = key.iter().fold(128_u64, |bytes, value| {
                             bytes.saturating_add(64).saturating_add(match value {
+                                AggregateValue::Binary(value) => value.len() as u64,
                                 AggregateValue::Utf8(value) => value.len() as u64,
                                 _ => 0,
                             })
@@ -592,6 +593,9 @@ pub(crate) fn extract_value(array: &dyn Array, row: usize) -> Result<AggregateVa
                 v.to_bits()
             }))
         }
+        DataType::Binary => Ok(AggregateValue::Binary(
+            array.as_binary::<i32>().value(row).to_vec(),
+        )),
         DataType::Utf8 => Ok(AggregateValue::Utf8(
             array
                 .as_any()

@@ -1,0 +1,46 @@
+[
+  {
+    "name": "identifier key distinct count",
+    "sql": "SELECT count(DISTINCT id) AS n FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t"
+  },
+  {
+    "name": "identifier key grouping",
+    "sql": "SELECT id, count(*) AS n FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t GROUP BY id ORDER BY id"
+  },
+  {
+    "name": "identifier key inner join",
+    "sql": "SELECT count(*) AS n FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t JOIN (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) u ON t.id=u.id"
+  },
+  {
+    "name": "identifier key window",
+    "sql": "SELECT x,row_number() OVER (PARTITION BY id ORDER BY x) AS r FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  },
+  {
+    "name": "identifier key timestamp",
+    "sql": "SELECT objectid_timestamp(id) AS ts FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  },
+  {
+    "name": "identifier key display",
+    "sql": "SELECT cast(id AS varchar) AS txt FROM (SELECT x, objectid(concat(lpad(cast(x%17 AS varchar),8,'0'),'0123456789abcdef')) AS id FROM UNNEST(sequence(1,1024)) t(x)) t ORDER BY x LIMIT 24"
+  },
+  {
+    "name": "binary key distinct count",
+    "sql": "SELECT count(DISTINCT x) AS n FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') t(x)"
+  },
+  {
+    "name": "binary key grouping",
+    "sql": "SELECT x, count(*) AS n FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') t(x) GROUP BY x ORDER BY x NULLS LAST"
+  },
+  {
+    "name": "binary key inner join",
+    "sql": "SELECT count(*) AS n FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') t(x) JOIN (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') u(y) ON x=y"
+  },
+  {
+    "name": "binary key distinct",
+    "sql": "SELECT DISTINCT x FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') t(x) ORDER BY x NULLS LAST"
+  },
+  {
+    "name": "binary key intersect",
+    "sql": "SELECT x FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') t(x) INTERSECT SELECT y FROM (VALUES X'00ff',X'ff',X'',X'00ff',CAST(NULL AS VARBINARY),X'0000') u(y) ORDER BY x NULLS LAST"
+  }
+]

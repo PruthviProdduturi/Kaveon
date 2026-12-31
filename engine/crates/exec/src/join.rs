@@ -637,6 +637,8 @@ impl BuildKeyFilter {
                                 }
                                 ScalarValue::Float64(value)
                             }
+                            // No binary ScalarValue exists for dynamic filters. Keep the exact hash join.
+                            Key::Binary(_) => return None,
                             Key::Utf8(value) => ScalarValue::Utf8(value.clone()),
                             Key::Decimal256(value, scale) => ScalarValue::Decimal256 {
                                 value: value.to_string(),
@@ -1566,6 +1568,7 @@ fn push_output_pair(
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
+    Binary(Vec<u8>),
     Bool(bool),
     Int32(i32),
     Int64(i64),
@@ -2560,6 +2563,7 @@ fn row_key(
                     }
                     Key::Float64(if value == 0.0 { 0 } else { value.to_bits() })
                 }
+                DataType::Binary => Key::Binary(column.as_binary::<i32>().value(row).to_vec()),
                 DataType::Utf8 => Key::Utf8(column.as_string::<i32>().value(row).to_owned()),
                 DataType::LargeUtf8 => Key::Utf8(column.as_string::<i64>().value(row).to_owned()),
                 DataType::Utf8View => Key::Utf8(

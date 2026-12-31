@@ -586,6 +586,7 @@ const STATE_BYTES: u64 = 128;
 
 fn value_bytes(value: &AggregateValue) -> u64 {
     48u64.saturating_add(match value {
+        AggregateValue::Binary(value) => (value.len() as u64).saturating_mul(2),
         AggregateValue::Utf8(value) => (value.len() as u64).saturating_mul(2),
         _ => 0,
     })

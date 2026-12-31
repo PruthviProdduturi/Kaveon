@@ -1,0 +1,82 @@
+[
+  {
+    "name": "identifier objectid(NULL)",
+    "sql": "SELECT objectid(NULL) AS probe"
+  },
+  {
+    "name": "identifier objectid_timestamp(NULL)",
+    "sql": "SELECT objectid_timestamp(NULL) AS probe"
+  },
+  {
+    "name": "identifier timestamp_objectid(NULL)",
+    "sql": "SELECT timestamp_objectid(NULL) AS probe"
+  },
+  {
+    "name": "identifier objectid('00000000 01234567 89abcdef')",
+    "sql": "SELECT objectid('00000000 01234567 89abcdef') AS probe"
+  },
+  {
+    "name": "identifier cast(objectid('ABCDEF123456ABCDEF123456') as varchar)",
+    "sql": "SELECT cast(objectid('ABCDEF123456ABCDEF123456') as varchar) AS probe"
+  },
+  {
+    "name": "identifier objectid(1)",
+    "sql": "SELECT objectid(1) AS probe"
+  },
+  {
+    "name": "identifier objectid_timestamp('aaaaaaaaaaaaaaaaaaaaaaaa')",
+    "sql": "SELECT objectid_timestamp('aaaaaaaaaaaaaaaaaaaaaaaa') AS probe"
+  },
+  {
+    "name": "identifier epoch 00000000",
+    "sql": "SELECT objectid_timestamp(objectid('000000000123456789abcdef')) AS probe"
+  },
+  {
+    "name": "identifier epoch 00000001",
+    "sql": "SELECT objectid_timestamp(objectid('000000010123456789abcdef')) AS probe"
+  },
+  {
+    "name": "identifier epoch 7fffffff",
+    "sql": "SELECT objectid_timestamp(objectid('7fffffff0123456789abcdef')) AS probe"
+  },
+  {
+    "name": "identifier epoch 80000000",
+    "sql": "SELECT objectid_timestamp(objectid('800000000123456789abcdef')) AS probe"
+  },
+  {
+    "name": "identifier epoch ffffffff",
+    "sql": "SELECT objectid_timestamp(objectid('ffffffff0123456789abcdef')) AS probe"
+  },
+  {
+    "name": "identifier timestamp 1969-12-31 23:59:59 UTC",
+    "sql": "SELECT timestamp_objectid(timestamp '1969-12-31 23:59:59 UTC') AS probe"
+  },
+  {
+    "name": "identifier timestamp 1970-01-01 00:00:00 UTC",
+    "sql": "SELECT timestamp_objectid(timestamp '1970-01-01 00:00:00 UTC') AS probe"
+  },
+  {
+    "name": "identifier timestamp 2038-01-19 03:14:08 UTC",
+    "sql": "SELECT timestamp_objectid(timestamp '2038-01-19 03:14:08 UTC') AS probe"
+  },
+  {
+    "name": "identifier timestamp 2106-02-07 06:28:16 UTC",
+    "sql": "SELECT timestamp_objectid(timestamp '2106-02-07 06:28:16 UTC') AS probe"
+  },
+  {
+    "name": "identifier timestamp 2020-01-01 01:00:00 +01:00",
+    "sql": "SELECT timestamp_objectid(timestamp '2020-01-01 01:00:00 +01:00') AS probe"
+  },
+  {
+    "name": "identifier projection",
+    "sql": "SELECT id, CAST(id AS VARCHAR) AS txt, objectid_timestamp(id) AS ts FROM (SELECT objectid('ABCDEF123456ABCDEF123456') AS id) t"
+  },
+  {
+    "name": "identifier fractional precision 000",
+    "sql": "SELECT timestamp_objectid(timestamp '2020-01-01 00:00:00.000 UTC') AS probe"
+  },
+  {
+    "name": "identifier fractional precision 900",
+    "sql": "SELECT timestamp_objectid(timestamp '2020-01-01 00:00:00.900 UTC') AS probe"
+  }
+]
