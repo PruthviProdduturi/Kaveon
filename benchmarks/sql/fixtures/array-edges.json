@@ -1,0 +1,182 @@
+[
+  {
+    "name": "array boundary invalid comparator",
+    "sql": "SELECT array_sort(ARRAY[3,1,3,2],(x,y) -> y-x) AS probe"
+  },
+  {
+    "name": "array boundary any_match 0",
+    "sql": "SELECT any_match(ARRAY[3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 1",
+    "sql": "SELECT any_match(ARRAY[1,3], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 2",
+    "sql": "SELECT any_match(ARRAY[3,NULL], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 3",
+    "sql": "SELECT any_match(ARRAY[NULL,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 4",
+    "sql": "SELECT any_match(ARRAY[NULL,3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 5",
+    "sql": "SELECT any_match(CAST(ARRAY[] AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 6",
+    "sql": "SELECT any_match(CAST(NULL AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 7",
+    "sql": "SELECT any_match(ARRAY[3,4], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary any_match 8",
+    "sql": "SELECT any_match(ARRAY[1,2], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 0",
+    "sql": "SELECT all_match(ARRAY[3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 1",
+    "sql": "SELECT all_match(ARRAY[1,3], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 2",
+    "sql": "SELECT all_match(ARRAY[3,NULL], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 3",
+    "sql": "SELECT all_match(ARRAY[NULL,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 4",
+    "sql": "SELECT all_match(ARRAY[NULL,3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 5",
+    "sql": "SELECT all_match(CAST(ARRAY[] AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 6",
+    "sql": "SELECT all_match(CAST(NULL AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 7",
+    "sql": "SELECT all_match(ARRAY[3,4], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary all_match 8",
+    "sql": "SELECT all_match(ARRAY[1,2], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 0",
+    "sql": "SELECT none_match(ARRAY[3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 1",
+    "sql": "SELECT none_match(ARRAY[1,3], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 2",
+    "sql": "SELECT none_match(ARRAY[3,NULL], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 3",
+    "sql": "SELECT none_match(ARRAY[NULL,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 4",
+    "sql": "SELECT none_match(ARRAY[NULL,3,1], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 5",
+    "sql": "SELECT none_match(CAST(ARRAY[] AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 6",
+    "sql": "SELECT none_match(CAST(NULL AS array(integer)), x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 7",
+    "sql": "SELECT none_match(ARRAY[3,4], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary none_match 8",
+    "sql": "SELECT none_match(ARRAY[1,2], x -> x>2) AS probe"
+  },
+  {
+    "name": "array boundary slice 0",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],1,2) AS probe"
+  },
+  {
+    "name": "array boundary slice 1",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],-1,2) AS probe"
+  },
+  {
+    "name": "array boundary slice 2",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],-3,1) AS probe"
+  },
+  {
+    "name": "array boundary slice 3",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],-9,1) AS probe"
+  },
+  {
+    "name": "array boundary slice 4",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],5,1) AS probe"
+  },
+  {
+    "name": "array boundary slice 5",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],0,1) AS probe"
+  },
+  {
+    "name": "array boundary slice 6",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],1,-1) AS probe"
+  },
+  {
+    "name": "array boundary slice 7",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],2,0) AS probe"
+  },
+  {
+    "name": "array boundary slice 8",
+    "sql": "SELECT slice(ARRAY[1,NULL,3],2,CAST(NULL AS bigint)) AS probe"
+  },
+  {
+    "name": "array boundary ordering 0",
+    "sql": "SELECT array_remove(ARRAY[1,NULL,2],1) AS probe"
+  },
+  {
+    "name": "array boundary ordering 1",
+    "sql": "SELECT contains(ARRAY[1,NULL,2],4) AS probe"
+  },
+  {
+    "name": "array boundary ordering 2",
+    "sql": "SELECT reverse(ARRAY[1,NULL,2]) AS probe"
+  },
+  {
+    "name": "array boundary ordering 3",
+    "sql": "SELECT flatten(ARRAY[ARRAY[1,NULL],ARRAY[2]]) AS probe"
+  },
+  {
+    "name": "array boundary ordering 4",
+    "sql": "SELECT combinations(ARRAY[1,2,3,4,5],3) AS probe"
+  },
+  {
+    "name": "array boundary ordering 5",
+    "sql": "SELECT concat(ARRAY[1,2],ARRAY[3]) AS probe"
+  },
+  {
+    "name": "array boundary ordering 6",
+    "sql": "SELECT zip(ARRAY[1,2],ARRAY[3]) AS probe"
+  },
+  {
+    "name": "array boundary ordering 7",
+    "sql": "SELECT map_entries(map(ARRAY[2],ARRAY[3])) AS probe"
+  }
+]

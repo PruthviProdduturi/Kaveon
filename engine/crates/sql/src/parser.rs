@@ -72,6 +72,11 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     {
         return Ok(statements);
     }
+    if normalized.contains("->")
+        && let Some(statements) = parse_lambda_array_types(&normalized)
+    {
+        return Ok(statements);
+    }
     // DuckDB accepts SQL Server's CONVERT syntax but binds the two arguments
     // in the wrong AST positions (the value becomes the target type). Prefer
     // sqlparser's MSSQL grammar for this narrow surface so CONVERT/TRY_CONVERT
@@ -245,6 +250,48 @@ fn parse_scalar_values_query(sql: &str) -> Option<Vec<Statement>> {
         .parse_statements()
         .ok()?;
     matches!(statements.as_slice(), [Statement::Query(_)]).then_some(statements)
+}
+
+// The lambda grammar requires ARRAY<T> targets. Change just the delimiters
+// of AS ARRAY(T), leaving nested calls, strings and comments intact.
+fn parse_lambda_array_types(sql: &str) -> Option<Vec<sqlparser::ast::Statement>> {
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let mut tokens = Tokenizer::new(&DatabricksDialect {}, sql).tokenize().ok()?;
+    let mut stack = Vec::new();
+    let mut after_as = false;
+    let mut array_type = false;
+    let mut changed = false;
+    for token in &mut tokens {
+        match token {
+            Token::Whitespace(_) => continue,
+            Token::Word(w) if w.quote_style.is_none() => {
+                array_type = after_as && w.value.eq_ignore_ascii_case("ARRAY");
+                after_as = w.value.eq_ignore_ascii_case("AS");
+                continue;
+            }
+            Token::LParen => {
+                stack.push(array_type);
+                if array_type {
+                    *token = Token::Lt;
+                    changed = true;
+                }
+                after_as = array_type;
+                array_type = false;
+                continue;
+            }
+            Token::RParen if stack.pop()? => *token = Token::Gt,
+            _ => {}
+        }
+        after_as = false;
+        array_type = false;
+    }
+    if !changed || !stack.is_empty() {
+        return None;
+    }
+    sqlparser::parser::Parser::new(&DatabricksDialect {})
+        .with_tokens(tokens)
+        .parse_statements()
+        .ok()
 }
 
 fn contains_empty_array_constructor(sql: &str) -> bool {

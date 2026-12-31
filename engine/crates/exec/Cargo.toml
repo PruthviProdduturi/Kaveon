@@ -17,6 +17,7 @@ base64 = { workspace = true }
 regex = { workspace = true }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 rust-stemmers = "2.0"
+rand = "0.8"
 serde_json = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
