@@ -315,13 +315,18 @@ def main(argv=None):
         "cases": [],
     }
     report.update(clients=args.clients, rounds=args.rounds)
-    baseline = {}
+    # Pinned examples store raw wire signatures. Normalize them exactly once,
+    # just as for live client columns (including nested array signatures).
+    baseline = {
+        case["name"]: {**case["expected_trino"], "columns": normalize_columns(case["expected_trino"]["columns"])}
+        for case in cases if "expected_trino" in case
+    }
     for iteration in range(1, args.rounds + 1):
         references = run_batch(args.trino, cases, args.clients, kaveon=False)
         candidates = run_batch(args.kaveon, cases, args.clients, kaveon=True, token=token,
                                catalog=args.kaveon_catalog, schema=args.kaveon_schema)
         for case, reference, candidate in zip(cases, references, candidates, strict=True):
-            expected = baseline.setdefault(case["name"], case.get("expected_trino", reference))
+            expected = baseline.setdefault(case["name"], reference)
             stable = compare_outcomes(expected, reference)
             exact = stable and compare_outcomes(reference, candidate)
             report["cases"].append({
