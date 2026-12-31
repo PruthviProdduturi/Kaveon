@@ -27,7 +27,7 @@ from __future__ import annotations
 import calendar
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
@@ -137,13 +137,34 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july",
            "august", "september", "october", "november", "december")
 
 
+def normalize_period(period: str, grain: str) -> str:
+    """Decode a compiled time bound before slicing it to the requested grain.
+
+    Arrow Date32 bounds are signed day offsets, sometimes persisted as text.
+    A four-digit value is a calendar year only on a yearly time column.
+    Reject unusable metadata instead of guessing a date or dropping a filter.
+    """
+    text = str(period).strip()
+    if grain == "year" and re.fullmatch(r"[0-9]{4}", text):
+        date(int(text), 1, 1)
+        return text
+    if grain == "month" and re.fullmatch(r"[0-9]{4}-[0-9]{2}", text):
+        date.fromisoformat(text + "-01")
+        return text
+    if re.fullmatch(r"-?[0-9]{1,7}", text):
+        return date.fromordinal(date(1970, 1, 1).toordinal() + int(text)).isoformat()
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ].+)?", text):
+        raise ValueError("Invalid time bound")
+    return datetime.fromisoformat(text).date().isoformat()
+
+
 def period_bounds(period: str, grain: str) -> Tuple[str, str]:
     """`[lo, hi)` as ISO days for a period written at its own grain: `2026`,
     `2026-08` or `2026-08-18`."""
-    text = str(period)
+    text = normalize_period(period, grain)
     if grain == "year" or len(text) == 4:
         year = int(text[:4])
-        return f"{year}-01-01", f"{year + 1}-01-01"
+        return date(year, 1, 1).isoformat(), date(year + 1, 1, 1).isoformat()
     if grain == "month" or len(text) == 7:
         year, month = int(text[:4]), int(text[5:7])
         last = calendar.monthrange(year, month)[1]
@@ -156,7 +177,7 @@ def period_bounds(period: str, grain: str) -> Tuple[str, str]:
 def previous_period(period: str, grain: str, years_back: int = 0) -> str:
     """The period before this one at the same grain, or the same period
     `years_back` years earlier."""
-    text = str(period)
+    text = normalize_period(period, grain)
     if years_back:
         return f"{int(text[:4]) - years_back}{text[4:]}"
     if grain == "year" or len(text) == 4:
@@ -169,7 +190,7 @@ def previous_period(period: str, grain: str, years_back: int = 0) -> str:
 
 
 def period_label(period: str, grain: str) -> str:
-    text = str(period)
+    text = normalize_period(period, grain)
     if grain == "year" or len(text) == 4:
         return text[:4]
     if grain == "month" or len(text) == 7:
@@ -181,11 +202,10 @@ def clamp_period(period: str, grain: str, earliest: Optional[str],
                  latest: Optional[str]) -> Optional[str]:
     """None when the period lies outside what the dataset holds — the caller
     says so rather than answering zero."""
-    lo, _hi = period_bounds(period, grain)
-    if earliest and lo < str(earliest)[:10][:len(str(earliest)[:10])] and \
-            period_bounds(period, grain)[1] <= str(earliest)[:10]:
+    lo, hi = period_bounds(period, grain)
+    if earliest is not None and hi <= normalize_period(earliest, grain):
         return None
-    if latest and lo > str(latest)[:10]:
+    if latest is not None and lo >= period_bounds(latest, grain)[1]:
         return None
     return period
 

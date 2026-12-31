@@ -8,7 +8,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from services import adls_artifact_client, product_outbox, product_store
+from services import adls_artifact_client, product_outbox, product_read_authority, product_store
 
 
 class VersionOccupied(RuntimeError):
@@ -295,7 +295,7 @@ def read(dataset_id: str, actor: str, role: str,
         raise RuntimeError("Compiled DLM dataset authority is invalid")
     visibility = dataset_document.get("visibility") or "internal"
     if not (role == "Admin" or visibility == "published"
-            or visibility == "internal" and role in {"Analyst", "Editor"}
+            or visibility == "internal" and product_read_authority._internal_reader("datasets", role)
             or visibility == "private" and owner == actor):
         return None
     definition = (context.definitions.get(dataset_id) if context is not None

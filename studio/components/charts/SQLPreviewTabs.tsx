@@ -76,7 +76,12 @@ const SQLPreviewTabs: React.FC = () => {
     : { sql: lastSql, live: false };
 
   const renderSql = () => {
-    if (error) return <div style={{ color: "var(--error)" }}>{error}</div>;
+    if (error) return (
+      <details style={{ overflowWrap: "anywhere" }}>
+        <summary style={{ color: "var(--error)", cursor: "pointer" }}>Query failed · View details</summary>
+        <pre style={{ whiteSpace: "pre-wrap", fontSize: "inherit", marginTop: 8 }}>{error}</pre>
+      </details>
+    );
     // A run has started but the statement is still being generated: there is
     // no statement to show yet, which is not the same as there being none.
     if (isRunning && !shown.sql)
@@ -167,7 +172,7 @@ const SQLPreviewTabs: React.FC = () => {
   };
 
   const renderData = () => {
-    if (error) return <div style={{ color: "var(--error)" }}>{error}</div>;
+    if (error) return <div className="muted">No results. Open SQL for error details.</div>;
     if (isRunning) return <div className="muted">{runningLabel}</div>;
     if (!dataColumns.length)
       return <div className="muted">No data yet. {runPrompt} to preview rows.</div>;
