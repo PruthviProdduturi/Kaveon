@@ -266,6 +266,7 @@
   "hour(timestamp(p) with time zone) -> bigint": "SELECT hour(TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe",
   "hour(timestamp(p)) -> bigint": "SELECT hour(TIMESTAMP '2021-01-01 17:42:23.456') AS probe",
   "human_readable_seconds(double) -> varchar": "SELECT human_readable_seconds(DOUBLE '98765.1') AS probe",
+  "index(varchar, varchar) -> bigint": "SELECT index('café noir', 'noir') AS probe",
   "infinity() -> double": "SELECT infinity() AS probe",
   "inverse_beta_cdf(double, double, double) -> double": "SELECT inverse_beta_cdf(DOUBLE '2.5', DOUBLE '3.5', DOUBLE '0.4') AS probe",
   "inverse_normal_cdf(double, double, double) -> double": "SELECT inverse_normal_cdf(DOUBLE '2.5', DOUBLE '1.75', DOUBLE '0.975') AS probe",

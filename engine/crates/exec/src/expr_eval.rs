@@ -988,6 +988,7 @@ const NULL_PROPAGATING_FUNCTIONS: &[&str] = &[
     "ENDS_WITH",
     "CONTAINS",
     "STRPOS",
+    "INDEX",
     "POSITION",
     "CHARINDEX",
     "PATINDEX",
@@ -2260,6 +2261,36 @@ fn as_string_array(arr: &ArrayRef) -> Result<&StringArray> {
     arr.as_any()
         .downcast_ref::<StringArray>()
         .ok_or_else(|| KaveonError::Execution("expected string array".into()))
+}
+
+// Consecutive occurrences may overlap. Advance by one Unicode scalar
+// from the matched edge, and count the result prefix only once.
+fn substring_position(value: &str, needle: &str, instance: i64) -> i64 {
+    if needle.is_empty() {
+        return 1;
+    }
+    let mut start = 0;
+    let mut end = value.len();
+    let mut left = instance.unsigned_abs();
+    loop {
+        let remaining = &value[start..end];
+        let found = if instance > 0 {
+            remaining.find(needle)
+        } else {
+            remaining.rfind(needle)
+        };
+        let Some(byte) = found else { return 0 };
+        let pos = start + byte;
+        left -= 1;
+        if left == 0 {
+            return value[..pos].chars().count() as i64 + 1;
+        }
+        if instance > 0 {
+            start = pos + needle.chars().next().unwrap().len_utf8();
+        } else {
+            end = pos + needle.len() - needle.chars().next_back().unwrap().len_utf8();
+        }
+    }
 }
 
 fn text_value(arr: &ArrayRef, row: usize) -> Result<Option<&str>> {
@@ -15241,11 +15272,30 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 None,
             )?)
         }
-        "STRPOS" => {
+        "STRPOS" | "INDEX" => {
+            if upper == "INDEX"
+                && (args.len() != 2
+                    || args.iter().any(|a| {
+                        !matches!(
+                            a.data_type(),
+                            DataType::Utf8
+                                | DataType::LargeUtf8
+                                | DataType::Utf8View
+                                | DataType::Null
+                        )
+                    }))
+            {
+                return Err(KaveonError::FunctionNotFound(
+                    "INDEX expects two strings".into(),
+                ));
+            }
             if args.len() != 2 && args.len() != 3 {
                 return Err(KaveonError::Execution(
                     "STRPOS requires 2 or 3 arguments".into(),
                 ));
+            }
+            if args.iter().any(|a| a.data_type() == &DataType::Null) {
+                return Ok(arrow::array::new_null_array(&DataType::Int64, num_rows));
             }
             let instances = if args.len() == 3 {
                 Some(compute::cast(&args[2], &DataType::Int64)?)
@@ -15255,16 +15305,6 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let instances = instances
                 .as_ref()
                 .map(|array| array.as_primitive::<Int64Type>());
-            for row in 0..num_rows {
-                if let Some(instances) = instances
-                    && !instances.is_null(row)
-                    && instances.value(row) == 0
-                {
-                    return Err(KaveonError::Execution(
-                        "STRPOS instance must not be zero".into(),
-                    ));
-                }
-            }
             let mut result = Vec::with_capacity(num_rows);
             for row in 0..num_rows {
                 if instances.is_some_and(|instances| instances.is_null(row)) {
@@ -15278,17 +15318,12 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     continue;
                 };
                 let instance = instances.map_or(1, |instances| instances.value(row));
-                let positions = value
-                    .match_indices(needle)
-                    .map(|(byte, _)| value[..byte].chars().count() as i64 + 1)
-                    .collect::<Vec<_>>();
-                let position = if instance > 0 {
-                    positions.get(instance as usize - 1).copied()
-                } else {
-                    let offset = instance.unsigned_abs() as usize;
-                    (offset <= positions.len()).then(|| positions[positions.len() - offset])
-                };
-                result.push(Some(position.unwrap_or(0)));
+                if instance == 0 || instance == i64::MIN {
+                    return Err(KaveonError::InvalidFunctionArgument(
+                        "STRPOS instance must not be zero or the minimum bigint".into(),
+                    ));
+                }
+                result.push(Some(substring_position(value, needle, instance)));
             }
             Ok(Arc::new(Int64Array::from(result)))
         }
@@ -32931,6 +32966,41 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("instance must not be zero")
+        );
+    }
+
+    #[test]
+    fn strpos_includes_overlapping_matches_in_both_directions() {
+        assert_eq!(substring_position("aaaaa", "aa", 2), 2);
+        assert_eq!(substring_position("aaaaa", "aa", -1), 4);
+        assert_eq!(substring_position("αααα", "αα", -2), 2);
+        assert_eq!(substring_position("a😀a😀a", "a😀a", 2), 3);
+        assert_eq!(substring_position("abc", "", -2), 1);
+        assert_eq!(substring_position("abc", "x", i64::MAX), 0);
+    }
+
+    #[test]
+    fn index_search_counts_scalars_and_preserves_nulls() {
+        let batch = RecordBatch::try_from_iter([(
+            "value",
+            Arc::new(LargeStringArray::from(vec![
+                Some("😀éx"),
+                Some("abc"),
+                None,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let expr = Expr::Function {
+            name: "INDEX".into(),
+            args: vec![
+                Expr::Column("value".into()),
+                Expr::Literal(ScalarValue::Utf8("x".into())),
+            ],
+        };
+        let out = evaluate(&expr, &batch).unwrap();
+        assert_eq!(
+            out.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![Some(3), Some(0), None])
         );
     }
 

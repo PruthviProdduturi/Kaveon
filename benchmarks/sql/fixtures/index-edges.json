@@ -1,0 +1,130 @@
+[
+  {
+    "name": "index emoji",
+    "sql": "SELECT index('a😀bc','b') AS probe"
+  },
+  {
+    "name": "index repeated",
+    "sql": "SELECT index('aaaa','aa') AS probe"
+  },
+  {
+    "name": "index absent",
+    "sql": "SELECT index('ABC','x') AS probe"
+  },
+  {
+    "name": "index empty needle",
+    "sql": "SELECT index('abc','') AS probe"
+  },
+  {
+    "name": "index empty strings",
+    "sql": "SELECT index('','') AS probe"
+  },
+  {
+    "name": "index null needle",
+    "sql": "SELECT index('a',CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "index integer arguments",
+    "sql": "SELECT index(1,2) AS probe"
+  },
+  {
+    "name": "index extra argument",
+    "sql": "SELECT index('abc','b',2) AS probe"
+  },
+  {
+    "name": "index CJK",
+    "sql": "SELECT index('中文天','天') AS probe"
+  },
+  {
+    "name": "index case sensitive",
+    "sql": "SELECT index('foo','FOO') AS probe"
+  },
+  {
+    "name": "index null input",
+    "sql": "SELECT index(CAST(NULL AS VARCHAR),'a') AS probe"
+  },
+  {
+    "name": "strpos extreme negative",
+    "sql": "SELECT strpos('abc','a',BIGINT '-9223372036854775808') AS probe"
+  },
+  {
+    "name": "index batch",
+    "sql": "SELECT id,index(s,t) AS probe FROM (VALUES (1,'αβ','β'),(2,'aba','a'),(3,NULL,'a'),(4,'abc',NULL)) t(id,s,t) ORDER BY id"
+  },
+  {
+    "name": "index null literal",
+    "sql": "SELECT index(NULL,'x') AS probe"
+  },
+  {
+    "name": "index two nulls",
+    "sql": "SELECT index(NULL,NULL) AS probe"
+  },
+  {
+    "name": "index empty haystack",
+    "sql": "SELECT index('','x') AS probe"
+  },
+  {
+    "name": "strpos repeated instance -9223372036854775807",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '-9223372036854775807') AS probe"
+  },
+  {
+    "name": "strpos repeated instance -2147483648",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '-2147483648') AS probe"
+  },
+  {
+    "name": "strpos repeated instance 2147483648",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '2147483648') AS probe"
+  },
+  {
+    "name": "strpos repeated instance 9223372036854775807",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '9223372036854775807') AS probe"
+  },
+  {
+    "name": "strpos repeated instance 0",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '0') AS probe"
+  },
+  {
+    "name": "strpos repeated instance -1",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '-1') AS probe"
+  },
+  {
+    "name": "strpos repeated instance -2",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '-2') AS probe"
+  },
+  {
+    "name": "strpos repeated instance 2",
+    "sql": "SELECT strpos('aaaaa','aa',BIGINT '2') AS probe"
+  },
+  {
+    "name": "strpos empty instance 1",
+    "sql": "SELECT strpos('abc','',1) AS probe"
+  },
+  {
+    "name": "strpos empty instance 2",
+    "sql": "SELECT strpos('abc','',2) AS probe"
+  },
+  {
+    "name": "strpos empty instance 5",
+    "sql": "SELECT strpos('abc','',5) AS probe"
+  },
+  {
+    "name": "strpos empty instance -1",
+    "sql": "SELECT strpos('abc','',-1) AS probe"
+  },
+  {
+    "name": "strpos empty instance -2",
+    "sql": "SELECT strpos('abc','',-2) AS probe"
+  },
+  {
+    "name": "strpos empty instance -5",
+    "sql": "SELECT strpos('abc','',-5) AS probe"
+  },
+  {
+    "name": "strpos multi reverse",
+    "sql": "SELECT strpos('αααα','αα',-2) AS probe"
+  },
+  {
+    "name": "strpos null before zero",
+    "sql": "SELECT strpos(CAST(NULL AS VARCHAR),'x',0) AS probe"
+  }
+]

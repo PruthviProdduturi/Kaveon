@@ -39,7 +39,9 @@ export default function FunctionIndex() {
     <input id="function-search" type="search" value={query} placeholder="Try date, array or sum"
       style={{ display: "block", background: "transparent", color: "inherit", font: "inherit", width: "100%", padding: 12, border: "1px solid #808080", borderRadius: 8 }}
       onChange={event => { setQuery(event.target.value); setLimit(30); }} />
-    <p role="status">{matches.length} of {names.length} functions match. {entries.length} signatures in this reference.</p>
+    <div role="status">
+      {term && <p>{matches.length === 0 ? "No matching functions" : matches.length === 1 ? "1 matching function" : matches.length + " matching functions"}</p>}
+    </div>
     {matches.slice(0, limit).map(name => <FunctionEntry key={name} name={name} />)}
     {matches.length > limit && <button type="button" style={{ color: "inherit", padding: 10, background: "transparent", cursor: "pointer" }} onClick={() => setLimit(limit + 30)}>Show more functions</button>}
   </section>;

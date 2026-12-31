@@ -1,0 +1,6 @@
+[
+  {
+    "name": "index(varchar, varchar) -> bigint",
+    "sql": "SELECT index('café noir', 'noir') AS probe"
+  }
+]
