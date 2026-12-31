@@ -160,6 +160,7 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/bucket-edges.json `
   --fixture benchmarks/sql/fixtures/distinct-edges.json `
   --fixture benchmarks/sql/fixtures/distinct-cardinality.json `
+  --fixture benchmarks/sql/fixtures/distinct-precision.json `
   --fixture benchmarks/sql/fixtures/json-edges.json `
   --fixture benchmarks/sql/fixtures/text-edges.json `
   --fixture benchmarks/sql/fixtures/padding-edges.json `

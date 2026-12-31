@@ -249,6 +249,7 @@ pub struct AggExpr {
     /// None indicates an out-of-range request. Boolean and unknown inputs
     /// do not use the error bound, so validation needs the input type.
     pub hll_precision: Option<u8>,
+    pub sql_hll: bool,
     /// Literal separator for bounded unordered STRING_AGG.
     pub delimiter: Option<String>,
     /// `Some(descending)` for bounded ordered `STRING_AGG WITHIN GROUP`.
@@ -270,6 +271,7 @@ impl AggExpr {
             distinct: false,
             percentiles: None,
             hll_precision: Some(kaveon_core::sketch::HLL_DEFAULT_PRECISION),
+            sql_hll: false,
             delimiter: None,
             string_agg_order_desc: None,
             array_agg_order_by: None,
@@ -1159,7 +1161,14 @@ impl AggregateState {
             (AggFunc::ApproxDistinct, _) => Self::ApproxDistinct(
                 expression
                     .hll_precision
-                    .map(|p| HllSketch::new(p).expect("validated sketch precision"))
+                    .map(|p| {
+                        if expression.sql_hll {
+                            HllSketch::sql_distinct(p)
+                        } else {
+                            HllSketch::new(p)
+                        }
+                        .expect("validated sketch precision")
+                    })
                     .unwrap_or_else(HllSketch::default_precision),
             ),
             (AggFunc::ApproxSet, _) => {
@@ -7311,7 +7320,11 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
         AggFunc::ApproxDistinct | AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => {
             if agg.func == AggFunc::ApproxDistinct {
                 if let Some(p) = agg.hll_precision {
-                    HllSketch::new(p)?;
+                    if agg.sql_hll {
+                        HllSketch::sql_distinct(p)?;
+                    } else {
+                        HllSketch::new(p)?;
+                    }
                 } else if !matches!(
                     logical_data_type(data_type),
                     DataType::Boolean | DataType::Null

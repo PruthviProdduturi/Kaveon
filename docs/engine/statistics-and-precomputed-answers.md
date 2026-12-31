@@ -216,7 +216,8 @@ aggregates in order under other names — whose aggregates are all of:
 |---|---|---|
 | `COUNT(*)` | The record is current and its `rows` equals the pinned source's row count | `rows`, exact |
 | `MIN(col)`, `MAX(col)` | As above, and the column's null count is known and `bounds_exact` is true (an empty or all-null column answers null) | The recorded bound, exact |
-| `APPROX_COUNT_DISTINCT(col)` (`APPROX_DISTINCT`) | As for `COUNT(*)`, and the column has `distinct_exact` or a `distinct` sketch | The exact count with `error: 0` and `sketch: "exact count"` when one is on record, else the HLL estimate with its 1.6 % standard error |
+| `APPROX_DISTINCT(col [, e])` | Always reads the input rows | Typed hashes and a configurable precision require a separate sketch |
+| `APPROX_COUNT_DISTINCT(col)` | As for `COUNT(*)`, and the column has `distinct_exact` or a `distinct` sketch | The exact count with `error: 0` and `sketch: "exact count"` when one is on record, else the HLL estimate with its 1.6 % standard error |
 | `APPROX_PERCENTILE(col, p)` / `(col, ARRAY[…])` | As for `COUNT(*)`, and the column has a `quantiles` sketch | The KLL quantile(s) with the 1.65 % rank error |
 
 Any other aggregate, predicate, grouping, join, set operation, or `HAVING`

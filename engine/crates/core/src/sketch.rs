@@ -12,6 +12,8 @@
 //! extracted in SQL over the same column at the same precision hold the
 //! same registers and merge by element-wise maximum.
 
+mod calibration;
+mod sql;
 use crate::statistics::{StatValue, decimal_text};
 use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, PrimitiveArray, StringViewArray};
 use arrow::datatypes::{
@@ -20,6 +22,7 @@ use arrow::datatypes::{
     TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sql::SqlRegisters;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -47,6 +50,7 @@ pub struct HllSketch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Registers {
+    Sql(SqlRegisters),
     /// Register index → value, for the registers that are set.
     Sparse(BTreeMap<u16, u8>),
     /// One byte per register.
@@ -59,8 +63,19 @@ impl HllSketch {
         if !(0.0040625..=0.26).contains(&error) {
             return None;
         }
-        (HLL_MIN_PRECISION..=HLL_MAX_PRECISION)
-            .find(|p| 1.04 / ((1usize << p) as f64).sqrt() <= error)
+        (4..=HLL_MAX_PRECISION).find(|p| 1.04 / ((1usize << p) as f64).sqrt() <= error)
+    }
+
+    pub fn sql_distinct(precision: u8) -> crate::Result<Self> {
+        if !(4..=HLL_MAX_PRECISION).contains(&precision) {
+            return Err(crate::KaveonError::Execution(
+                "invalid SQL distinct precision".into(),
+            ));
+        }
+        Ok(Self {
+            precision,
+            registers: Registers::Sql(SqlRegisters::Sparse(BTreeMap::new())),
+        })
     }
 
     /// An empty sketch at `precision` bits (2^precision registers).
@@ -99,6 +114,8 @@ impl HllSketch {
     /// Bytes this sketch holds in memory, for accounting.
     pub fn memory_bytes(&self) -> usize {
         match &self.registers {
+            Registers::Sql(SqlRegisters::Sparse(entries)) => entries.len() * 40 + 64,
+            Registers::Sql(SqlRegisters::Dense(v)) => v.len() + 64,
             Registers::Sparse(entries) => entries.len() * 32 + 64,
             Registers::Dense(values) => values.len() + 64,
         }
@@ -106,7 +123,12 @@ impl HllSketch {
 
     /// Fold a value's canonical text in.
     pub fn insert_text(&mut self, text: &str) {
-        self.insert_hash(pg_hash_bytes_extended(text.as_bytes(), 0));
+        let hash = if matches!(self.registers, Registers::Sql(_)) {
+            twox_hash::XxHash64::oneshot(0, text.as_bytes())
+        } else {
+            pg_hash_bytes_extended(text.as_bytes(), 0)
+        };
+        self.insert_hash(hash);
     }
 
     /// Fold a 64-bit hash in.
@@ -119,7 +141,11 @@ impl HllSketch {
         } else {
             (rest.leading_zeros() + 1) as u8
         };
-        self.set_register(index, rho);
+        if let Registers::Sql(s) = &mut self.registers {
+            s.insert(self.precision, (hash >> 38) as u32, rho);
+        } else {
+            self.set_register(index, rho);
+        }
     }
 
     fn set_register(&mut self, index: u16, rho: u8) {
@@ -133,6 +159,7 @@ impl HllSketch {
                     self.densify();
                 }
             }
+            Registers::Sql(_) => unreachable!(),
             Registers::Dense(values) => {
                 let slot = &mut values[usize::from(index)];
                 if rho > *slot {
@@ -160,7 +187,20 @@ impl HllSketch {
                 self.precision, other.precision
             )));
         }
+        match (&mut self.registers, &other.registers) {
+            (Registers::Sql(left), Registers::Sql(right)) => {
+                left.merge(self.precision, right);
+                return Ok(());
+            }
+            (Registers::Sql(_), _) | (_, Registers::Sql(_)) => {
+                return Err(crate::KaveonError::Execution(
+                    "incompatible distinct-count sketch algorithms".into(),
+                ));
+            }
+            _ => {}
+        }
         match &other.registers {
+            Registers::Sql(_) => unreachable!(),
             Registers::Sparse(entries) => {
                 for (index, rho) in entries {
                     self.set_register(*index, *rho);
@@ -184,6 +224,8 @@ impl HllSketch {
     /// Whether no value was folded in.
     pub fn is_empty(&self) -> bool {
         match &self.registers {
+            Registers::Sql(SqlRegisters::Sparse(m)) => m.is_empty(),
+            Registers::Sql(SqlRegisters::Dense(v)) => v.iter().all(|&r| r == 0),
             Registers::Sparse(entries) => entries.is_empty(),
             Registers::Dense(values) => values.iter().all(|value| *value == 0),
         }
@@ -198,6 +240,7 @@ impl HllSketch {
         let q = 64 - u32::from(self.precision);
         let mut counts = vec![0u64; q as usize + 2];
         match &self.registers {
+            Registers::Sql(s) => return s.estimate(self.precision),
             Registers::Sparse(entries) => {
                 counts[0] = (m - entries.len()) as u64;
                 for rho in entries.values() {
@@ -233,6 +276,7 @@ impl HllSketch {
         out.push(HLL_VERSION);
         out.push(self.precision);
         match &self.registers {
+            Registers::Sql(s) => s.write(&mut out),
             Registers::Sparse(entries) => {
                 out.push(HLL_MODE_SPARSE);
                 out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -257,6 +301,14 @@ impl HllSketch {
             return Err(malformed("header"));
         }
         let precision = bytes[2];
+        if matches!(bytes[3], 2 | 3) {
+            let s = SqlRegisters::read(precision, bytes[3], &bytes[4..])
+                .ok_or_else(|| malformed("SQL register data"))?;
+            return Ok(Self {
+                precision,
+                registers: Registers::Sql(s),
+            });
+        }
         let mut sketch = Self::new(precision)?;
         let max_rho = 64 - precision + 1;
         match bytes[3] {
@@ -1011,6 +1063,13 @@ fn plain(array: &ArrayRef) -> crate::Result<ArrayRef> {
 /// hashed over the value's canonical text — the text `ANALYZE` hashes, so
 /// a sketch built while a statement runs merges with a stored one.
 pub fn fold_distinct(array: &ArrayRef, sketch: &mut HllSketch) -> crate::Result<()> {
+    if matches!(sketch.registers, Registers::Sql(_)) {
+        let mut scratch = String::new();
+        for row in 0..array.len() {
+            fold_distinct_row(array, row, sketch, &mut scratch)?;
+        }
+        return Ok(());
+    }
     if array.data_type() == &DataType::Null {
         return Ok(());
     }
@@ -1112,6 +1171,10 @@ pub fn fold_distinct_row(
         let dictionary = array.as_dictionary::<Int32Type>();
         let index = dictionary.keys().value(row) as usize;
         return fold_distinct_row(dictionary.values(), index, sketch, text);
+    }
+    if matches!(sketch.registers, Registers::Sql(_)) {
+        sketch.insert_hash(sql::hash(array, row)?);
+        return Ok(());
     }
     text.clear();
     let bytes: &[u8] = match array.data_type() {
@@ -1366,17 +1429,38 @@ mod tests {
     }
 
     #[test]
+    fn sql_sketch_rejects_incompatible_merges_and_malformed_exchange() {
+        let mut native = HllSketch::default_precision();
+        let mut sql = HllSketch::sql_distinct(12).unwrap();
+        assert!(sql.merge(&native).is_err());
+        assert!(native.merge(&sql).is_err());
+        sql.insert_text("a");
+        let mut data = sql.to_bytes();
+        assert_eq!(HllSketch::from_bytes(&data).unwrap(), sql);
+        data.extend_from_within(4..);
+        assert!(HllSketch::from_bytes(&data).is_err());
+        data.truncate(9);
+        data[8] = 0;
+        assert!(HllSketch::from_bytes(&data).is_err());
+        data[8] = 1;
+        data[7] = 255;
+        assert!(HllSketch::from_bytes(&data).is_err());
+        data[2] = 3;
+        assert!(HllSketch::from_bytes(&data).is_err());
+    }
+
+    #[test]
     fn requested_error_survives_sparse_and_dense_partial_exchange() {
         for error in [0.0040625, 0.005, 0.008125, 0.01, 0.01625, 0.023, 0.26] {
             let p = HllSketch::precision_for_error(error).unwrap();
-            let mut whole = HllSketch::new(p).unwrap();
+            let mut whole = HllSketch::sql_distinct(p).unwrap();
             assert!(whole.standard_error() <= error);
-            if p > HLL_MIN_PRECISION {
-                assert!(HllSketch::new(p - 1).unwrap().standard_error() > error);
+            if p > 4 {
+                assert!(HllSketch::sql_distinct(p - 1).unwrap().standard_error() > error);
             }
             whole.insert_hash(u64::MAX);
             let mut merged = HllSketch::from_bytes(&whole.to_bytes()).unwrap();
-            let mut part = HllSketch::new(p).unwrap();
+            let mut part = HllSketch::sql_distinct(p).unwrap();
             for n in 0..50000 {
                 let text = n.to_string();
                 part.insert_text(&text);

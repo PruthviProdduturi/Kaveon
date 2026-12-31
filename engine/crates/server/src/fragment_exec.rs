@@ -2078,8 +2078,9 @@ fn aggregate_bindings(
             expression.percentiles = aggregate.percentiles.clone();
             if let AggregateFunction::ApproxDistinctPrecision(p) = aggregate.function {
                 if let Some(precision) = p {
-                    kaveon_core::HllSketch::new(precision)?;
+                    kaveon_core::HllSketch::sql_distinct(precision)?;
                 }
+                expression.sql_hll = true;
                 expression.hll_precision = p;
             }
             expression.delimiter = delimiter;
