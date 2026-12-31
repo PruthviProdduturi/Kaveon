@@ -7,7 +7,7 @@ fn same(a: Point, b: Point) -> bool {
 }
 
 fn distance(a: Point, b: Point) -> f64 {
-    (b.x - a.x).hypot(b.y - a.y)
+    super::linear::hypot(b.x - a.x, b.y - a.y)
 }
 
 pub(super) fn length(line: &[Point]) -> f64 {

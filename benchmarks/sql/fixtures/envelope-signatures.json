@@ -1,0 +1,10 @@
+[
+  {
+    "name": "ST_Envelope(geometry) -> geometry",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (2 -3, -4 5, 7 1)')) AS probe"
+  },
+  {
+    "name": "ST_EnvelopeAsPts(geometry) -> array(geometry)",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (2 -3, -4 5, 7 1)')) AS probe"
+  }
+]

@@ -1,0 +1,166 @@
+[
+  {
+    "name": "envelope ST_Envelope point",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('POINT (1 2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope point Z",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('POINT Z (1 2 3)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope horizontal",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (4 1, -2 1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope vertical",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (4 1, 4 -2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope collapsed",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (4 1, 4 1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope diagonal",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (4 1, -2 7)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope multipoint",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('MULTIPOINT ((3 2), (-1 4), (0 -4))')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope polygon with hole",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('POLYGON ((0 0, 6 0, 6 6, 0 6, 0 0), (1 1, 3 1, 3 3, 1 3, 1 1))')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope negative decimal bounds",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (-1.25 -4.75, -7.5 -2.125, -3 -1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope dateline",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING (179 1, -179 -2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope empty point",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope empty line",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope empty polygon",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope empty multipoint",
+    "sql": "SELECT ST_Envelope(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope null",
+    "sql": "SELECT ST_Envelope(NULL) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope nullable input",
+    "sql": "SELECT ST_Envelope(ST_Point(CAST(NULL AS DOUBLE), 1)) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope type",
+    "sql": "SELECT typeof(ST_Envelope(ST_Point(1,2))) AS probe"
+  },
+  {
+    "name": "envelope ST_Envelope rejects geography",
+    "sql": "SELECT ST_Envelope(to_spherical_geography(ST_Point(1,2))) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts point",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('POINT (1 2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts point Z",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('POINT Z (1 2 3)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts horizontal",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (4 1, -2 1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts vertical",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (4 1, 4 -2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts collapsed",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (4 1, 4 1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts diagonal",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (4 1, -2 7)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts multipoint",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('MULTIPOINT ((3 2), (-1 4), (0 -4))')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts polygon with hole",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('POLYGON ((0 0, 6 0, 6 6, 0 6, 0 0), (1 1, 3 1, 3 3, 1 3, 1 1))')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts negative decimal bounds",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (-1.25 -4.75, -7.5 -2.125, -3 -1)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts dateline",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING (179 1, -179 -2)')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts empty point",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts empty line",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts empty polygon",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts empty multipoint",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts null",
+    "sql": "SELECT ST_EnvelopeAsPts(NULL) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts nullable input",
+    "sql": "SELECT ST_EnvelopeAsPts(ST_Point(CAST(NULL AS DOUBLE), 1)) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts type",
+    "sql": "SELECT typeof(ST_EnvelopeAsPts(ST_Point(1,2))) AS probe"
+  },
+  {
+    "name": "envelope ST_EnvelopeAsPts rejects geography",
+    "sql": "SELECT ST_EnvelopeAsPts(to_spherical_geography(ST_Point(1,2))) AS probe"
+  },
+  {
+    "name": "envelope rectangle SRID",
+    "sql": "SELECT ST_AsEWKT(ST_Envelope(ST_GeomFromEWKT('SRID=4326;LINESTRING Z (3 4 9, 1 2 5)'))) AS probe"
+  },
+  {
+    "name": "envelope empty SRID",
+    "sql": "SELECT ST_AsEWKT(ST_Envelope(ST_GeomFromEWKT('SRID=3857;POINT EMPTY'))) AS probe"
+  },
+  {
+    "name": "envelope corner 1 SRID",
+    "sql": "SELECT ST_AsEWKT(ST_EnvelopeAsPts(ST_GeomFromEWKT('SRID=4326;LINESTRING Z (3 4 9, 1 2 5)'))[1]) AS probe"
+  },
+  {
+    "name": "envelope corner 2 SRID",
+    "sql": "SELECT ST_AsEWKT(ST_EnvelopeAsPts(ST_GeomFromEWKT('SRID=4326;LINESTRING Z (3 4 9, 1 2 5)'))[2]) AS probe"
+  },
+  {
+    "name": "envelope rectangle area",
+    "sql": "SELECT ST_Area(ST_Envelope(ST_GeometryFromText('LINESTRING (4 1, -2 7)'))) AS probe"
+  }
+]
