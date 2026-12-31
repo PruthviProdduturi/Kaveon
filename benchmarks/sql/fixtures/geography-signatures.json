@@ -1,0 +1,34 @@
+[
+  {
+    "name": "from_geojson_geometry(varchar) -> sphericalgeography",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[1.5,-2.25]}') AS probe"
+  },
+  {
+    "name": "great_circle_distance(double, double, double, double) -> double",
+    "sql": "SELECT great_circle_distance(DOUBLE '0', DOUBLE '0', DOUBLE '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "ST_Area(geometry) -> double",
+    "sql": "SELECT ST_Area(ST_Point(DOUBLE '1.5', DOUBLE '-2.25')) AS probe"
+  },
+  {
+    "name": "ST_Distance(sphericalgeography, sphericalgeography) -> double",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(0, 0)), to_spherical_geography(ST_Point(1, 0))) AS probe"
+  },
+  {
+    "name": "to_geojson_geometry(geometry) -> varchar",
+    "sql": "SELECT to_geojson_geometry(ST_Point(DOUBLE '1.5', DOUBLE '-2.25')) AS probe"
+  },
+  {
+    "name": "to_geojson_geometry(sphericalgeography) -> varchar",
+    "sql": "SELECT to_geojson_geometry(to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25'))) AS probe"
+  },
+  {
+    "name": "to_geometry(sphericalgeography) -> geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25'))) AS probe"
+  },
+  {
+    "name": "to_spherical_geography(geometry) -> sphericalgeography",
+    "sql": "SELECT to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25')) AS probe"
+  }
+]

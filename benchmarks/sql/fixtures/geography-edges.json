@@ -1,0 +1,254 @@
+[
+  {
+    "name": "geography same location km",
+    "sql": "SELECT great_circle_distance(DOUBLE '10', DOUBLE '20', DOUBLE '10', DOUBLE '20') AS probe"
+  },
+  {
+    "name": "geography same location metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '20', DOUBLE '10')), to_spherical_geography(ST_Point(DOUBLE '20', DOUBLE '10'))) AS probe"
+  },
+  {
+    "name": "geography antipodes km",
+    "sql": "SELECT great_circle_distance(DOUBLE '0', DOUBLE '0', DOUBLE '0', DOUBLE '180') AS probe"
+  },
+  {
+    "name": "geography antipodes metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '0', DOUBLE '0')), to_spherical_geography(ST_Point(DOUBLE '180', DOUBLE '0'))) AS probe"
+  },
+  {
+    "name": "geography antimeridian crossing km",
+    "sql": "SELECT great_circle_distance(DOUBLE '10', DOUBLE '179.75', DOUBLE '10', DOUBLE '-179.75') AS probe"
+  },
+  {
+    "name": "geography antimeridian crossing metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '179.75', DOUBLE '10')), to_spherical_geography(ST_Point(DOUBLE '-179.75', DOUBLE '10'))) AS probe"
+  },
+  {
+    "name": "geography antimeridian endpoints km",
+    "sql": "SELECT great_circle_distance(DOUBLE '0', DOUBLE '180', DOUBLE '0', DOUBLE '-180') AS probe"
+  },
+  {
+    "name": "geography antimeridian endpoints metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '180', DOUBLE '0')), to_spherical_geography(ST_Point(DOUBLE '-180', DOUBLE '0'))) AS probe"
+  },
+  {
+    "name": "geography north pole crossing km",
+    "sql": "SELECT great_circle_distance(DOUBLE '89', DOUBLE '0', DOUBLE '89', DOUBLE '180') AS probe"
+  },
+  {
+    "name": "geography north pole crossing metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '0', DOUBLE '89')), to_spherical_geography(ST_Point(DOUBLE '180', DOUBLE '89'))) AS probe"
+  },
+  {
+    "name": "geography south pole crossing km",
+    "sql": "SELECT great_circle_distance(DOUBLE '-89.5', DOUBLE '90', DOUBLE '-89.5', DOUBLE '-90') AS probe"
+  },
+  {
+    "name": "geography south pole crossing metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '90', DOUBLE '-89.5')), to_spherical_geography(ST_Point(DOUBLE '-90', DOUBLE '-89.5'))) AS probe"
+  },
+  {
+    "name": "geography coincident north pole km",
+    "sql": "SELECT great_circle_distance(DOUBLE '90', DOUBLE '0', DOUBLE '90', DOUBLE '180') AS probe"
+  },
+  {
+    "name": "geography coincident north pole metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '0', DOUBLE '90')), to_spherical_geography(ST_Point(DOUBLE '180', DOUBLE '90'))) AS probe"
+  },
+  {
+    "name": "geography pole to pole km",
+    "sql": "SELECT great_circle_distance(DOUBLE '-90', DOUBLE '-180', DOUBLE '90', DOUBLE '180') AS probe"
+  },
+  {
+    "name": "geography pole to pole metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '-180', DOUBLE '-90')), to_spherical_geography(ST_Point(DOUBLE '180', DOUBLE '90'))) AS probe"
+  },
+  {
+    "name": "geography New York to London km",
+    "sql": "SELECT great_circle_distance(DOUBLE '40.7128', DOUBLE '-74.006', DOUBLE '51.5074', DOUBLE '-0.1278') AS probe"
+  },
+  {
+    "name": "geography New York to London metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '-74.006', DOUBLE '40.7128')), to_spherical_geography(ST_Point(DOUBLE '-0.1278', DOUBLE '51.5074'))) AS probe"
+  },
+  {
+    "name": "geography Tokyo to Sydney km",
+    "sql": "SELECT great_circle_distance(DOUBLE '35.6762', DOUBLE '139.6503', DOUBLE '-33.8688', DOUBLE '151.2093') AS probe"
+  },
+  {
+    "name": "geography Tokyo to Sydney metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '139.6503', DOUBLE '35.6762')), to_spherical_geography(ST_Point(DOUBLE '151.2093', DOUBLE '-33.8688'))) AS probe"
+  },
+  {
+    "name": "geography San Francisco to Auckland km",
+    "sql": "SELECT great_circle_distance(DOUBLE '37.7749', DOUBLE '-122.4194', DOUBLE '-36.8509', DOUBLE '174.7645') AS probe"
+  },
+  {
+    "name": "geography San Francisco to Auckland metres",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '-122.4194', DOUBLE '37.7749')), to_spherical_geography(ST_Point(DOUBLE '174.7645', DOUBLE '-36.8509'))) AS probe"
+  },
+  {
+    "name": "geography null great circle",
+    "sql": "SELECT great_circle_distance(0, 0, CAST(NULL AS DOUBLE), 1) AS probe"
+  },
+  {
+    "name": "geography null spherical distance",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25')), to_spherical_geography(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2'))) AS probe"
+  },
+  {
+    "name": "geography null geography",
+    "sql": "SELECT to_spherical_geography(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "geography null geometry",
+    "sql": "SELECT to_geometry(to_spherical_geography(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2'))) AS probe"
+  },
+  {
+    "name": "geography null GeoJSON input",
+    "sql": "SELECT from_geojson_geometry(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "geography null geometry JSON",
+    "sql": "SELECT to_geojson_geometry(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "geography null geography JSON",
+    "sql": "SELECT to_geojson_geometry(to_spherical_geography(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2'))) AS probe"
+  },
+  {
+    "name": "geography null planar area",
+    "sql": "SELECT ST_Area(ST_Point(CAST(NULL AS DOUBLE), DOUBLE '2')) AS probe"
+  },
+  {
+    "name": "geography empty planar area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "geography empty spherical area",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_GeometryFromText('POINT EMPTY'))) AS probe"
+  },
+  {
+    "name": "geography empty spherical length",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_GeometryFromText('POINT EMPTY'))) AS probe"
+  },
+  {
+    "name": "geography empty spherical distance",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_GeometryFromText('POINT EMPTY')), to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25'))) AS probe"
+  },
+  {
+    "name": "geography empty spherical point",
+    "sql": "SELECT to_spherical_geography(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "geography empty GeoJSON",
+    "sql": "SELECT to_geojson_geometry(to_spherical_geography(ST_GeometryFromText('POINT EMPTY'))) AS probe"
+  },
+  {
+    "name": "geography 3D geometry JSON",
+    "sql": "SELECT to_geojson_geometry(ST_Point(1, 2, DOUBLE '3.5', 4326)) AS probe"
+  },
+  {
+    "name": "geography SRID omitted from GeoJSON",
+    "sql": "SELECT to_geojson_geometry(to_spherical_geography(ST_Point(1, 2, 3857))) AS probe"
+  },
+  {
+    "name": "geography different SRIDs distance",
+    "sql": "SELECT ST_Distance(to_spherical_geography(ST_Point(1, 2, 4326)), to_spherical_geography(ST_Point(1, 2, 3857))) AS probe"
+  },
+  {
+    "name": "geography preserve SRID 0",
+    "sql": "SELECT ST_AsEWKT(to_geometry(to_spherical_geography(ST_Point(1, 2, 0)))) AS probe"
+  },
+  {
+    "name": "geography preserve SRID 4326",
+    "sql": "SELECT ST_AsEWKT(to_geometry(to_spherical_geography(ST_Point(1, 2, 4326)))) AS probe"
+  },
+  {
+    "name": "geography preserve SRID 3857",
+    "sql": "SELECT ST_AsEWKT(to_geometry(to_spherical_geography(ST_Point(1, 2, 3857)))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON default SRID",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[1,2]}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON 3D",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[1,2,3]}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON empty",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[]}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON null coordinates",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":null}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON one ordinate",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[1]}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON out of range",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\",\"coordinates\":[181,95]}'))) AS probe"
+  },
+  {
+    "name": "geography GeoJSON missing coordinates",
+    "sql": "SELECT ST_AsEWKT(to_geometry(from_geojson_geometry('{\"type\":\"Point\"}'))) AS probe"
+  },
+  {
+    "name": "geography latitude above limit",
+    "sql": "SELECT great_circle_distance(91, 0, 0, 1) AS probe"
+  },
+  {
+    "name": "geography latitude below limit",
+    "sql": "SELECT great_circle_distance(0, 0, -91, 1) AS probe"
+  },
+  {
+    "name": "geography longitude above limit",
+    "sql": "SELECT great_circle_distance(0, 181, 0, 1) AS probe"
+  },
+  {
+    "name": "geography longitude below limit",
+    "sql": "SELECT great_circle_distance(0, 0, 0, -181) AS probe"
+  },
+  {
+    "name": "geography NaN latitude",
+    "sql": "SELECT great_circle_distance(nan(), 0, 0, 1) AS probe"
+  },
+  {
+    "name": "geography invalid spherical longitude",
+    "sql": "SELECT to_spherical_geography(ST_Point(-181, 0)) AS probe"
+  },
+  {
+    "name": "geography invalid spherical latitude",
+    "sql": "SELECT to_spherical_geography(ST_Point(0, 91)) AS probe"
+  },
+  {
+    "name": "geography 3D conversion",
+    "sql": "SELECT to_spherical_geography(ST_Point(1, 2, DOUBLE '3')) AS probe"
+  },
+  {
+    "name": "geography invalid JSON",
+    "sql": "SELECT from_geojson_geometry('not json') AS probe"
+  },
+  {
+    "name": "geography missing GeoJSON type",
+    "sql": "SELECT from_geojson_geometry('{}') AS probe"
+  },
+  {
+    "name": "geography lowercase GeoJSON type",
+    "sql": "SELECT from_geojson_geometry('{\"type\":\"point\",\"coordinates\":[1,2]}') AS probe"
+  },
+  {
+    "name": "geography planar point length",
+    "sql": "SELECT ST_Length(ST_Point(DOUBLE '1.5', DOUBLE '-2.25')) AS probe"
+  },
+  {
+    "name": "geography spherical point length",
+    "sql": "SELECT ST_Length(to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25'))) AS probe"
+  },
+  {
+    "name": "geography spherical point area",
+    "sql": "SELECT ST_Area(to_spherical_geography(ST_Point(DOUBLE '1.5', DOUBLE '-2.25'))) AS probe"
+  }
+]

@@ -1998,6 +1998,7 @@ dependencies = [
  "icu_normalizer",
  "kaveon-core",
  "kaveon-storage",
+ "libm",
  "parquet",
  "rand 0.8.8",
  "regex",

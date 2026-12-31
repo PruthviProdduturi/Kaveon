@@ -57,3 +57,23 @@ SELECT ST_AsEWKT(ST_Point(1, 2, 4326)) AS with_srid,
 Raw point display uses XY coordinates. The fixtures check elevation and SRID separately through accessors and extended text and binary formats. Distance uses planar XY coordinates in the supplied units. Matching an SRID does not reproject coordinates or convert degrees into metres.
 
 The examples cover points only. A signature that accepts geometry also needs independent tests for lines, polygons and collections before any broader compatibility claim. Spherical geography, measure coordinates (M and ZM) and distributed spatial joins remain outside this suite.
+
+## Spherical geography
+
+The geography fixtures compare points on a sphere, planar point area, and point GeoJSON conversion. The following expressions describe the same trip and use different units and argument orders.
+
+```sql
+SELECT great_circle_distance(0, 0, 0, 1) AS kilometres,
+       ST_Distance(to_spherical_geography(ST_Point(0, 0)),
+                   to_spherical_geography(ST_Point(1, 0))) AS metres
+```
+
+The scalar accepts latitude followed by longitude for each location. Point construction uses longitude followed by latitude. Converting a planar point checks coordinate bounds. The conversion does not reproject a coordinate system. GeoJSON parsing and explicit conversion from planar geometry have separate validation rules.
+
+```powershell
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/geography-signatures.json --fixture benchmarks/sql/fixtures/geography-edges.json --fixture benchmarks/sql/fixtures/geography-precision.json --clients 8 --rounds 3 --output engine/audit/geography.json
+```
+
+The precision fixture includes 384 coordinate pairs in 12 batches. Each pair produces both distances. To regenerate the coordinates, seed Python's `random.Random` with 483 for the first 128 pairs and 987654 for the next 256. For each pair draw two successive latitude and longitude pairs using inclusive integer bounds of ±900000 and ±1800000 respectively, then divide by 10000. A single differing coordinate result fails the entire batch. Inspect the ordered rows in the report to locate the difference. No floating-point tolerance is applied.
+
+This suite does not qualify spherical polygon area or line length. It checks the errors from calling those operations on points.

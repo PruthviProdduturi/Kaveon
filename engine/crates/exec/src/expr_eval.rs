@@ -8345,7 +8345,16 @@ fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
-    if upper.starts_with("ST_") {
+    if upper.starts_with("ST_")
+        || matches!(
+            upper.as_str(),
+            "TO_SPHERICAL_GEOGRAPHY"
+                | "TO_GEOMETRY"
+                | "GREAT_CIRCLE_DISTANCE"
+                | "FROM_GEOJSON_GEOMETRY"
+                | "TO_GEOJSON_GEOMETRY"
+        )
+    {
         return crate::geometry::evaluate(&upper, args, num_rows);
     }
     if let Some(spec) = upper.strip_prefix("KAVEON_CAST_TEXT_") {

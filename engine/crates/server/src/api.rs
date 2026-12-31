@@ -5023,6 +5023,7 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "interval year to month"
             | "interval day to second" => value,
             "Geometry" | "geometry" => "Geometry",
+            "SphericalGeography" | "sphericalgeography" => "SphericalGeography",
             "varchar" => "varchar",
             _ => return None,
         };
@@ -5322,7 +5323,11 @@ fn trino_concat_type(types: &[String]) -> String {
 
 fn trino_geometry_result(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
+        ("TO_SPHERICAL_GEOGRAPHY" | "FROM_GEOJSON_GEOMETRY", 1) => "SphericalGeography",
+        ("TO_GEOJSON_GEOMETRY", 1) => "varchar",
+        ("GREAT_CIRCLE_DISTANCE", 4) | ("ST_AREA" | "ST_LENGTH", 1) => "double",
         ("ST_POINT", 2..=4)
+        | ("TO_GEOMETRY", 1)
         | ("ST_GEOMETRYFROMTEXT" | "ST_GEOMFROMEWKT" | "ST_GEOMFROMBINARY" | "ST_FORCE2D", 1)
         | ("ST_SETSRID", 2)
         | ("ST_FORCE3D", 1 | 2) => "Geometry",
@@ -5488,6 +5493,11 @@ fn trino_expr_type(expression: &Expr) -> String {
 }
 
 fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> String {
+    if let Expr::Function { name, args } = expression
+        && let Some(ty) = trino_geometry_result(name, args.len())
+    {
+        return ty.into();
+    }
     // A lambda parameter is stored as a column reference. Search from the
     // innermost scope so nested transforms can capture or shadow outer names.
     let trino_expr_type = |child: &Expr| trino_scoped_expr_type(child, bindings);
@@ -5990,11 +6000,6 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
         }
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("APPROX_SET") => {
             "HyperLogLog".to_owned()
-        }
-        Expr::Function { name, args } if name.starts_with("ST_") => {
-            trino_geometry_result(name, args.len())
-                .unwrap_or("unknown")
-                .into()
         }
         Expr::Function { name, .. }
             if [
@@ -7696,7 +7701,7 @@ fn trino_type_from_presented(native: &str) -> Option<String> {
             Some("varbinary")
         }
         "tinyint" | "smallint" | "real" | "double" | "date" | "json" | "uuid" | "ipaddress"
-        | "unknown" | "HyperLogLog" | "Geometry" => {
+        | "unknown" | "HyperLogLog" | "Geometry" | "SphericalGeography" => {
             return Some(native.to_owned());
         }
         "Time32(Second)" => Some("time(0)"),
@@ -7879,6 +7884,7 @@ fn trino_type_signature(data_type: &str) -> Option<serde_json::Value> {
         | ("json" | "unknown" | "varchar" | "char" | "decimal", false) => base,
         ("HyperLogLog", false) => "HyperLogLog",
         ("Geometry", false) => "Geometry",
+        ("SphericalGeography", false) => "SphericalGeography",
         _ => return None,
     };
     let values = match raw {
@@ -8070,6 +8076,7 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             "Utf8" | "LargeUtf8" | "Utf8View" => "varchar",
             "Varbinary" | "Binary" | "LargeBinary" | "BinaryView" => "varbinary",
             "Geometry" => "Geometry",
+            "SphericalGeography" => "SphericalGeography",
             "Date32" | "Date64" => "date",
             "Interval(YearMonth)" => "interval year to month",
             "Duration(Microsecond)" => "interval day to second",
@@ -8112,6 +8119,9 @@ fn trino_format_type(data_type: &str) -> String {
     }
     if data_type.eq_ignore_ascii_case("Geometry") {
         return "Geometry".to_owned();
+    }
+    if data_type.eq_ignore_ascii_case("SphericalGeography") {
+        return "SphericalGeography".to_owned();
     }
     if let Some(body) = data_type
         .strip_prefix("array(")
@@ -19897,6 +19907,7 @@ fn compare_json_scalars(
 /// The type a client sees: a dictionary-encoded column is its value type.
 fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
     match data_type {
+        ty if kaveon_exec::geometry::is_geography(ty) => "SphericalGeography".into(),
         ty if kaveon_exec::geometry::is_geometry(ty) => "Geometry".into(),
         ty if kaveon_exec::number::is_number(ty) => "number".into(),
         arrow::datatypes::DataType::Binary
@@ -19982,7 +19993,9 @@ pub(crate) fn batches_to_json(
                     continue;
                 }
                 let val = match arr.data_type() {
-                    ty if kaveon_exec::geometry::is_geometry(ty) => {
+                    ty if kaveon_exec::geometry::is_geometry(ty)
+                        || kaveon_exec::geometry::is_geography(ty) =>
+                    {
                         serde_json::Value::String(kaveon_exec::geometry::text(arr, row))
                     }
                     DataType::Null => serde_json::Value::Null,
@@ -20394,7 +20407,7 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
             Err(_) => serde_json::Value::String(format!("{:?}", array.slice(0, 1))),
         },
         DataType::Null => serde_json::Value::Null,
-        ty if kaveon_exec::geometry::is_geometry(ty) => {
+        ty if kaveon_exec::geometry::is_geometry(ty) || kaveon_exec::geometry::is_geography(ty) => {
             serde_json::Value::String(kaveon_exec::geometry::text(&array, 0))
         }
         DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
@@ -32001,7 +32014,11 @@ mod streamed_root_tests {
             std::sync::Arc::clone(&state),
             alice(),
             HeaderMap::new(),
-            Bytes::from("SELECT ST_GeometryFromText('POINT (1 2)') AS shape"),
+            Bytes::from(
+                "SELECT ST_GeometryFromText('POINT (1 2)') AS shape, \
+                        to_spherical_geography(ST_Point(1, 2)) AS globe, \
+                        ARRAY[to_spherical_geography(ST_Point(1, 2))] AS points",
+            ),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -32017,6 +32034,12 @@ mod streamed_root_tests {
         assert_eq!(
             submitted["columns"][0]["typeSignature"],
             serde_json::json!({"rawType": "Geometry", "arguments": []})
+        );
+        let geography = serde_json::json!({"rawType": "SphericalGeography", "arguments": []});
+        assert_eq!(submitted["columns"][1]["typeSignature"], geography);
+        assert_eq!(
+            submitted["columns"][2]["typeSignature"]["arguments"][0]["value"],
+            geography
         );
         let query_id = submitted["id"]
             .as_str()
@@ -32035,7 +32058,10 @@ mod streamed_root_tests {
             .expect("geometry result page body");
         let result: serde_json::Value =
             serde_json::from_slice(&page_body).expect("geometry result page JSON");
-        assert_eq!(result["data"], serde_json::json!([["POINT (1 2)"]]));
+        assert_eq!(
+            result["data"],
+            serde_json::json!([["POINT (1 2)", "POINT (1 2)", ["POINT (1 2)"]]])
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -33048,6 +33074,46 @@ mod streamed_root_tests {
     }
 
     #[test]
+    fn trino_spherical_geography_metadata_and_nested_signatures() {
+        for (call, expected) in [
+            (
+                "to_spherical_geography(ST_Point(1,2))",
+                "SphericalGeography",
+            ),
+            (
+                "to_geometry(to_spherical_geography(ST_Point(1,2)))",
+                "Geometry",
+            ),
+            ("to_geojson_geometry(ST_Point(1,2))", "varchar"),
+            (
+                r#"from_geojson_geometry('{"type":"Point","coordinates":[1,2]}')"#,
+                "SphericalGeography",
+            ),
+            ("great_circle_distance(1,2,3,4)", "double"),
+            ("ST_Area(ST_Point(1,2))", "double"),
+            (
+                "ST_Length(ST_GeometryFromText('LINESTRING (1 2, 3 4)'))",
+                "double",
+            ),
+            (
+                "ARRAY[to_spherical_geography(ST_Point(1,2))]",
+                "array(SphericalGeography)",
+            ),
+        ] {
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+        let (name, signature) =
+            super::trino_type_signature_from_presented_type("List(SphericalGeography)").unwrap();
+        assert_eq!(name, "array(SphericalGeography)");
+        assert_eq!(
+            signature,
+            super::trino_signature_for_sql_type(&name).unwrap()
+        );
+        assert_eq!(signature, trino_type_signature(&name).unwrap());
+    }
+
+    #[test]
     fn trino_geometry_metadata_preserves_types_and_nested_signatures() {
         for (call, expected) in [
             ("ST_Point(1, 2)", "Geometry"),
@@ -33104,6 +33170,14 @@ mod streamed_root_tests {
             ("ST_Point(1, 2)", "Geometry"),
             ("ST_NumPoints(ST_Point(1,2))", "bigint"),
             ("ARRAY[ST_Point(1,2)]", "array(Geometry)"),
+            (
+                "to_spherical_geography(ST_Point(1,2))",
+                "SphericalGeography",
+            ),
+            (
+                "ARRAY[to_spherical_geography(ST_Point(1,2))]",
+                "array(SphericalGeography)",
+            ),
         ] {
             let sql = format!("SELECT typeof({arg})");
             let mut plan =

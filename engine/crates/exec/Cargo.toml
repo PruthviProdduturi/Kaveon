@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 bigdecimal = "0.4.10"
+libm = "0.2.16"
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 ahash = { workspace = true }
