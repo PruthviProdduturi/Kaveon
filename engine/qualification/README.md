@@ -499,9 +499,14 @@ these observations.
 The image tag above identifies a local dirty-tree candidate, not a release.
 Use a new immutable image tag and output directory for each qualification run.
 
-The distributed runner also includes `count_distinct_user_id` as a built-in
-query shape. This ensures the large DISTINCT path is exercised across workers
-without adding a benchmark-only statement to the checked-in SQL fixture:
+The distributed runner includes two exact DISTINCT workloads. Use
+`count_distinct_user_id` for the whole table. Repeat with
+`--query-id distinct_users_by_surface` and a fresh output directory for the
+grouped case. The second query returns every surface in key order. A user who
+appears on two surfaces contributes to both counts, so their sum can exceed
+the global count. Check the reference rows and schema in both runs. Compare
+per-task memory and exchange bytes separately because the grouped query
+exchanges distinct pairs.
 
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/distributed_504m.py `

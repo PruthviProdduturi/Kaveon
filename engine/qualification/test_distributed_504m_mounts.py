@@ -108,6 +108,11 @@ class MixedWorkloadAssignmentTests(unittest.TestCase):
 
         self.assertIn("count_distinct_user_id", specs)
         self.assertEqual(
+            specs["distinct_users_by_surface"]["sql"],
+            "SELECT surface, COUNT(DISTINCT user_id) AS distinct_users "
+            "FROM usage.kaveon_events_enriched GROUP BY surface ORDER BY surface",
+        )
+        self.assertEqual(
             specs["count_distinct_user_id"]["sql"],
             "SELECT COUNT(DISTINCT user_id) AS distinct_users "
             "FROM usage.kaveon_events_enriched",

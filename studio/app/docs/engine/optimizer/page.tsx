@@ -45,6 +45,12 @@ export default function EngineOptimizerDocs() {
     <h2>Exact counts of unique IDs</h2>
     <p>When a DISTINCT operator receives one BIGINT column, it stores a bitmap for each range of 64 IDs it encounters. Repeated IDs set the same bit. Missing ranges consume no bitmap entries, so a large gap between IDs does not require a large contiguous allocation.</p>
     <p>For <code>COUNT(DISTINCT user_id)</code>, workers can remove duplicates before exchanging the remaining keys. Matching keys must still meet on the same partition to avoid counting a user twice. The final count excludes NULL. For sparse IDs, check peak memory as well as elapsed time.</p>
+    <Code lang="sql">{`SELECT surface, COUNT(DISTINCT user_id) AS distinct_users
+FROM (VALUES ('Chat', 7), ('Chat', 7), ('SQL Lab', 7), ('SQL Lab', NULL))
+     AS events(surface, user_id)
+GROUP BY surface
+ORDER BY surface`}</Code>
+    <p>Both surfaces return 1. The same user counts once per surface. With one text key and one BIGINT key, the DISTINCT operator tracks the ID ranges separately for each label. It compares dictionary-encoded labels by their text because different batches can assign different codes to the same label.</p>
 
     <h2>Statistics and freshness</h2>
     <p><code>ANALYZE</code> stores table and column statistics against a source identity. The optimizer accepts column statistics only when they still match the identity of the pinned source; stale statistics are not used to make a current join build appear safer. Local Parquet, Delta, and Iceberg metadata can also supply exact source row and byte facts where that reader exposes them.</p>
