@@ -1,0 +1,226 @@
+[
+  {
+    "name": "scalar boundary greatest()",
+    "sql": "SELECT greatest() AS probe"
+  },
+  {
+    "name": "scalar boundary greatest(NULL)",
+    "sql": "SELECT greatest(NULL) AS probe"
+  },
+  {
+    "name": "scalar boundary greatest(CAST(NULL AS BIGINT))",
+    "sql": "SELECT greatest(CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "scalar boundary greatest(CAST(123 AS BIGINT))",
+    "sql": "SELECT greatest(CAST(123 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "scalar boundary greatest('hello')",
+    "sql": "SELECT greatest('hello') AS probe"
+  },
+  {
+    "name": "scalar boundary greatest(1,2,3)",
+    "sql": "SELECT greatest(1,2,3) AS probe"
+  },
+  {
+    "name": "scalar boundary greatest(1,NULL,2)",
+    "sql": "SELECT greatest(1,NULL,2) AS probe"
+  },
+  {
+    "name": "scalar boundary least()",
+    "sql": "SELECT least() AS probe"
+  },
+  {
+    "name": "scalar boundary least(NULL)",
+    "sql": "SELECT least(NULL) AS probe"
+  },
+  {
+    "name": "scalar boundary least(CAST(NULL AS BIGINT))",
+    "sql": "SELECT least(CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "scalar boundary least(CAST(123 AS BIGINT))",
+    "sql": "SELECT least(CAST(123 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "scalar boundary least('hello')",
+    "sql": "SELECT least('hello') AS probe"
+  },
+  {
+    "name": "scalar boundary least(1,2,3)",
+    "sql": "SELECT least(1,2,3) AS probe"
+  },
+  {
+    "name": "scalar boundary least(1,NULL,2)",
+    "sql": "SELECT least(1,NULL,2) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT is_nan(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT is_nan(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT is_nan(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST('-0' AS NUMBER))",
+    "sql": "SELECT is_nan(CAST('-0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST('1e1000' AS NUMBER))",
+    "sql": "SELECT is_nan(CAST('1e1000' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_nan(CAST(NULL AS NUMBER))",
+    "sql": "SELECT is_nan(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT is_finite(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT is_finite(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT is_finite(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST('-0' AS NUMBER))",
+    "sql": "SELECT is_finite(CAST('-0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST('1e1000' AS NUMBER))",
+    "sql": "SELECT is_finite(CAST('1e1000' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_finite(CAST(NULL AS NUMBER))",
+    "sql": "SELECT is_finite(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST('-0' AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST('-0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST('1e1000' AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST('1e1000' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary is_infinite(CAST(NULL AS NUMBER))",
+    "sql": "SELECT is_infinite(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(0)",
+    "sql": "SELECT chr(0) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(127)",
+    "sql": "SELECT chr(127) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(128)",
+    "sql": "SELECT chr(128) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(65535)",
+    "sql": "SELECT chr(65535) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(128512)",
+    "sql": "SELECT chr(128512) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(-1)",
+    "sql": "SELECT chr(-1) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(55296)",
+    "sql": "SELECT chr(55296) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(1114112)",
+    "sql": "SELECT chr(1114112) AS probe"
+  },
+  {
+    "name": "scalar boundary chr(NULL)",
+    "sql": "SELECT chr(NULL) AS probe"
+  },
+  {
+    "name": "scalar boundary char2hexint('')",
+    "sql": "SELECT char2hexint('') AS probe"
+  },
+  {
+    "name": "scalar boundary char2hexint('\u00e9')",
+    "sql": "SELECT char2hexint('\u00e9') AS probe"
+  },
+  {
+    "name": "scalar boundary char2hexint('\ud83d\ude00')",
+    "sql": "SELECT char2hexint('\ud83d\ude00') AS probe"
+  },
+  {
+    "name": "scalar boundary char2hexint('\u00e9\u4e16\u754c\ud83d\ude80')",
+    "sql": "SELECT char2hexint('\u00e9\u4e16\u754c\ud83d\ude80') AS probe"
+  },
+  {
+    "name": "scalar boundary char2hexint(CAST(NULL AS VARCHAR))",
+    "sql": "SELECT char2hexint(CAST(NULL AS VARCHAR)) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(NULL)",
+    "sql": "SELECT typeof(NULL) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(1)",
+    "sql": "SELECT typeof(1) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(CAST(1 AS BIGINT))",
+    "sql": "SELECT typeof(CAST(1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(DATE '2024-02-29')",
+    "sql": "SELECT typeof(DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(CAST(NULL AS CHAR(6)))",
+    "sql": "SELECT typeof(CAST(NULL AS CHAR(6))) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(DECIMAL '1.20')",
+    "sql": "SELECT typeof(DECIMAL '1.20') AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(X'ff')",
+    "sql": "SELECT typeof(X'ff') AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(ARRAY[1,2])",
+    "sql": "SELECT typeof(ARRAY[1,2]) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof(typeof(1))",
+    "sql": "SELECT typeof(typeof(1)) AS probe"
+  },
+  {
+    "name": "scalar boundary typeof('abc')",
+    "sql": "SELECT typeof('abc') AS probe"
+  }
+]

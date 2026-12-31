@@ -6405,7 +6405,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                         lowered.push(
                             if matches!(
                                 name.as_str(),
-                                "DATE_PART_SCALAR" | "DATE_TRUNC" | "SEQUENCE"
+                                "DATE_PART_SCALAR" | "DATE_TRUNC" | "SEQUENCE" | "TYPEOF"
                             ) && matches!(
                                 e,
                                 ast::Expr::TypedString {

@@ -11270,6 +11270,29 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 2)?;
             trim_character_set_array(&args[0], &args[1], num_rows, TrimCharacterMode::Trailing)
         }
+        "CHAR2HEXINT" => {
+            use std::fmt::Write;
+            check_arity(name, args, 1)?;
+            let text = cast_to_string(&args[0])?;
+            let bytes = text
+                .iter()
+                .flatten()
+                .map(|v| v.encode_utf16().count() as u64 * 4)
+                .sum();
+            reserve_string_expansion(bytes, num_rows)?;
+            let mut result = StringBuilder::with_capacity(num_rows, bytes as usize);
+            for value in text.iter() {
+                if let Some(value) = value {
+                    for unit in value.encode_utf16() {
+                        write!(result, "{unit:04X}").expect("writing into string builder");
+                    }
+                    result.append_value("");
+                } else {
+                    result.append_null();
+                }
+            }
+            Ok(Arc::new(result.finish()))
+        }
         "CHR" => {
             check_arity(name, args, 1)?;
             let values = compute::cast(&args[0], &DataType::Int64)?;
@@ -11281,12 +11304,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     }
                     let value = values.value(row);
                     let codepoint = u32::try_from(value).map_err(|_| {
-                        KaveonError::Execution(format!("CHR code point {value} is invalid"))
+                        KaveonError::InvalidFunctionArgument(format!(
+                            "CHR code point {value} is invalid"
+                        ))
                     })?;
                     char::from_u32(codepoint)
                         .map(|character| Some(character.to_string()))
                         .ok_or_else(|| {
-                            KaveonError::Execution(format!("CHR code point {value} is invalid"))
+                            KaveonError::InvalidFunctionArgument(format!(
+                                "CHR code point {value} is invalid"
+                            ))
                         })
                 })
                 .collect::<Result<Vec<_>>>()?
@@ -15357,6 +15384,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
 
         // ── Math functions ──────────────────────────────────────────────
         "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "SIGN" | "MOD"
+        | "IS_FINITE" | "IS_NAN" | "IS_INFINITE"
             if args
                 .first()
                 .is_some_and(|a| crate::number::is_number(a.data_type()))
@@ -15857,21 +15885,19 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let cond = as_boolean(&args[0])?;
             zip_arrays(cond, &args[1], &args[2])
         }
-        "GREATEST" => {
-            if args.len() < 2 {
-                return Err(KaveonError::Execution(
-                    "GREATEST requires at least 2 arguments".into(),
-                ));
-            }
-            fold_extreme(&args[1..], &args[0], CompareKind::Ge)
-        }
-        "LEAST" => {
-            if args.len() < 2 {
-                return Err(KaveonError::Execution(
-                    "LEAST requires at least 2 arguments".into(),
-                ));
-            }
-            fold_extreme(&args[1..], &args[0], CompareKind::Le)
+        "GREATEST" | "LEAST" => {
+            let Some((first, rest)) = args.split_first() else {
+                return Err(KaveonError::FunctionNotFound(format!("{upper}()")));
+            };
+            fold_extreme(
+                rest,
+                first,
+                if upper == "GREATEST" {
+                    CompareKind::Ge
+                } else {
+                    CompareKind::Le
+                },
+            )
         }
 
         "NOW" | "CURRENT_TIMESTAMP" => {

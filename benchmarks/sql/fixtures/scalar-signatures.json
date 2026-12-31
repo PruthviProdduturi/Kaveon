@@ -1,0 +1,54 @@
+[
+  {
+    "name": "bit_count(bigint, bigint) -> bigint",
+    "sql": "SELECT bit_count(-7,8) AS probe"
+  },
+  {
+    "name": "char2hexint(varchar) -> varchar",
+    "sql": "SELECT char2hexint('hello') AS probe"
+  },
+  {
+    "name": "chr(bigint) -> varchar(1)",
+    "sql": "SELECT chr(9731) AS probe"
+  },
+  {
+    "name": "contains_sequence(array(T), array(T)) -> boolean",
+    "sql": "SELECT contains_sequence(ARRAY[1,2,3],ARRAY[2,3]) AS probe"
+  },
+  {
+    "name": "e() -> double",
+    "sql": "SELECT e() AS probe"
+  },
+  {
+    "name": "greatest(E) -> E",
+    "sql": "SELECT greatest(42) AS probe"
+  },
+  {
+    "name": "infinity() -> double",
+    "sql": "SELECT infinity() AS probe"
+  },
+  {
+    "name": "is_finite(number) -> boolean",
+    "sql": "SELECT is_finite(CAST('0.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "is_infinite(number) -> boolean",
+    "sql": "SELECT is_infinite(CAST('0.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "is_nan(number) -> boolean",
+    "sql": "SELECT is_nan(CAST('0.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "least(E) -> E",
+    "sql": "SELECT least(42) AS probe"
+  },
+  {
+    "name": "nan() -> double",
+    "sql": "SELECT nan() AS probe"
+  },
+  {
+    "name": "typeof(T) -> varchar",
+    "sql": "SELECT typeof(42) AS probe"
+  }
+]
