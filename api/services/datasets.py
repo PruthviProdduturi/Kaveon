@@ -538,7 +538,7 @@ def _new_dataset_id() -> str:
     return str(1 + uuid.uuid4().int % 2_147_483_646)
 
 
-def create_dataset(data: dict, user_id: str) -> dict:
+def create_dataset(data: dict, user_id: str, role: str = "Analyst") -> dict:
     if product_read_authority.enabled("datasets"):
         for _attempt in range(5):
             dataset_id = _new_dataset_id()
@@ -546,7 +546,7 @@ def create_dataset(data: dict, user_id: str) -> dict:
             try:
                 product_store.transact([
                     product_store.ProductMutation("create", "dataset", dataset_id, document)
-                ], user_id, "Analyst")
+                ], product_store.writer(document.get("created_by"), user_id, role), role)
                 break
             except HTTPException as error:
                 if error.status_code != 409:
@@ -689,7 +689,8 @@ def _dataset_product_document_from_source(transaction, dataset_id: int) -> dict:
     return document
 
 
-def update_dataset(dataset_id: str, data: dict, user_id: str) -> Optional[dict]:
+def update_dataset(dataset_id: str, data: dict, user_id: str,
+                   role: str = "Analyst") -> Optional[dict]:
     if product_read_authority.enabled("datasets"):
         current = product_store.read("dataset", dataset_id, user_id, "Admin")
         if current is None:
@@ -698,9 +699,15 @@ def update_dataset(dataset_id: str, data: dict, user_id: str) -> Optional[dict]:
         if type(revision) is not int or revision < 1 or not isinstance(document, dict):
             raise RuntimeError("KaveonDB returned invalid dataset revision state")
         updated = _dataset_product_document(data, dataset_id, user_id, document)
+        # A dataset the platform seeded is owned by the `system` sentinel, and
+        # the Engine wants the owner to be the principal writing it. `writer`
+        # is the reconciliation charts and dashboards already use: a steward's
+        # write to seeded content is made as the sentinel, so it is accepted
+        # and the dataset stays seeded instead of becoming the editor's. Written
+        # as the caller for anything a real person owns.
         product_store.transact([
             product_store.ProductMutation("update", "dataset", dataset_id, updated, revision)
-        ], user_id, "Analyst")
+        ], product_store.writer(document.get("created_by"), user_id, role), role)
         return get_dataset_by_id(dataset_id, user_id, "Admin")
     existing = get_dataset_by_id(dataset_id)
     if not existing:

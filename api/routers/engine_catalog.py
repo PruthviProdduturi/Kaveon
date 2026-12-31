@@ -305,7 +305,8 @@ def analyze_table_definition(table_id: str, body: TableAnalyze,
         raise HTTPException(409, {
             "code": "no_shape",
             "message": f"{table['name']} declares no shape, so there is nothing for a cube to be built over."})
-    analyze_options = {"sketches": body.sketches, "distinct": body.distinct, "cube": body.cube}
+    analyze_options = {"sketches": body.sketches, "distinct": body.distinct, "cube": body.cube,
+                       "columns": body.columns}
     if metadata_only:
         analyze_options["metadata_only"] = True
     statement, result = engine_bridge.analyze_table(

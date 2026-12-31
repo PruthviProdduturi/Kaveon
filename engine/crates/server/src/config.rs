@@ -93,6 +93,21 @@ pub struct ServerConfig {
     /// build or refresh that exceeds it fails. The encoded document is
     /// bounded with it (see `kaveon_core::cube`).
     pub cube_max_cells: u64,
+    /// How many axes one cube anchor read may carry
+    /// (`KAVEON_CUBE_ANCHOR_MAX_AXES`). A grouping holds any grouping of its
+    /// own axes, so reading wider groupings and rolling the rest up trades
+    /// scans for cells -- four axes cover their six pairs in one read instead
+    /// of six.
+    ///
+    /// Two by default, which is one read per declared grouping: the trade only
+    /// pays where a worker can finish the wider task inside
+    /// `REMOTE_TASK_TIMEOUT`. Measured on a 504,000,000-row table with two
+    /// workers, a four-axis read did not: each task passed the 600 s ceiling,
+    /// retried, and the build failed after ~30 minutes, where the same shape
+    /// read pair by pair completed 52 of its 56 groupings. Raise it where a
+    /// task has the headroom -- more workers, so smaller partitions, or a
+    /// higher ceiling.
+    pub cube_anchor_max_axes: usize,
     pub product_transactions: ProductTransactionsConfig,
 }
 
@@ -181,6 +196,7 @@ impl Default for ServerConfig {
             result_cache_ttl_seconds: DEFAULT_RESULT_CACHE_TTL_SECONDS,
             statistics_auto_refresh: true,
             cube_max_cells: kaveon_core::shape::DEFAULT_CUBE_MAX_CELLS,
+            cube_anchor_max_axes: 2,
             product_transactions: ProductTransactionsConfig::default(),
         }
     }
@@ -740,6 +756,15 @@ pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
             .ok()
             .filter(|cells| *cells > 0)
             .ok_or_else(|| anyhow::anyhow!("KAVEON_CUBE_MAX_CELLS must be a positive integer"))?;
+    }
+    if let Ok(value) = std::env::var("KAVEON_CUBE_ANCHOR_MAX_AXES") {
+        config.cube_anchor_max_axes = value
+            .parse::<usize>()
+            .ok()
+            .filter(|axes| *axes >= 2)
+            .ok_or_else(|| {
+                anyhow::anyhow!("KAVEON_CUBE_ANCHOR_MAX_AXES must be an integer of 2 or more")
+            })?;
     }
     if let Ok(value) = std::env::var("KAVEON_RESULT_CACHE_TTL_SECONDS") {
         config.result_cache_ttl_seconds = value.parse().map_err(|_| {

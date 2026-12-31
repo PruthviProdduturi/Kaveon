@@ -903,12 +903,20 @@ def _engine_error_text(body):
 # statement when its bound passes, the work was thrown away rather than left to
 # finish. A build this long is still better triggered off the request path than
 # held open by one.
+#
+# A count of named columns is the same kind of work and was not treated as it:
+# `ANALYZE … WITH (columns = ARRAY[…])` is one `COUNT(DISTINCT col)` scan per
+# column, four at a time, and ten columns of a 504,000,000-row table do not
+# finish inside 600s. The bound expired with four children still running and
+# every count was thrown away — the same waste this constant exists to prevent,
+# reached by the other fan-out.
 CUBE_ANALYZE_TIMEOUT_SECONDS = 10_800
+BULK_ANALYZE_TIMEOUT_SECONDS = CUBE_ANALYZE_TIMEOUT_SECONDS
 READ_ANALYZE_TIMEOUT_SECONDS = 600
 
 
 def analyze_table(catalog, schema, table, actor, role, *, sketches=False, distinct=False,
-                  cube=False, metadata_only=False, timeout=None):
+                  cube=False, columns=None, metadata_only=False, timeout=None):
     """Run ANALYZE over one table.
 
     The statement is assembled here from the table's own catalog names and
@@ -924,9 +932,20 @@ def analyze_table(catalog, schema, table, actor, role, *, sketches=False, distin
     verbatim instead of a generic rejection.
     """
     if timeout is None:
-        timeout = CUBE_ANALYZE_TIMEOUT_SECONDS if cube else READ_ANALYZE_TIMEOUT_SECONDS
+        # Which bound this statement gets is about whether it fans out, not
+        # about which flag was set: a cube build and a column count both run
+        # several scans under one parent and both outlive an interactive bound.
+        fans_out = bool(cube or distinct or columns)
+        timeout = BULK_ANALYZE_TIMEOUT_SECONDS if fans_out else READ_ANALYZE_TIMEOUT_SECONDS
     properties = [f"{name} = true" for name, on in
                   (("distinct", distinct), ("sketches", sketches), ("cube", cube)) if on]
+    if columns:
+        # The column list is the one part of this statement that comes from a
+        # caller, so each name is quoted as an identifier and never
+        # interpolated raw -- the same rule as the schema and table above.
+        names = ", ".join("'" + _quote_ident(name).strip('"').replace("'", "''") + "'"
+                          for name in columns)
+        properties.append(f"columns = ARRAY[{names}]")
     statement = f"ANALYZE {_quote_ident(schema)}.{_quote_ident(table)}"
     if properties:
         statement += " WITH (" + ", ".join(properties) + ")"

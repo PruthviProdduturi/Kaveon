@@ -104,6 +104,18 @@ or as Arrow type names and values:
 }
 ```
 
+`POST /engine/catalog/tables/{table_id}/analyze` takes `sketches`, `distinct`,
+`cube` and `columns`. `columns` is the cheapest useful form — one
+`COUNT(DISTINCT col)` scan per column named, against `distinct`'s scan of
+every column and `sketches`' read of the whole table — and it is what the
+DLM's value index and headline-measure derivation actually need, since both
+turn on the cardinality of a handful of dimensions. `distinct` and `columns`
+are two spellings of the same count and are refused together.
+
+```json
+{"columns": ["surface", "platform", "license"]}
+```
+
 A table body may also declare the **shape** it is measured along, which is
 what `ANALYZE … WITH (cube = true)` builds its cells over — without one, a
 cube build is refused (`no_shape`) and every question over the table is

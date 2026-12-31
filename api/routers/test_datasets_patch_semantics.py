@@ -34,8 +34,11 @@ class _Captured:
         self.existing = existing if existing is not None else EXISTING
         self.payload = None
 
-    def __call__(self, dataset_id, payload, actor):
+    def __call__(self, dataset_id, payload, actor, role):
+        # The caller's role travels with the write: a steward editing seeded
+        # content is written as the `system` sentinel rather than refused.
         self.payload = payload
+        self.role = role
         return {**self.existing, **payload}
 
     def run(self, body, method="patch"):
