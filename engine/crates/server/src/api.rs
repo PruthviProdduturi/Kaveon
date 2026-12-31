@@ -8207,7 +8207,15 @@ async fn shape_trino_response_with_metadata(
                 // user-facing diagnostic "Decimal overflow". Do not leak
                 // Arrow's operator-specific implementation detail through
                 // the Trino protocol.
-                "Decimal overflow".to_owned()
+                // Trino ROUND includes the unscaled input in its diagnostic.
+                // Parse only that integer, never forward a raw worker message.
+                match message
+                    .rsplit_once("decimal rounding overflow: ")
+                    .and_then(|(_, raw)| raw.parse::<i128>().ok())
+                {
+                    Some(unscaled) => format!("decimal overflow: {unscaled}"),
+                    None => "Decimal overflow".to_owned(),
+                }
             } else {
                 message.to_owned()
             };
