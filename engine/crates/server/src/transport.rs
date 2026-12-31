@@ -191,6 +191,14 @@ impl ArrowPayload {
             ArrowPayloadSpool::Replayable { spool, .. } => spool.bytes() as usize,
         }
     }
+    /// Snapshot this counter at task completion. A replayable response
+    /// can expose the schema while most of its body is still in flight.
+    pub(crate) fn byte_counter(&self) -> Arc<AtomicU64> {
+        match &self.spool {
+            ArrowPayloadSpool::Disk(spool) => Arc::new(AtomicU64::new(spool.bytes)),
+            ArrowPayloadSpool::Replayable { spool, .. } => spool.byte_counter(),
+        }
+    }
     pub fn next_batch(&mut self) -> Result<Option<RecordBatch>, String> {
         let result = match &mut self.reader {
             ArrowPayloadReader::Disk(reader) => reader.next(),
@@ -837,6 +845,8 @@ mod tests {
         let mut payload = receive_replayable_body(body, MAX_PAYLOAD_BYTES)
             .await
             .unwrap();
+        let received = payload.byte_counter();
+        assert_eq!(received.load(Ordering::Acquire), messages[0].len() as u64);
         assert_eq!(payload.schema().as_ref(), schema.as_ref());
 
         sender.send(Ok(Bytes::from(messages[1].clone()))).unwrap();
@@ -853,6 +863,12 @@ mod tests {
         assert_eq!(payload.next_batch().unwrap().unwrap().num_rows(), 4);
         drop(sender);
         assert!(payload.next_batch().unwrap().is_none());
+        drop(payload);
+        drop(retry);
+        assert_eq!(
+            received.load(Ordering::Acquire),
+            messages.iter().map(|m| m.len() as u64).sum::<u64>()
+        );
     }
 
     #[tokio::test]

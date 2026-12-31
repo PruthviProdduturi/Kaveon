@@ -18,7 +18,11 @@ export default function DistributedRuntimeDocs() { return <div className="docs-p
   <p>The coordinator resolves a pinned catalog snapshot and builds a validated stage graph. Workers execute fragments against those immutable inputs. Exchanges partition Arrow batches by join or grouping keys; a final stage merges results when global ordering or aggregation requires it. A bounded broadcast plan is used only when the build side fits its memory contract.</p>
 
   <h2>Exchange and recovery</h2>
-  <p>Exchange envelopes identify query, stage, attempt, and partition. Stores enforce byte and count limits, reject stale attempts, and use idempotent writes. Cancellation propagates through active work, retry can re-run affected stages after worker loss, and terminal cleanup releases query state. Consumers currently spool complete exchange payloads before decoding them batch by batch; eliminating the full-payload spool is still open.</p>
+  <p>Exchange envelopes identify query, stage, attempt, and partition. Stores enforce byte and count limits, reject stale attempts, and use idempotent writes. Cancellation propagates through active work, retry can re-run affected stages after worker loss, and terminal cleanup releases query state. The receiver writes incoming bytes to a replayable spool. Once the Arrow schema arrives, it can decode batches while the download continues. A retry can read the same spool from the beginning.</p>
+  <h2>How much data moved?</h2>
+  <p>Compare <code>exchange_output_bytes</code> on producer tasks with <code>exchange_input_bytes</code> on consumer tasks. Both count encoded Arrow IPC bytes and exclude HTTP headers. A consumer reports bytes received by task completion. Reading its local spool again does not increase that count.</p>
+  <p>Expect equal totals only when every output is fetched once and read in full. Check for early exits, repeated fetches and missing task records before investigating a mismatch.</p>
+  <p>For transfer-heavy queries, try <code>KAVEON_EXCHANGE_COMPRESSION=lz4</code> on all nodes. Compare CPU time, payload size and elapsed time against the uncompressed default using the same data and query plan.</p>
   <Callout type="note">Worker-loss retry and cancellation are bounded runtime behaviors. They do not establish recovery from cloud disk failure, sustained node loss, rolling upgrades, or multi-coordinator failure.</Callout>
 
   <h2>Memory and admission</h2>
@@ -28,7 +32,7 @@ export default function DistributedRuntimeDocs() { return <div className="docs-p
   <ul>
     <li>Broader cost-based join ordering, cardinality estimates, and adaptive choices while a query runs.</li>
     <li>Extend the existing runtime-filter path across more join and scan shapes.</li>
-    <li>Streaming exchange transport into consumers without first spooling the complete payload.</li>
+    <li>Qualify end-to-end backpressure with slow consumers and sustained multi-worker traffic.</li>
     <li>Durable cross-coordinator metadata consistency and recovery.</li>
     <li>Qualify spill and recovery under sustained mixed workloads, skew, disk faults, and cloud-scale conditions.</li>
   </ul>

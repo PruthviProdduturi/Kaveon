@@ -236,7 +236,7 @@ Status on 2026-09-17 of the ten gates listed on 2026-09-04 (evidence in the HAND
 3. Cloud Delta log and checkpoint replay over ADLS Gen2: done (v1 checkpoints; protocol v2 features refused by name).
 4. ADLS correctness and throughput with workload identity: done on the AKS cluster (2026-09-08 onward; ClickBench and the scale suite read ADLS objects).
 5. Admission queues and resource groups: done (resource groups with the early-September security work; the FIFO memory admission queue 2026-09-17, not yet measured on the cluster).
-6. Streaming exchange output: done (`aaaffdd`, `427b166`); paged root results: done (`result_delivery: "paged"`); the consumer still downloads a whole payload before decoding, which is open.
+6. Streaming exchange output: done (`aaaffdd`, `427b166`); paged root results: done (`result_delivery: "paged"`); consumers decode batches during download using a replayable spool. Sustained pipeline backpressure remains open.
 7. Distributed semi/anti joins: done (`b1f190f`); distributed SUM/AVG DISTINCT still fall back locally, open.
 8. AKS fault, concurrency and pressure qualification: done on three workers (2026-09-10 gate); five workers, skew and a sustained soak open; comparative performance: three tiers running, no tier has completed its declared rounds (`docs/qualification/benchmark-program.md`).
 9. Source registry to Engine catalog bridge: done (`POST /api/v1/catalog-sources/{id}/engine-sync`).

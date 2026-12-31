@@ -24,7 +24,7 @@ Internal worker traffic uses a separate exchange credential. The Engine has auth
 ## Development areas
 
 - Broaden dynamic-filter integration and planner coverage; the current runtime-filter path is limited to selected join and scan shapes. Expand cost-based/adaptive planning beyond those bounded choices.
-- Streaming exchange into consumers without first spooling the full payload.
+- Qualify end-to-end backpressure with slow consumers and sustained multi-worker traffic.
 - Broader SQL/type/function combinations and larger reproducible scale workloads.
 - Extend table maintenance through the format-owned commit protocols; current `OPTIMIZE` rewrites Parquet only and refuses Delta and Iceberg.
 - Multi-coordinator catalog consistency and high-availability recovery.

@@ -140,8 +140,8 @@ workers:
   # Worker-hosted exchange spool (KAVEON_WORKER_EXCHANGE_SPOOL). On, a worker
   # keeps the exchange partitions addressed to it on its own disk under
   # /state/exchange, so producers upload straight to the consuming worker.
-  # Received payloads spool under /state too (KAVEON_IPC_SPOOL_ROOT). Both
-  # live on the ephemeral state volume sized by stateSizeLimit.
+  # Fully buffered IPC receives use /state (KAVEON_IPC_SPOOL_ROOT).
+  # Replayable exchange downloads also need space in the system temp directory.
   #
   # Off here, and the coordinator's is on, because that is the posture the
   # cluster has actually been running and serving on: the chart declared the
