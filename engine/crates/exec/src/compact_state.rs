@@ -185,6 +185,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                 out.push(state.tag());
                 payload(out, &state.encode()?)?;
             }
+            AggregateState::Distribution(state) => {
+                out.push(state.tag());
+                payload(out, &state.encode())?;
+            }
             AggregateState::Regression(state) => {
                 out.push(if state.intercept {
                     STATE_INTERCEPT
@@ -450,6 +454,9 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
             STATE_HISTOGRAM => AggregateState::Histogram(Histogram::decode(input.payload()?)?),
             STATE_MIN_BY | STATE_MAX_BY => {
                 AggregateState::Keyed(KeyedExtreme::decode(input.payload()?, tag)?)
+            }
+            STATE_CORR..=STATE_KURTOSIS => {
+                AggregateState::Distribution(DistributionState::decode(tag, input.payload()?)?)
             }
             STATE_SLOPE | STATE_INTERCEPT => AggregateState::Regression(RegressionState::decode(
                 &input.fixed::<40>()?,

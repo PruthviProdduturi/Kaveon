@@ -1719,6 +1719,22 @@ impl Binder<'_> {
             }
             AggregateExpr::MinBy(expr) => AggregateExpr::MinBy(self.bind_expr(expr, scope, None)?),
             AggregateExpr::MaxBy(expr) => AggregateExpr::MaxBy(self.bind_expr(expr, scope, None)?),
+            AggregateExpr::Corr(expr) => AggregateExpr::Corr(self.bind_expr(expr, scope, None)?),
+            AggregateExpr::CovarPop(expr) => {
+                AggregateExpr::CovarPop(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::CovarSamp(expr) => {
+                AggregateExpr::CovarSamp(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::GeometricMean(expr) => {
+                AggregateExpr::GeometricMean(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::Skewness(expr) => {
+                AggregateExpr::Skewness(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::Kurtosis(expr) => {
+                AggregateExpr::Kurtosis(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::RegrSlope(expr) => {
                 AggregateExpr::RegrSlope(self.bind_expr(expr, scope, None)?)
             }
