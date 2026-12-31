@@ -7878,6 +7878,21 @@ fn collect_grouping_columns_from_ast_expr(expr: &ast::Expr, out: &mut Vec<String
     }
 }
 
+fn argument_expressions(func: &ast::Function) -> impl Iterator<Item = &ast::Expr> {
+    let args = match &func.args {
+        ast::FunctionArguments::List(list) => list.args.as_slice(),
+        _ => &[],
+    };
+    args.iter().filter_map(|argument| match argument {
+        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(expr))
+        | ast::FunctionArg::Named {
+            arg: ast::FunctionArgExpr::Expr(expr),
+            ..
+        } => Some(expr),
+        _ => None,
+    })
+}
+
 fn contains_aggregate_expr(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Function(func) => {
@@ -7885,6 +7900,7 @@ fn contains_aggregate_expr(expr: &ast::Expr) -> bool {
                 return false;
             }
             is_aggregate_function(&canonical_function_name(func))
+                || argument_expressions(func).any(contains_aggregate_expr)
         }
         ast::Expr::BinaryOp { left, right, .. } => {
             contains_aggregate_expr(left) || contains_aggregate_expr(right)
@@ -8228,6 +8244,10 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     _ => unreachable!(),
                 };
                 out.push(agg);
+            } else {
+                for argument in argument_expressions(func) {
+                    collect_aggregates_from_ast_expr(argument, out)?;
+                }
             }
             Ok(())
         }
@@ -9657,6 +9677,17 @@ mod tests {
             panic!("aggregate");
         };
         assert_eq!(group_by, vec![Expr::Column("URL".into())]);
+    }
+
+    #[test]
+    fn aggregate_discovery_descends_through_scalar_arguments() {
+        let plan = sql_to_logical_plan("SELECT NULLIF(SUM(qty), 0) AS divisor FROM t").unwrap();
+        assert_eq!(plan.aggregates().len(), 1);
+        let plan =
+            sql_to_logical_plan("SELECT SUM(price * qty) / NULLIF(SUM(qty), 0) AS weighted FROM t")
+                .unwrap();
+        assert_eq!(plan.aggregates().len(), 2);
+        assert!(sql_to_logical_plan("SELECT SUM(ABS(MAX(qty))) FROM t").is_err());
     }
 
     #[test]
