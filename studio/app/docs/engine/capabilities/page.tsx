@@ -1,79 +1,179 @@
+import Link from "next/link";
 import { Callout, PageHeader, Pager } from "../../../../components/docs/prose";
 
-export const metadata = { title: "Engine Capabilities" };
+export const metadata = { title: "Engine capabilities", description: "Implemented Kaveon Engine capabilities, planned work, and remaining qualification boundaries." };
+
+const available = [
+  {
+    domain: "SQL language",
+    title: "A bounded analytical SQL surface",
+    body: "Read queries, joins, aggregates, nested queries, windows, set operations, complex types, and metadata statements are implemented within the combinations documented in the compatibility reference.",
+    href: "/docs/engine/sql",
+    link: "SQL and execution",
+  },
+  {
+    domain: "Planning",
+    title: "Inspectable plans and measured runs",
+    body: "EXPLAIN exposes supported logical and distributed plans. EXPLAIN ANALYZE executes the statement and reports measured analysis, planning, execution, and stage details.",
+    href: "/docs/engine/optimizer",
+    link: "Query optimization",
+  },
+  {
+    domain: "Optimization",
+    title: "Prune work when the evidence is safe",
+    body: "Supported filter and projection pushdown, Parquet file and row-group pruning, source statistics, bounded join reordering, shared join-key extraction across OR branches in a supported two-scan shape, distribution choices, and selected exact runtime filters.",
+    href: "/docs/engine/optimizer",
+    link: "Optimizer rules and limits",
+  },
+  {
+    domain: "Distributed runtime",
+    title: "Coordinator-planned work across workers",
+    body: "Supported scans, joins, aggregations, sorting, windows, and set operations can run as stages with bounded Arrow exchange, task tracking, cancellation, and selected worker-loss retry behavior.",
+    href: "/docs/engine/distributed",
+    link: "Distributed runtime",
+  },
+  {
+    domain: "Lake storage",
+    title: "Read supported data in place",
+    body: "Parquet and Delta readers support documented local and object-storage paths. Supported Iceberg snapshots are read-only; unsupported protocol features are rejected.",
+    href: "/docs/engine/storage",
+    link: "Formats and storage boundaries",
+  },
+  {
+    domain: "Parquet maintenance",
+    title: "Compact and cluster Parquet tables",
+    body: "Admin-only OPTIMIZE rewrites selected Parquet files, supports clustering and bounded file selection, and reports the before/after layout. Delta and Iceberg rewrites are refused because their log or manifest protocols are not written by the Engine.",
+    href: "/docs/engine/storage#parquet-maintenance",
+    link: "Parquet maintenance behavior",
+  },
+  {
+    domain: "Table statistics",
+    title: "Collect and inspect planning statistics",
+    body: "ANALYZE records supported table and column statistics; SHOW STATS and DESCRIBE DETAIL expose table facts used to inspect planning inputs and storage metadata.",
+    href: "/docs/engine/optimizer#statistics-and-freshness",
+    link: "Statistics and freshness",
+  },
+  {
+    domain: "Aggregate acceleration",
+    title: "Declared-shape, versioned aggregate cubes",
+    body: "Build bounded cells for explicitly declared dimensions, measures, and time grains. Exact additive aggregates and declared approximate-distinct sketches can answer eligible query shapes without a source-row scan; all other shapes use the regular plan.",
+    href: "/docs/engine/cubes",
+    link: "Aggregate cube behavior and limits",
+  },
+  {
+    domain: "Resource control",
+    title: "Bound admission and retained operator state",
+    body: "Admission queues, resource groups, query and operator memory reservations, selected aggregate/join/sort spill paths, exchange quotas, and cleanup are implemented with explicit configuration limits.",
+    href: "/docs/engine/memory",
+    link: "Memory and resource controls",
+  },
+  {
+    domain: "Query results",
+    title: "Cache complete results safely within one coordinator",
+    body: "A bounded in-memory result cache reuses eligible completed results when query, authorization, catalog, source, parameter, and session determinants match. Paged results bypass it.",
+    href: "/docs/engine/caching",
+    link: "Result cache behavior",
+  },
+  {
+    domain: "Catalog metadata",
+    title: "A native catalog for analytical definitions",
+    body: "The Engine stores catalog and table definitions, revisions, statistics, and audit metadata in coordinator-local SQLite/WAL. This is a single-coordinator metadata authority.",
+    href: "/docs/engine/storage",
+    link: "Catalog and metadata ownership",
+  },
+  {
+    domain: "Clients and access",
+    title: "Connect through Engine interfaces",
+    body: "The Engine exposes its statement API and a bounded Trino-protocol surface. The Kaveon CLI provides a remote SQL session; configured principals, roles, catalog access, and TLS govern the deployment boundary.",
+    href: "/docs/api-reference",
+    link: "API and client reference",
+  },
+  {
+    domain: "Operations and visibility",
+    title: "Inspect live work and runtime health",
+    body: "Health and readiness, node and cluster status, bounded query history, query/task/exchange details, cancellation, metrics, audit events, and cache statistics are exposed through the Engine interfaces.",
+    href: "/docs/operations",
+    link: "Operations and runtime surfaces",
+  },
+];
+
+const comingSoon = [
+  {
+    title: "Broader cost-based planning",
+    body: "Extend cardinality and cost estimates, join-order search, and distribution choices beyond the current bounded rules and supported graph shapes.",
+  },
+  {
+    title: "Adaptive execution and wider runtime filtering",
+    body: "Use observed execution information to adjust more query plans and carry runtime filters across more joins, scans, formats, and storage paths.",
+  },
+  {
+    title: "Streaming exchange with pipeline backpressure",
+    body: "Feed received exchange data incrementally into downstream operators and qualify bounded in-flight work under sustained multi-worker load.",
+  },
+  {
+    title: "Broader SQL compatibility",
+    body: "Expand SQL, function, coercion, client-result, error, and T-SQL/Fabric-shaped compatibility beyond the exact combinations listed in the current reference. Full SQL Server or Fabric Warehouse compatibility is not available today.",
+  },
+  {
+    title: "Federated query planning across sources",
+    body: "Plan and execute one query across lake tables and external database sources. Registering an external source or passing a query through to it does not provide distributed cross-source joins today.",
+  },
+  {
+    title: "Format-native lake writes and transactions",
+    body: "Add general lake-table DML only with the owning format's commit protocol, concurrent-writer protection, conflict handling, and restart/recovery semantics. The current analytical Engine does not provide general INSERT, UPDATE, DELETE, or MERGE over Parquet, Delta, or Iceberg tables.",
+  },
+  {
+    title: "Delta and Iceberg table maintenance",
+    body: "Extend layout maintenance through the format-owned transaction protocols. Current OPTIMIZE rewrites Parquet only; Delta and Iceberg rewrites are refused because the Engine does not publish their log or manifest commits.",
+  },
+  {
+    title: "Multi-coordinator metadata and recovery",
+    body: "Design shared catalog consistency, coordinator failover, durable metadata recovery, and in-flight query behavior before supporting multiple active coordinators.",
+  },
+];
+
+const qualification = [
+  "Repeated cold and warm performance comparisons across representative query shapes and concurrency levels.",
+  "High-skew joins and aggregates, sustained mixed workloads, larger worker pools, spill pressure, and disk-exhaustion recovery.",
+  "Provider-specific cloud identity, permission changes, storage faults, restart, and upgrade/rollback behavior.",
+  "Backup/restore and disaster-recovery exercises for the Engine catalog and deployment state.",
+];
 
 export default function EngineCapabilitiesDocs() {
-  return <div className="docs-prose">
+  return <div className="docs-prose engine-capabilities-page">
     <PageHeader
-      eyebrow="Engine"
+      eyebrow="Kaveon Engine · product capabilities"
       title="Engine capabilities"
-      lead="What Kaveon Engine supports today, the boundaries that have been tested, and the work still ahead."
+      lead="A precise view of the Engine’s implemented behavior, planned capabilities, and the workload evidence still required to qualify broader claims."
     />
 
-    <Callout type="note">
-      <strong>Available means implemented within the boundary shown.</strong> Deployment qualification depends on the build, workload, storage configuration, and worker shape. This page describes the supported product surface; per-run reports and deployment identifiers belong in release records. See <a href="/docs/engine/qualification">qualification boundaries</a> for how to interpret those limits.
-    </Callout>
+    <section className="engine-capability-intro" aria-label="How to read this page">
+      <div><span className="engine-capability-status available">Available · bounded</span><p>Implemented within the specific SQL, type, format, and execution boundaries described in its guide.</p></div>
+      <div><span className="engine-capability-status soon">Coming soon</span><p>Planned Engine work that is not part of the current available capability.</p></div>
+      <div><span className="engine-capability-status evidence">Qualification</span><p>Implemented behavior whose scale, cloud, reliability, or performance envelope still needs evidence.</p></div>
+    </section>
 
-    <h2>Available today</h2>
-    <table>
-      <thead><tr><th>Capability</th><th>What it does</th><th>Tested boundary</th></tr></thead>
-      <tbody>
-        <tr>
-          <td>SQL and vectorized execution</td>
-          <td>Plans supported read queries into columnar Arrow operators for filters, projections, joins, aggregates, windows, and set operations.</td>
-          <td>Supported SQL forms are listed in the compatibility reference. Cloud behavior and broad combinations remain separately qualified.</td>
-        </tr>
-        <tr>
-          <td>Distributed queries</td>
-          <td>A coordinator plans and schedules fragments; workers scan and process data, then exchange bounded Arrow partitions.</td>
-          <td>Supported query plans can execute across workers. Cluster scale, sustained mixed workloads, and performance targets require workload-specific qualification.</td>
-        </tr>
-        <tr>
-          <td>Lake reads</td>
-          <td>Reads Parquet and supported Delta snapshots in place from local storage and ADLS Gen2. Read-only Iceberg snapshots and an S3 reader are implemented within documented format limits.</td>
-          <td>Provider and format support is bounded by the storage matrix. Live-provider behavior, identity rotation, and fault recovery require deployment-specific qualification.</td>
-        </tr>
-        <tr>
-          <td>Query optimization</td>
-          <td>Uses available statistics, projection and predicate pushdown, file and row-group pruning, result caching, and selected runtime filters.</td>
-          <td>Optimization depends on query shape and metadata. Broad adaptive planning and repeatable performance targets remain in progress.</td>
-        </tr>
-        <tr>
-          <td>Memory and recovery controls</td>
-          <td>Applies admission and memory limits, cancellation, worker retry, and configured spill limits.</td>
-          <td>Limits are enforced and selected recovery shapes are tested. Skew, disk exhaustion, prolonged mixed load, and cloud-node failures need broader qualification.</td>
-        </tr>
-        <tr>
-          <td>Identity and operations</td>
-          <td>Provides authenticated roles, TLS, health and readiness, query state, task details, metrics, and a remote CLI.</td>
-          <td>Core identity and transport mechanisms are implemented. Credential rotation, tenant isolation, and multi-coordinator operations remain open qualification areas.</td>
-        </tr>
-        <tr>
-          <td>Engine metadata</td>
-          <td>Stores Engine catalog definitions and statistics in a coordinator-local SQLite/WAL catalog. KaveonDB separately stores Studio product records.</td>
-          <td>Single-coordinator durability is implemented. Shared catalog consistency and failover across coordinators are not available.</td>
-        </tr>
-      </tbody>
-    </table>
+    <section className="engine-capabilities-section" aria-labelledby="available-capabilities">
+      <div className="engine-capabilities-heading"><span className="engine-capability-status available">Available · bounded</span><h2 id="available-capabilities">What the Engine does today</h2><p>Each capability below links to its exact behavior and exclusions. “Available” does not mean every combination or deployment has been qualified.</p></div>
+      <div className="engine-capabilities-grid">{available.map((item, index) => <article className="engine-capability-card" key={item.domain}>
+        <div className="engine-capability-card-top"><span>{String(index + 1).padStart(2, "0")}</span><small>{item.domain}</small></div>
+        <h3>{item.title}</h3><p>{item.body}</p><Link href={item.href}>{item.link}<i aria-hidden="true">↗</i></Link>
+      </article>)}</div>
+    </section>
 
-    <h2>Qualification</h2>
-    <p>Capability availability describes the implementation boundary. It does not guarantee a workload&apos;s latency, scale, or fault behavior. Use the deployment&apos;s pinned release qualification for those claims; the public manual focuses on supported behavior and limits. See <a href="/docs/engine/qualification">qualification boundaries</a>.</p>
+    <section className="engine-capabilities-section" aria-labelledby="coming-soon">
+      <div className="engine-capabilities-heading"><span className="engine-capability-status soon">Coming soon</span><h2 id="coming-soon">Planned Engine work</h2><p>These are future capabilities, not current product claims. They will move into Available only after implementation and documented scope review.</p></div>
+      <div className="engine-roadmap-list">{comingSoon.map((item, index) => <article key={item.title}>
+        <span>{String(index + 1).padStart(2, "0")}</span><div><h3>{item.title}</h3><p>{item.body}</p></div><b>COMING SOON</b>
+      </article>)}</div>
+    </section>
 
-    <h2>Coming soon</h2>
-    <ul>
-      <li>Broader SQL and function coverage across more type, null, and error combinations.</li>
-      <li>More complete cost-based and adaptive planning across joins, filters, and runtime data.</li>
-      <li>Streaming exchange directly into consumers without first spooling the full payload.</li>
-      <li>Consistent, recoverable Engine catalog metadata across multiple coordinators.</li>
-      <li>Cloud fault recovery, sustained mixed-workload qualification, and published performance targets.</li>
-      <li>Live S3 and broader Iceberg deployment qualification.</li>
-    </ul>
+    <section className="engine-capabilities-section" aria-labelledby="qualification-work">
+      <div className="engine-capabilities-heading"><span className="engine-capability-status evidence">Evidence required</span><h2 id="qualification-work">Implemented does not mean fully qualified</h2><p>Keep feature availability separate from the evidence needed to make a performance or production-readiness claim.</p></div>
+      <ul className="engine-qualification-list">{qualification.map((item) => <li key={item}>{item}</li>)}</ul>
+      <Callout type="note">Qualification is tied to an identified build, client, immutable input, storage path, resource envelope, and test procedure. See <Link href="/docs/engine/qualification">Qualification boundaries</Link> before interpreting a result.</Callout>
+    </section>
 
-    <Callout type="warn">
-      Kaveon Engine is the distributed analytical SQL runtime. Transactional Studio product records are handled by
-      KaveonDB; the Engine catalog is separate and does not provide general table-changing SQL.
-    </Callout>
-
-    <Pager prev={{ href: "/docs/engine", title: "Engine overview" }} next={{ href: "/docs/engine/qualification", title: "Qualification boundaries" }} />
+    <Pager prev={{ href: "/docs/engine/architecture", title: "Architecture" }} next={{ href: "/docs/engine/sql", title: "SQL and execution" }} />
   </div>;
 }

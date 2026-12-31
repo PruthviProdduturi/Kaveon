@@ -16,7 +16,7 @@ are planned rather than executable.
 
 ## Runtime guides
 
-- [Engine technical manual](engine/README.md)
+- [Engine](engine/README.md)
 - [Engineer 2 continuation brief](engineering/codex-continuation.md)
 - [Iceberg test fixture](../scripts/make-iceberg-fixture.py) — generate an Iceberg table and its Parquet comparison data
 - [The 9/10 program](engineering/nine-of-ten-program.md) — the 2026-09-18 baseline scores per area, what 9 means, and the ordered workstreams

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1200" viewBox="0 0 1920 1200" role="img" aria-labelledby="title desc">
+  <title id="title">Kaveon Engine analytical query architecture</title>
+  <desc id="desc">A SQL client submits work to one Kaveon Engine coordinator. The coordinator resolves catalog metadata, binds and optimizes SQL, admits and schedules supported work, and returns results. Workers execute eligible fragments in parallel, read registered Parquet and Delta data directly, support read-only Iceberg snapshots, and exchange bounded Arrow partitions. Engine catalog metadata is coordinator-local SQLite/WAL. KaveonDB product records are a separate transactional authority.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101925"/><stop offset="1" stop-color="#090e15"/></linearGradient>
+    <linearGradient id="coord" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#182c42"/><stop offset="1" stop-color="#121c29"/></linearGradient>
+    <linearGradient id="worker" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#14302e"/><stop offset="1" stop-color="#111d22"/></linearGradient>
+    <marker id="blueArrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#5aaeff"/></marker>
+    <marker id="tealArrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto"><path d="M1 1L11 6L1 11Z" fill="#60d2c2"/></marker>
+    <marker id="returnArrow" viewBox="0 0 12 12" refX="2" refY="6" markerWidth="9" markerHeight="9" orient="auto"><path d="M11 1L1 6L11 11Z" fill="#92a4b7"/></marker>
+    <style>
+      text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+      .bg{fill:url(#background);stroke:#27384b;stroke-width:2}.panel{fill:#121b26;stroke:#314257;stroke-width:2}.coordinator{fill:url(#coord);stroke:#4b9fe5;stroke-width:2.5}.worker{fill:url(#worker);stroke:#45a99d;stroke-width:2}.sub{fill:#101722;stroke:#34465b;stroke-width:1.5}.store{fill:#111d24;stroke:#4d9b91;stroke-width:2}.meta{fill:#151d2a;stroke:#7086a0;stroke-width:1.6}.product{fill:#12161d;stroke:#748193;stroke-width:1.6;stroke-dasharray:8 7}
+      .title{fill:#f4f7fb;font-size:40px;font-weight:740;letter-spacing:.2px}.subtitle{fill:#c2ceda;font-size:22px}.label{fill:#72bdff;font-size:17px;font-weight:760;letter-spacing:2px}.tealLabel{fill:#75d8c9;font-size:17px;font-weight:760;letter-spacing:2px}.mutedLabel{fill:#b5c2d0;font-size:16px;font-weight:720;letter-spacing:1px}.heading{fill:#f0f5fb;font-size:24px;font-weight:690}.body{fill:#c4cfda;font-size:20px}.small{fill:#aebdcd;font-size:18px}.tiny{fill:#b4c1cf;font-size:16px}.chip{fill:#172638;stroke:#36536f;stroke-width:1}.flow{fill:none;stroke:#5aaeff;stroke-width:3;marker-end:url(#blueArrow)}.dataflow{fill:none;stroke:#60d2c2;stroke-width:3;marker-end:url(#tealArrow)}.return{fill:none;stroke:#92a4b7;stroke-width:2.5;marker-end:url(#returnArrow)}.divider{stroke:#29394b;stroke-width:1}
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="1918" height="1198" rx="24"/>
+  <text class="label" x="80" y="72">KAVEON ENGINE</text>
+  <text class="title" x="80" y="122">Analytical query architecture</text>
+  <text class="subtitle" x="80" y="161">One coordinator plans the query. Workers execute supported fragments against registered lake data.</text>
+  <g transform="translate(1490 54)"><rect class="chip" width="350" height="44" rx="22"/><circle cx="23" cy="22" r="6" fill="#5aaeff"/><text class="small" x="40" y="28">CONTROL FLOW</text><circle cx="202" cy="22" r="6" fill="#60d2c2"/><text class="small" x="219" y="28">DATA FLOW</text></g>
+
+  <!-- Query control path -->
+  <rect class="panel" x="80" y="225" width="390" height="420" rx="18"/>
+  <text class="mutedLabel" x="112" y="270">CLIENT BOUNDARY</text>
+  <text class="heading" x="112" y="310">SQL clients</text>
+  <text class="body" x="112" y="358">Kaveon CLI · statement API</text>
+  <text class="body" x="112" y="392">Trino protocol · bounded subset</text>
+  <line class="divider" x1="112" y1="425" x2="438" y2="425"/>
+  <text class="small" x="112" y="466">Connect · submit · fetch · cancel</text>
+  <text class="small" x="112" y="516">Authentication and transport</text>
+  <text class="small" x="112" y="544">follow installation configuration.</text>
+  <rect class="chip" x="112" y="574" width="294" height="40" rx="10"/>
+  <text class="small" x="134" y="601">Session settings · query identity</text>
+
+  <rect class="coordinator" x="560" y="225" width="790" height="420" rx="20"/>
+  <text class="label" x="596" y="270">CONTROL PLANE · SINGLE COORDINATOR</text>
+  <text class="heading" x="596" y="310">Resolve, plan, admit, schedule, collect</text>
+  <rect class="sub" x="596" y="340" width="348" height="118" rx="12"/>
+  <text class="mutedLabel" x="620" y="370">SQL FRONT END</text>
+  <text class="body" x="620" y="405">Protocol · session · parse · bind</text>
+  <text class="small" x="620" y="435">Names · types · catalog snapshot</text>
+  <rect class="sub" x="966" y="340" width="348" height="118" rx="12"/>
+  <text class="mutedLabel" x="990" y="370">OPTIMIZER + PLANNER</text>
+  <text class="body" x="990" y="405">Rewrite rules · cost choices</text>
+  <text class="small" x="990" y="435">Local or distributed stage graph</text>
+  <rect class="sub" x="596" y="480" width="348" height="118" rx="12"/>
+  <text class="mutedLabel" x="620" y="510">QUERY CONTROL</text>
+  <text class="body" x="620" y="545">Admission · schedule · cancel</text>
+  <text class="small" x="620" y="575">Bounded task retry and state</text>
+  <rect class="sub" x="966" y="480" width="348" height="118" rx="12"/>
+  <text class="mutedLabel" x="990" y="510">RESULT PATH</text>
+  <text class="body" x="990" y="545">Collect · serialize · return</text>
+  <text class="small" x="990" y="575">Optional coordinator-local result cache</text>
+
+  <rect class="worker" x="1440" y="225" width="400" height="420" rx="20"/>
+  <text class="tealLabel" x="1472" y="270">DATA PLANE · WORKERS</text>
+  <text class="heading" x="1472" y="310">Parallel execution</text>
+  <rect class="sub" x="1472" y="340" width="336" height="220" rx="12"/>
+  <text class="mutedLabel" x="1498" y="376">VALIDATED FRAGMENTS</text>
+  <text class="body" x="1498" y="416">Scan assigned lake files</text>
+  <text class="body" x="1498" y="452">Run vectorized Arrow operators</text>
+  <line class="divider" x1="1498" y1="474" x2="1782" y2="474"/>
+  <text class="small" x="1498" y="510">Exchange bounded partitions;</text>
+  <text class="small" x="1498" y="536">retry only supported failures.</text>
+  <text class="tiny" x="1472" y="600">Workers read registered storage directly.</text>
+
+  <path class="flow" d="M470 380H548"/>
+  <text class="small" x="486" y="350">SQL · session</text>
+  <path class="flow" d="M1350 380H1428"/>
+  <text class="small" x="1358" y="350">Fragments</text>
+  <path class="return" d="M560 525H480"/>
+  <text class="small" x="478" y="555" text-anchor="end">Rows · status</text>
+
+  <!-- Registered data and metadata boundaries -->
+  <path class="dataflow" d="M290 758V710H1640V658"/>
+  <text class="small" x="810" y="700" text-anchor="middle">Workers read the registered lake directly</text>
+
+  <rect class="store" x="80" y="760" width="420" height="245" rx="17"/>
+  <text class="tealLabel" x="110" y="806">DATA AUTHORITY</text>
+  <text class="heading" x="110" y="850">Registered lake data</text>
+  <text class="body" x="110" y="891">Local · ADLS Gen2 · object storage</text>
+  <text class="body" x="110" y="927">Parquet · Delta</text>
+  <text class="small" x="110" y="966">Read-only Iceberg snapshots</text>
+
+  <rect class="store" x="540" y="760" width="420" height="245" rx="17"/>
+  <text class="tealLabel" x="570" y="806">INTER-STAGE DATA PATH</text>
+  <text class="heading" x="570" y="850">Bounded Arrow exchange</text>
+  <text class="body" x="570" y="891">Worker-to-worker or spool path</text>
+  <text class="small" x="570" y="931">Transfers intermediate partitions</text>
+  <text class="small" x="570" y="966">Received payloads are spooled before decode.</text>
+
+  <rect class="meta" x="1000" y="760" width="390" height="245" rx="17"/>
+  <text class="mutedLabel" x="1030" y="806">ENGINE CATALOG</text>
+  <text class="heading" x="1030" y="850">Coordinator-local SQLite/WAL</text>
+  <text class="body" x="1030" y="891">Catalog definitions · schemas</text>
+  <text class="small" x="1030" y="931">Planning statistics · audit metadata</text>
+  <text class="small" x="1030" y="966">One coordinator owns this authority.</text>
+
+  <rect class="product" x="1430" y="760" width="410" height="245" rx="17"/>
+  <text class="mutedLabel" x="1460" y="806">SEPARATE PRODUCT AUTHORITY</text>
+  <text class="heading" x="1460" y="850">KaveonDB transactions</text>
+  <text class="body" x="1460" y="891">Datasets · charts · dashboards</text>
+  <text class="small" x="1460" y="931">Studio records and product state</text>
+  <text class="small" x="1460" y="966">Outside the Engine’s lake scan path.</text>
+
+  <rect class="panel" x="80" y="1050" width="1760" height="82" rx="14"/>
+  <text class="mutedLabel" x="112" y="1084">DEPLOYMENT BOUNDARY</text>
+  <text class="small" x="410" y="1084">Configured client identity · private worker traffic · authenticated exchange · storage identity · persistent coordinator catalog.</text>
+  <text class="tiny" x="112" y="1111">One coordinator authority; shared metadata HA and in-flight query recovery are not established capabilities.</text>
+  <text class="tiny" x="1808" y="1111" text-anchor="end">KAVEON ENGINE · SYSTEM ARCHITECTURE</text>
+</svg>

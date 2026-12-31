@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="engine-title engine-desc">
   <title id="engine-title">Kaveon Engine query pipeline</title>
-  <desc id="engine-desc">The coordinator resolves the durable catalog, optimizes SQL, schedules versioned fragments, and workers exchange Arrow batches while reading supported Parquet and Delta tables locally or on ADLS Gen2.</desc>
+  <desc id="engine-desc">The coordinator resolves a catalog snapshot, optimizes SQL, and schedules versioned fragments. Workers exchange Arrow batches while reading supported Parquet and Delta tables from local storage or ADLS Gen2.</desc>
   <defs>
     <marker id="engine-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1l9 4-9 4z" fill="#4A9EE8"/></marker>
     <style>
-      .word{fill:#f8fafc}.title{font:600 25px Inter,Segoe UI,sans-serif;fill:#f8fafc}.heading{font:600 18px Inter,Segoe UI,sans-serif;fill:#f8fafc}.body{font:400 13px Inter,Segoe UI,sans-serif;fill:#9aa7b8}.label{font:700 10px Inter,Segoe UI,sans-serif;letter-spacing:1.5px;fill:#718096}.box{fill:#101620;stroke:#263244;stroke-width:1.5}.active{stroke:#4A9EE8}.flow{fill:none;stroke:#4A9EE8;stroke-width:2;marker-end:url(#engine-arrow)}.target{stroke-dasharray:8 7;animation:engine-flow 4s linear infinite}.rule{stroke:#263244}.note{font:500 12px Inter,Segoe UI,sans-serif;fill:#718096}@keyframes engine-flow{to{stroke-dashoffset:-30}}@media(prefers-reduced-motion:reduce){.target{animation:none}}
+      .word{fill:#f8fafc}.title{font:650 29px Inter,Segoe UI,sans-serif;fill:#f8fafc}.heading{font:650 21px Inter,Segoe UI,sans-serif;fill:#f8fafc}.body{font:450 16px Inter,Segoe UI,sans-serif;fill:#c1ccd8}.label{font:720 12px Inter,Segoe UI,sans-serif;letter-spacing:1.3px;fill:#a4b4c6}.box{fill:#101620;stroke:#35475e;stroke-width:1.7}.active{stroke:#4A9EE8}.flow{fill:none;stroke:#4A9EE8;stroke-width:2.5;marker-end:url(#engine-arrow)}.target{stroke-dasharray:8 7;animation:engine-flow 4s linear infinite}.rule{stroke:#35475e}.note{font:550 14px Inter,Segoe UI,sans-serif;fill:#b3c0ce}@keyframes engine-flow{to{stroke-dashoffset:-30}}@media(prefers-reduced-motion:reduce){.target{animation:none}}
     </style>
   </defs>
   <rect width="1200" height="680" rx="20" fill="#0b0f15"/>

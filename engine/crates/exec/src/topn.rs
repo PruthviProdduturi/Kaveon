@@ -499,84 +499,83 @@ fn try_integer_batch_top_n(
     sort_expr: &SortExpr,
     limit: usize,
 ) -> Result<Option<RecordBatch>> {
-    let mut keys = Vec::with_capacity(batches.len());
+    // Keep the evaluated Arrow buffers and compare their primitive values in
+    // place. Materializing one `Option<i128>` per input row made this path
+    // allocate and write 16 bytes per key (plus validity handling) before it
+    // could select a small LIMIT. On large scans that copy was avoidable.
+    let mut evaluated = Vec::with_capacity(batches.len());
     for batch in batches {
         let values = evaluate(&sort_expr.expr, batch)?;
-        let values = if let Some(values) = values.as_any().downcast_ref::<Int32Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<Int64Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<Int8Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<Int16Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<UInt32Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<UInt8Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<UInt16Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else if let Some(values) = values.as_any().downcast_ref::<UInt64Array>() {
-            values
-                .iter()
-                .map(|value| value.map(i128::from))
-                .collect::<Vec<_>>()
-        } else {
-            return Ok(None);
-        };
-        keys.push(values);
+        evaluated.push(values);
     }
 
-    let compare_keys = |left: Option<i128>, right: Option<i128>| match (left, right) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => {
-            if sort_expr.nulls_first {
-                std::cmp::Ordering::Less
+    let keys = evaluated
+        .iter()
+        .map(|values| {
+            let values = values.as_any();
+            if let Some(values) = values.downcast_ref::<Int8Array>() {
+                Some(IntegerSortKey::Signed8(values))
+            } else if let Some(values) = values.downcast_ref::<Int16Array>() {
+                Some(IntegerSortKey::Signed16(values))
+            } else if let Some(values) = values.downcast_ref::<Int32Array>() {
+                Some(IntegerSortKey::Signed32(values))
+            } else if let Some(values) = values.downcast_ref::<Int64Array>() {
+                Some(IntegerSortKey::Signed(values))
+            } else if let Some(values) = values.downcast_ref::<UInt8Array>() {
+                Some(IntegerSortKey::Unsigned8(values))
+            } else if let Some(values) = values.downcast_ref::<UInt16Array>() {
+                Some(IntegerSortKey::Unsigned16(values))
+            } else if let Some(values) = values.downcast_ref::<UInt32Array>() {
+                Some(IntegerSortKey::Unsigned32(values))
             } else {
-                std::cmp::Ordering::Greater
+                values
+                    .downcast_ref::<UInt64Array>()
+                    .map(IntegerSortKey::Unsigned)
             }
-        }
-        (Some(_), None) => {
-            if sort_expr.nulls_first {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Less
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(keys) = keys else {
+        return Ok(None);
+    };
+    let compare_values = |left: (usize, usize), right: (usize, usize)| {
+        let left_key = keys[left.0];
+        let right_key = keys[right.0];
+        let left_null = left_key.is_null(left.1);
+        let right_null = right_key.is_null(right.1);
+        let ordering = match (left_null, right_null) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => {
+                if sort_expr.nulls_first {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
             }
-        }
-        (Some(left), Some(right)) => {
-            let ordering = left.cmp(&right);
-            if sort_expr.ascending {
+            (false, true) => {
+                if sort_expr.nulls_first {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            }
+            (false, false) => left_key.compare(left.1, right_key, right.1),
+        };
+        if sort_expr.ascending {
+            ordering
+        } else {
+            // NULL placement is independent of ASC/DESC; only reverse the
+            // comparison for non-null values.
+            if left_null || right_null {
                 ordering
             } else {
                 ordering.reverse()
             }
         }
     };
-    let batches_are_sorted = keys.iter().all(|values| {
-        values
-            .windows(2)
-            .all(|window| compare_keys(window[0], window[1]) != std::cmp::Ordering::Greater)
+    let batches_are_sorted = keys.iter().enumerate().all(|(batch, key)| {
+        (1..key.len()).all(|row| {
+            compare_values((batch, row - 1), (batch, row)) != std::cmp::Ordering::Greater
+        })
     });
     let references = if batches_are_sorted {
         // Worker TopN operators emit sorted batches. Merge their heads instead
@@ -586,24 +585,25 @@ fn try_integer_batch_top_n(
         let mut heap = keys
             .iter()
             .enumerate()
-            .filter_map(|(batch, values)| (!values.is_empty()).then_some((batch, 0)))
+            .filter_map(|(batch, values)| (values.len() > 0).then_some((batch, 0)))
             .collect::<Vec<_>>();
-        heap_build(&mut heap, |left, right| {
-            compare_keys(keys[left.0][left.1], keys[right.0][right.1])
-        });
-        let mut merged = Vec::with_capacity(limit.min(keys.iter().map(Vec::len).sum()));
+        // Arrow's lexsort is stable for equal keys. Use the original
+        // (batch,row) position as a final tie-break so the heap produces the
+        // same deterministic order without changing key or NULL semantics.
+        let compare_references = |left: &(usize, usize), right: &(usize, usize)| {
+            compare_values(*left, *right).then_with(|| left.cmp(right))
+        };
+        heap_build(&mut heap, compare_references);
+        let total_rows = keys.iter().map(|key| key.len()).sum();
+        let mut merged = Vec::with_capacity(limit.min(total_rows));
         while merged.len() < limit {
-            let Some((batch, row)) = heap_pop(&mut heap, |left, right| {
-                compare_keys(keys[left.0][left.1], keys[right.0][right.1])
-            }) else {
+            let Some((batch, row)) = heap_pop(&mut heap, compare_references) else {
                 break;
             };
             merged.push((batch, row));
             let next_row = row + 1;
             if next_row < keys[batch].len() {
-                heap_push(&mut heap, (batch, next_row), |left, right| {
-                    compare_keys(keys[left.0][left.1], keys[right.0][right.1])
-                });
+                heap_push(&mut heap, (batch, next_row), compare_references);
             }
         }
         merged
@@ -613,8 +613,7 @@ fn try_integer_batch_top_n(
             .enumerate()
             .flat_map(|(batch, values)| (0..values.len()).map(move |row| (batch, row)))
             .collect::<Vec<_>>();
-        references
-            .sort_by(|left, right| compare_keys(keys[left.0][left.1], keys[right.0][right.1]));
+        references.sort_by(|left, right| compare_values(*left, *right));
         references.truncate(limit);
         references
     };
@@ -834,6 +833,37 @@ impl IntegerSortKey<'_> {
             Self::Unsigned16(values) => values.len(),
             Self::Unsigned32(values) => values.len(),
             Self::Unsigned(values) => values.len(),
+        }
+    }
+
+    fn is_null(self, row: usize) -> bool {
+        match self {
+            Self::Float32(values) => values.is_null(row),
+            Self::Float64(values) => values.is_null(row),
+            Self::Signed8(values) => values.is_null(row),
+            Self::Signed16(values) => values.is_null(row),
+            Self::Signed32(values) => values.is_null(row),
+            Self::Signed(values) => values.is_null(row),
+            Self::Unsigned8(values) => values.is_null(row),
+            Self::Unsigned16(values) => values.is_null(row),
+            Self::Unsigned32(values) => values.is_null(row),
+            Self::Unsigned(values) => values.is_null(row),
+        }
+    }
+
+    fn compare(self, left: usize, other: Self, right: usize) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Float32(a), Self::Float32(b)) => a.value(left).total_cmp(&b.value(right)),
+            (Self::Float64(a), Self::Float64(b)) => a.value(left).total_cmp(&b.value(right)),
+            (Self::Signed8(a), Self::Signed8(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Signed16(a), Self::Signed16(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Signed32(a), Self::Signed32(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Signed(a), Self::Signed(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Unsigned8(a), Self::Unsigned8(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Unsigned16(a), Self::Unsigned16(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Unsigned32(a), Self::Unsigned32(b)) => a.value(left).cmp(&b.value(right)),
+            (Self::Unsigned(a), Self::Unsigned(b)) => a.value(left).cmp(&b.value(right)),
+            _ => unreachable!("TopN key type changed between schema-compatible batches"),
         }
     }
 }
@@ -1507,6 +1537,86 @@ mod tests {
             values(&operator.next_batch().unwrap().unwrap()),
             vec![None, Some(2)]
         );
+    }
+
+    #[test]
+    fn integer_batch_top_n_matches_arrow_for_ties_nulls_and_both_paths() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("payload", DataType::Int64, false),
+        ]));
+        // The first pair is deliberately unsorted (selection/sort fallback);
+        // the second pair is sorted (bounded k-way heap merge). Tied keys
+        // identify whether source order and NULL placement survive both paths.
+        let cases = [
+            vec![
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int64Array::from(vec![Some(4), None, Some(2), Some(2)])),
+                        Arc::new(Int64Array::from(vec![0, 1, 2, 3])),
+                    ],
+                )
+                .unwrap(),
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int64Array::from(vec![Some(3), Some(2), None, Some(1)])),
+                        Arc::new(Int64Array::from(vec![4, 5, 6, 7])),
+                    ],
+                )
+                .unwrap(),
+            ],
+            vec![
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int64Array::from(vec![None, Some(2), Some(2), Some(4)])),
+                        Arc::new(Int64Array::from(vec![1, 2, 3, 0])),
+                    ],
+                )
+                .unwrap(),
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(Int64Array::from(vec![None, Some(1), Some(2), Some(3)])),
+                        Arc::new(Int64Array::from(vec![6, 7, 5, 4])),
+                    ],
+                )
+                .unwrap(),
+            ],
+        ];
+        for batches in cases {
+            for ascending in [false, true] {
+                for nulls_first in [false, true] {
+                    let ordering = vec![
+                        SortExpr::new(Expr::Column("id".into()), ascending)
+                            .with_nulls_first(nulls_first),
+                    ];
+                    let all = concat_batches(&schema, &batches).unwrap();
+                    let columns = [SortColumn {
+                        values: all.column(0).clone(),
+                        options: Some(SortOptions {
+                            descending: !ascending,
+                            nulls_first,
+                        }),
+                    }];
+                    let indices = lexsort_to_indices(&columns, Some(5)).unwrap();
+                    let expected = RecordBatch::try_new(
+                        schema.clone(),
+                        all.columns()
+                            .iter()
+                            .map(|column| take(column.as_ref(), &indices, None).unwrap())
+                            .collect(),
+                    )
+                    .unwrap();
+                    let actual = merge_top_n(&schema, &batches, &ordering, 5)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
     }
 
     #[test]

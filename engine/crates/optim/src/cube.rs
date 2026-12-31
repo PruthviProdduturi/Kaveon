@@ -665,14 +665,17 @@ fn axis_type(axis: &ShapeAxis, schema: &SchemaRef) -> Result<DataType> {
 
 /// The output type of an aggregate over a column of `input`, as the
 /// executor types it (`kaveon_exec::aggregate::aggregate_output_types`):
-/// counts as BIGINT; integer sums as `Int64` (`UInt64` stays), decimal
+/// counts and distinct counts as BIGINT; integer sums as `Int64` (`UInt64` stays), decimal
 /// sums at precision 38, other sums as doubles; bounds in the column's
 /// type for 32- and 64-bit integers, text, dates and decimals, doubles
 /// otherwise.
 pub fn measure_output_type(aggregate: MeasureAggregate, input: &DataType) -> DataType {
     match aggregate {
         MeasureAggregate::Count => DataType::Int64,
-        MeasureAggregate::CountDistinct => DataType::UInt64,
+        // APPROX_DISTINCT is exposed as signed BIGINT by Trino. Keep the
+        // cube path's Arrow schema aligned with the row executor and the
+        // statistics-answer path.
+        MeasureAggregate::CountDistinct => DataType::Int64,
         MeasureAggregate::Sum => match input {
             DataType::Int32 | DataType::Int64 => DataType::Int64,
             DataType::UInt64 => DataType::UInt64,

@@ -31,7 +31,9 @@ Criterion writes machine-readable estimates and HTML reports beneath `target/cri
 
 The storage suite measures full Parquet decoding, two-column projection, and row-group elimination. The execution suite measures:
 
+- ungrouped `SUM(Int64)` with one result over one million input rows;
 - grouped `COUNT(*)`, `SUM`, `AVG`, `MIN`, and `MAX` at 16, 1,024, and 65,536 group cardinalities;
+- grouped `SUM(Int64)` on the same 16 text keys represented as plain UTF-8 and as dictionary-encoded UTF-8, to isolate the low-cardinality dictionary-key path;
 - a vectorized filter with approximately 50% selectivity;
 - filter followed by arithmetic projection.
 

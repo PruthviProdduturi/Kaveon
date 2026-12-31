@@ -1,0 +1,33 @@
+# Resource-matched profile for the isolated AKS benchmark pools. The runner
+# refuses the live Kaveon StatefulSets; provision benchmark-labeled nodes
+# before installing this release. Keep these requests and limits matched to
+# infra/helm/kaveon-engine/values-aks-benchmark.yaml.
+trino:
+  coordinator:
+    nodeSelector:
+      workload: kaveon-benchmark-coordinator
+    tolerations:
+      - key: kaveon.io/benchmark
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+    resources:
+      requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}
+      limits: {cpu: "3", memory: 11Gi, ephemeral-storage: 8Gi}
+  worker:
+    nodeSelector:
+      workload: kaveon-benchmark-worker
+    tolerations:
+      - key: kaveon.io/benchmark
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+    resources:
+      requests: {cpu: "1", memory: 3Gi, ephemeral-storage: 4Gi}
+      limits: {cpu: "3200m", memory: 11Gi, ephemeral-storage: 24Gi}
+  memory:
+    workerHeap: 5G
+    queryPerNode: 3GB
+    heapHeadroomPerNode: 1GB
+    coordinatorQueryPerNode: 1GB
+    queryTotal: 9GB

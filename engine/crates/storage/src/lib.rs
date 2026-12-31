@@ -38,7 +38,7 @@ pub use iceberg_reader::{IcebergReader, IcebergSnapshot, IcebergSource};
 pub use immutable_data_writer::{
     DEFAULT_MAX_PARQUET_BYTES, DataWriteError, ImmutableDataReference, ImmutableParquetWriter,
 };
-pub use metrics::{ScanMetrics, ScanMetricsSnapshot};
+pub use metrics::{LOCAL_READ_SIZE_BUCKET_UPPER_BOUNDS, ScanMetrics, ScanMetricsSnapshot};
 pub use object_delta::{ObjectDeltaReader, ObjectDeltaSource};
 pub use object_reader::{ObjectBatchSource, ObjectLocation, ObjectParquetReader};
 pub use parquet_directory::{

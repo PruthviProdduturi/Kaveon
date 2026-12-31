@@ -116,6 +116,7 @@ services:
       AZURITE_BLOB_STORAGE_URL: ${AZURITE_BLOB_STORAGE_URL:-http://azurite:10000}
       # Tunable for local qualification; keep the conservative default for
       # ordinary developer machines and raise it explicitly for ClickBench.
+      KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_MEMORY_ADMISSION_LIMIT_BYTES: ${KAVEON_MEMORY_ADMISSION_LIMIT_BYTES:-2147483648}
       KAVEON_HASH_SPILL_ROOT: ${KAVEON_HASH_SPILL_ROOT:-/tmp/kaveon-spill}
@@ -129,9 +130,9 @@ services:
       # improve both scan/aggregate workloads without increasing the query
       # memory budget.
       KAVEON_LOCAL_PARALLELISM: ${KAVEON_LOCAL_PARALLELISM:-8}
-      # Each scan task reserves a worker memory budget. One per worker leaves
-      # room for concurrent queries. Increase for dedicated large-file scans.
-      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-1}
+      # Leave unset for fan-out chosen from current row-group statistics.
+      # Set explicitly only for controlled per-workload qualification.
+      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-}
       # Keep the aggregate merge fan-in bounded while scan tasks fan out.
       # Four destination partitions are enough for the two-worker benchmark.
       KAVEON_EXCHANGE_PARTITIONS: ${KAVEON_EXCHANGE_PARTITIONS:-4}
@@ -178,6 +179,7 @@ services:
       KAVEON_ADVERTISED_URI: http://engine-worker-1:8080
       KAVEON_DATA_DIR: /data
       KAVEON_EXCHANGE_TOKEN: ${KAVEON_EXCHANGE_TOKEN:-kaveon-local-exchange}
+      KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_MEMORY_ADMISSION_LIMIT_BYTES: ${KAVEON_MEMORY_ADMISSION_LIMIT_BYTES:-2147483648}
       KAVEON_HASH_SPILL_ROOT: ${KAVEON_HASH_SPILL_ROOT:-/tmp/kaveon-spill}
@@ -185,7 +187,7 @@ services:
       KAVEON_HASH_SPILL_MODE: ${KAVEON_HASH_SPILL_MODE:-disk}
       KAVEON_SPILL_COMPRESSION: ${KAVEON_SPILL_COMPRESSION:-}
       KAVEON_LOCAL_PARALLELISM: ${KAVEON_LOCAL_PARALLELISM:-8}
-      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-1}
+      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-}
       KAVEON_EXCHANGE_PARTITIONS: ${KAVEON_EXCHANGE_PARTITIONS:-4}
       KAVEON_EXCHANGE_COMPRESSION: ${KAVEON_EXCHANGE_COMPRESSION:-}
       KAVEON_USE_UTF8_VIEW: ${KAVEON_USE_UTF8_VIEW:-}

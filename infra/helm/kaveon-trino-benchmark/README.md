@@ -1,21 +1,35 @@
 # AKS Kaveon/Trino qualification
 
-This chart adds a pinned Trino 483 coordinator and three workers to the existing
-`kaveon-test-aks` cluster. Both Trino StatefulSets stay at zero replicas until a
-runner Job holds the benchmark lease. The runner alternates Kaveon and Trino by
-round, runs only one engine at a time on the three existing worker nodes, warms
-the newly activated engine, and restores the original Kaveon replica counts in
-all exit paths. It never creates or resizes an AKS node pool.
-Kaveon activation waits for all workers to advertise the coordinator's current
-catalog snapshot, in addition to ordinary worker readiness.
+This chart adds a pinned Trino 483 coordinator and workers for an isolated AKS
+comparison. Install it alongside the `kaveon-benchmark-engine` Engine release;
+both must target temporary nodes labeled `workload=kaveon-benchmark-coordinator`
+and `workload=kaveon-benchmark-worker`. The comparison runner refuses to scale
+the live `kaveon-coordinator` or `kaveon-worker` StatefulSets, requires the
+production Engine to be Ready before starting, rejects unrelated workloads on
+benchmark worker nodes, and records production StatefulSet identity, template,
+and replica state before and after the run. A run is invalid if production
+changes during it. Keep the live Studio Engine serving throughout.
 
-The role budgets exactly mirror `infra/helm/kaveon-engine`: coordinator requests
-500m CPU/1 GiB and limits 2 CPU/4 GiB; each worker requests 1 CPU/2 GiB and
-limits 3 CPU/6 GiB. The preflight also requires one system node, three worker
-nodes, one node SKU, immutable images, three-way worker spreading, and no
-an identical recorded set of non-DaemonSet co-tenants on worker nodes in every
-engine phase. Any pod-name or placement change fails the run. The coordinator
-shares ordinary system-node background load in both engine phases.
+The runner alternates the isolated benchmark Engine and Trino by round, runs
+only one engine at a time on the declared worker nodes, warms the newly
+activated engine, and restores only the benchmark StatefulSets in all exit
+paths. `runner.policy.workerCount` must match the dedicated labeled worker nodes and both isolated releases; pass
+`--worker-count` to preflight to declare it. Kaveon activation waits for all
+workers to advertise the coordinator's current catalog snapshot.
+
+The preflight requires Trino's coordinator and worker requests and limits to
+match the isolated Kaveon benchmark StatefulSets exactly. Use
+`infra/helm/kaveon-trino-benchmark/values-work-dev.yaml` together with
+`infra/helm/kaveon-engine/values-aks-benchmark.yaml`; their resource requests
+and limits are matched for the declared worker profile. The preflight requires
+both coordinators and workers to select benchmark-only nodes, a healthy system
+pool, the declared number of worker nodes, one known SKU within each pool,
+immutable images, distinct-node worker spreading, and no unrelated workloads
+on benchmark worker nodes. Coordinator and worker pools may use different VM
+sizes; the two engines must still have identical requests and limits per role.
+The benchmark pools are tainted `kaveon.io/benchmark=true:NoSchedule`; only
+the two explicitly tolerant Engine pods can land there. The production Kaveon
+Engine remains on its own nodes and is verified unchanged.
 
 Trino uses the same `kaveon-engine` service account and Azure workload identity
 as Kaveon. Client traffic is TLS protected and password authenticated; Trino
@@ -32,31 +46,57 @@ The runner registers the pre-existing Delta tables with Trino's opt-in
 
 ## One-time tools and variables
 
-Use the recorded test coordinates. Do not change Azure policy, firewall rules,
-node counts, or SKUs for this run. The cluster has been in westus2 since
-2026-09-14 (the values below); the eastus lineage was resource group
-`work-environment` with registry and account `kvtestegmf6oweugsno`. The two
-digests are examples from the `run-20260910-a1` invocation on that lineage;
-take the current ones from the last run record under
-`docs/qualification/clickbench/runs/` or `kubectl get sts -o yaml`.
+Use the Work AKS coordinates below and resolve the current ACR, ADLS account,
+identity client ID, and image digests from the live cluster immediately before
+the run. Do not use the personal subscription or copy digests from old
+qualification reports.
 
 ```powershell
-$subscription = "<subscription-id>"
-$resourceGroup = "work-environment-westus2"
-$cluster = "kaveon-test-aks"
-$registry = "kvtesticmwwliihpppo"
-$account = "kvtesticmwwliihpppo"
+$subscription = "<work-subscription-id>"
+$resourceGroup = "<work-resource-group>"
+$cluster = "<work-aks-cluster>"
+$registry = "<current-work-acr-name>"
+$account = "<authorized-work-fixture-storage-account>"
 $namespace = "kaveon"
+$engineRelease = "kaveon-benchmark-engine"
 $release = "kaveon-benchmark"
-$runId = "run-20260910-a1" # lowercase DNS label; choose a new value every run
+$runId = "run-20261129-a1" # choose a new lowercase DNS label for every run
+$workerCount = 2
 $prefix = "benchmarks/$runId"
-$kaveonDigest = "sha256:1b41e38c56cb4fff74f17aa3c67ea599d6c3a6adfa4df55dede984ebc1d8d50a"
-$apiDigest = "sha256:4dc35a7b61f905f7debbf93f45da68c5560a2a17d6ca33e485d1956f54e526f6"
+$engineClientId = "<existing-kaveon-engine-workload-identity-client-id>"
+$lakeClientId = "<external-lake-workload-identity-client-id>"
+$lakeTenantId = "<external-lake-tenant-id>"
+$apiDigest = "<current-work-api-image-digest>"
 ```
 
-The qualification virtual environment at `engine/qualification/venv`, Azure CLI, Helm 3,
-and the existing Azure login are required. The fixture directory is private and
-gitignored. It contains a short-lived caller token; delete it after upload.
+The qualification virtual environment at `engine/qualification/venv`, Azure
+CLI, Helm 3, and the Work Azure login are required. Add temporary fixed-size
+AKS pools for the comparison (the Work subscription is the target; do not
+touch the personal subscription):
+
+```powershell
+az aks nodepool add --subscription $subscription --resource-group $resourceGroup `
+  --cluster-name $cluster --name benchcoord --mode User --node-count 1 `
+  --node-vm-size Standard_D4s_v5 --labels workload=kaveon-benchmark-coordinator `
+  --node-taints kaveon.io/benchmark=true:NoSchedule
+az aks nodepool add --subscription $subscription --resource-group $resourceGroup `
+  --cluster-name $cluster --name benchwork --mode User --node-count $workerCount `
+  --node-vm-size Standard_D4s_v5 --labels workload=kaveon-benchmark-worker `
+  --node-taints kaveon.io/benchmark=true:NoSchedule
+```
+
+Use `values-aks-benchmark.yaml` for the Engine release and
+`values-work-dev.yaml` for Trino; they pin both engines to those pools and match
+pod resources. The fixture directory is private and gitignored. It contains a
+short-lived caller token; delete it after upload. After archiving the report and
+verifying production stayed Ready, remove only the temporary pools:
+
+```powershell
+az aks nodepool delete --subscription $subscription --resource-group $resourceGroup `
+  --cluster-name $cluster --name benchwork --yes
+az aks nodepool delete --subscription $subscription --resource-group $resourceGroup `
+  --cluster-name $cluster --name benchcoord --yes
+```
 
 ## Build and upload the immutable fixture
 
@@ -77,13 +117,20 @@ If the AKS command attachment limit rejects the generated archive, use an
 approved runner inside the allowed subnet to upload the same files with the
 same create-only headers. Do not open the storage firewall.
 
-Apply the small manifest ConfigMap and the private Trino authentication and TLS
-secrets through the same authenticated AKS command path:
+Create separate short-lived credentials for the benchmark Engine and Trino.
+The Engine secret generator uses the Python CA bundle; it does not launch
+Docker. The existing production Engine auth and TLS secrets are mounted
+read-only only for the runner's live-query guard.
 
 ```powershell
 az aks command invoke --subscription $subscription --resource-group $resourceGroup `
   --name $cluster --file "tmp/$runId/manifest-configmap.json" `
   --command "kubectl apply -f manifest-configmap.json" -o json
+python scripts/aks-test-secrets.py --release-name $engineRelease --namespace $namespace `
+  --output "tmp/$runId/engine-secrets"
+az aks command invoke --subscription $subscription --resource-group $resourceGroup `
+  --name $cluster --file "tmp/$runId/engine-secrets/secrets.json" `
+  --command "kubectl apply -f secrets.json" -o json
 python scripts/aks-trino-benchmark-secret.py --release $release `
   --output "tmp/$runId/trino-secret.json"
 az aks command invoke --subscription $subscription --resource-group $resourceGroup `
@@ -91,10 +138,24 @@ az aks command invoke --subscription $subscription --resource-group $resourceGro
   --command "kubectl apply -f trino-secret.json" -o json
 ```
 
-## Build the runner and park Trino
+## Build immutable images with ACR
 
-The runner has only Python standard-library dependencies. Build it in the
-existing ACR from the already-pinned API image so local Docker is unnecessary:
+Build the current Engine source in ACR and resolve the pushed digest. This uses
+Azure's remote build service; no local Docker daemon is involved.
+
+```powershell
+az acr build --registry $registry --image "kaveon-engine:$runId" `
+  --file Dockerfile engine
+$kaveonDigest = az acr repository show --name $registry `
+  --image "kaveon-engine:$runId" --query digest -o tsv
+if ($kaveonDigest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Engine digest was not resolved" }
+
+```
+
+The runner image is based on the current API image and installs the pinned
+stock Trino DB-API client dependencies used by the result-contract gate. Those
+packages are isolated to the benchmark runner; the API image is not changed.
+Build it in the existing ACR:
 
 ```powershell
 az acr build --registry $registry --image "kaveon-benchmark-runner:$runId" `
@@ -117,17 +178,25 @@ az acr import --subscription $subscription --name $registry `
   --image "trino:483"
 ```
 
-Install the chart with Trino parked at zero replicas. The Azure CLI accepts one
-file attachment, so package the chart as an uncompressed tar; the AKS command
-environment does not guarantee that `gzip` is installed:
+Install the isolated Engine and Trino releases. Trino starts parked at zero
+replicas; the runner activates only the isolated releases. The Azure CLI
+accepts one file attachment, so package both charts as an uncompressed tar:
 
 ```powershell
 tar -cf "tmp/$runId/kaveon-trino-benchmark-chart.tar" `
-  -C infra/helm kaveon-trino-benchmark
+  -C infra/helm kaveon-trino-benchmark kaveon-engine
 az aks command invoke --subscription $subscription --resource-group $resourceGroup `
   --name $cluster --file "tmp/$runId/kaveon-trino-benchmark-chart.tar" `
-  --command "tar -xf kaveon-trino-benchmark-chart.tar && helm upgrade --install $release ./kaveon-trino-benchmark --namespace $namespace --set-string trino.image.repository=$registry.azurecr.io/trino --set-string trino.image.digest=$trinoDigest --set-string trino.storage.account=$account --set-string runner.kaveon.expectedImageDigest=$kaveonDigest --wait --timeout 10m" -o json
+  --command "tar -xf kaveon-trino-benchmark-chart.tar && helm upgrade --install $engineRelease ./kaveon-engine --namespace $namespace -f ./kaveon-engine/values-aks-benchmark.yaml --set-string image.repository=$registry.azurecr.io/kaveon-engine --set-string image.digest=$kaveonDigest --set-string workloadIdentity.clientId=$engineClientId --set-string externalLake.account=$account --set-string externalLake.clientId=$lakeClientId --set-string externalLake.tenantId=$lakeTenantId --set workers.replicas=$workerCount --wait --timeout 10m && helm upgrade --install $release ./kaveon-trino-benchmark --namespace $namespace -f ./kaveon-trino-benchmark/values-work-dev.yaml --set trino.workers=0 --set runner.policy.workerCount=$workerCount --set-string trino.image.repository=$registry.azurecr.io/trino --set-string trino.image.digest=$trinoDigest --set-string trino.storage.account=$account --set-string trino.storage.workloadIdentityClientId=$lakeClientId --set-string trino.storage.workloadIdentityTenantId=$lakeTenantId --set-string runner.kaveon.externalLakeClientId=$lakeClientId --set-string runner.kaveon.externalLakeTenantId=$lakeTenantId --set-string runner.kaveon.expectedImageDigest=$kaveonDigest --wait --timeout 10m" -o json
 ```
+
+When the AKS workload identity reads a lake in another Entra tenant, configure
+the benchmark Engine, the Trino Azure filesystem, and the runner's object
+verification with the same external lake client and tenant. They all use the
+projected token from the existing `kaveon-engine` service account; do not change
+that shared service account annotation, because production Engine pods use it
+too. Trino's `DEFAULT` Azure credential reads `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, and the webhook-projected token file from its environment.
 
 The chart uses Trino's manual internal-TLS mode with a dedicated headless
 Service and pod FQDNs. The generated certificate covers the client Service DNS
@@ -142,19 +211,24 @@ and cluster name, so the unrelated local `kubectl` context cannot redirect it:
 ```powershell
 python engine/qualification/aks_trino_benchmark_preflight.py `
   --subscription $subscription --resource-group $resourceGroup --cluster $cluster `
-  --namespace $namespace --release $release --manifest "tmp/$runId/manifest.json" `
-  --kaveon-image-digest $kaveonDigest --output "tmp/$runId/preflight.json"
+  --namespace $namespace --release $release --engine-release $engineRelease `
+  --manifest "tmp/$runId/manifest.json" `
+  --kaveon-image-digest $kaveonDigest --workload-identity-client-id $engineClientId `
+  --worker-count $workerCount `
+  --output "tmp/$runId/preflight.json"
 ```
 
-Do not create the Job unless this exits zero. The Job temporarily interrupts the
-test portal's Engine while it leases the existing Kaveon StatefulSets.
+Do not create the Job unless this exits zero. The runner checks production
+Kaveon for queued/running queries before and after each measured operation. A
+production query, missing auth, invalid response, or changed production
+StatefulSet invalidates the entire run; the runner never scales production.
 
 ## Run and gate
 
 ```powershell
 az aks command invoke --subscription $subscription --resource-group $resourceGroup `
   --name $cluster --file "tmp/$runId/kaveon-trino-benchmark-chart.tar" `
-  --command "tar -xf kaveon-trino-benchmark-chart.tar && helm upgrade --install $release ./kaveon-trino-benchmark --namespace $namespace --set-string trino.image.repository=$registry.azurecr.io/trino --set-string trino.image.digest=$trinoDigest --set-string trino.storage.account=$account --set runner.enabled=true --set-string runner.runId=$runId --set-string runner.image.repository=$registry.azurecr.io/kaveon-benchmark-runner --set-string runner.image.digest=$runnerDigest --set-string runner.kaveon.expectedImageDigest=$kaveonDigest --wait=false" -o json
+  --command "tar -xf kaveon-trino-benchmark-chart.tar && helm upgrade --install $release ./kaveon-trino-benchmark --namespace $namespace -f ./kaveon-trino-benchmark/values-work-dev.yaml --set runner.policy.workerCount=$workerCount --set-string trino.image.repository=$registry.azurecr.io/trino --set-string trino.image.digest=$trinoDigest --set-string trino.storage.account=$account --set-string trino.storage.workloadIdentityClientId=$lakeClientId --set-string trino.storage.workloadIdentityTenantId=$lakeTenantId --set-string runner.kaveon.externalLakeClientId=$lakeClientId --set-string runner.kaveon.externalLakeTenantId=$lakeTenantId --set runner.enabled=true --set-string runner.runId=$runId --set-string runner.image.repository=$registry.azurecr.io/kaveon-benchmark-runner --set-string runner.image.digest=$runnerDigest --set-string runner.kaveon.expectedImageDigest=$kaveonDigest --wait=false" -o json
 ```
 
 Poll without holding an ARM command open:
@@ -181,6 +255,31 @@ images, verified blobs, distinct worker nodes, successful restoration, and a
 ratio of at least 1.90. It always emits `claim_eligible=false` while the primary
 metric remains proposed. A passing result applies only to this fixture, cache
 policy, cluster, and recorded images.
+
+That command and gate are for the **extended 12-query publication workload**.
+For a manifest with `workload: existing-504m-delta`, the runner requires the
+separate frozen 504M policy. Add these values to the Helm command above; chart
+defaults will fail closed before measuring because they belong to the other
+workload:
+
+```powershell
+--set runner.policy.workerCount=$workerCount `
+--set runner.policy.warmups=1 `
+--set runner.policy.repetitionsPerRound=4 `
+--set runner.policy.rounds=5 `
+--set runner.policy.throughputRepeats=1 `
+--set runner.policy.concurrency=4 `
+--set-string runner.policy.targetRatio=1.0
+```
+
+This profile records five activation-first samples and twenty steady latency
+samples per query and engine, plus five full-corpus throughput rounds at
+concurrency four. The activation-first sample does not prove a cold ADLS or
+node cache. Do not run `trino_cloud_claim_gate.py` on this report: it validates
+the different 12-query workload. For 504M, use the runner report's
+`performance_target` and `runtime_integrity_gates`; a performance win requires
+every declared query to beat Trino at both median and p95 and exact-result
+corpus throughput to be strictly higher.
 
 The first live execution must also prove that Trino 483's Azure default
 credential consumes the projected AKS workload-identity token and that its
@@ -211,7 +310,7 @@ statement; no row data leaves the cluster.
 
 Run it inside the same leased window, after the runner Job has restored the
 Kaveon replica counts: scale Kaveon to zero and Trino up by hand so Trino is
-measured alone on the three worker nodes, apply
+measured alone on the declared worker nodes, apply
 `infra/aks/kaveon-time-to-answer-job.yaml` as its header describes, then
 restore Kaveon and park Trino again. Copy `/results/time-to-answer.json` off
 the results claim before disabling the runner, which removes the claim.

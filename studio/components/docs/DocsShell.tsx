@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { DOCS_ITEMS, DOCS_NAV, docsMeta } from "./manifest";
+import { DOCS_ITEMS, DOCS_NAV, docsMeta, type DocsItem } from "./manifest";
 import { unknownText } from "../Reading";
 
 type Section = { title: string; page: string; href: string; text: string };
@@ -63,6 +63,7 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
   const [indexState, setIndexState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [unread, setUnread] = useState({ unread: 0, total: 0 });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [navOverrides, setNavOverrides] = useState<Record<string, boolean>>({});
   const meta = docsMeta(pathname);
 
   useEffect(() => {
@@ -100,6 +101,7 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setMobileOpen(false);
     setQuery("");
+    setNavOverrides({});
     // A route change should start at the new page title instead of retaining
     // the old document's scroll offset. Keep fragment navigation intact.
     const changedPath = previousPathname.current !== pathname;
@@ -117,6 +119,8 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
       return { ...section, score: tokens.reduce((n, token) => n + (title.includes(token) ? 5 : 0) + (page.includes(token) ? 3 : 0) + (all.includes(token) ? 1 : 0), 0) };
     }).filter((result) => result.score >= tokens.length).sort((a, b) => b.score - a.score).slice(0, 10);
   }, [query, indexState]);
+
+  const isSectionLanding = Boolean(meta && DOCS_NAV.some((group) => group.label === meta.group && group.href === meta.href));
 
   // Called, not rendered as <Search />: declared inside the component, its
   // identity changes every render, so rendering it as an element remounts the
@@ -141,29 +145,84 @@ export function DocsShell({ children }: { children: React.ReactNode }) {
     </div>}
   </div>;
 
-  // Groups collapse by default so the whole map is legible at a glance; the group
-  // holding the current page opens so you always see where you are. Keyed on
-  // pathname so following a link into a closed group opens it.
-  const Nav = () => <nav aria-label="Documentation">{DOCS_NAV.map((group) => {
-    const holdsCurrent = group.items.some((item) => item.href === pathname);
+  // Keep section links visible independently from the disclosure button. Native
+  // <details> hides every direct child other than <summary> while closed, which
+  // made the section names disappear along with their page links.
+  const Nav = ({ idPrefix }: { idPrefix: string }) => <nav aria-label="Documentation">{DOCS_NAV.map((group) => {
+    const holdsCurrent = group.items.some((item) => item.href === pathname)
+      || (group.sections ?? []).some((section) => section.items.some((item) => item.href === pathname));
     // The section name opens its landing page. The adjacent disclosure opens its
     // child pages; don't repeat the landing page as a second "Overview" link.
-    const links = group.items.filter((item) => item.href !== group.href).map((item) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>);
-    return <details className="docs-navgroup docs-navgroup-linked" key={`${group.label}-${pathname}`} open={holdsCurrent}>
-      <summary className="docs-navgroup-label docs-navgroup-toggle" aria-label={`Expand or collapse ${group.label} pages`} />
-      <Link href={group.href} className="docs-navgroup-label docs-navgroup-link" aria-current={pathname === group.href ? "page" : undefined}>{group.label}</Link>
-      {links}
-    </details>;
+    const renderLink = (item: DocsItem) => <Link key={item.href} href={item.href} title={item.description} aria-current={item.href === pathname ? "page" : undefined} className={`docs-navlink${item.href === pathname ? " active" : ""}`}>{item.title}</Link>;
+    const links = <>
+      {group.items.filter((item) => item.href !== group.href).map(renderLink)}
+      {(group.sections ?? []).map((section) => <div className="docs-navsection" key={section.label}>
+        <div className="docs-navsection-label">{section.label}</div>
+        {section.items.map(renderLink)}
+      </div>)}
+    </>;
+    const expanded = navOverrides[group.label] ?? holdsCurrent;
+    const panelId = `${idPrefix}-docs-nav-${slugify(group.label)}`;
+    return <div className={`docs-navgroup docs-navgroup-linked${expanded ? " expanded" : ""}`} key={`${group.label}-${pathname}`}>
+      <Link
+        href={group.href}
+        className={`docs-navgroup-label docs-navgroup-link${holdsCurrent ? " active" : ""}`}
+        aria-current={pathname === group.href ? "page" : holdsCurrent ? "location" : undefined}
+        onClick={(event) => {
+          // On the section landing page, its heading doubles as the disclosure:
+          // clicking it again collapses the children, and clicking it while
+          // collapsed expands them. From a child page, the first click still
+          // navigates to the section landing page.
+          if (pathname === group.href || (holdsCurrent && !expanded)) {
+            event.preventDefault();
+            setNavOverrides((current) => ({ ...current, [group.label]: !expanded }));
+            return;
+          }
+          if (!holdsCurrent) {
+            setNavOverrides((current) => {
+              const next = { ...current };
+              delete next[group.label];
+              return next;
+            });
+          }
+        }}
+      >
+        {group.label}
+      </Link>
+      <button
+        type="button"
+        className="docs-navgroup-label docs-navgroup-toggle"
+        aria-label={`${expanded ? "Collapse" : "Expand"} ${group.label} pages`}
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        onClick={() => setNavOverrides((current) => ({ ...current, [group.label]: !expanded }))}
+      />
+      <div className="docs-navgroup-contents" id={panelId} hidden={!expanded}>{links}</div>
+    </div>;
   })}</nav>;
 
-  return <div className="docs-root">
+  const isEngineArchitecture = pathname.startsWith("/docs/engine/architecture");
+  const isEngineCapabilities = pathname.startsWith("/docs/engine/capabilities");
+
+  return <div className={`docs-root${isEngineArchitecture ? " docs-root-architecture" : ""}${isEngineCapabilities ? " docs-root-capabilities" : ""}`}>
     <a className="docs-skip" href="#docs-content">Skip to documentation</a>
     <header className="docs-mobile-header"><Link href="/docs" className="docs-section-title">Documentation</Link><button type="button" aria-expanded={mobileOpen} aria-controls="docs-mobile-panel" onClick={() => setMobileOpen((open) => !open)}>{mobileOpen ? "Close" : "Menu"}</button></header>
-    {mobileOpen && <div className="docs-mobile-panel" id="docs-mobile-panel">{Search({ mobile: true })}{Nav()}</div>}
+    {mobileOpen && <div className="docs-mobile-panel" id="docs-mobile-panel">{Search({ mobile: true })}{Nav({ idPrefix: "mobile" })}</div>}
     <div className="docs-grid">
-      <aside className="docs-sidebar"><Link href="/docs" className="docs-section-title">Documentation</Link>{Search({})}{Nav()}</aside>
+      <aside className="docs-sidebar"><Link href="/docs" className="docs-section-title">Documentation</Link>{Search({})}{Nav({ idPrefix: "desktop" })}</aside>
       <main className="docs-main" id="docs-content">
-        {meta && <div className="docs-context"><nav className="docs-breadcrumb" aria-label="Breadcrumb"><Link href="/docs">Docs</Link><span aria-hidden="true">/</span><span>{meta.group}</span><span aria-hidden="true">/</span><span aria-current="page">{meta.title}</span></nav><div className="docs-page-meta"><span className={`status ${meta.status.toLowerCase()}`}>{meta.status}</span>{meta.lastVerified ? <span>Verified {meta.lastVerified}</span> : null}</div></div>}
+        {meta && <div className="docs-context">
+          <nav className="docs-breadcrumb" aria-label="Breadcrumb">
+            <Link href="/docs">Docs</Link><span aria-hidden="true">/</span>
+            {isSectionLanding ? <span aria-current="page">{meta.group}</span> : <>
+              <span>{meta.group}</span><span aria-hidden="true">/</span><span aria-current="page">{meta.title}</span>
+            </>}
+          </nav>
+          <div className="docs-page-meta">
+            <span className={`status ${meta.status.toLowerCase()}`}>{meta.status}</span>
+            {meta.lastVerified ? <span>Verified {meta.lastVerified}</span> : null}
+          </div>
+        </div>}
         <div className="docs-content" ref={contentRef}>{children}</div>
       </main>
       <aside className="docs-toc" aria-label="On this page">{toc.length > 0 && <><div className="docs-toc-label">On this page</div>{toc.map((item) => <a key={item.id} href={`#${item.id}`} className={`${item.level === 3 ? "lvl3" : ""}${activeId === item.id ? " active" : ""}`}>{item.text}</a>)}</>}</aside>

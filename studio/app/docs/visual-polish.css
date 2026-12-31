@@ -11,7 +11,7 @@
    balance/pretty compounded it by pulling words down to even out the ragged
    edge -- correct for a headline, wrong for body copy that should run on. */
 .docs-content { width: min(100%, var(--docs-content-max)); }
-.docs-prose h1 { font-size: clamp(2rem, 3vw, 2.45rem); }
+.docs-prose h1 { font-size: var(--docs-size-page); }
 .docs-prose h2 { line-height: 1.25; }
 .docs-prose h3 { line-height: 1.35; }
 .docs-lead { line-height: 1.65; }
@@ -90,7 +90,7 @@
   .docs-prose h2 { margin-top: 36px; scroll-margin-top: 136px; }
   .docs-prose h3 { scroll-margin-top: 136px; }
   .docs-code { margin-inline: calc(-1 * clamp(0px, 2vw, 8px)); border-radius: 8px; }
-  .docs-code pre { padding: 42px 14px 15px; font-size: 12px; line-height: 1.6; }
+  .docs-code pre { padding: 42px 14px 15px; font-size: var(--docs-size-code); line-height: 1.65; }
   .docs-prose table { margin-inline: 0; border-block: 1px solid var(--border, #e2e8f0); }
   .docs-prose th,
   .docs-prose td { padding-inline: 10px; }
@@ -103,8 +103,8 @@
 }
 
 @media (max-width: 480px) {
-  .docs-prose h1 { font-size: 2rem; }
-  .docs-lead { font-size: 16px; }
+  .docs-prose h1 { font-size: var(--docs-size-page); }
+  .docs-lead { font-size: var(--docs-size-lead); }
   .docs-callout { padding: 12px 13px; }
   .docs-diagram img { width: 680px; }
 }
@@ -158,7 +158,7 @@
   .docs-code pre,
   .docs-code pre code { color: #111 !important; background: transparent !important; white-space: pre-wrap; overflow-wrap: anywhere; }
   .docs-code-lang { color: #444; background: none; }
-  .docs-prose table { display: table; overflow: visible; font-size: 10pt; }
+  .docs-prose table { display: table; overflow: visible; font-size: var(--docs-size-table); }
   .docs-prose thead { display: table-header-group; }
   .docs-prose tbody { display: table-row-group; }
   .docs-prose th,

@@ -237,8 +237,8 @@ class TrinoSqlParityTests(unittest.TestCase):
             ["trino-sql-parity.json", "trino-relational-parity.json"],
         )
         cases, manifest = parity.load_fixture_set(parity.DEFAULT_FIXTURES)
-        self.assertEqual(len(cases), 137)
-        self.assertEqual([item["cases"] for item in manifest], [86, 51])
+        self.assertEqual(len(cases), 153)
+        self.assertEqual([item["cases"] for item in manifest], [102, 51])
 
     def test_relational_fixture_is_bounded_named_and_read_only(self):
         fixture = Path(__file__).parent / "fixtures" / "trino-relational-parity.json"

@@ -7,6 +7,16 @@
 > fresh deployment evidence report. Historical PostgreSQL/Fabric wording below
 > is retained to explain the score at the stated assessment date.
 
+> **Current performance update (2026-12-03).** The September 2026 score and
+> its throughput claim below are historical. The latest completed full AKS
+> comparison on the 504M-row Delta corpus matched all 11 query results, but
+> Kaveon was slower on 10/11: latency geometric mean Kaveon/Trino was 2.810×,
+> and throughput was 0.1660 vs 0.2447 QPS (0.6785×). Only exact DISTINCT was
+> faster. The report does not attest source cleanliness or commit-to-image
+> provenance, so it does not establish clean-source release qualification or
+> a general-performance claim. See `docs/research/kaveon-vs-trino.md`
+> for the current protocol, scope, and remaining qualification gates.
+
 > Assessed September 12, 2026 against `dev` at `432a05d`, Engine digest `4a165e94…` on `kaveon-test-aks`, Trino 483 and PostgreSQL 18 documentation, with a 2026-09-15 update in sections 1.1 and 1.2. Every number in this paper is either a measurement recorded in `HANDSHAKE.md` or `docs/qualification/` with a query ID or a run record, or a documented behaviour of the compared system. Nothing here is a marketing claim; the last section says what may be claimed.
 >
 > **Since this assessment (2026-09-16/17, not re-scored here):** the scale
@@ -149,7 +159,7 @@ KaveonDB ships reproducible images, Helm and Bicep, health/readiness/metrics, a 
 | Security | 6 | no |
 | Operability | 5 | partly — backup/restore |
 
-**Standing.** On the workload it was built for, KaveonDB already completes more exact queries per second than Trino on matched resources, and it does so with exact statistics and fail-closed semantics that Trino does not have. Everywhere outside that workload — federation, SQL breadth, ecosystem, optimizer — Trino is years ahead, and no amount of engine work in the next ten weeks changes that. The honest claim is "faster than Trino on our workload, narrower everywhere else," and the product is designed so that narrowness rarely shows.
+**Standing at the September 2026 assessment date.** On that assessment's narrow workload, KaveonDB completed more exact queries per second than Trino on matched resources. That dated result is not the current 504M-row comparison: the December 3 AKS corpus is slower overall, as summarized above. The assessment's capability scores and measurements should be read at their stated dates, not as a current performance claim.
 
 ---
 

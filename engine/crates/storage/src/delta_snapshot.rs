@@ -93,6 +93,47 @@ impl DeltaSnapshot {
             })
             .collect()
     }
+
+    /// Whether every row in the pinned snapshot is proven to satisfy the
+    /// predicate using only complete per-file Delta statistics. Missing or
+    /// incomparable facts fail closed so callers can safely retain the
+    /// ordinary filter operator.
+    pub fn all_rows_match(&self, predicate: &StoragePredicate) -> bool {
+        let Some(schema) = &self.schema else {
+            return false;
+        };
+        if self.files.len() != self.details.len() {
+            return false;
+        }
+        let predicate = predicate.coerced_for(schema);
+        let names: Vec<String> = schema
+            .fields()
+            .iter()
+            .map(|field| field.name().clone())
+            .collect();
+        self.details.iter().all(|detail| {
+            let Some((rows, columns)) = crate::source_statistics::column_facts_from_delta_stats(
+                schema,
+                std::slice::from_ref(detail),
+            ) else {
+                return false;
+            };
+            let file = FileStatistics {
+                path: String::new(),
+                rows,
+                bytes: 0,
+                columns: columns
+                    .into_iter()
+                    .map(|column| FileColumnStatistics {
+                        min: column.min,
+                        max: column.max,
+                        null_count: column.nulls,
+                    })
+                    .collect(),
+            };
+            file.all_rows_match(&names, &predicate)
+        })
+    }
 }
 
 fn join_path(root: &Path, relative: &str) -> Result<Path> {
@@ -300,9 +341,9 @@ pub(crate) fn validate_physical_schema(logical: &SchemaRef, physical: &SchemaRef
                 logical.name() != physical.name() || logical.data_type() != physical.data_type()
             })
     {
-        return Err(error(
-            "Delta logical schema differs from its Parquet files; schema reconstruction is required",
-        ));
+        return Err(error(format!(
+            "Delta logical schema differs from its Parquet files; schema reconstruction is required (logical: {logical:?}; physical: {physical:?})"
+        )));
     }
     Ok(())
 }
@@ -499,7 +540,58 @@ pub(crate) fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kaveon_core::{CompareOp, ScalarValue};
     use object_store::memory::InMemory;
+
+    #[test]
+    fn snapshot_proves_a_predicate_true_only_from_complete_file_bounds() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "event_date",
+            DataType::Date32,
+            true,
+        )]));
+        let make_snapshot = |stats: Option<&str>| DeltaSnapshot {
+            version: 1,
+            files: vec![Path::from("part.parquet")],
+            schema: Some(Arc::clone(&schema)),
+            details: vec![DeltaFileDetail {
+                size: Some(10),
+                modification_time_ms: Some(1),
+                stats: stats.map(str::to_owned),
+            }],
+        };
+        let in_2026 = StoragePredicate::And(vec![
+            StoragePredicate::Compare {
+                column: "event_date".into(),
+                op: CompareOp::Ge,
+                value: ScalarValue::Utf8("2026-01-01".into()),
+            },
+            StoragePredicate::Compare {
+                column: "event_date".into(),
+                op: CompareOp::Lt,
+                value: ScalarValue::Utf8("2027-01-01".into()),
+            },
+        ]);
+        let summer_only = StoragePredicate::Compare {
+            column: "event_date".into(),
+            op: CompareOp::Ge,
+            value: ScalarValue::Utf8("2026-08-01".into()),
+        };
+        let complete = r#"{"numRecords":3,"minValues":{"event_date":"2026-07-04"},"maxValues":{"event_date":"2026-07-31"},"nullCount":{"event_date":0}}"#;
+
+        let snapshot = make_snapshot(Some(complete));
+        assert!(snapshot.all_rows_match(&in_2026));
+        assert!(!snapshot.all_rows_match(&summer_only));
+        assert!(!make_snapshot(None).all_rows_match(&in_2026));
+        assert!(!make_snapshot(Some(
+            r#"{"numRecords":3,"minValues":{"event_date":"2026-07-04"},"maxValues":{"event_date":"2026-07-31"}}"#
+        ))
+        .all_rows_match(&in_2026));
+        assert!(!make_snapshot(Some(
+            r#"{"numRecords":3,"minValues":{"event_date":"2026-07-04"},"maxValues":{"event_date":"2026-07-31"},"nullCount":{"event_date":1}}"#
+        ))
+        .all_rows_match(&in_2026));
+    }
 
     #[test]
     fn delta_string_schema_matches_configured_parquet_utf8_representation() {

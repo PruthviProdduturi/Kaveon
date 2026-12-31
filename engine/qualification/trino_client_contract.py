@@ -18,32 +18,44 @@ from urllib.parse import urlsplit
 
 import requests
 import trino
-from trino.auth import JWTAuthentication
+from trino.auth import BasicAuthentication, JWTAuthentication
 from trino.dbapi import connect
-from trino.exceptions import HttpError, TrinoDataError, TrinoQueryError
+from trino.exceptions import (
+    HttpError,
+    TrinoAuthError,
+    TrinoConnectionError,
+    TrinoDataError,
+    TrinoQueryError,
+)
 
 try:
     from .artifact_identity import image_id
+    from .trino_result_contract import equivalent, expected_error_matches, normalize_error_message, results_match
 except ImportError:
     from artifact_identity import image_id
+    from trino_result_contract import equivalent, expected_error_matches, normalize_error_message, results_match
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trino-client-contract.json"
 
 
-def endpoint(value):
+def endpoint(value, *, allow_remote=False):
     url = urlsplit(value)
     if url.scheme not in {"http", "https"} or not url.hostname or url.path not in {"", "/"}:
-        raise argparse.ArgumentTypeError("Use the HTTP(S) origin of a local coordinator.")
+        raise argparse.ArgumentTypeError("Use an HTTP(S) origin without a path.")
     if url.username or url.password or url.query or url.fragment:
         raise argparse.ArgumentTypeError("The origin must contain only a host and optional port.")
     host = url.hostname.lower()
-    if host != "localhost":
+    loopback = host == "localhost"
+    if not loopback:
         try:
-            if not ipaddress.ip_address(host).is_loopback:
-                raise argparse.ArgumentTypeError("Only loopback endpoints are allowed; remote hosts are rejected.")
-        except ValueError as error:
-            raise argparse.ArgumentTypeError("Only localhost or a loopback IP address is allowed.") from error
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+    if not loopback and not allow_remote:
+        raise argparse.ArgumentTypeError("Only loopback endpoints are allowed unless --allow-remote-endpoints is set.")
+    if not loopback and url.scheme != "https":
+        raise argparse.ArgumentTypeError("Remote endpoints must use HTTPS with certificate verification.")
     return url
 
 
@@ -52,9 +64,27 @@ def address(origin):
     return origin.scheme, origin.hostname, port
 
 
-def verify_reference_version(origin, expected_version="483"):
-    """Fail closed unless the loopback reference matches the requested Trino version."""
-    response = requests.get(origin.geturl().rstrip("/") + "/v1/info", timeout=10)
+def read_kaveon_token(path):
+    """Read a raw bearer token or the first configured token from security.json."""
+    value = Path(path).read_text(encoding="utf-8").strip()
+    if not value:
+        raise ValueError("Kaveon token file is empty.")
+    try:
+        document = json.loads(value)
+    except json.JSONDecodeError:
+        return value
+    if not isinstance(document, dict):
+        raise ValueError("Kaveon token JSON must be a security object.")
+    principals = document.get("principals")
+    token = principals[0].get("token") if isinstance(principals, list) and principals and isinstance(principals[0], dict) else None
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Kaveon security JSON has no principal bearer token.")
+    return token.strip()
+
+
+def verify_reference_version(origin, expected_version="483", *, verify=True, auth=None):
+    """Fail closed unless the reference matches the requested Trino version."""
+    response = requests.get(origin.geturl().rstrip("/") + "/v1/info", timeout=10, verify=verify, auth=auth)
     response.raise_for_status()
     reference = str(response.json()["nodeVersion"]["version"])
     if reference != expected_version:
@@ -73,20 +103,28 @@ def hash_file(path):
 def git_value(*args):
     """Return a local harness revision fact without making Git a runtime dependency."""
     try:
+        source = Path(__file__).resolve()
+        # Packaged qualification runners install this module directly under
+        # /qualification rather than preserving the repository's
+        # engine/qualification directory hierarchy. In that image there is no
+        # repository root to inspect, so provenance is supplied by the outer
+        # AKS report instead.
+        if len(source.parents) < 3:
+            return None
         return subprocess.run(
-            ["git", *args], cwd=Path(__file__).resolve().parents[2],
+            ["git", *args], cwd=source.parents[2],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except (IndexError, OSError, subprocess.CalledProcessError):
         return None
 
 
-def verify_kaveon_ready(origin):
-    """Record the live local endpoint identity and fail if it is not ready."""
+def verify_kaveon_ready(origin, *, verify=True):
+    """Record the live endpoint identity and fail if it is not ready."""
     base = origin.geturl().rstrip("/")
-    health_response = requests.get(base + "/health", timeout=10)
+    health_response = requests.get(base + "/health", timeout=10, verify=verify)
     health_response.raise_for_status()
-    ready_response = requests.get(base + "/ready", timeout=10)
+    ready_response = requests.get(base + "/ready", timeout=10, verify=verify)
     ready_response.raise_for_status()
     health = health_response.json()
     ready = ready_response.json()
@@ -95,15 +133,21 @@ def verify_kaveon_ready(origin):
     return {"health": health, "ready": ready}
 
 
-def run(origin, sql, *, kaveon, token=None):
+def run(origin, sql, *, kaveon, token=None, trino_user="qualification", trino_password=None,
+        kaveon_catalog=None, kaveon_schema=None, verify=True):
     scheme, host, port = address(origin)
     options = dict(
-        host=host, port=port, http_scheme=scheme, user="qualification",
+        host=host, port=port, http_scheme=scheme, user=trino_user,
         source="trino-client-contract", request_timeout=30,
-        session_properties={"result_cache": "false"} if kaveon else {},
+        session_properties={"result_cache": "false"} if kaveon else {}, verify=verify,
     )
     if kaveon and token:
         options["auth"] = JWTAuthentication(token)
+    if kaveon and kaveon_catalog is not None:
+        options["catalog"] = kaveon_catalog
+        options["schema"] = kaveon_schema
+    elif not kaveon and trino_password:
+        options["auth"] = BasicAuthentication(trino_user, trino_password)
     connection = connect(**options)
     with closing(connection) as conn:
         with closing(conn.cursor()) as cursor:
@@ -111,17 +155,26 @@ def run(origin, sql, *, kaveon, token=None):
                 cursor.execute(sql)
                 rows = cursor.fetchall()
             except TrinoQueryError as exc:
-                error = {"name": exc.error_name, "code": exc.error_code, "type": exc.error_type}
-                if exc.error_name == "DIVISION_BY_ZERO":
-                    # Engines phrase this consistently classified failure
-                    # differently (e.g. "Division by zero" vs Arrow's
-                    # "arrow: Divide by zero error"). Keep the contract
-                    # exact while normalizing only that known wording.
-                    error["message_normalized"] = normalize_error_message(exc.message)
+                error = {
+                    "name": exc.error_name,
+                    "code": exc.error_code,
+                    "type": exc.error_type,
+                    # Error identity alone is insufficient for the stated
+                    # client contract: retain the user-visible diagnostic so
+                    # incompatible errors cannot be counted as exact. The
+                    # normalizer is deliberately narrow and does not erase
+                    # function names, values, or failure context.
+                    "message_normalized": normalize_error_message(exc.message),
+                }
                 return {"error": error}
             except TrinoDataError as exc:
                 # Keep protocol-value decoding failures in the report instead
                 # of aborting before the remaining compatibility cases run.
+                return {"client_decode_error": {"name": type(exc).__name__, "message": str(exc)}}
+            except (TypeError, ValueError, OverflowError) as exc:
+                # Some stock-client mappers raise built-in exceptions for a
+                # malformed nested value instead of TrinoDataError. Preserve
+                # the case as a hard mismatch and continue the corpus.
                 return {"client_decode_error": {"name": type(exc).__name__, "message": str(exc)}}
             except HttpError as exc:
                 # A server-side HTTP failure is a case failure, not a reason to
@@ -132,6 +185,14 @@ def run(origin, sql, *, kaveon, token=None):
                 return {"client_error": {
                     "type": type(exc).__name__,
                     "status": int(match.group(1)) if match else None,
+                }}
+            except (TrinoAuthError, TrinoConnectionError) as exc:
+                # Authentication or transport failure after a query starts is
+                # not a SQL result/error match. Record a scrubbed case failure
+                # so transient failures do not abort the remaining corpus.
+                return {"client_error": {
+                    "type": type(exc).__name__,
+                    "status": None,
                 }}
             # DB-API description omits the protocol's structured type arguments.
             # Read the same response the pinned client used to decode the rows.
@@ -171,109 +232,25 @@ def json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return encode(value)
     if isinstance(value, dict):
-        return {key: json_safe(item) for key, item in value.items()}
+        # Trino MAP keys are not restricted to strings. A normal JSON object
+        # would stringify numeric keys (or reject Decimal, UUID, and ROW keys),
+        # losing the type information this contract is meant to preserve.
+        # Keep the familiar object form for ROW-shaped/string-keyed values and
+        # use explicit entries for maps with typed keys.
+        if all(type(key) is str for key in value):
+            return {key: json_safe(item) for key, item in value.items()}
+        return {"map_entries": [[json_safe(key), json_safe(item)] for key, item in value.items()]}
     if isinstance(value, (list, tuple)):
         return [json_safe(item) for item in value]
     return value
 
 
-def equivalent(left, right):
-    """Compare decoded Trino protocol values, including IEEE NaN values.
-
-    Normal Python equality rejects NaN == NaN, so an otherwise identical
-    REAL/DOUBLE row would be reported as a contract mismatch. Keep container
-    and scalar Python types strict so bool/int and list/tuple cannot compare
-    equal accidentally.
-    """
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, float):
-        if math.isnan(left):
-            return math.isnan(right)
-        return left == right
-    if isinstance(left, dict):
-        if len(left) != len(right):
-            return False
-        unmatched = list(right.items())
-        for key, value in left.items():
-            index = next((i for i, (candidate, _) in enumerate(unmatched)
-                          if type(candidate) is type(key) and candidate == key), None)
-            if index is None:
-                return False
-            _, other_value = unmatched.pop(index)
-            if not equivalent(value, other_value):
-                return False
-        return True
-    if isinstance(left, (list, tuple)):
-        return len(left) == len(right) and all(equivalent(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def normalize_error_message(message):
-    """Normalize known division-by-zero wording without hiding other detail."""
-    normalized = " ".join(str(message).strip().casefold().split())
-    normalized = re.sub(r"^arrow:\s*", "", normalized)
-    normalized = re.sub(r"\s+error[.!]?$", "", normalized)
-    normalized = re.sub(r"[.!]+$", "", normalized)
-    if normalized in {"divide by zero", "division by zero"}:
-        return "division by zero"
-    return normalized
-
-
-def expected_error_matches(actual, expected):
-    """Require every declared expected error field; permit extra diagnostics."""
-    if not isinstance(actual, dict) or not isinstance(expected, dict):
-        return False
-    return all(key in actual and equivalent(actual[key], value) for key, value in expected.items())
-
-
-def results_match(left, right):
-    """Require exact errors, schema semantics, and decoded row values.
-
-    Trino has changed the display casing of interval type names between
-    releases. SQL type names are case-insensitive, so compare that display
-    label case-insensitively while keeping column names, complete type
-    signatures (including arguments), and values strict.
-    """
-    if "client_error" in left or "client_error" in right:
-        return False
-    if not equivalent(left.get("error"), right.get("error")):
-        return False
-    if "error" in left or "error" in right:
-        return "error" in left and "error" in right
-    return (columns_equivalent(left.get("columns"), right.get("columns"))
-            and equivalent(left.get("rows"), right.get("rows"))
-            and "client_decode_error" not in left
-            and "client_decode_error" not in right)
-
-
-def columns_equivalent(left, right):
-    if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
-        return False
-    for first, second in zip(left, right):
-        if not isinstance(first, dict) or not isinstance(second, dict):
-            return False
-        if first.keys() != second.keys():
-            return False
-        if first.get("name") != second.get("name"):
-            return False
-        first_type = first.get("type")
-        second_type = second.get("type")
-        if not isinstance(first_type, str) or not isinstance(second_type, str):
-            return False
-        if first_type.casefold() != second_type.casefold():
-            return False
-        first_signature = {key: value for key, value in first.items() if key != "type"}
-        second_signature = {key: value for key, value in second.items() if key != "type"}
-        if not equivalent(first_signature, second_signature):
-            return False
-    return True
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kaveon", required=True, type=endpoint)
-    parser.add_argument("--trino", required=True, type=endpoint)
+    parser.add_argument("--kaveon", required=True, help="Coordinator origin; remote hosts require the explicit HTTPS option below.")
+    parser.add_argument("--trino", required=True, help="Coordinator origin; remote hosts require the explicit HTTPS option below.")
+    parser.add_argument("--allow-remote-endpoints", action="store_true",
+                        help="Allow non-loopback HTTPS endpoints with verified certificates and explicit credentials.")
     parser.add_argument(
         "--expected-reference-version", "--reference-version",
         dest="expected_reference_version", default="483",
@@ -281,18 +258,57 @@ def main():
     )
     parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN",
                         help="Environment variable holding an optional Kaveon bearer token.")
+    parser.add_argument("--kaveon-token-file", type=Path,
+                        help="Read a bearer token or security.json principals token from a mounted file.")
+    parser.add_argument("--kaveon-ca", type=Path, help="Optional CA bundle for the Kaveon HTTPS endpoint.")
+    parser.add_argument("--trino-ca", type=Path, help="Optional CA bundle for the Trino HTTPS endpoint.")
+    parser.add_argument("--trino-user", default="qualification")
+    parser.add_argument("--trino-password-file", type=Path,
+                        help="Read Trino Basic-auth password from a mounted file.")
+    parser.add_argument("--kaveon-catalog", help="Default Kaveon catalog for the DB-API connection.")
+    parser.add_argument("--kaveon-schema", help="Default Kaveon schema for the DB-API connection.")
     artifact = parser.add_mutually_exclusive_group()
     artifact.add_argument("--kaveon-binary", type=Path,
                         help="Path to the exact local Kaveon server binary serving --kaveon; its SHA-256 is recorded.")
-    artifact.add_argument("--kaveon-image-id", type=image_id,
-                        help="Full immutable Docker image ID serving --kaveon, as returned by docker image inspect.")
+    artifact.add_argument("--kaveon-image-id", "--kaveon-image-digest", dest="kaveon_image_id", type=image_id,
+                        help="Full immutable image ID or digest serving the Kaveon endpoint.")
     parser.add_argument("--output", type=Path, help="Write the observations to this local file.")
     args = parser.parse_args()
-    if address(args.kaveon) == address(args.trino):
-        parser.error("Two distinct coordinators are required.")
+    if bool(args.kaveon_catalog) != bool(args.kaveon_schema):
+        parser.error("--kaveon-catalog and --kaveon-schema must be supplied together.")
     try:
-        reference = verify_reference_version(args.trino, args.expected_reference_version)
-        kaveon_ready = verify_kaveon_ready(args.kaveon)
+        kaveon_origin = endpoint(args.kaveon, allow_remote=args.allow_remote_endpoints)
+        trino_origin = endpoint(args.trino, allow_remote=args.allow_remote_endpoints)
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
+    if address(kaveon_origin) == address(trino_origin):
+        parser.error("Two distinct coordinators are required.")
+    for label, path in (("Kaveon CA", args.kaveon_ca), ("Trino CA", args.trino_ca),
+                        ("Kaveon token", args.kaveon_token_file), ("Trino password", args.trino_password_file)):
+        if path is not None and not path.is_file():
+            parser.error(f"{label} file does not exist: {path}")
+    kaveon_verify = str(args.kaveon_ca) if args.kaveon_ca else True
+    trino_verify = str(args.trino_ca) if args.trino_ca else True
+    kaveon_token = os.environ.get(args.kaveon_token_env)
+    if args.kaveon_token_file:
+        try:
+            kaveon_token = read_kaveon_token(args.kaveon_token_file)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    trino_password = args.trino_password_file.read_text(encoding="utf-8").strip() if args.trino_password_file else None
+    if args.allow_remote_endpoints:
+        if not kaveon_token:
+            parser.error("Remote Kaveon comparison requires a bearer token from the configured environment variable or token file.")
+        if not trino_password:
+            parser.error("Remote Trino comparison requires --trino-password-file.")
+    if args.trino_password_file and not trino_password:
+        parser.error("Trino password file is empty.")
+    try:
+        reference = verify_reference_version(
+            trino_origin, args.expected_reference_version, verify=trino_verify,
+            auth=(args.trino_user, trino_password) if trino_password else None,
+        )
+        kaveon_ready = verify_kaveon_ready(kaveon_origin, verify=kaveon_verify)
     except (requests.RequestException, KeyError, ValueError) as error:
         parser.error(str(error))
     binary_sha256 = None
@@ -303,12 +319,15 @@ def main():
         binary_sha256 = hash_file(args.kaveon_binary)
         binary_name = args.kaveon_binary.name
     cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    kaveon_token = os.environ.get(args.kaveon_token_env)
     fixture_bytes = FIXTURE.read_bytes()
     report = {
-        "scope": "Local Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim.",
+        "scope": "Trino DB-API client result contract; exact decoded rows and complete column signatures. Not a broad SQL-parity or performance claim.",
+        # Remote HTTPS alone does not prove that the endpoints were reached
+        # from AKS. The in-cluster comparison orchestrator adds the AKS
+        # execution attestation after running and validating this report.
+        "endpoint_scope": "remote-https" if args.allow_remote_endpoints else "loopback",
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
-        "kaveon_origin": args.kaveon.geturl().rstrip("/"),
+        "kaveon_origin": kaveon_origin.geturl().rstrip("/"),
         "kaveon_health_readiness": kaveon_ready,
         "kaveon_binary_name": binary_name,
         "kaveon_binary_sha256": binary_sha256,
@@ -317,13 +336,17 @@ def main():
         "harness_worktree_dirty": None,
         "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
         "python_version": sys.version.split()[0],
+        "reference_origin": trino_origin.geturl().rstrip("/"),
         "reference_version": reference,
         "client_version": trino.__version__,
         "cases": {},
     }
     for case in cases:
-        ref = run(args.trino, case["sql"], kaveon=False)
-        actual = run(args.kaveon, case["sql"], kaveon=True, token=kaveon_token)
+        ref = run(trino_origin, case["sql"], kaveon=False, trino_user=args.trino_user,
+                  trino_password=trino_password, verify=trino_verify)
+        actual = run(kaveon_origin, case["sql"], kaveon=True, token=kaveon_token,
+                     kaveon_catalog=args.kaveon_catalog, kaveon_schema=args.kaveon_schema,
+                     verify=kaveon_verify)
         expected_error = case.get("expected_error")
         valid = (expected_error_matches(ref.get("error"), expected_error)
                  if expected_error is not None else "error" not in ref)

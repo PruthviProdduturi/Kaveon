@@ -12,7 +12,7 @@
 //! not parse is an error naming what was expected.
 
 use arrow::datatypes::{DataType, TimeUnit};
-use kaveon_core::{AccessPattern, DataFormat, KaveonError, Result, TableShape};
+use kaveon_core::{AccessPattern, DataFormat, DeclaredStringType, KaveonError, Result, TableShape};
 use sqlparser::ast::{self, ObjectName};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::keywords::Keyword;
@@ -48,6 +48,8 @@ pub struct ColumnSpec {
     pub name: String,
     pub data_type: DataType,
     pub nullable: bool,
+    /// Declared SQL string kind/width, retained separately from Arrow's Utf8.
+    pub string_type: Option<DeclaredStringType>,
 }
 
 /// How a catalog stores its tables, as given by `CREATE CATALOG … WITH (…)`.
@@ -754,9 +756,10 @@ fn parse_named_argument(
 
 fn parse_column(parser: &mut Parser<'_>) -> std::result::Result<ColumnSpec, ParserError> {
     let name = parser.parse_identifier(false)?.value;
-    let data_type = parser.parse_data_type()?;
+    let sql_type = parser.parse_data_type()?;
+    let string_type = declared_string_type(&sql_type)?;
     let data_type =
-        arrow_type(&data_type).map_err(|error| ParserError::ParserError(error.to_string()))?;
+        arrow_type(&sql_type).map_err(|error| ParserError::ParserError(error.to_string()))?;
     let nullable = if parser.parse_keywords(&[Keyword::NOT, Keyword::NULL]) {
         false
     } else {
@@ -767,7 +770,40 @@ fn parse_column(parser: &mut Parser<'_>) -> std::result::Result<ColumnSpec, Pars
         name,
         data_type,
         nullable,
+        string_type,
     })
+}
+
+fn declared_string_type(
+    data_type: &ast::DataType,
+) -> std::result::Result<Option<DeclaredStringType>, ParserError> {
+    use ast::{CharacterLength, DataType as Sql};
+    let (is_char, length) = match data_type {
+        Sql::Char(length) | Sql::Character(length) => (true, length),
+        Sql::Varchar(length)
+        | Sql::CharacterVarying(length)
+        | Sql::CharVarying(length)
+        | Sql::Nvarchar(length) => (false, length),
+        _ => return Ok(None),
+    };
+    let width = match length {
+        Some(CharacterLength::IntegerLength { length, .. }) => {
+            let width = u32::try_from(*length)
+                .ok()
+                .filter(|w| *w > 0 && *w < i32::MAX as u32);
+            Some(width.ok_or_else(|| {
+                ParserError::ParserError(
+                    "VARCHAR/CHAR width must be between 1 and 2147483646".into(),
+                )
+            })?)
+        }
+        Some(CharacterLength::Max) | None => None,
+    };
+    Ok(Some(if is_char {
+        DeclaredStringType::Char { width }
+    } else {
+        DeclaredStringType::Varchar { width }
+    }))
 }
 
 /// A `WITH (…)` option value: a quoted string, or `ARRAY['a', 'b']` of
@@ -1213,6 +1249,21 @@ pub fn sql_type_name(data_type: &DataType) -> String {
     }
 }
 
+/// SQL spelling including a logical string declaration preserved alongside
+/// Arrow's physical Utf8. This does not inspect or infer from array values.
+pub fn sql_type_name_with_string_type(
+    data_type: &DataType,
+    string_type: Option<DeclaredStringType>,
+) -> String {
+    match string_type {
+        Some(DeclaredStringType::Varchar { width: Some(width) }) => format!("varchar({width})"),
+        Some(DeclaredStringType::Varchar { width: None }) => "varchar".into(),
+        Some(DeclaredStringType::Char { width: Some(width) }) => format!("char({width})"),
+        Some(DeclaredStringType::Char { width: None }) => "char".into(),
+        None => sql_type_name(data_type),
+    }
+}
+
 /// Quote an identifier for SQL output when it is not a plain lowercase
 /// word, so `SHOW CREATE TABLE` output parses back to the same names.
 pub fn quote_identifier(name: &str) -> String {
@@ -1266,7 +1317,10 @@ pub fn render_create_table(
         text.push_str("   ");
         text.push_str(&quote_identifier(&column.name));
         text.push(' ');
-        text.push_str(&sql_type_name(&column.data_type));
+        text.push_str(&sql_type_name_with_string_type(
+            &column.data_type,
+            column.string_type,
+        ));
         if !column.nullable {
             text.push_str(" NOT NULL");
         }
@@ -1443,16 +1497,19 @@ mod tests {
                         name: "id".into(),
                         data_type: DataType::Int64,
                         nullable: true,
+                        string_type: None,
                     },
                     ColumnSpec {
                         name: "dt".into(),
                         data_type: DataType::Date32,
                         nullable: true,
+                        string_type: None,
                     },
                     ColumnSpec {
                         name: "region".into(),
                         data_type: DataType::Utf8,
                         nullable: true,
+                        string_type: Some(DeclaredStringType::Varchar { width: None }),
                     },
                 ]),
                 location: "sales".into(),
@@ -1508,6 +1565,47 @@ mod tests {
     }
 
     #[test]
+    fn bounded_char_and_varchar_declarations_round_trip_as_logical_metadata() {
+        let CatalogStatement::CreateTable { columns, .. } = parse(
+            "CREATE TABLE t (code CHAR(2), label VARCHAR(24), note VARCHAR) WITH (location = 't', format = 'parquet')",
+        ) else {
+            panic!("expected CREATE TABLE");
+        };
+        let columns = columns.unwrap();
+        assert_eq!(columns[0].data_type, DataType::Utf8);
+        assert_eq!(
+            columns[0].string_type,
+            Some(DeclaredStringType::Char { width: Some(2) })
+        );
+        assert_eq!(
+            columns[1].string_type,
+            Some(DeclaredStringType::Varchar { width: Some(24) })
+        );
+        assert_eq!(
+            columns[2].string_type,
+            Some(DeclaredStringType::Varchar { width: None })
+        );
+        let rendered = render_create_table(
+            &name(&["t"]),
+            &columns,
+            "t",
+            DataFormat::Parquet,
+            AccessPattern::Shortcut,
+            TableColumnLists::default(),
+        );
+        assert!(rendered.contains("code char(2)"), "{rendered}");
+        assert!(rendered.contains("label varchar(24)"), "{rendered}");
+        assert!(rendered.contains("note varchar\n"), "{rendered}");
+        let CatalogStatement::CreateTable {
+            columns: reparsed, ..
+        } = parse(&rendered)
+        else {
+            panic!("expected rendered CREATE TABLE");
+        };
+        assert_eq!(reparsed.unwrap(), columns);
+    }
+
+    #[test]
     fn create_table_reads_the_layout_options() {
         assert_eq!(
             parse(
@@ -1521,16 +1619,19 @@ mod tests {
                         name: "event_time".into(),
                         data_type: DataType::Int64,
                         nullable: true,
+                        string_type: None,
                     },
                     ColumnSpec {
                         name: "url".into(),
                         data_type: DataType::Utf8,
                         nullable: true,
+                        string_type: Some(DeclaredStringType::Varchar { width: None }),
                     },
                     ColumnSpec {
                         name: "user_id".into(),
                         data_type: DataType::Int64,
                         nullable: true,
+                        string_type: None,
                     },
                 ]),
                 location: "hits".into(),
@@ -1651,6 +1752,7 @@ mod tests {
                 name: "region".into(),
                 data_type: DataType::Utf8,
                 nullable: true,
+                string_type: None,
             }],
             "orders",
             DataFormat::Parquet,
@@ -2127,26 +2229,31 @@ mod tests {
                 name: "id".into(),
                 data_type: DataType::Int64,
                 nullable: false,
+                string_type: None,
             },
             ColumnSpec {
                 name: "Region Name".into(),
                 data_type: DataType::Utf8,
                 nullable: true,
+                string_type: Some(DeclaredStringType::Varchar { width: None }),
             },
             ColumnSpec {
                 name: "amount".into(),
                 data_type: DataType::Decimal128(12, 2),
                 nullable: true,
+                string_type: None,
             },
             ColumnSpec {
                 name: "ts".into(),
                 data_type: DataType::Timestamp(TimeUnit::Microsecond, None),
                 nullable: true,
+                string_type: None,
             },
             ColumnSpec {
                 name: "wide".into(),
                 data_type: DataType::UInt64,
                 nullable: true,
+                string_type: None,
             },
         ];
         let rendered = render_create_table(

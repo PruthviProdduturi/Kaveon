@@ -161,7 +161,7 @@ def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, sc
                 "name": type(error).__name__,
                 "status": int(match.group(1)) if match else None,
             }}
-        except (TrinoDataError, KeyError, TypeError, ValueError) as error:
+        except (TrinoDataError, AttributeError, KeyError, TypeError, ValueError) as error:
             # A malformed Trino wire schema/result is a compatibility failure
             # for this case, not a reason to abandon the remaining corpus.
             return {"client_protocol_error": {"name": type(error).__name__, "message": str(error)}}

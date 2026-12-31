@@ -13,6 +13,7 @@ use std::{
 /// Exchange bytes one query may hold on this worker's disk: a high-cardinality
 /// partial from every producing task, inside the 10 GiB exchange disk limit.
 const QUERY_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_ENTRIES: usize = 16_384;
 const TTL: Duration = Duration::from_secs(900);
 const MAX_FINISHED_QUERIES: usize = 10_000;
 #[derive(Default)]
@@ -66,6 +67,7 @@ pub struct DiskExchangeStore {
     directory: Arc<Directory>,
     quota: Arc<Quota>,
     state: Mutex<StoreState>,
+    max_entries: usize,
 }
 impl DiskExchangeStore {
     pub fn new(root: &Path, limit: u64) -> Result<Self, String> {
@@ -87,8 +89,30 @@ impl DiskExchangeStore {
         query_limit: u64,
         reclaim_on_start: bool,
     ) -> Result<Self, String> {
+        Self::with_limits_and_reclaim(
+            root,
+            limit,
+            query_limit,
+            DEFAULT_MAX_ENTRIES,
+            reclaim_on_start,
+        )
+    }
+
+    /// Build a store with explicit disk-byte, per-query-byte, and live-entry
+    /// limits. The entry bound covers concurrently retained exchange identities
+    /// across all queries on this node.
+    pub fn with_limits_and_reclaim(
+        root: &Path,
+        limit: u64,
+        query_limit: u64,
+        max_entries: usize,
+        reclaim_on_start: bool,
+    ) -> Result<Self, String> {
         if limit == 0 || query_limit == 0 {
             return Err("exchange disk limit must be positive".into());
+        }
+        if max_entries == 0 {
+            return Err("exchange entry limit must be positive".into());
         }
         fs::create_dir_all(root).map_err(|error| error.to_string())?;
         if reclaim_on_start {
@@ -116,6 +140,7 @@ impl DiskExchangeStore {
                 query_limit: query_limit.min(limit),
             }),
             state: Mutex::new(StoreState::default()),
+            max_entries,
         })
     }
     pub fn insert(&self, chunk: ExchangeChunk) -> Result<(), String> {
@@ -143,8 +168,11 @@ impl DiskExchangeStore {
                     Err("conflicting exchange chunk".into())
                 };
             }
-        } else if state.entries.len() >= 1024 {
-            return Err("exchange count quota exceeded".into());
+        } else if state.entries.len() >= self.max_entries {
+            return Err(format!(
+                "exchange count quota exceeded (limit {}; KAVEON_EXCHANGE_MAX_ENTRIES)",
+                self.max_entries
+            ));
         }
         let bytes = encoded.len() as u64;
         let query = chunk.identity.task_id.query_id.clone();
@@ -406,6 +434,28 @@ mod tests {
             payload: vec![1, 2, 3].into(),
         }
     }
+
+    #[test]
+    fn disk_exchange_entry_quota_is_configurable_and_released_entries_make_room() {
+        let root = std::env::temp_dir().join(format!(
+            "kaveon-disk-exchange-entry-limit-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = DiskExchangeStore::with_limits_and_reclaim(&root, 1024, 1024, 1, true).unwrap();
+        let first = chunk();
+        let mut second = chunk();
+        second.identity.task_id.partition = 1;
+
+        store.insert(first.clone()).unwrap();
+        let error = store.insert(second.clone()).unwrap_err();
+        assert!(error.contains("KAVEON_EXCHANGE_MAX_ENTRIES"));
+        assert!(store.remove(&first.identity).unwrap());
+        store.insert(second).unwrap();
+        store.finish_query("query");
+        drop(store);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn retained_download_survives_query_cleanup_and_releases_disk() {
         use futures::StreamExt;

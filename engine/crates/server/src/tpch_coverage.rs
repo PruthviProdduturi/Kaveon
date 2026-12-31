@@ -916,7 +916,8 @@ impl Fixture {
         crate::planner::qualify_tables(&mut plan, "tpch", "tiny");
         let plan = kaveon_optim::binder::bind(plan, &self.manager)?;
         let plan = kaveon_optim::rules::push_filter_down(plan);
-        Ok(kaveon_optim::rules::push_projection_down(plan))
+        let plan = kaveon_optim::rules::push_projection_down(plan);
+        Ok(plan)
     }
 
     /// Execute one statement through the node-local planner and through
@@ -1072,6 +1073,21 @@ fn like_special_requests(comment: &str) -> bool {
     comment
         .find("special")
         .is_some_and(|start| comment[start + "special".len()..].contains("requests"))
+}
+
+#[test]
+fn q17_correlated_scalar_avg_survives_reversed_comma_join_key() {
+    let fixture = Fixture::new("q17-join-orientation");
+    let sql = statements()
+        .into_iter()
+        .find(|(id, _)| id == "q17")
+        .map(|(_, sql)| sql)
+        .expect("TPC-H Q17 fixture query");
+
+    let answers = fixture.run(&sql).expect("Q17 executes in both modes");
+    assert_eq!(answers.local.len(), 1);
+    assert_eq!(answers.distributed.len(), 1);
+    assert_eq!(answers.local, answers.distributed);
 }
 
 #[test]

@@ -4,7 +4,7 @@ export const metadata = { title: "Engine Memory" };
 
 export default function EngineMemoryDocs() {
   return <div className="docs-prose">
-    <PageHeader eyebrow="Engine" title="Engine memory management" lead="Kaveon reserves retained execution state against explicit query budgets and fails closed when a bounded operator cannot continue safely." />
+    <PageHeader eyebrow="Kaveon Engine" title="Memory and resource controls" lead="Kaveon reserves retained execution state against explicit query budgets and fails closed when a bounded operator cannot continue safely." />
     <Callout type="warn"><strong>Qualification boundary:</strong> coordinator and worker execution propagate query budgets into retained operator state. Logical reservations are not a universal process RSS ceiling: decoders, runtime overhead, and retained caller buffers require separate limits and measurement.</Callout>
 
     <h2>Budget hierarchy</h2>
@@ -26,6 +26,6 @@ export default function EngineMemoryDocs() {
 
     <h2>What remains</h2>
     <p>Pressure and worker-loss fixtures provide local evidence, including fail-closed skew and disk-quota cases. High-cardinality distributed aggregation, full pipeline backpressure, sustained soak tests, and cloud fault testing remain qualification gates. Do not equate a configured query budget with a hard process RSS limit.</p>
-    <Pager prev={{ href: "/docs/engine/storage", title: "Storage & Catalogs" }} next={{ href: "/docs/sql-compatibility", title: "SQL Compatibility" }} />
+    <Pager prev={{ href: "/docs/engine/storage", title: "Storage and catalogs" }} next={{ href: "/docs/engine/configuration", title: "Configuration" }} />
   </div>;
 }

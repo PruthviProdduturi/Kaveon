@@ -26,6 +26,8 @@ export type DocsGroup = {
   /** Section landing page opened by clicking its name; the adjacent control expands its pages. */
   href: `/docs${string}`;
   items: readonly DocsItem[];
+  /** Optional named page groups for sections with a deeper documentation hierarchy. */
+  sections?: readonly { label: string; items: readonly DocsItem[] }[];
 };
 
 export const DOCS_NAV: readonly DocsGroup[] = [
@@ -86,17 +88,41 @@ export const DOCS_NAV: readonly DocsGroup[] = [
     label: "Engine",
     href: "/docs/engine",
     items: [
-      { title: "Overview", href: "/docs/engine", description: "Start here for the Engine architecture, local run instructions, and documentation map.", keywords: ["engine", "overview", "rust", "parquet", "cli"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Capabilities", href: "/docs/engine/capabilities", description: "See available Engine features, tested boundaries, and coming-soon work.", keywords: ["features", "status", "qualification"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Qualification boundaries", href: "/docs/engine/qualification", description: "Understand capability limits and how release-specific qualification is scoped.", keywords: ["release", "scope", "reliability"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Architecture", href: "/docs/engine/architecture", description: "Understand the coordinator, workers, startup, and service boundaries.", keywords: ["coordinator", "worker", "startup"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Query optimization", href: "/docs/engine/optimizer", description: "Understand pushdown, statistics, join choices, plan inspection, and optimizer limits.", keywords: ["optimizer", "statistics", "join order", "explain"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Configuration", href: "/docs/engine/configuration", description: "Configure catalog durability, memory, spill, exchange, cache, storage, and security.", keywords: ["settings", "configuration", "memory", "spill", "cache"], status: "Available", lastVerified: "November 28, 2026" },
-      { title: "Memory and resource controls", href: "/docs/memory", description: "Understand admission, reservations, spill, and current safety boundaries.", keywords: ["memory", "spill", "admission"], status: "Available", lastVerified: "November 22, 2026" },
-      { title: "SQL compatibility", href: "/docs/sql-compatibility", description: "Browse exact query, function, KaveonDB transaction, and metadata boundaries.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "transaction"], status: "Available", lastVerified: "November 28, 2026" },
+      { title: "Kaveon Engine", href: "/docs/engine", description: "The Engine product, execution model, capabilities, and subsystem guides.", keywords: ["engine", "overview", "rust", "distributed", "columnar"], status: "Available", lastVerified: "November 30, 2026" },
+    ],
+    sections: [
+      {
+        label: "System design",
+        items: [
+          { title: "Architecture", href: "/docs/engine/architecture", description: "Query lifecycle, control and data paths, metadata ownership, worker execution, and runtime limits.", keywords: ["coordinator", "worker", "query lifecycle", "exchange", "catalog"], status: "Available", lastVerified: "November 30, 2026" },
+          { title: "Capabilities", href: "/docs/engine/capabilities", description: "Review implemented behavior, planned Engine work, and the evidence still required for broader claims.", keywords: ["capabilities", "roadmap", "coming soon", "qualification"], status: "Available", lastVerified: "November 30, 2026" },
+        ],
+      },
+      {
+        label: "SQL and planning",
+        items: [
+          { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 30, 2026" },
+          { title: "SQL compatibility", href: "/docs/engine/sql-compatibility", description: "Review bounded statement, function, type, result, and error compatibility.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "result types"], status: "Available", lastVerified: "November 30, 2026" },
+        ],
+      },
+      {
+        label: "Execution and data",
+        items: [
+          { title: "Query optimization", href: "/docs/engine/optimizer", description: "Understand pushdown, statistics, join choices, plan inspection, and optimizer limits.", keywords: ["optimizer", "statistics", "join order", "explain"], status: "Available", lastVerified: "November 28, 2026" },
+          { title: "Aggregate cubes", href: "/docs/engine/cubes", description: "Declare bounded dimensions and measures for versioned, scan-free answers to eligible aggregate queries.", keywords: ["cube", "aggregate", "precompute", "ANALYZE", "shape"], status: "Available", lastVerified: "November 30, 2026" },
+          { title: "Distributed runtime", href: "/docs/engine/distributed", description: "Stages, fragments, tasks, exchange, retry, and cancellation.", keywords: ["stage", "fragment", "exchange"], status: "Available", lastVerified: "November 28, 2026" },
+          { title: "Result caching", href: "/docs/engine/caching", description: "Understand cache keys, freshness, limits, and cache controls.", keywords: ["cache", "result cache", "ttl"], status: "Available", lastVerified: "November 29, 2026" },
+          { title: "Storage and catalogs", href: "/docs/engine/storage", description: "Supported lake formats, snapshots, Parquet maintenance, and Engine metadata.", keywords: ["parquet", "delta", "catalog"], status: "Available", lastVerified: "November 30, 2026" },
+          { title: "Memory and resource controls", href: "/docs/engine/memory", description: "Understand query budgets, admission, spill, and the process-memory boundary.", keywords: ["memory", "spill", "admission", "resource"], status: "Available", lastVerified: "November 30, 2026" },
+        ],
+      },
+      {
+        label: "Reference guides",
+        items: [
+          { title: "Configuration", href: "/docs/engine/configuration", description: "Configure storage, memory, spill, exchange, cache, and security settings.", keywords: ["settings", "configuration", "memory", "spill", "cache"], status: "Available", lastVerified: "November 28, 2026" },
+          { title: "Qualification", href: "/docs/engine/qualification", description: "Read what each release has actually been tested to establish.", keywords: ["release", "scope", "reliability"], status: "Available", lastVerified: "November 28, 2026" },
+        ],
+      },
     ],
   },
   {
@@ -123,11 +149,16 @@ export const DOCS_NAV: readonly DocsGroup[] = [
   },
 ] as const;
 
-export const DOCS_ITEMS = DOCS_NAV.flatMap((group) => group.items);
+const groupItems = (group: DocsGroup) => [
+  ...group.items,
+  ...(group.sections ?? []).flatMap((section) => section.items),
+];
+
+export const DOCS_ITEMS = DOCS_NAV.flatMap(groupItems);
 
 export function docsMeta(href: string) {
-  const group = DOCS_NAV.find((candidate) => candidate.items.some((item) => item.href === href));
-  const item = group?.items.find((candidate) => candidate.href === href);
+  const group = DOCS_NAV.find((candidate) => groupItems(candidate).some((item) => item.href === href));
+  const item = group && groupItems(group).find((candidate) => candidate.href === href);
   if (!group || !item) return undefined;
   return {
     group: group.label,

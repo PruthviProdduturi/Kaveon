@@ -17,19 +17,20 @@ export default function EngineSqlDocs() {
     </Callout>
 
     <h2>Available query shapes</h2>
-    <table>
+    <div className="engine-table-scroll"><table className="engine-scope-table">
       <thead><tr><th>Area</th><th>Available scope</th></tr></thead>
       <tbody>
-        <tr><td>Read queries</td><td><code>SELECT</code>, strict column projection, aliases, filters, grouping, <code>HAVING</code>, ordering, null placement, <code>LIMIT</code>, <code>OFFSET</code>, and bounded <code>FETCH</code> forms.</td></tr>
-        <tr><td>Aggregates</td><td><code>COUNT</code>, <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code>, exact distinct aggregates, aggregate filters, and documented approximate statistics functions.</td></tr>
-        <tr><td>Joins</td><td>Inner, left, right, full, cross, semi, and anti joins. Equality-key joins can repartition or broadcast; bounded residual and correlated forms have narrower rules.</td></tr>
-        <tr><td>Nested queries</td><td>CTEs, derived tables, uncorrelated scalar subqueries, and selected decorrelated scalar, membership, and existence forms. A bounded linear integer recursive CTE is supported; general recursive graphs are not.</td></tr>
-        <tr><td>Windows and sets</td><td>Ranking, value, and aggregate windows with supported frames; <code>QUALIFY</code>; <code>UNION</code>, <code>INTERSECT</code>, and <code>EXCEPT</code> including documented multiplicity forms.</td></tr>
-        <tr><td>Expressions and types</td><td>Conditional, comparison, numeric, string, date/time, array, map, row, and JSON expressions for the types and combinations listed in the compatibility reference.</td></tr>
-        <tr><td>Plans and metadata</td><td><code>EXPLAIN</code>, measured <code>EXPLAIN ANALYZE</code>, catalog DDL, <code>DESCRIBE</code>, and metadata discovery through the supported Engine interfaces.</td></tr>
+        <tr><td><strong>Read queries</strong></td><td><code>SELECT</code>, strict column projection, aliases, filters, grouping, <code>HAVING</code>, ordering, null placement, <code>LIMIT</code>, <code>OFFSET</code>, and bounded <code>FETCH</code> forms.</td></tr>
+        <tr><td><strong>Aggregates</strong></td><td><code>COUNT</code>, <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code>, exact distinct aggregates, aggregate filters, and documented approximate statistics functions.</td></tr>
+        <tr><td><strong>Joins</strong></td><td>Inner, left, right, full, cross, semi, and anti joins. Equality-key joins can repartition or broadcast; bounded residual and correlated forms have narrower rules.</td></tr>
+        <tr><td><strong>Nested queries</strong></td><td>CTEs, derived tables, uncorrelated scalar subqueries, and selected decorrelated scalar, membership, and existence forms. A bounded linear integer recursive CTE is supported; general recursive graphs are not.</td></tr>
+        <tr><td><strong>Windows and sets</strong></td><td>Ranking, value, and aggregate windows with supported frames; <code>QUALIFY</code>; <code>UNION</code>, <code>INTERSECT</code>, and <code>EXCEPT</code> including documented multiplicity forms.</td></tr>
+        <tr><td><strong>Expressions and types</strong></td><td>Conditional, comparison, numeric, string, date/time, array, map, row, and JSON expressions for the types and combinations listed in the compatibility reference.</td></tr>
+        <tr><td><strong>Plans and metadata</strong></td><td><code>EXPLAIN</code>, measured <code>EXPLAIN ANALYZE</code>, <code>ANALYZE</code>, <code>SHOW STATS</code>, <code>DESCRIBE</code>, catalog DDL, and metadata discovery through supported Engine interfaces.</td></tr>
+        <tr><td><strong>Parquet maintenance</strong></td><td>Admin-only <code>OPTIMIZE</code> compacts and rewrites selected Parquet files using their registered layout. Delta and Iceberg rewrites are rejected; their transaction logs are not written by the Engine.</td></tr>
       </tbody>
-    </table>
-    <p>Each entry has a finite semantic boundary. For exact functions, types, null behavior, and rejected forms, see the <a href="/docs/sql-compatibility">SQL compatibility reference</a>.</p>
+    </table></div>
+    <p>Each entry has a finite semantic boundary. For exact functions, types, null behavior, and rejected forms, see the <a href="/docs/engine/sql-compatibility">SQL compatibility reference</a>.</p>
 
     <h2>Example</h2>
     <Code lang="sql">{`SELECT region,
@@ -53,7 +54,7 @@ LIMIT 20;`}</Code>
 
     <h2>Explicit boundaries</h2>
     <ul>
-      <li>General table-changing SQL such as <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, and <code>MERGE</code> is not part of the analytical SQL surface. Product-record writes use KaveonDB&apos;s transaction API.</li>
+      <li>General lake-table DML such as <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, and <code>MERGE</code> is not part of the analytical SQL surface. <code>OPTIMIZE</code> is the bounded Parquet-maintenance exception; it does not mutate Delta or Iceberg tables. Product-record writes use KaveonDB&apos;s transaction API.</li>
       <li>General recursive CTE graphs, arbitrary correlated subqueries, table-valued functions, and unrestricted <code>APPLY</code> remain unsupported; only listed bounded forms execute.</li>
       <li>Non-equality predicates can be evaluated for supported inner joins, but outer-join residual predicates have narrower binding rules. See the compatibility reference before relying on a complex <code>ON</code> clause.</li>
       <li>Some mixed-key and parallel window shapes, complex-type combinations, decimal edges, and date/time edge cases remain outside the qualified surface.</li>
@@ -63,6 +64,6 @@ LIMIT 20;`}</Code>
       rather than treated as available because it parses.
     </Callout>
 
-    <Pager prev={{ href: "/docs/engine/architecture", title: "Engine Architecture" }} next={{ href: "/docs/engine/distributed", title: "Distributed Runtime" }} />
+    <Pager prev={{ href: "/docs/engine/architecture", title: "Architecture" }} next={{ href: "/docs/engine/sql-compatibility", title: "SQL compatibility" }} />
   </div>;
 }

@@ -1025,6 +1025,7 @@ mod tests {
                     predicate: None,
                     listing: None,
                     assigned_splits: Vec::new(),
+                    batch_size_rows: None,
                 }),
             }],
         };

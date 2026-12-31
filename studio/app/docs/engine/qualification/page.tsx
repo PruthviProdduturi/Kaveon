@@ -5,7 +5,7 @@ export const metadata = { title: "Engine Qualification" };
 export default function EngineQualificationDocs() {
   return <div className="docs-prose">
     <PageHeader
-      eyebrow="Engine"
+      eyebrow="Kaveon Engine"
       title="Qualification boundaries"
       lead="How to read Engine capability claims and what deployment-specific qualification must establish."
     />
@@ -13,16 +13,16 @@ export default function EngineQualificationDocs() {
     <Callout type="note">
       <strong>Qualification is tied to a release.</strong> A result applies only to the tested build, query corpus,
       storage path, identity configuration, and worker shape. It does not make untested features production-qualified.
-      Per-run reports and deployment identifiers belong in the release record, not the product manual.
+      Per-run reports and deployment identifiers belong in the release record, not the public product documentation.
     </Callout>
 
     <h2>What qualification must cover</h2>
-    <table><thead><tr><th>Area</th><th>Scope to qualify</th><th>What a passing result does not imply</th></tr></thead><tbody>
+    <div className="engine-table-scroll"><table><thead><tr><th>Area</th><th>Scope to qualify</th><th>What a passing result does not imply</th></tr></thead><tbody>
       <tr><td>SQL semantics</td><td>Supported syntax, types, values, errors, and client-visible result metadata.</td><td>Unlisted syntax or every possible combination of supported features.</td></tr>
       <tr><td>Distributed execution</td><td>Correctness and resource behavior for the query shapes, worker counts, and workload concurrency being offered.</td><td>Unmeasured cluster sizes, workload mixes, or latency targets.</td></tr>
       <tr><td>Storage and identity</td><td>Provider, format, credential path, authorization changes, and the read/write operations being offered.</td><td>Other providers, credential rotation, or storage-fault recovery.</td></tr>
       <tr><td>Operations</td><td>Restart, cancellation, worker loss, persistence, upgrade, backup, restore, and rollback scenarios in scope.</td><td>Failure modes that were not exercised or multi-coordinator guarantees.</td></tr>
-    </tbody></table>
+    </tbody></table></div>
 
     <h2>How to compare engines</h2>
     <ol>
@@ -55,9 +55,9 @@ export default function EngineQualificationDocs() {
     <h2>Release records</h2>
     <p>For each release, keep the build identity, test procedures, results, and environment details in its internal
       qualification record. Publish a concise version and scope summary only when a claim needs substantiation.
-      The <a href="/docs/engine/sql">SQL guide</a>, <a href="/docs/engine/storage">storage guide</a>, and
-      <a href="/docs/engine/distributed">distributed runtime guide</a> define the behavior that the release checks should cover.</p>
+      <a href="/docs/engine/sql">SQL and execution</a>, <a href="/docs/engine/storage">Storage and catalogs</a>, and
+      <a href="/docs/engine/distributed">Distributed runtime</a> define the behavior that release checks should cover.</p>
 
-    <Pager prev={{ href: "/docs/engine/capabilities", title: "Engine capabilities" }} next={{ href: "/docs/engine/architecture", title: "Architecture" }} />
+    <Pager prev={{ href: "/docs/engine/configuration", title: "Configuration" }} />
   </div>;
 }

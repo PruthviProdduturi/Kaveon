@@ -1,0 +1,48 @@
+# Isolated two-worker comparison profile. These selectors must resolve to
+# temporary benchmark-only AKS node pools; never point this release at the
+# live `system` or `kaveon-worker` nodes.
+environment: aks-benchmark
+serviceAccountName: kaveon-engine
+serviceAccount:
+  create: false
+credentialsSecret: kaveon-benchmark-engine-engine-auth
+tlsSecret: kaveon-benchmark-engine-engine-tls
+coordinator:
+  replicas: 1
+  nodeSelector:
+    # Remove the chart's default production system-pool selector; this
+    # isolated coordinator must run on the dedicated benchmark pool.
+    kubernetes.azure.com/agentpool: null
+    workload: kaveon-benchmark-coordinator
+  tolerations:
+    - key: kaveon.io/benchmark
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  resources:
+    requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}
+    limits: {cpu: "3", memory: 11Gi, ephemeral-storage: 8Gi}
+  memory:
+    defaultQueryLimitBytes: "536870912"
+    queryLimitBytes: "1073741824"
+    admissionLimitBytes: "2147483648"
+workers:
+  replicas: 2
+  # A/B setting for exact grouped aggregates over object-store Delta. The
+  # production chart remains serial unless broader qualification justifies a
+  # different default.
+  objectDeltaParallelReaders: 4
+  nodeSelector:
+    workload: kaveon-benchmark-worker
+  tolerations:
+    - key: kaveon.io/benchmark
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+  resources:
+    requests: {cpu: "1", memory: 3Gi, ephemeral-storage: 4Gi}
+    limits: {cpu: "3200m", memory: 11Gi, ephemeral-storage: 24Gi}
+  memory:
+    defaultQueryLimitBytes: "1073741824"
+    queryLimitBytes: "3221225472"
+    admissionLimitBytes: "8589934592"

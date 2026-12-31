@@ -267,7 +267,7 @@ reader counters, not inferred rows for a parent operator. Diagnostics also
 include optional `filter_selectivity` (`admitted / examined`) when the
 examined count is nonzero; ambiguous mappings are intentionally omitted.
 
-For Trino clients that follow absolute result-page URLs, set `KAVEON_TRINO_PUBLIC_ORIGIN` on the coordinator to the address the client uses, which defaults to `http://localhost:8081` in local Docker Compose. Use the public HTTPS origin when an Engine proxy terminates TLS. The coordinator uses that origin for result, information, and cancellation links. With the setting unset, links remain relative. The origin has no path, query string, or credentials.
+Trino-compatible clients follow absolute result-page URLs. Set `KAVEON_TRINO_PUBLIC_ORIGIN` on the coordinator to the origin reachable by those clients when Engine is behind Docker port mapping, a proxy, or ingress. The main local Docker Compose stack sets `http://localhost:8081`; the standalone Engine Compose file sets `http://127.0.0.1:8080`. The Engine Helm chart defaults to the coordinator's in-cluster service origin, so external clients need an explicitly configured public HTTPS origin. If unset, the coordinator falls back to its advertised URI and then discovery URI; either may be internal-only. The coordinator uses the selected origin for result, information, and cancellation links and never trusts an arbitrary request `Host` header. The origin has no path, query string, or credentials.
 
 ### Catalog statements
 

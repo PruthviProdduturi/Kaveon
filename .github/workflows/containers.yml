@@ -44,6 +44,20 @@ jobs:
         run: docker compose build
       - name: Start and await the complete stack
         run: docker compose up --detach --wait --wait-timeout 180
+
+      - name: Start the pinned Trino 483 reference
+        run: docker compose -f engine/qualification/compose.yml up --detach --wait trino
+
+      - name: Install the pinned Trino Python client
+        run: python -m pip install trino==0.339.0
+
+      - name: Check the stock Trino client result contract
+        run: >-
+          python engine/qualification/trino_client_contract.py
+          --kaveon http://127.0.0.1:8081
+          --trino http://127.0.0.1:18080
+          --output tmp/qualification-trino-client/report.json
+
       - name: Smoke-test public endpoints
         run: |
           curl --fail http://localhost:3000/docs
@@ -55,3 +69,7 @@ jobs:
       - name: Stop test stack
         if: always()
         run: docker compose down --volumes
+
+      - name: Stop Trino reference
+        if: always()
+        run: docker compose -f engine/qualification/compose.yml down --remove-orphans

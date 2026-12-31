@@ -80,6 +80,9 @@ spec:
 {{ range $role := list "coordinator" "worker" }}
 {{ $isCoordinator := eq $role "coordinator" }}
 {{ $settings := ternary $.Values.coordinator $.Values.workers $isCoordinator }}
+{{ $defaultQueryLimit := $settings.memory.defaultQueryLimitBytes | default $settings.memory.queryLimitBytes }}
+{{ if le (int64 $settings.memory.queryLimitBytes) 0 }}{{ fail (printf "%s.memory.queryLimitBytes must be positive" $role) }}{{ end }}
+{{ if or (le (int64 $defaultQueryLimit) 0) (gt (int64 $defaultQueryLimit) (int64 $settings.memory.queryLimitBytes)) }}{{ fail (printf "%s.memory.defaultQueryLimitBytes must be positive and no greater than queryLimitBytes" $role) }}{{ end }}
 {{ $credentials := $.Values.credentialsSecret }}
 {{ if and $isCoordinator $.Values.coordinator.credentialsSecret }}{{ $credentials = $.Values.coordinator.credentialsSecret }}{{ end }}
 {{ $roleDigest := $digest }}
@@ -121,6 +124,10 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       nodeSelector:
         {{- toYaml $settings.nodeSelector | nindent 8 }}
+      {{- with $settings.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if not $isCoordinator }}
       affinity:
         podAntiAffinity:
@@ -213,6 +220,10 @@ spec:
               {{- else }}
               value: "https://$(POD_NAME).{{ $service }}.{{ $.Release.Namespace }}.svc.cluster.local:8080"
               {{- end }}
+            {{- if $isCoordinator }}
+            - name: KAVEON_TRINO_PUBLIC_ORIGIN
+              value: {{ $.Values.trinoPublicOrigin | default (printf "https://%s.%s.svc.cluster.local:8080" $service $.Release.Namespace) | quote }}
+            {{- end }}
             - name: KAVEON_SECURITY_JSON
               valueFrom: {secretKeyRef: {name: {{ $credentials }}, key: security.json}}
             {{- if and $isCoordinator $.Values.studioUrl }}
@@ -267,6 +278,8 @@ spec:
               value: {{ $settings.exchange.diskLimitBytes | quote }}
             - name: KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES
               value: {{ $settings.exchange.queryDiskLimitBytes | quote }}
+            - name: KAVEON_EXCHANGE_MAX_ENTRIES
+              value: {{ $settings.exchange.maxEntries | quote }}
             {{- if not $isCoordinator }}
             # Received exchange payloads spool here; the directory must exist.
             - name: KAVEON_IPC_SPOOL_ROOT
@@ -278,8 +291,14 @@ spec:
               value: {{ $.Values.spillDiskLimitBytes | quote }}
             - name: KAVEON_QUERY_MEMORY_LIMIT_BYTES
               value: {{ $settings.memory.queryLimitBytes | quote }}
+            - name: KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES
+              value: {{ $defaultQueryLimit | quote }}
             - name: KAVEON_MEMORY_ADMISSION_LIMIT_BYTES
               value: {{ $settings.memory.admissionLimitBytes | quote }}
+            {{- if not $isCoordinator }}
+            - name: KAVEON_OBJECT_DELTA_PARALLEL_READERS
+              value: {{ $.Values.workers.objectDeltaParallelReaders | default 1 | quote }}
+            {{- end }}
           resources:
             {{- toYaml $settings.resources | nindent 12 }}
           startupProbe:

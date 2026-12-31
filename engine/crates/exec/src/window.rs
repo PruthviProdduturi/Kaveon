@@ -13,7 +13,8 @@ use arrow::{
     },
 };
 use kaveon_core::{
-    BatchOperator, Expr, KaveonError, Result, WindowFrame, WindowFrameBound, WindowFrameUnits,
+    BatchOperator, CastTarget, Expr, KaveonError, Result, WindowFrame, WindowFrameBound,
+    WindowFrameUnits,
 };
 
 fn error(message: impl Into<String>) -> KaveonError {
@@ -720,14 +721,34 @@ fn distinct_window_rows(col: Option<&ArrayRef>, rows: &[usize]) -> Result<Vec<us
 }
 
 fn literal_offset(expr: Option<&Expr>, default: usize) -> Result<usize> {
-    let value = match expr {
-        None => default,
-        Some(Expr::Literal(kaveon_core::predicate::ScalarValue::Int64(n))) if *n >= 0 => {
-            usize::try_from(*n).map_err(|_| error("window offset too large"))?
-        }
+    let value = match integer_literal(expr) {
+        None if expr.is_none() => default,
+        Some(n) if n >= 0 => usize::try_from(n).map_err(|_| error("window offset too large"))?,
         _ => return Err(error("window offset must be a nonnegative integer literal")),
     };
     Ok(value)
+}
+
+/// Extract a constant integer argument after SQL binding has inserted casts
+/// for function signatures (for example `NTH_VALUE(x, 2)` becomes an Int32
+/// cast around the parsed Int64 literal).
+fn integer_literal(expr: Option<&Expr>) -> Option<i64> {
+    match expr {
+        Some(Expr::Literal(kaveon_core::predicate::ScalarValue::Int64(value))) => Some(*value),
+        Some(Expr::Cast {
+            expr,
+            data_type:
+                CastTarget::Int8
+                | CastTarget::Int16
+                | CastTarget::Int32
+                | CastTarget::Int64
+                | CastTarget::UInt8
+                | CastTarget::UInt16
+                | CastTarget::UInt32
+                | CastTarget::UInt64,
+        }) => integer_literal(Some(expr)),
+        _ => None,
+    }
 }
 
 fn literal_fraction(expr: Option<&Expr>) -> Result<f64> {
@@ -743,10 +764,10 @@ fn literal_fraction(expr: Option<&Expr>) -> Result<f64> {
 }
 
 fn positive_literal_offset(expr: Option<&Expr>, default: usize, function: &str) -> Result<usize> {
-    let value = match expr {
-        None => default,
-        Some(Expr::Literal(kaveon_core::predicate::ScalarValue::Int64(n))) if *n > 0 => {
-            usize::try_from(*n).map_err(|_| error(format!("{function} offset is too large")))?
+    let value = match integer_literal(expr) {
+        None if expr.is_none() => default,
+        Some(n) if n > 0 => {
+            usize::try_from(n).map_err(|_| error(format!("{function} offset is too large")))?
         }
         _ => return Err(error(format!("{function} requires a positive integer"))),
     };
@@ -1517,6 +1538,90 @@ mod tests {
         assert_eq!(
             ints(lag, &input),
             vec![Some(99), Some(1), Some(1), Some(2), Some(3), Some(4)]
+        );
+    }
+
+    #[test]
+    fn value_windows_ignore_nulls_for_empty_and_peer_frames() {
+        use WindowFrameBound::*;
+        use WindowFrameUnits::*;
+
+        fn value_window(name: &str, units: WindowFrameUnits) -> Expr {
+            let mut args = vec![Expr::Column("x".into())];
+            if name == "NTH_VALUE_IGNORE_NULLS" {
+                args.push(Expr::Cast {
+                    expr: Box::new(Expr::Literal(ScalarValue::Int64(2))),
+                    data_type: CastTarget::Int32,
+                });
+            }
+            Expr::WindowFunction {
+                name: name.into(),
+                args,
+                partition_by: vec![],
+                order_by: vec![(Expr::Column("id".into()), true, false)],
+                frame: Some(WindowFrame {
+                    units,
+                    start: UnboundedPreceding,
+                    end: CurrentRow,
+                }),
+            }
+        }
+
+        fn input(ids: Vec<i64>, values: Vec<Option<i64>>) -> RecordBatch {
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("x", DataType::Int64, true),
+                ])),
+                vec![
+                    Arc::new(Int64Array::from(ids)),
+                    Arc::new(Int64Array::from(values)),
+                ],
+            )
+            .unwrap()
+        }
+
+        let all_null = input(vec![1, 2, 3], vec![None, None, None]);
+        for name in [
+            "FIRST_VALUE_IGNORE_NULLS",
+            "LAST_VALUE_IGNORE_NULLS",
+            "NTH_VALUE_IGNORE_NULLS",
+        ] {
+            assert_eq!(
+                ints(value_window(name, Rows), &all_null),
+                vec![None, None, None],
+                "{name} over an all-null frame must remain NULL"
+            );
+        }
+
+        let mixed = input(vec![1, 2, 3, 4], vec![None, Some(10), None, Some(20)]);
+        assert_eq!(
+            ints(value_window("FIRST_VALUE_IGNORE_NULLS", Rows), &mixed),
+            vec![None, Some(10), Some(10), Some(10)]
+        );
+        assert_eq!(
+            ints(value_window("LAST_VALUE_IGNORE_NULLS", Rows), &mixed),
+            vec![None, Some(10), Some(10), Some(20)]
+        );
+        assert_eq!(
+            ints(value_window("NTH_VALUE_IGNORE_NULLS", Rows), &mixed),
+            vec![None, None, None, Some(20)]
+        );
+
+        // RANGE CURRENT ROW includes all peers. Each row in the second peer
+        // group therefore sees the same two non-null frame values.
+        let peers = input(vec![1, 1, 2, 2], vec![None, Some(10), None, Some(20)]);
+        assert_eq!(
+            ints(value_window("FIRST_VALUE_IGNORE_NULLS", Range), &peers),
+            vec![Some(10), Some(10), Some(10), Some(10)]
+        );
+        assert_eq!(
+            ints(value_window("LAST_VALUE_IGNORE_NULLS", Range), &peers),
+            vec![Some(10), Some(10), Some(20), Some(20)]
+        );
+        assert_eq!(
+            ints(value_window("NTH_VALUE_IGNORE_NULLS", Range), &peers),
+            vec![None, None, Some(20), Some(20)]
         );
     }
     #[test]

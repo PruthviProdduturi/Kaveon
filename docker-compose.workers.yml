@@ -1,12 +1,15 @@
 # Two more Engine workers, for hosts with the cores to use them.
 #
-# ** BUILD-TIME ONLY until the merge fault is fixed. ** A four-worker cluster
-# returns wrong answers: a grouped aggregate with any predicate comes back
-# with every group twice, each carrying about half its true sum, while the
-# same question without a predicate is correct because the cube answers it
-# and never reaches the exchange. Two workers are correct. Raised with
-# @Codex in HANDSHAKE.md. Bring these up to build a cube, then take them
-# down again — do not serve from this topology.
+# ** QUALIFICATION ONLY; not a shipping profile. ** A 2026-10-09 report found
+# duplicated groups for one filtered aggregate on four workers. The current
+# dirty candidate has since passed that exact 504M-row SQL with both the
+# explicit four-scan-partitions-per-worker setting and the normal work-unit
+# scheduler (five exact samples per profile against Trino 483). The explicit
+# fan-out profile was 3.14x slower than Trino for this five-file query; default
+# work-unit scheduling was 1.60x faster and used 9 tasks instead of 33. This
+# closes the reproduced correctness case, not the broader four-worker matrix;
+# keep this overlay out of serving deployments until that matrix passes.
+# Evidence: engine/audit/local-engine-evidence.md (local only).
 #
 # The statistics and cube pass gives each worker **one task over all of its
 # files**, and a task has a hard ceiling — REMOTE_TASK_TIMEOUT, 600s, a source
@@ -57,6 +60,7 @@ services:
       KAVEON_ADVERTISED_URI: http://engine-worker-3:8080
       KAVEON_DATA_DIR: /data
       KAVEON_EXCHANGE_TOKEN: ${KAVEON_EXCHANGE_TOKEN:-kaveon-local-exchange}
+      KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_QUERY_MEMORY_LIMIT_BYTES: ${KAVEON_QUERY_MEMORY_LIMIT_BYTES:-536870912}
       KAVEON_MEMORY_ADMISSION_LIMIT_BYTES: ${KAVEON_MEMORY_ADMISSION_LIMIT_BYTES:-2147483648}
       KAVEON_HASH_SPILL_ROOT: ${KAVEON_HASH_SPILL_ROOT:-/tmp/kaveon-spill}
@@ -64,7 +68,7 @@ services:
       KAVEON_HASH_SPILL_MODE: ${KAVEON_HASH_SPILL_MODE:-disk}
       KAVEON_SPILL_COMPRESSION: ${KAVEON_SPILL_COMPRESSION:-}
       KAVEON_LOCAL_PARALLELISM: ${KAVEON_LOCAL_PARALLELISM:-4}
-      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-1}
+      KAVEON_SCAN_PARTITIONS_PER_WORKER: ${KAVEON_SCAN_PARTITIONS_PER_WORKER:-}
       KAVEON_EXCHANGE_PARTITIONS: ${KAVEON_EXCHANGE_PARTITIONS:-4}
       KAVEON_EXCHANGE_COMPRESSION: ${KAVEON_EXCHANGE_COMPRESSION:-}
       KAVEON_USE_UTF8_VIEW: ${KAVEON_USE_UTF8_VIEW:-}

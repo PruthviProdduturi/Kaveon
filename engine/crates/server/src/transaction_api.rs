@@ -565,6 +565,57 @@ impl TransactionRegistry {
                     expanded.push(command);
                 }
             }
+            // A batch of independent typed-row creates can be prepared once:
+            // unlike updates/upserts, each row is fully described by its
+            // command and has no dependency on an earlier staged row. The
+            // general path below stages one command at a time so later
+            // statements can observe earlier writes; doing that for a large
+            // VALUES batch repeatedly revalidates the growing write set.
+            // Fall back whenever a key already exists or repeats in this
+            // batch, preserving the sequential no-op/conflict behavior.
+            if !expanded.is_empty()
+                && expanded.iter().all(|command| {
+                    matches!(
+                        command,
+                        kaveon_sql::parser::ProductDmlCommand::Create { kind, .. }
+                            if kind == "typed_row"
+                    )
+                })
+            {
+                let base = session.transaction.snapshot();
+                let mut seen = BTreeSet::new();
+                let mut changes = Vec::with_capacity(expanded.len());
+                let mut can_batch = true;
+                for command in &expanded {
+                    let kaveon_sql::parser::ProductDmlCommand::Create {
+                        id, document_json, ..
+                    } = command
+                    else {
+                        unreachable!("batch shape was checked above")
+                    };
+                    let (table, row) = typed_row_document(id, document_json, owner, 1)?;
+                    let key = (table.clone(), row.primary_key.clone());
+                    if base
+                        .typed_rows
+                        .get(&table)
+                        .is_some_and(|rows| rows.contains_key(&row.primary_key))
+                        || !seen.insert(key)
+                    {
+                        can_batch = false;
+                        break;
+                    }
+                    changes.push(CatalogChange::InsertTypedRow { table, row });
+                }
+                if can_batch {
+                    session
+                        .transaction
+                        .stage_all(changes)
+                        .map_err(|error| RegistryError::Invalid(error.to_string()))?;
+                    session.expires_at = Instant::now() + self.ttl;
+                    let snapshot = session.transaction.snapshot().clone();
+                    return Ok((snapshot, expanded.clone(), vec![None; expanded.len()]));
+                }
+            }
             let mut staged_commands = Vec::new();
             let mut deleted_documents = Vec::new();
             for command in expanded {
@@ -4133,6 +4184,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_concurrent_commit_returns_http_conflict_and_preserves_winner() {
+        let (registry, catalog) = registry().await;
+        let winner = registry.begin("alice").await.unwrap();
+        let stale = registry.begin("alice").await.unwrap();
+        for transaction_id in [&winner.transaction_id, &stale.transaction_id] {
+            registry
+                .stage("alice", transaction_id, stage_request("users"))
+                .await
+                .unwrap();
+        }
+
+        let winner_response = commit_transaction(&registry, "alice", &winner.transaction_id).await;
+        assert_eq!(winner_response.status(), StatusCode::OK);
+
+        let stale_response = commit_transaction(&registry, "alice", &stale.transaction_id).await;
+        assert_eq!(stale_response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(stale_response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": "transaction conflict"})
+        );
+
+        let current = catalog.read_current().await.unwrap();
+        assert_eq!(current.tables.len(), 1);
+        assert!(current.tables.contains_key("app.users"));
+    }
+
+    #[tokio::test]
     async fn another_principal_cannot_observe_or_end_a_session() {
         let (registry, _) = registry().await;
         let begun = registry.begin("alice").await.unwrap();
@@ -4792,6 +4873,129 @@ mod tests {
                 .product_record(ProductRecordKind::Dataset, "orders")
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn tsql_transaction_aliases_commit_and_rollback_product_records_atomically() {
+        let (registry, catalog) = registry().await;
+
+        let begin = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "BEGIN TRANSACTION".into(),
+                transaction_id: None,
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(begin.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(begin.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let begin_value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let committed_transaction = begin_value["transaction_id"]
+            .as_str()
+            .expect("BEGIN returns a transaction id")
+            .to_owned();
+
+        let insert = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('committed', '{"name":"Committed"}')"#.into(),
+                transaction_id: Some(committed_transaction.clone()),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(insert.status(), StatusCode::OK);
+        assert!(
+            catalog
+                .read_current()
+                .await
+                .unwrap()
+                .product_record(ProductRecordKind::Dataset, "committed")
+                .unwrap()
+                .is_none(),
+            "uncommitted changes must not be visible in the catalog snapshot"
+        );
+
+        let commit = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "COMMIT TRANSACTION".into(),
+                transaction_id: Some(committed_transaction),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(commit.status(), StatusCode::OK);
+
+        let begin = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "BEGIN TRAN".into(),
+                transaction_id: None,
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(begin.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(begin.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let begin_value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let rolled_back_transaction = begin_value["transaction_id"]
+            .as_str()
+            .expect("BEGIN returns a transaction id")
+            .to_owned();
+
+        let insert = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: r#"INSERT INTO kaveon.product.datasets (id, document_json) VALUES ('rolled-back', '{"name":"Rolled back"}')"#.into(),
+                transaction_id: Some(rolled_back_transaction.clone()),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(insert.status(), StatusCode::OK);
+
+        let rollback = execute_sql_request(
+            &registry,
+            "alice",
+            SqlTransactionRequest {
+                sql: "ROLLBACK TRANSACTION".into(),
+                transaction_id: Some(rolled_back_transaction),
+                parameters: vec![],
+                named_parameters: HashMap::new(),
+            },
+        )
+        .await;
+        assert_eq!(rollback.status(), StatusCode::NO_CONTENT);
+
+        let snapshot = catalog.read_current().await.unwrap();
+        assert!(
+            snapshot
+                .product_record(ProductRecordKind::Dataset, "committed")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            snapshot
+                .product_record(ProductRecordKind::Dataset, "rolled-back")
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -8131,6 +8335,70 @@ mod tests {
         assert_eq!(
             catalog.read_current().await.unwrap().typed_rows["app.users"]["u-1"].revision,
             5
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_typed_row_create_batch_stages_atomically() {
+        fn create(id: &str, owner: &str) -> ProductDmlCommand {
+            ProductDmlCommand::Create {
+                kind: "typed_row".into(),
+                id: id.into(),
+                document_json: serde_json::json!({
+                    "table": "app.users",
+                    "primary_key": id,
+                    "revision": 1,
+                    "owner_principal": owner,
+                    "columns": {"name": {"type": "string", "value": id}},
+                    "unique_keys": {"name": id},
+                })
+                .to_string(),
+            }
+        }
+
+        let (registry, catalog) = registry().await;
+        let begun = registry.begin("alice").await.unwrap();
+        let (preview, staged, _) = registry
+            .stage_product_commands(
+                "alice",
+                &begun.transaction_id,
+                vec![create("u-1", "alice"), create("u-2", "alice")],
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(staged.len(), 2);
+        assert_eq!(preview.typed_rows["app.users"].len(), 2);
+        assert_eq!(
+            registry
+                .take("alice", &begun.transaction_id)
+                .await
+                .unwrap()
+                .staged_change_count(),
+            2
+        );
+        assert!(catalog.read_current().await.unwrap().typed_rows.is_empty());
+
+        let failed = registry.begin("alice").await.unwrap();
+        assert!(matches!(
+            registry
+                .stage_product_commands(
+                    "alice",
+                    &failed.transaction_id,
+                    vec![create("u-3", "alice"), create("u-4", "bob")],
+                    false,
+                )
+                .await,
+            Err(RegistryError::OwnershipForbidden)
+        ));
+        assert_eq!(
+            registry
+                .take("alice", &failed.transaction_id)
+                .await
+                .unwrap()
+                .staged_change_count(),
+            0,
+            "a failed batch must not leave its first row staged"
         );
     }
 

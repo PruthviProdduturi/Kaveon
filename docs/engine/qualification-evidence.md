@@ -78,7 +78,7 @@ concise version and qualification scope only when it substantiates a specific
 claim; do not publish per-run payloads, credentials, or infrastructure
 identifiers.
 
-The product boundaries are documented in the [Engine manual](https://kaveon.io/docs/engine),
+The product boundaries are documented in the [Kaveon Engine section](https://kaveon.io/docs/engine),
 [SQL compatibility reference](../reference/engine-sql-compatibility.md),
 [storage guide](storage-and-catalogs.md), and
 [distributed runtime guide](distributed-runtime.md). The repository's

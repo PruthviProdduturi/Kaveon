@@ -97,12 +97,27 @@ impl Scope {
                 })
                 .map(|column| column.physical.as_str())
                 .collect(),
-            None => self
-                .columns
-                .iter()
-                .filter(|column| column.name == reference)
-                .map(|column| column.physical.as_str())
-                .collect(),
+            None => {
+                // JOIN USING contributes one unqualified output key while
+                // keeping both qualified input keys addressable. The
+                // synthetic unqualified entry in a join scope takes
+                // precedence for a bare reference such as SELECT id.
+                let unqualified = self
+                    .columns
+                    .iter()
+                    .filter(|column| column.qualifier.is_none() && column.name == reference)
+                    .map(|column| column.physical.as_str())
+                    .collect::<Vec<_>>();
+                if unqualified.is_empty() {
+                    self.columns
+                        .iter()
+                        .filter(|column| column.name == reference)
+                        .map(|column| column.physical.as_str())
+                        .collect()
+                } else {
+                    unqualified
+                }
+            }
         };
         physical.sort_unstable();
         physical.dedup();
@@ -596,6 +611,7 @@ impl Binder<'_> {
                 right,
                 join_type,
                 condition,
+                assert_single_match,
                 using_columns,
                 distribution,
             } => {
@@ -650,6 +666,7 @@ impl Binder<'_> {
                             }),
                             join_type,
                             condition,
+                            assert_single_match,
                             using_columns,
                             distribution,
                         },
@@ -661,6 +678,22 @@ impl Binder<'_> {
                     .correlations
                     .into_iter()
                     .partition(|correlation| correlation.depth() == outer.len());
+                // Scalar subquery attachment uses LEFT JOIN ... ON TRUE so
+                // an empty scalar relation null-extends the outer row. Once
+                // this binder lifts correlation predicates into join keys or
+                // residuals, that placeholder is neutral and must be removed;
+                // leaving it in the condition would be an unsupported
+                // constant residual (and could prevent correlated scalars
+                // from binding).
+                let condition = if !lateral.is_empty()
+                    && matches!(
+                        condition.as_ref(),
+                        Some(Expr::Literal(ScalarValue::Bool(true)))
+                    ) {
+                    None
+                } else {
+                    condition
+                };
                 // An uncorrelated OUTER APPLY is normalized to a LEFT JOIN
                 // LATERAL ... ON TRUE. Preserve that outer-join contract so
                 // an empty derived relation null-extends the left row.
@@ -806,6 +839,7 @@ impl Binder<'_> {
                             right: Box::new(right.plan),
                             join_type,
                             condition: None,
+                            assert_single_match,
                             using_columns,
                             distribution,
                         },
@@ -826,6 +860,7 @@ impl Binder<'_> {
                     using_columns,
                     distribution,
                     allow_lateral_outer_residual,
+                    assert_single_match,
                 )?;
                 bound.correlations = correlations;
                 Ok(bound)
@@ -1061,6 +1096,7 @@ impl Binder<'_> {
         using_columns: Option<Vec<String>>,
         distribution: kaveon_sql::logical_plan::JoinDistribution,
         allow_lateral_outer_residual: bool,
+        assert_single_match: bool,
     ) -> Result<Bound> {
         let left_scope = self.scope_of(&left).qualified_by(relation_qualifier(&left));
         let right_scope = self
@@ -1121,6 +1157,7 @@ impl Binder<'_> {
             right: Box::new(right),
             join_type,
             condition: join_condition,
+            assert_single_match,
             using_columns,
             distribution,
         };
@@ -1458,6 +1495,7 @@ impl Binder<'_> {
                 right,
                 join_type: JoinType::Cross | JoinType::Inner,
                 condition,
+                assert_single_match,
                 using_columns,
                 distribution,
             } => {
@@ -1502,6 +1540,7 @@ impl Binder<'_> {
                         right: Box::new(right),
                         join_type,
                         condition,
+                        assert_single_match,
                         using_columns,
                         distribution,
                     },
@@ -1617,6 +1656,22 @@ impl Binder<'_> {
                 expr: self.bind_expr(expr, scope, None)?,
                 distinct,
             },
+            AggregateExpr::StddevPop { expr, distinct } => AggregateExpr::StddevPop {
+                expr: self.bind_expr(expr, scope, None)?,
+                distinct,
+            },
+            AggregateExpr::StddevSamp { expr, distinct } => AggregateExpr::StddevSamp {
+                expr: self.bind_expr(expr, scope, None)?,
+                distinct,
+            },
+            AggregateExpr::VariancePop { expr, distinct } => AggregateExpr::VariancePop {
+                expr: self.bind_expr(expr, scope, None)?,
+                distinct,
+            },
+            AggregateExpr::VarianceSamp { expr, distinct } => AggregateExpr::VarianceSamp {
+                expr: self.bind_expr(expr, scope, None)?,
+                distinct,
+            },
             AggregateExpr::StringAgg {
                 expr,
                 delimiter,
@@ -1628,8 +1683,35 @@ impl Binder<'_> {
                 distinct,
                 order_desc,
             },
+            AggregateExpr::ArrayAgg {
+                expr,
+                distinct,
+                order_by,
+                filter,
+                output_alias,
+            } => AggregateExpr::ArrayAgg {
+                expr: self.bind_expr(expr, scope, None)?,
+                distinct,
+                order_by: order_by
+                    .into_iter()
+                    .map(|(key, ascending, nulls_first)| {
+                        Ok((self.bind_expr(key, scope, None)?, ascending, nulls_first))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+                filter: filter
+                    .map(|filter| self.bind_expr(filter, scope, None))
+                    .transpose()?,
+                output_alias,
+            },
             AggregateExpr::Min(expr) => AggregateExpr::Min(self.bind_expr(expr, scope, None)?),
             AggregateExpr::Max(expr) => AggregateExpr::Max(self.bind_expr(expr, scope, None)?),
+            AggregateExpr::BoolAnd(expr) => {
+                AggregateExpr::BoolAnd(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::BoolOr(expr) => {
+                AggregateExpr::BoolOr(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::Every(expr) => AggregateExpr::Every(self.bind_expr(expr, scope, None)?),
             AggregateExpr::ApproxDistinct { expr, as_count } => AggregateExpr::ApproxDistinct {
                 expr: self.bind_expr(expr, scope, None)?,
                 as_count,
@@ -1642,6 +1724,9 @@ impl Binder<'_> {
             }
             AggregateExpr::ApproxDistinctState(expr) => {
                 AggregateExpr::ApproxDistinctState(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::ApproxSet(expr) => {
+                AggregateExpr::ApproxSet(self.bind_expr(expr, scope, None)?)
             }
             AggregateExpr::ColumnStatistics(expr) => {
                 AggregateExpr::ColumnStatistics(self.bind_expr(expr, scope, None)?)
@@ -1791,7 +1876,13 @@ impl Binder<'_> {
         })
     }
 
-    fn join_scope(&self, left: &LogicalPlan, right: &LogicalPlan) -> Scope {
+    fn join_scope(
+        &self,
+        left: &LogicalPlan,
+        right: &LogicalPlan,
+        join_type: JoinType,
+        using_columns: Option<&[String]>,
+    ) -> Scope {
         let mut columns = self
             .scope_of(left)
             .qualified_by(relation_qualifier(left))
@@ -1801,6 +1892,25 @@ impl Binder<'_> {
                 .qualified_by(relation_qualifier(right))
                 .columns,
         );
+        if let Some(using_columns) = using_columns {
+            let left_scope = self.scope_of(left).qualified_by(relation_qualifier(left));
+            let right_scope = self.scope_of(right).qualified_by(relation_qualifier(right));
+            for name in using_columns {
+                let preferred = match join_type {
+                    JoinType::Right => &right_scope,
+                    JoinType::Inner | JoinType::Left | JoinType::Full | JoinType::Cross => {
+                        &left_scope
+                    }
+                };
+                if let Some(column) = preferred.columns.iter().find(|column| &column.name == name) {
+                    columns.push(Column {
+                        qualifier: None,
+                        name: name.clone(),
+                        physical: column.physical.clone(),
+                    });
+                }
+            }
+        }
         Scope {
             columns,
             joined: true,
@@ -1862,7 +1972,13 @@ impl Binder<'_> {
                     .collect(),
                 joined: false,
             },
-            LogicalPlan::Join { left, right, .. } => self.join_scope(left, right),
+            LogicalPlan::Join {
+                left,
+                right,
+                join_type,
+                using_columns,
+                ..
+            } => self.join_scope(left, right, *join_type, using_columns.as_deref()),
             LogicalPlan::Filter { input, .. }
             | LogicalPlan::Sort { input, .. }
             | LogicalPlan::Limit { input, .. }
@@ -3145,8 +3261,15 @@ mod tests {
         let LogicalPlan::Filter { input, predicate } = *input else {
             panic!("the comparison stays above the join");
         };
+        let Expr::And(existing_join_predicate, scalar_predicate) = predicate else {
+            panic!("the original outer-side predicate remains above the left scalar join");
+        };
         assert_eq!(
-            predicate,
+            *existing_join_predicate,
+            equal("customer.c_custkey", "orders.o_custkey")
+        );
+        assert_eq!(
+            *scalar_predicate,
             Expr::BinaryOp {
                 left: Box::new(column("orders.o_custkey")),
                 op: BinaryOp::Gt,
@@ -3163,7 +3286,11 @@ mod tests {
         else {
             panic!("join with the subquery");
         };
-        assert_eq!(join_type, JoinType::Inner);
+        assert_eq!(
+            join_type,
+            JoinType::Left,
+            "an empty correlated scalar aggregate must produce NULL, not discard the outer row"
+        );
         assert_eq!(
             condition,
             Some(equal("orders.o_orderkey", "__kaveon_corr_0"))
@@ -3171,7 +3298,7 @@ mod tests {
         assert!(matches!(
             *left,
             LogicalPlan::Join {
-                join_type: JoinType::Inner,
+                join_type: JoinType::Cross,
                 ..
             }
         ));
@@ -3395,6 +3522,34 @@ mod tests {
         assert!(debug.contains("o_custkey"), "{debug}");
         assert!(!debug.contains("Offset"), "paging must be per-key: {debug}");
         assert!(!debug.contains("Limit"), "paging must be per-key: {debug}");
+    }
+
+    #[test]
+    fn correlated_scalar_left_join_drops_true_placeholder_and_preserves_missing_outer_rows() {
+        let plan = bound(
+            "SELECT o.o_orderkey, (SELECT AVG(l.l_quantity) FROM lineitem l WHERE l.l_orderkey = o.o_orderkey) AS avg_quantity FROM orders o",
+        );
+        let LogicalPlan::Project { input, .. } = plan else {
+            panic!("outer projection");
+        };
+        let LogicalPlan::Join {
+            join_type: JoinType::Left,
+            condition: Some(condition),
+            ..
+        } = *input
+        else {
+            panic!("correlated scalar must preserve the outer row when no key matches");
+        };
+        assert!(
+            matches!(
+                condition,
+                Expr::BinaryOp {
+                    op: BinaryOp::Eq,
+                    ..
+                }
+            ),
+            "the neutral ON TRUE placeholder must be removed; got {condition:?}"
+        );
     }
 
     #[test]

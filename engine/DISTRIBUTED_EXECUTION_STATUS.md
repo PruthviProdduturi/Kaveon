@@ -1,6 +1,6 @@
 # Distributed Execution Status
 
-This file preserves a point-in-time distributed-runtime engineering record. Workstream labels and cluster observations below refer to the dated evidence that produced them; they do not establish the currently deployed image or qualify later source changes. For current product scope and public evidence, use the [Engine manual](../docs/engine/README.md) and its [qualification summary](../docs/engine/qualification-evidence.md). This file is historical context, not a live status tracker.
+This file preserves a point-in-time distributed-runtime engineering record. Workstream labels and cluster observations below refer to the dated evidence that produced them; they do not establish the currently deployed image or qualify later source changes. For current product scope and public evidence, use the [Engine documentation](../docs/engine/README.md) and its [qualification summary](../docs/engine/qualification-evidence.md). This file is historical context, not a live status tracker.
 
 ## Published local baseline (2026-11-22)
 

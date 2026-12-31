@@ -25,6 +25,11 @@ static LATEST_DELTA_STATISTICS: OnceLock<Mutex<HashMap<String, (u64, SourceProfi
 pub struct SourceStatistics {
     pub identity_sha256: String,
     pub row_count: u64,
+    /// Number of active data files in the same immutable source snapshot.
+    pub file_count: u64,
+    /// Row groups counted from the same immutable source metadata as
+    /// `row_count`; unknown when the format metadata does not expose them.
+    pub row_groups: Option<u64>,
     /// Stored file bytes under this identity; unknown if any active Delta
     /// add action omits its size. Missing metadata must never mean zero.
     pub bytes: Option<u64>,
@@ -443,6 +448,8 @@ fn parquet_profile(
         statistics: SourceStatistics {
             identity_sha256,
             row_count: footers.row_count,
+            file_count: footers.file_count,
+            row_groups: Some(footers.row_group_count),
             bytes: Some(footers.file_bytes),
             columns: schema.fields().iter().map(|f| f.name().clone()).collect(),
             schema: Arc::clone(schema),
@@ -496,6 +503,8 @@ fn delta_profile(
             statistics: SourceStatistics {
                 identity_sha256,
                 row_count,
+                file_count,
+                row_groups: None,
                 bytes: exact_file_bytes,
                 columns: schema.fields().iter().map(|f| f.name().clone()).collect(),
                 schema,
@@ -520,6 +529,8 @@ fn delta_profile(
         statistics: SourceStatistics {
             identity_sha256,
             row_count: metadata.row_count,
+            file_count,
+            row_groups: Some(metadata.profile.row_group_count),
             bytes: Some(metadata.profile.file_bytes),
             columns: metadata
                 .schema
@@ -571,6 +582,8 @@ fn iceberg_profile(
         statistics: SourceStatistics {
             identity_sha256,
             row_count: snapshot.row_count,
+            file_count: snapshot.files.len() as u64,
+            row_groups: footers.as_ref().map(|footers| footers.row_group_count),
             bytes: Some(snapshot.total_bytes),
             columns: snapshot
                 .schema

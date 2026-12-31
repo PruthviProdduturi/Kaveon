@@ -1,12 +1,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow::array::{ArrayRef, Float64Array, Int64Array, StringArray};
+use arrow::array::{
+    Array, ArrayRef, AsArray, DictionaryArray, Float64Array, Int32Array, Int64Array, StringArray,
+};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use arrow::datatypes::{Int32Type, Int64Type};
 use arrow::record_batch::RecordBatch;
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use kaveon_core::{BatchOperator, BinaryOp, Expr, QueryMemoryPool, Result, ScalarValue};
-use kaveon_exec::aggregate::{AggExpr, AggFunc, HashAggregate};
+use kaveon_exec::aggregate::{AggExpr, AggFunc, AggregateState, HashAggregate};
+use kaveon_exec::columnar_aggregate::ColumnarGroups;
 use kaveon_exec::filter::FilterOperator;
 use kaveon_exec::partitioned::PartitionedHashAggregate;
 use kaveon_exec::project::ProjectOperator;
@@ -220,6 +224,144 @@ fn benchmark_exact_distinct(c: &mut Criterion) {
     group.finish();
 }
 
+fn benchmark_global_integer_sum(c: &mut Criterion) {
+    let row_count = benchmark_row_count();
+    let source = MemorySource::new(make_batches(row_count, MEDIUM_CARDINALITY));
+    let expected_sum = (0..row_count)
+        .map(|row| ((row * 17) % 100) as i64 + 1)
+        .sum::<i64>();
+    let mut verification = HashAggregate::new(
+        Box::new(source.clone()),
+        Vec::new(),
+        vec![AggExpr::new(AggFunc::Sum, "quantity")],
+    )
+    .expect("global SUM must initialize");
+    let result = verification
+        .next_batch()
+        .expect("global SUM must execute")
+        .expect("global SUM must return one row");
+    assert_eq!(
+        result.column(0).as_primitive::<Int64Type>().value(0),
+        expected_sum
+    );
+
+    let mut group = c.benchmark_group("global_integer_sum");
+    group.throughput(Throughput::Elements(row_count as u64));
+    group.sample_size(SAMPLE_SIZE);
+    group.measurement_time(Duration::from_secs(MEASUREMENT_SECONDS));
+    group.bench_function("sum_int64", |b| {
+        b.iter(|| {
+            let mut operator = HashAggregate::new(
+                Box::new(source.clone()),
+                Vec::new(),
+                vec![AggExpr::new(AggFunc::Sum, "quantity")],
+            )
+            .expect("global SUM must initialize");
+            black_box(consume(&mut operator));
+        });
+    });
+    group.finish();
+}
+
+fn make_text_sum_batches(row_count: usize, dictionary_encoded: bool) -> Vec<(ArrayRef, ArrayRef)> {
+    let dictionary_values: ArrayRef = Arc::new(StringArray::from(
+        (0..LOW_CARDINALITY)
+            .map(|key| format!("region_{key:02}"))
+            .collect::<Vec<_>>(),
+    ));
+
+    (0..row_count)
+        .step_by(BATCH_SIZE)
+        .map(|start| {
+            let end = (start + BATCH_SIZE).min(row_count);
+            let codes = Int32Array::from_iter_values(
+                (start..end).map(|row| (row % LOW_CARDINALITY) as i32),
+            );
+            let keys: ArrayRef = if dictionary_encoded {
+                Arc::new(
+                    DictionaryArray::<Int32Type>::try_new(codes, Arc::clone(&dictionary_values))
+                        .expect("dictionary keys must be valid"),
+                )
+            } else {
+                Arc::new(StringArray::from_iter_values(
+                    (start..end).map(|row| format!("region_{:02}", row % LOW_CARDINALITY)),
+                ))
+            };
+            let sums: ArrayRef = Arc::new(Int64Array::from_iter_values(
+                (start..end).map(|row| ((row * 17) % 100) as i64 + 1),
+            ));
+            (keys, sums)
+        })
+        .collect()
+}
+
+fn benchmark_text_key_sum(c: &mut Criterion) {
+    let row_count = benchmark_row_count();
+    let mut group = c.benchmark_group("text_key_sum_int64");
+    group.throughput(Throughput::Elements(row_count as u64));
+    group.sample_size(SAMPLE_SIZE);
+    group.measurement_time(Duration::from_secs(MEASUREMENT_SECONDS));
+
+    for (name, dictionary_encoded) in [("utf8", false), ("dictionary_utf8_16_values", true)] {
+        let batches = make_text_sum_batches(row_count, dictionary_encoded);
+        let key_type = batches[0].0.data_type().clone();
+        let mut verification = ColumnarGroups::new(
+            std::slice::from_ref(&key_type),
+            &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+        )
+        .expect("text key SUM aggregate must initialize");
+        let mut expected = [0i64; LOW_CARDINALITY];
+        for (keys, sums) in &batches {
+            verification
+                .push_batch(&[Arc::clone(keys)], &[Some(sums)], keys.len())
+                .expect("text key SUM batch must execute");
+        }
+        for row in 0..row_count {
+            expected[row % LOW_CARDINALITY] += ((row * 17) % 100) as i64 + 1;
+        }
+        let keys = verification.key_arrays();
+        let keys = keys[0]
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("finalized text keys must be UTF-8");
+        let outputs = verification
+            .output_arrays(&[DataType::Int64])
+            .expect("text key SUM output must finalize");
+        let sums = outputs[0]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("finalized sums must be Int64");
+        assert_eq!(keys.len(), LOW_CARDINALITY);
+        assert_eq!(sums.len(), LOW_CARDINALITY);
+        for (group_index, expected_sum) in expected.iter().enumerate() {
+            assert_eq!(keys.value(group_index), format!("region_{group_index:02}"));
+            assert_eq!(sums.value(group_index), *expected_sum);
+        }
+
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut groups = ColumnarGroups::new(
+                    std::slice::from_ref(&key_type),
+                    &[AggregateState::IntegerSum { sum: 0, count: 0 }],
+                )
+                .expect("text key SUM aggregate must initialize");
+                let mut new_groups = 0usize;
+                for (keys, sums) in &batches {
+                    let (created, _) = groups
+                        .push_batch(&[Arc::clone(keys)], &[Some(sums)], keys.len())
+                        .expect("text key SUM batch must execute");
+                    new_groups += created;
+                }
+                let outputs = groups
+                    .output_arrays(&[DataType::Int64])
+                    .expect("text key SUM output must finalize");
+                black_box((groups.len(), new_groups, outputs));
+            });
+        });
+    }
+    group.finish();
+}
+
 fn benchmark_partitioned_spill(c: &mut Criterion) {
     let row_count = benchmark_row_count();
     let source = MemorySource::new(make_batches(row_count, HIGH_CARDINALITY.max(row_count)));
@@ -262,6 +404,8 @@ criterion_group!(
     benches,
     benchmark_hash_aggregate,
     benchmark_exact_distinct,
+    benchmark_global_integer_sum,
+    benchmark_text_key_sum,
     benchmark_vector_pipeline,
     benchmark_partitioned_spill
 );

@@ -116,9 +116,17 @@ spec:
             - {name: KAVEON_URL, value: {{ printf "https://%s.%s.svc.cluster.local:8080" .Values.runner.kaveon.service .Release.Namespace | quote }}}
             - {name: KAVEON_EXPECTED_IMAGE_DIGEST, value: {{ $kaveonDigest | quote }}}
             - {name: KAVEON_WORKLOAD_IDENTITY_REFERENCE, value: {{ .Values.runner.kaveon.workloadIdentityReference | quote }}}
+            {{- if or .Values.runner.kaveon.externalLakeClientId .Values.runner.kaveon.externalLakeTenantId }}
+            - name: KAVEON_EXTERNAL_LAKE_CLIENT_ID
+              value: {{ required "runner.kaveon.externalLakeClientId is required with externalLakeTenantId" .Values.runner.kaveon.externalLakeClientId | quote }}
+            - name: KAVEON_EXTERNAL_LAKE_TENANT_ID
+              value: {{ required "runner.kaveon.externalLakeTenantId is required with externalLakeClientId" .Values.runner.kaveon.externalLakeTenantId | quote }}
+            {{- end }}
             - {name: TRINO_COORDINATOR_STATEFULSET, value: {{ printf "%s-trino-coordinator" $name | quote }}}
             - {name: TRINO_WORKER_STATEFULSET, value: {{ printf "%s-trino-worker" $name | quote }}}
             - {name: TRINO_URL, value: {{ printf "https://%s-trino.%s.svc.cluster.local:8443" $name .Release.Namespace | quote }}}
+            - {name: TRINO_REFERENCE_VERSION, value: {{ .Values.runner.trinoReferenceVersion | quote }}}
+            - {name: PRODUCTION_KAVEON_URL, value: {{ .Values.runner.production.url | quote }}}
             - {name: WORKER_COUNT, value: {{ .Values.runner.policy.workerCount | quote }}}
             - {name: WARMUPS, value: {{ .Values.runner.policy.warmups | quote }}}
             - {name: REPETITIONS_PER_ROUND, value: {{ .Values.runner.policy.repetitionsPerRound | quote }}}
@@ -136,6 +144,8 @@ spec:
             - {name: auth, mountPath: /auth, readOnly: true}
             - {name: trino-tls, mountPath: /trino-tls, readOnly: true}
             - {name: trino-auth, mountPath: /trino-auth, readOnly: true}
+            - {name: production-auth, mountPath: /production-auth, readOnly: true}
+            - {name: production-tls, mountPath: /production-tls, readOnly: true}
             - {name: results, mountPath: /results}
             - {name: tmp, mountPath: /tmp}
       volumes:
@@ -149,6 +159,10 @@ spec:
           secret: {secretName: {{ .Values.runner.trinoTlsSecret }}}
         - name: trino-auth
           secret: {secretName: {{ .Values.runner.trinoAuthSecret }}}
+        - name: production-auth
+          secret: {secretName: {{ .Values.runner.production.credentialsSecret }}}
+        - name: production-tls
+          secret: {secretName: {{ .Values.runner.production.tlsSecret }}}
         - name: results
           persistentVolumeClaim: {claimName: {{ .Values.runner.resultsClaim }}}
         - {name: tmp, emptyDir: {sizeLimit: 1Gi}}

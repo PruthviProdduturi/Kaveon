@@ -8,6 +8,10 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /build/recipe.json recipe.json
+# Match the repository-pinned compiler while cooking dependencies. Without
+# this, the chef base image's default stable toolchain builds dependencies
+# that the source build then recompiles under rust-toolchain.toml.
+COPY rust-toolchain.toml rust-toolchain.toml
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --bin kaveon-server --bin kaveon
