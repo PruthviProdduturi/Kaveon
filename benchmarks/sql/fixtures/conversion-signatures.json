@@ -1,0 +1,74 @@
+[
+  {
+    "name": "length(char(x)) -> bigint",
+    "sql": "SELECT length(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "lower(char(x)) -> char(x)",
+    "sql": "SELECT lower(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "upper(char(x)) -> char(x)",
+    "sql": "SELECT upper(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "reverse(char(x)) -> char(x)",
+    "sql": "SELECT reverse(CAST('a Bé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "title_case(char(x)) -> char(x)",
+    "sql": "SELECT title_case(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "trim(char(x)) -> varchar(x)",
+    "sql": "SELECT trim(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "trim(char(x), codepoints) -> varchar(x)",
+    "sql": "SELECT trim(CAST('aba' AS CHAR(6)), 'a') AS probe"
+  },
+  {
+    "name": "ltrim(char(x)) -> varchar(x)",
+    "sql": "SELECT ltrim(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "ltrim(char(x), codepoints) -> varchar(x)",
+    "sql": "SELECT ltrim(CAST('aba' AS CHAR(6)), 'a') AS probe"
+  },
+  {
+    "name": "rtrim(char(x)) -> varchar(x)",
+    "sql": "SELECT rtrim(CAST(' aBé' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "rtrim(char(x), codepoints) -> varchar(x)",
+    "sql": "SELECT rtrim(CAST('aba' AS CHAR(6)), 'a') AS probe"
+  },
+  {
+    "name": "concat(char(x), char(y)) -> char(u)",
+    "sql": "SELECT concat(CAST('a' AS CHAR(3)), CAST('b' AS CHAR(2))) AS probe"
+  },
+  {
+    "name": "substring(char(x), bigint) -> varchar(x)",
+    "sql": "SELECT substring(CAST('你好' AS CHAR(5)), 2) AS probe"
+  },
+  {
+    "name": "substring(char(x), bigint, bigint) -> varchar(x)",
+    "sql": "SELECT substring(CAST('你好' AS CHAR(5)), 2, 3) AS probe"
+  },
+  {
+    "name": "parse_data_size(varchar(x)) -> decimal(38,0)",
+    "sql": "SELECT parse_data_size('1.5kB') AS probe"
+  },
+  {
+    "name": "parse_presto_data_size(varchar(x)) -> decimal(38,0)",
+    "sql": "SELECT parse_presto_data_size('1.5kB') AS probe"
+  },
+  {
+    "name": "to_base(bigint, bigint) -> varchar(64)",
+    "sql": "SELECT to_base(BIGINT '-123456789', BIGINT '36') AS probe"
+  },
+  {
+    "name": "from_base(varchar(x), bigint) -> bigint",
+    "sql": "SELECT from_base('-FF', BIGINT '16') AS probe"
+  }
+]

@@ -5550,50 +5550,21 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             trim_what,
             trim_characters,
         } => {
-            let value = ast_expr_to_expr(expr)?;
+            let name = match trim_where {
+                Some(ast::TrimWhereField::Leading) => "LTRIM",
+                Some(ast::TrimWhereField::Trailing) => "RTRIM",
+                _ => "TRIM",
+            };
+            let mut args = vec![ast_expr_to_expr(expr)?];
             if let Some(characters) = trim_characters {
                 let [chars] = characters.as_slice() else {
                     return Err(sql_err("TRIM requires a value and one character set"));
                 };
-                return Ok(Expr::Function {
-                    name: "TRIM_CHARS".into(),
-                    args: vec![value, ast_expr_to_expr(chars)?],
-                });
+                args.push(ast_expr_to_expr(chars)?);
+            } else if let Some(chars) = trim_what {
+                args.push(ast_expr_to_expr(chars)?);
             }
-            match (trim_where, trim_what) {
-                (None, None) => Ok(Expr::Function {
-                    name: "TRIM".into(),
-                    args: vec![value],
-                }),
-                (Some(ast::TrimWhereField::Both), Some(characters)) => Ok(Expr::Function {
-                    name: "TRIM_CHARS".into(),
-                    args: vec![value, ast_expr_to_expr(characters)?],
-                }),
-                (Some(ast::TrimWhereField::Leading), Some(characters)) => Ok(Expr::Function {
-                    name: "TRIM_LEADING_CHARS".into(),
-                    args: vec![value, ast_expr_to_expr(characters)?],
-                }),
-                (Some(ast::TrimWhereField::Trailing), Some(characters)) => Ok(Expr::Function {
-                    name: "TRIM_TRAILING_CHARS".into(),
-                    args: vec![value, ast_expr_to_expr(characters)?],
-                }),
-                (None, Some(characters)) => Ok(Expr::Function {
-                    name: "TRIM_CHARS".into(),
-                    args: vec![value, ast_expr_to_expr(characters)?],
-                }),
-                (Some(ast::TrimWhereField::Leading), None) => Ok(Expr::Function {
-                    name: "LTRIM".into(),
-                    args: vec![value],
-                }),
-                (Some(ast::TrimWhereField::Trailing), None) => Ok(Expr::Function {
-                    name: "RTRIM".into(),
-                    args: vec![value],
-                }),
-                (Some(ast::TrimWhereField::Both), None) => Ok(Expr::Function {
-                    name: "TRIM".into(),
-                    args: vec![value],
-                }),
-            }
+            lower_text_trim(name, args)
         }
 
         ast::Expr::Substring {
@@ -5982,6 +5953,32 @@ fn days_in_month(year: i64, month: i64) -> i64 {
             }
         }
     }
+}
+
+// CHAR input stores padding in Arrow. A custom trim set can also expose
+// trailing spaces inside the value, so unpad on both sides of the operation.
+fn lower_text_trim(name: &str, mut args: Vec<Expr>) -> Result<Expr> {
+    let function = match (name, args.len()) {
+        (_, 1) => name,
+        ("LTRIM", 2) => "TRIM_LEADING_CHARS",
+        ("RTRIM", 2) => "TRIM_TRAILING_CHARS",
+        ("TRIM", 2) => "TRIM_CHARS",
+        _ => return Err(sql_err(format!("{name} requires one or two arguments"))),
+    };
+    let unpad = |value| Expr::Function {
+        name: "TRIM_TRAILING_CHARS".into(),
+        args: vec![value, Expr::Literal(ScalarValue::Utf8(" ".into()))],
+    };
+    let fixed = matches!(&args[0], Expr::Function {name,..} if name.starts_with("KAVEON_CAST_TEXT_") && name.ends_with("_CHAR"));
+    if fixed {
+        let first = args.remove(0);
+        args.insert(0, unpad(first));
+    }
+    let trimmed = Expr::Function {
+        name: function.into(),
+        args,
+    };
+    Ok(if fixed { unpad(trimmed) } else { trimmed })
 }
 
 fn ast_data_type_to_cast_target(dt: &ast::DataType) -> Result<CastTarget> {
@@ -6581,17 +6578,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         });
     }
     if matches!(name.as_str(), "LTRIM" | "RTRIM") {
-        match args.len() {
-            1 => {}
-            2 => {
-                name = if name == "LTRIM" {
-                    "TRIM_LEADING_CHARS".into()
-                } else {
-                    "TRIM_TRAILING_CHARS".into()
-                };
-            }
-            _ => return Err(sql_err(format!("{name} requires one or two arguments"))),
-        }
+        return lower_text_trim(&name, args);
     }
 
     if name == "TO_ISO8601" {

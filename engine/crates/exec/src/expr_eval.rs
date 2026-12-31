@@ -7,6 +7,8 @@ mod endian;
 mod epoch;
 mod isofmt;
 mod isoparse;
+mod radix;
+mod sizes;
 mod utf8;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
@@ -15185,68 +15187,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 Ok(Arc::new(builder.finish()))
             }
         }
-        "FROM_BASE" => {
-            check_arity(name, args, 2)?;
-            let radix = compute::cast(&args[1], &DataType::Int64)?;
-            let radix = radix.as_primitive::<Int64Type>();
-            let mut result = Int64Builder::with_capacity(num_rows);
-            for row in 0..num_rows {
-                let (Some(value), Some(radix)) = (
-                    text_value(&args[0], row)?,
-                    (!radix.is_null(row)).then(|| radix.value(row)),
-                ) else {
-                    result.append_null();
-                    continue;
-                };
-                let radix = u32::try_from(radix).map_err(|_| {
-                    KaveonError::Execution("FROM_BASE radix must be between 2 and 36".into())
-                })?;
-                if !(2..=36).contains(&radix) {
-                    return Err(KaveonError::Execution(
-                        "FROM_BASE radix must be between 2 and 36".into(),
-                    ));
-                }
-                let (negative, digits) = value
-                    .strip_prefix('-')
-                    .map_or((false, value), |v| (true, v));
-                let digits = digits.strip_prefix('+').unwrap_or(digits);
-                let parsed = i128::from_str_radix(digits, radix).map_err(|_| {
-                    KaveonError::Execution(
-                        "FROM_BASE value is invalid for the supplied radix".into(),
-                    )
-                })?;
-                let parsed = if negative { -parsed } else { parsed };
-                let parsed = i64::try_from(parsed).map_err(|_| {
-                    KaveonError::Execution("FROM_BASE value overflows BIGINT".into())
-                })?;
-                result.append_value(parsed);
-            }
-            Ok(Arc::new(result.finish()))
-        }
-        "TO_BASE" => {
-            check_arity(name, args, 2)?;
-            let values = compute::cast(&args[0], &DataType::Int64)?;
-            let values = values.as_primitive::<Int64Type>();
-            let radix = compute::cast(&args[1], &DataType::Int64)?;
-            let radix = radix.as_primitive::<Int64Type>();
-            let mut result = StringBuilder::with_capacity(num_rows, num_rows * 2);
-            for row in 0..num_rows {
-                if values.is_null(row) || radix.is_null(row) {
-                    result.append_null();
-                    continue;
-                }
-                let radix = u32::try_from(radix.value(row)).map_err(|_| {
-                    KaveonError::Execution("TO_BASE radix must be between 2 and 36".into())
-                })?;
-                if !(2..=36).contains(&radix) {
-                    return Err(KaveonError::Execution(
-                        "TO_BASE radix must be between 2 and 36".into(),
-                    ));
-                }
-                result.append_value(format_integer_in_base(values.value(row), radix));
-            }
-            Ok(Arc::new(result.finish()))
-        }
+        "FROM_BASE" | "TO_BASE" => radix::evaluate(&upper, args, num_rows),
+        "PARSE_DATA_SIZE" | "PARSE_PRESTO_DATA_SIZE" => sizes::evaluate(&upper, args, num_rows),
         "REVERSE"
             if args.len() == 1
                 && matches!(

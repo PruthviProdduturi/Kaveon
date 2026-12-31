@@ -113,6 +113,21 @@ class TrinoSqlParityTests(unittest.TestCase):
                                        2, kaveon=False)
         self.assertEqual(results, ["first", {"client_failure": {"name": "TimeoutError"}}, "third"])
 
+    def test_batch_owns_transport_but_opens_fresh_sql_connections(self):
+        origin = parity.urlsplit("http://127.0.0.1:18080")
+        transport = mock.Mock()
+        with mock.patch.object(parity.requests, "Session", return_value=transport) as session, \
+                mock.patch.object(parity, "connect", side_effect=TimeoutError("private")) as connect:
+            cases = [{"sql": "SELECT 1"}, {"sql": "SELECT 2"}]
+            results = parity.run_batch(origin, cases, 1, kaveon=False)
+        session.assert_called_once_with()
+        self.assertEqual(connect.call_count, 2)
+        for call in connect.call_args_list:
+            self.assertIs(call.kwargs["http_session"], transport)
+        self.assertEqual(transport.cookies.clear.call_count, 2)
+        transport.close.assert_called_once_with()
+        self.assertEqual(results, [{"client_failure": {"name": "TimeoutError"}}] * 2)
+
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "a" * 64
         self.assertEqual(artifact_identity.image_id(digest), digest)
