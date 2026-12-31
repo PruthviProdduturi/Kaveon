@@ -380,7 +380,11 @@ class AnalyzeTests(unittest.TestCase):
     def test_the_depth_flags_reach_the_bridge_and_the_summary_comes_back(self):
         result, analyze = self._run(TableAnalyze(sketches=True))
         self.assertEqual(analyze.call_args.args[:3], ("Benchmarks", "tpch_sf1", "region"))
-        self.assertEqual(analyze.call_args.kwargs, {"sketches": True, "distinct": False, "cube": False})
+        self.assertEqual(analyze.call_args.kwargs,
+                         {"sketches": True, "distinct": False, "cube": False,
+                          # No column list asked for: the cheap per-column count
+                          # is opt-in, so the statement is the one it always was.
+                          "columns": None})
         self.assertEqual(result["result"]["row_count"], 5)
         self.assertEqual(result["result"]["cube_cells"], 240)
         self.assertEqual(result["queryId"], "q9")
@@ -444,6 +448,35 @@ class MeasurementBridgeTests(unittest.TestCase):
             result = engine_bridge.table_measurement("t", "a@b.c", "Viewer")
         self.assertEqual(result, {"state": "unreadable", "error": message})
 
+    def test_a_column_count_is_bounded_as_bulk_work_too(self):
+        """A count of named columns fans out exactly as a cube build does --
+        one scan per column, four at a time -- and ten columns of a
+        504,000,000-row table did not finish inside the interactive bound. The
+        bound expired with four children still running and threw every count
+        away, which is the waste the cube bound exists to prevent."""
+        seen = []
+
+        def capture(method, path, token, actor, payload=None, role=None, timeout=None):
+            seen.append(timeout)
+            raise AssertionError("stop after recording the bound")
+
+        cases = (
+            ({"columns": ["surface", "platform"]}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            ({"distinct": True}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            ({"cube": True}, engine_bridge.BULK_ANALYZE_TIMEOUT_SECONDS),
+            # A single read of the whole table is not a fan-out: one statement,
+            # and it keeps the interactive bound it always had.
+            ({"sketches": True}, engine_bridge.READ_ANALYZE_TIMEOUT_SECONDS),
+            ({}, engine_bridge.READ_ANALYZE_TIMEOUT_SECONDS),
+        )
+        for kwargs, expected in cases:
+            with self.subTest(**kwargs):
+                seen.clear()
+                with patch.object(engine_bridge, "_send", side_effect=capture):
+                    with self.assertRaises(AssertionError):
+                        engine_bridge.analyze_table("C", "s", "t", "a@b.c", "Editor", **kwargs)
+                self.assertEqual(seen, [expected])
+
     def test_a_cube_build_is_bounded_as_bulk_work_not_as_a_read(self):
         """The caller cancels the statement when its bound passes, so a bound
         shorter than the build throws the work away. A cube over a large fact
@@ -487,3 +520,183 @@ class MeasurementBridgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ADeclaredShapeReachesTheEngine(unittest.TestCase):
+    """A cube is built over the table's declared shape, and until this the
+    platform had no way to declare one: `TableCreate` and `TableReplace` sent a
+    definition with no `shape`, so `ANALYZE … WITH (cube = true)` answered
+    `no_shape` for every table registered here and no Engine-backed dataset
+    could serve an answer from context instead of a scan.
+
+    A replacement is the whole definition, so the second half of this is the
+    quieter half: sending one without the shape the Engine already holds
+    erased it, and a rename or a column edit silently cost the table its cube.
+    """
+
+    SHAPE = {"dimensions": [{"name": "surface"}, {"name": "region", "cap": 50}],
+             "measures": [{"column": "actions", "aggregates": ["sum", "count_distinct"]}],
+             "time": {"column": "event_date", "grain": "day"}}
+
+    def test_a_declared_shape_is_sent_as_the_engine_serializes_one(self):
+        active = {"id": "aks-benchmarks-tpch_sf1-region", "revision": 2}
+        with patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "create_table", return_value=active) as create, \
+             patch.object(engine_bridge, "probe_table",
+                          return_value={"ok": True, "row_count": 5, "elapsed_ms": 12, "query_id": "q1"}):
+            engine_catalog.create_table_definition(
+                TableCreate(**{**TABLE_BODY, "shape": self.SHAPE}), EDITOR)
+        definition = create.call_args.args[0]
+        self.assertEqual(definition["shape"], {
+            # `cap` is explicit because `ShapeTime` has no serde default; the
+            # grain's own default stands in for an omitted one.
+            "dimensions": [{"name": "surface", "cap": 10_000}, {"name": "region", "cap": 50}],
+            "measures": [{"column": "actions", "aggregates": ["sum", "count_distinct"]}],
+            "time": {"column": "event_date", "grain": "day", "cap": 3_660},
+        })
+
+    def test_a_table_declaring_no_shape_sends_none(self):
+        """The field is absent, not empty: an empty shape is a shape the Engine
+        would have to refuse."""
+        active = {"id": "aks-benchmarks-tpch_sf1-region", "revision": 2}
+        with patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "create_table", return_value=active) as create, \
+             patch.object(engine_bridge, "probe_table",
+                          return_value={"ok": True, "row_count": 5, "elapsed_ms": 12, "query_id": "q1"}):
+            engine_catalog.create_table_definition(TableCreate(**TABLE_BODY), EDITOR)
+        self.assertNotIn("shape", create.call_args.args[0])
+
+    def test_a_replacement_carries_the_tables_own_shape_forward(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}],
+                             "measures": [{"column": "actions", "aggregates": ["sum"]}]},
+                   "layout": {"sort": ["event_date"]}}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{k: v for k, v in TABLE_BODY.items() if k != "schema_id"}),
+                if_match="4", ctx=EDITOR)
+        definition = replace.call_args.args[0]
+        self.assertEqual(definition["shape"], current["shape"])
+        self.assertEqual(definition["layout"], current["layout"])
+
+    def test_a_replacement_that_declares_a_shape_replaces_it(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}]}}
+        body = {k: v for k, v in TABLE_BODY.items() if k != "schema_id"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{**body, "shape": {"dimensions": [{"name": "region"}]}}),
+                if_match="4", ctx=EDITOR)
+        self.assertEqual(replace.call_args.args[0]["shape"],
+                         {"dimensions": [{"name": "region", "cap": 10_000}]})
+
+    def test_an_explicit_null_shape_clears_the_declaration(self):
+        """Saying "no shape at all" has to be sayable, and it is not the same
+        as not mentioning one: the first clears, the second keeps."""
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active",
+                   "shape": {"dimensions": [{"name": "surface", "cap": 10_000}]}}
+        body = {k: v for k, v in TABLE_BODY.items() if k != "schema_id"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{**body, "shape": None}), if_match="4", ctx=EDITOR)
+        self.assertNotIn("shape", replace.call_args.args[0])
+
+    def test_a_shapeless_table_replaced_stays_shapeless(self):
+        current = {"id": "t1", "schema_id": SCHEMA["id"], "revision": 4, "lifecycle": "Active"}
+        with patch.object(engine_bridge, "table_definition_by_id", return_value=current), \
+             patch.object(engine_bridge, "schema_definition", return_value=SCHEMA), \
+             patch.object(engine_bridge, "catalog_definition", return_value=CATALOG), \
+             patch.object(engine_bridge, "replace_table", return_value=current) as replace:
+            engine_catalog.replace_table_definition(
+                "t1", TableReplace(**{k: v for k, v in TABLE_BODY.items() if k != "schema_id"}),
+                if_match="4", ctx=EDITOR)
+        definition = replace.call_args.args[0]
+        self.assertNotIn("shape", definition)
+        self.assertNotIn("layout", definition)
+
+    def test_a_shape_that_declares_nothing_is_refused(self):
+        for bad, reason in (
+            ({}, "nothing declared"),
+            ({"dimensions": [{"name": "a"}, {"name": "a"}]}, "a dimension named twice"),
+            ({"measures": [{"column": "v", "aggregates": ["sum", "sum"]}]}, "an aggregate named twice"),
+            ({"measures": [{"column": "v", "aggregates": ["median"]}]}, "an aggregate the Engine has no state for"),
+            ({"measures": [{"column": "v", "aggregates": []}]}, "a measure with no aggregate"),
+            ({"dimensions": [{"name": "a", "cap": 0}]}, "a cap of zero"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValidationError):
+                    TableCreate(**{**TABLE_BODY, "shape": bad})
+
+
+class CountingNamedColumnsExactly(unittest.TestCase):
+    """`ANALYZE t WITH (columns = ARRAY[…])` is the cheapest useful form -- one
+    `COUNT(DISTINCT col)` scan per column named -- and nothing could ask for
+    it: `TableAnalyze` carried `sketches`, `distinct` and `cube` only, so a
+    request naming columns was silently dropped by pydantic and the Engine ran
+    a bare metadata `ANALYZE` instead, answering `distinct_columns: 0`.
+
+    It matters because the cardinality of a few dimensions is exactly what the
+    DLM's value index and its headline-measure derivation need. On a
+    504,000,000-row table, paying for every column (`distinct`) or a whole
+    table read (`sketches`) to learn it is the difference between minutes and
+    hours -- and on a small cluster, between finishing and not.
+    """
+
+    def test_the_named_columns_reach_the_statement(self):
+        seen = {}
+
+        def capture(statement, catalog, schema, tag, _x, maintenance=False):
+            seen["statement"] = statement
+            raise RuntimeError("stop once the statement is assembled")
+
+        with patch.object(engine_bridge, "_statement_payload", side_effect=capture):
+            with self.assertRaises(RuntimeError):
+                engine_bridge.analyze_table("C", "public", "t", "a@b.c", "Admin",
+                                            columns=["surface", "team_size"])
+        self.assertEqual(seen["statement"],
+                         "ANALYZE public.t WITH (columns = ARRAY['surface', 'team_size'])")
+
+    def test_no_columns_is_the_statement_it_always_was(self):
+        seen = {}
+
+        def capture(statement, catalog, schema, tag, _x, maintenance=False):
+            seen["statement"] = statement
+            raise RuntimeError("stop")
+
+        with patch.object(engine_bridge, "_statement_payload", side_effect=capture):
+            with self.assertRaises(RuntimeError):
+                engine_bridge.analyze_table("C", "public", "t", "a@b.c", "Admin", sketches=True)
+        self.assertEqual(seen["statement"], "ANALYZE public.t WITH (sketches = true)")
+
+    def test_a_column_list_is_accepted_and_normalised(self):
+        self.assertEqual(TableAnalyze(columns=["surface", "team_size"]).columns,
+                         ["surface", "team_size"])
+        self.assertIsNone(TableAnalyze().columns)
+
+    def test_the_two_spellings_of_the_same_count_are_refused_together(self):
+        with self.assertRaises(ValidationError):
+            TableAnalyze(distinct=True, columns=["surface"])
+
+    def test_a_column_name_that_is_not_an_identifier_is_refused_here(self):
+        """Teeth: the name becomes an escaped string literal either way, so
+        this is about answering a typo with the reason instead of the Engine's
+        "no such column"."""
+        for bad in ("bad name", "a;DROP TABLE t", "1col", "sur face"):
+            with self.subTest(column=bad):
+                with self.assertRaises(ValidationError):
+                    TableAnalyze(columns=[bad])
+
+    def test_a_repeated_column_is_refused(self):
+        with self.assertRaises(ValidationError):
+            TableAnalyze(columns=["surface", "surface"])

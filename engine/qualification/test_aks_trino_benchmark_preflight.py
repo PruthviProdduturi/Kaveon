@@ -89,7 +89,7 @@ class PreflightTests(unittest.TestCase):
             "cluster": {"powerState": {"code": "Running"},
             "agentPoolProfiles": [{"mode": "System", "name": "system", "count": system_count, "vmSize": system_sku},
                 {"mode": "User", "name": "benchmark-workers", "count": worker_count, "vmSize": worker_sku, "nodeLabels": {"workload": "kaveon-benchmark-worker"}, "nodeTaints": ["kaveon.io/benchmark=true:NoSchedule"]},
-                {"mode": "User", "name": "benchmark-coordinator", "count": 1, "vmSize": "D4", "nodeLabels": {"workload": "kaveon-benchmark-coordinator"}, "nodeTaints": ["kaveon.io/benchmark=true:NoSchedule"]}]},
+                {"mode": "User", "name": "benchmark-coordinator", "count": 1, "vmSize": worker_sku, "nodeLabels": {"workload": "kaveon-benchmark-coordinator"}, "nodeTaints": ["kaveon.io/benchmark=true:NoSchedule"]}]},
             "statefulsets": {"items": [sts("kaveon-coordinator", 1, kimage, coord), sts("kaveon-worker", worker_count, kimage, worker),
                 sts("kaveon-benchmark-engine-coordinator", 1, kimage, coord), sts("kaveon-benchmark-engine-worker", worker_count, kimage, worker),
                 sts("kaveon-benchmark-trino-coordinator", 0, timage, coord), sts("kaveon-benchmark-trino-worker", 0, timage, worker)]}}
@@ -112,7 +112,7 @@ class PreflightTests(unittest.TestCase):
         result = evaluate(snapshot, manifest, "sub", digest, "kaveon-benchmark",
             worker_count=2, workload_identity_client_id="identity-client-id")
         self.assertTrue(result["ready"], result["blocked_by"])
-        self.assertNotIn("same_node_sku", result["checks"])
+        self.assertTrue(result["checks"]["same_benchmark_node_sku"])
 
     def test_single_worker_is_not_accepted_as_distributed_qualification(self):
         snapshot, manifest, digest = self.snapshot(1)
@@ -158,14 +158,17 @@ class PreflightTests(unittest.TestCase):
             def nodes(self):
                 return [
                     {"metadata": {"name": f"system-{index}", "labels": {
-                        "kubernetes.azure.com/agentpool": "system", "node.kubernetes.io/instance-type": "Standard_D4s_v5"}}}
+                        "kubernetes.azure.com/agentpool": "system", "node.kubernetes.io/instance-type": "Standard_D4s_v5"}},
+                     "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
                     for index in range(2)
                 ] + [
                     {"metadata": {"name": "benchmark-coordinator-0", "labels": {
-                        "workload": "kaveon-benchmark-coordinator", "node.kubernetes.io/instance-type": "Standard_D4s_v5"}}}
+                        "workload": "kaveon-benchmark-coordinator", "node.kubernetes.io/instance-type": "Standard_D4s_v5"}},
+                     "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
                 ] + [
                     {"metadata": {"name": f"worker-{index}", "labels": {
-                        "workload": "kaveon-benchmark-worker", "node.kubernetes.io/instance-type": "Standard_B2s"}}}
+                        "workload": "kaveon-benchmark-worker", "node.kubernetes.io/instance-type": "Standard_B2s"}},
+                     "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
                     for index in range(2)
                 ]
 

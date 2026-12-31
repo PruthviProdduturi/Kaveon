@@ -510,11 +510,19 @@ cannot be told from a new operation"
         let next = match head.verified.snapshot.prepare_verified(request.clone()) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                // A transaction reaches this path only after its write set was
-                // prepared successfully against the pinned base. If a concurrent
-                // commit moved the head and rebasing invalidates that write set,
-                // report a conflict to the caller; reserve Rejected for a write
-                // set that was invalid even against the head it named.
+                // A revision precondition that became stale while this
+                // transaction was open is an optimistic-write conflict. Keep
+                // it distinct from malformed or otherwise rejected writes so
+                // the API reports a conflict response and clients can retry
+                // only after rereading the record.
+                if is_stale_revision_conflict(&error.to_string()) {
+                    eprintln!(
+                        "[product-commit] revision conflict during prepare; operation {}",
+                        request.operation_id
+                    );
+                    attempt.finish(TransactionOutcome::Conflict);
+                    return (CommitOutcome::Conflict, false);
+                }
                 eprintln!(
                     "[product-commit] rejected by prepare: {error}; operation {}",
                     request.operation_id
@@ -1512,6 +1520,11 @@ fn is_rebasable(request: &PrepareChange) -> bool {
                 | CatalogChange::DeleteTypedRow { .. }
         )
     })
+}
+
+fn is_stale_revision_conflict(message: &str) -> bool {
+    message == "stale typed row revision"
+        || message.starts_with("stale product record revision for '")
 }
 
 fn finish_indeterminate(attempt: crate::product_metrics::TransactionAttempt<'_>) -> CommitOutcome {
@@ -2924,6 +2937,16 @@ real blob storage. What matters is how the time moves with the shard count."
             reopened.product_records["dashboard/dash-1"].unique_values["owner_name"].as_str(),
             "alice/first"
         );
+    }
+
+    #[test]
+    fn only_stale_revision_preconditions_are_classified_as_conflicts() {
+        assert!(is_stale_revision_conflict("stale typed row revision"));
+        assert!(is_stale_revision_conflict(
+            "stale product record revision for 'dataset/orders'"
+        ));
+        assert!(!is_stale_revision_conflict("product record already exists"));
+        assert!(!is_stale_revision_conflict("dangling product reference"));
     }
 
     #[tokio::test]

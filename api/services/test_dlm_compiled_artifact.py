@@ -152,6 +152,57 @@ class CompiledArtifactTests(unittest.TestCase):
 if __name__ == "__main__": unittest.main()
 
 
+class AbsentBytesAreAnAbsenceNotACorruption(unittest.TestCase):
+    """Recreating the engine container replaces the object store and leaves the
+    records, so a dataset keeps a `dlm_run` whose artifact bytes are gone.
+
+    That was reported as corruption, and generation reads the prior artifact
+    before it builds -- so the one operation that could repair the dataset was
+    the one thing it refused to do, `force=true` included. Every dataset the
+    restart touched stayed permanently uncompilable with a 500.
+
+    Bytes that are *present* and disagree with the digest the run recorded are
+    still a corruption and still raise: serving them would serve content that
+    contradicts its own identity.
+    """
+
+    def _read(self, stored):
+        dataset = {"revision": 4, "document": {"created_by": "owner", "visibility": "published"}}
+        definition = {"revision": 3, "document": {"dataset_id": "7", "dataset_revision": 4}}
+        path = "dlm/7/v2/compiled.json"
+        content = artifact._canonical(payload())
+        runs = [{"id": "7-v2", "document": {
+            "definition_id": "7", "definition_revision": 3, "status": "ready",
+            "artifact": {"path": path,
+                         "sha256": hashlib.sha256(content).hexdigest()}}}]
+        client = Client()
+        if stored is not None:
+            client.values[path] = stored
+        with patch.object(artifact.product_store, "read", side_effect=[dataset, definition]),              patch.object(artifact.product_store, "list_records", return_value=runs),              patch.object(artifact, "_client", return_value=client):
+            return artifact.read("7", "viewer", "Viewer")
+
+    def test_absent_bytes_report_the_dataset_as_uncompiled(self):
+        with self.assertRaises(artifact.DefinitionUnavailable):
+            self._read(None)
+
+    def test_that_absence_reads_as_no_artifact_to_the_dlm(self):
+        """`get_dlm` turns this exception into None, which is what lets
+        generation compile from scratch and serving say "no context yet"."""
+        from dlm import engine
+        with patch.object(artifact, "read",
+                          side_effect=artifact.DefinitionUnavailable("gone")):
+            self.assertIsNone(engine.get_dlm("7", "viewer", "Viewer"))
+
+    def test_present_bytes_that_disagree_with_the_digest_still_raise(self):
+        with self.assertRaisesRegex(RuntimeError, "corrupt"):
+            self._read(b'{"dataset_id": "7", "version": 2}')
+
+    def test_intact_bytes_still_read(self):
+        """Teeth: the two tests above are only meaningful because this fixture
+        reads cleanly when the bytes are there."""
+        self.assertEqual(self._read(artifact._canonical(payload()))["dataset_id"], "7")
+
+
 class TheStorageClientIsKeptRatherThanRebuilt(unittest.TestCase):
     """A fresh client means a fresh credential, and so an empty token cache.
 

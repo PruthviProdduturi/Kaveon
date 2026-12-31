@@ -13,9 +13,9 @@ externalLake:
   clientId: ""
   tenantId: ""
 studioUrl: ""
-# Absolute origin advertised in Trino result and query links. The chart defaults
-# to the coordinator's certificate-covered in-cluster DNS name; set this when
-# Trino clients reach Kaveon through another TLS endpoint.
+# Client-facing origin used in Trino nextUri/infoUri/cancel links. The default
+# is the coordinator's certificate-covered in-cluster DNS name; set this when
+# clients reach the Engine through a different TLS endpoint.
 trinoPublicOrigin: ""
 # Where KaveonDB keeps the platform's own records — datasets, charts,
 # dashboards, sources, chat, query history, activity. Immutable snapshot

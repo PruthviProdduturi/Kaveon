@@ -452,15 +452,28 @@ fn local_compare_and_swap(
     bytes: Vec<u8>,
 ) -> CommitResult<ObjectVersion> {
     let path = local_path(root, object_path)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| CommitError {
+            kind: CommitErrorKind::Other,
+        })?;
+    }
     let lock = path.with_extension("kaveon-lock");
-    let _guard = std::fs::OpenOptions::new()
+    // Keep the lock inode in place. File::lock releases the OS lock when the
+    // handle closes, including on process exit; removing a lock file while
+    // another process has it open can split waiters across two inodes.
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(false)
         .open(&lock)
         .map_err(|_| CommitError {
-            kind: CommitErrorKind::Conflict,
+            kind: CommitErrorKind::Other,
         })?;
-    let result = (|| {
+    lock_file.lock().map_err(|_| CommitError {
+        kind: CommitErrorKind::Other,
+    })?;
+    (|| {
         let current = local_read(root, object_path)?;
         if current.version != *expected {
             return Err(CommitError {
@@ -475,9 +488,7 @@ fn local_compare_and_swap(
             kind: CommitErrorKind::Conflict,
         })?;
         Ok(local_version(&bytes))
-    })();
-    let _ = std::fs::remove_file(&lock);
-    result
+    })()
 }
 
 #[cfg(test)]

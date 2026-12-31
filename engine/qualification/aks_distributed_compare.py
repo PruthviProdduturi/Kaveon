@@ -568,9 +568,20 @@ def validate_topology(kube, names, worker_count, expected_kaveon_digest):
     system_skus = {node["metadata"].get("labels", {}).get("node.kubernetes.io/instance-type") for node in system}
     coordinator_skus = {node["metadata"].get("labels", {}).get("node.kubernetes.io/instance-type") for node in coordinator_nodes}
     worker_skus = {node["metadata"].get("labels", {}).get("node.kubernetes.io/instance-type") for node in workers}
+
+    def ready(node):
+        return any(condition.get("type") == "Ready" and condition.get("status") == "True"
+                   for condition in (node.get("status") or {}).get("conditions") or [])
+
+    ready_system = [node for node in system if ready(node)]
+    ready_coordinators = [node for node in coordinator_nodes if ready(node)]
+    ready_workers = [node for node in workers if ready(node)]
     checks["system_pool_present"] = bool(system)
+    checks["system_pool_ready"] = len(ready_system) >= 1
     checks["benchmark_coordinator_node_present"] = bool(coordinator_nodes)
+    checks["benchmark_coordinator_ready"] = len(ready_coordinators) == 1
     checks["worker_nodes_match_declared_topology"] = len(workers) == worker_count
+    checks["worker_nodes_ready_match_declared_topology"] = len(ready_workers) == worker_count
     checks["worker_pool_uses_one_known_sku"] = len(worker_skus) == 1 and None not in worker_skus
     checks["coordinator_pool_uses_one_known_sku"] = len(coordinator_skus) == 1 and None not in coordinator_skus
     checks["system_pool_uses_one_known_sku"] = len(system_skus) == 1 and None not in system_skus
@@ -584,6 +595,8 @@ def validate_topology(kube, names, worker_count, expected_kaveon_digest):
                      "kubelet": node.get("status", {}).get("nodeInfo", {}).get("kubeletVersion")} for node in system + coordinator_nodes + workers]
     return {"checks": checks, "system_node_skus": sorted(system_skus),
             "coordinator_node_skus": sorted(coordinator_skus), "worker_node_skus": sorted(worker_skus), "nodes": node_details,
+            "system_node_count": len(system), "coordinator_node_count": len(coordinator_nodes),
+            "worker_node_count": len(workers),
             "resources": {key: pod_resources(value) for key, value in objects.items()},
             "images": {key: image(value) for key, value in objects.items()}}
 
@@ -1296,7 +1309,7 @@ def main():
                                "trino_statement_metrics": [],
                                "passed": True} for name, case in queries.items()},
               "throughput": {"kaveon": [], "trino": [], "passed": True},
-              "co_tenant_baseline": None, "co_tenant_observations": [],
+              "co_tenant_baseline": None, "worker_node_baseline": None, "co_tenant_observations": [],
               "security_boundaries": {"kaveon": False, "trino": False}, "claim_evidence": False}
     phase = "preflight"
     progress_path = write_progress_checkpoint(
@@ -1358,6 +1371,14 @@ def main():
             if runtime["co_tenants"]:
                 raise RuntimeError(
                     f"benchmark workers share compute nodes with unrelated workloads: {runtime['co_tenants']}"
+                )
+            worker_nodes = sorted(runtime["nodes"])
+            if report["worker_node_baseline"] is None:
+                report["worker_node_baseline"] = worker_nodes
+            elif worker_nodes != report["worker_node_baseline"]:
+                raise RuntimeError(
+                    f"worker-node placement changed before {engine} phase: "
+                    f"expected {report['worker_node_baseline']}, found {worker_nodes}"
                 )
             if report["co_tenant_baseline"] is None:
                 report["co_tenant_baseline"] = runtime["co_tenants"]

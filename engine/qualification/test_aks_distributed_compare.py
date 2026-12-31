@@ -20,7 +20,7 @@ from aks_distributed_compare import (active_worker_nodes, merge_stage_execution,
                                      verify_blobs, evaluate_performance_target,
                                      summarize_case_resources,
                                      apply_runtime_qualification_gates,
-                                     ProductionLoadGuard)
+                                     ProductionLoadGuard, validate_topology)
 from aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
 
 
@@ -1219,6 +1219,80 @@ class ProductionIsolationTests(unittest.TestCase):
         runtime = active_worker_nodes(FakeKube(pods), "kaveon-worker", 2,
                                       ("kaveon-worker", "trino-worker"))
         self.assertEqual(runtime["co_tenants"], [])
+
+
+class MergedTopologyReadinessTests(unittest.TestCase):
+    @staticmethod
+    def _statefulset(replicas, image, resources, selector):
+        return {"spec": {"replicas": replicas, "template": {"spec": {
+            "nodeSelector": selector, "containers": [{"image": image, "resources": resources}]
+        }}}}
+
+    @staticmethod
+    def _node(name, pool, workload, ready=True):
+        return {"metadata": {"name": name, "labels": {
+            "kubernetes.azure.com/agentpool": pool,
+            "workload": workload,
+            "node.kubernetes.io/instance-type": "Standard_D4s_v5",
+        }}, "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+
+    def _kube(self, worker_ready=True, system_ready=True):
+        digest = "sha256:" + "a" * 64
+        coord = {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"cpu": "1", "memory": "1Gi"}}
+        worker = {"requests": {"cpu": "2", "memory": "2Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}
+
+        class Kube:
+            namespace = "kaveon"
+
+            def statefulset(inner, name):
+                image = "acr/kaveon@" + digest if name.startswith("kaveon") else "trinodb/trino@sha256:" + "b" * 64
+                role = "coordinator" if "coordinator" in name else "worker"
+                resources = coord if role == "coordinator" else worker
+                selector = {"workload": "kaveon-benchmark-coordinator" if role == "coordinator"
+                            else "kaveon-benchmark-worker"}
+                replicas = 0 if name.startswith("trino") else (1 if name.endswith("coordinator") else 2)
+                return MergedTopologyReadinessTests._statefulset(replicas, image, resources, selector)
+
+            def nodes(inner):
+                return [
+                    MergedTopologyReadinessTests._node("system-0", "system", "system", system_ready),
+                    MergedTopologyReadinessTests._node("coord-0", "benchmark-coordinator", "kaveon-benchmark-coordinator"),
+                    MergedTopologyReadinessTests._node("worker-0", "benchmark-workers", "kaveon-benchmark-worker", worker_ready),
+                    MergedTopologyReadinessTests._node("worker-1", "benchmark-workers", "kaveon-benchmark-worker", worker_ready),
+                ]
+
+        return Kube(), digest
+
+    @unittest.mock.patch.dict("os.environ", {
+        "EXPECTED_COORDINATOR_NODE_LABEL": "workload",
+        "EXPECTED_COORDINATOR_NODE_VALUE": "kaveon-benchmark-coordinator",
+        "EXPECTED_WORKER_NODE_LABEL": "workload",
+        "EXPECTED_WORKER_NODE_VALUE": "kaveon-benchmark-worker",
+    })
+    def test_ready_multi_node_system_and_benchmark_pools_are_accepted(self):
+        kube, digest = self._kube()
+        result = validate_topology(kube, {
+            "kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
+            "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker",
+        }, 2, digest)
+        self.assertTrue(result["checks"]["system_pool_ready"])
+        self.assertTrue(result["checks"]["benchmark_coordinator_ready"])
+        self.assertTrue(result["checks"]["worker_nodes_ready_match_declared_topology"])
+        self.assertEqual(result["worker_node_count"], 2)
+
+    @unittest.mock.patch.dict("os.environ", {
+        "EXPECTED_COORDINATOR_NODE_LABEL": "workload",
+        "EXPECTED_COORDINATOR_NODE_VALUE": "kaveon-benchmark-coordinator",
+        "EXPECTED_WORKER_NODE_LABEL": "workload",
+        "EXPECTED_WORKER_NODE_VALUE": "kaveon-benchmark-worker",
+    })
+    def test_unready_worker_fails_preflight(self):
+        kube, digest = self._kube(worker_ready=False)
+        with self.assertRaisesRegex(RuntimeError, "worker_nodes_ready_match_declared_topology"):
+            validate_topology(kube, {
+                "kaveon_coordinator": "kaveon-coordinator", "kaveon_worker": "kaveon-worker",
+                "trino_coordinator": "trino-coordinator", "trino_worker": "trino-worker",
+            }, 2, digest)
 
 
 if __name__ == "__main__":

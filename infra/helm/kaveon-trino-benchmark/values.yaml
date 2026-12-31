@@ -5,12 +5,16 @@ trino:
   workers: 2
   serviceAccountName: kaveon-engine
   coordinator:
+    # Park the reference engine by default. Qualification workflows explicitly
+    # set replicas while a leased run is active and restore this value after.
+    replicas: 0
     nodeSelector:
       workload: kaveon-benchmark-coordinator
     resources:
       requests: {cpu: "500m", memory: 1Gi, ephemeral-storage: 2Gi}
       limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 8Gi}
   worker:
+    replicas: 0
     nodeSelector:
       workload: kaveon-benchmark-worker
     resources:
@@ -89,3 +93,26 @@ runner:
     throughputRepeats: 10
     concurrency: 4
     targetRatio: "1.90"
+
+# Runs the stock Trino Python DB-API client contract from inside the AKS
+# namespace. This is a correctness qualification Job, separate from the
+# resource-matched performance runner above.
+clientContract:
+  enabled: false
+  image:
+    repository: ""
+    digest: ""
+  runId: ""
+  harnessGitRevision: ""
+  serviceAccountName: default
+  resultsClaim: kaveon-trino-benchmark-results
+  credentialsSecret: kaveon-engine-auth
+  tlsSecret: kaveon-engine-tls
+  trinoTlsSecret: kaveon-trino-benchmark-tls
+  trinoAuthSecret: kaveon-trino-benchmark-auth
+  kaveon:
+    service: kaveon-coordinator
+    expectedImageDigest: ""
+  reference:
+    service: kaveon-benchmark-trino
+    version: "483"

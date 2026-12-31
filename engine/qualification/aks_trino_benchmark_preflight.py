@@ -99,20 +99,26 @@ def evaluate(snapshot, manifest, expected_subscription, expected_kaveon_digest, 
         (service_account.get("metadata") or {}).get("annotations") or {}
     ).get("azure.workload.identity/client-id")
     expected_identity = workload_identity_client_id or ""
+    # One System pool can contain multiple nodes; do not assume one-node capacity.
+    system_pool = len(system) == 1 and isinstance(system[0].get("count"), int) and system[0]["count"] >= 1
+
     checks = {
         "manifest_payload_integrity": manifest_hash_valid(manifest),
         "distributed_worker_count": isinstance(worker_count, int) and not isinstance(worker_count, bool) and worker_count >= 2,
         "azure_cli": snapshot.get("azure_cli") is True,
         "exact_subscription": (snapshot.get("account") or {}).get("id") == expected_subscription,
         "target_cluster_running": (cluster.get("powerState") or {}).get("code") == "Running",
-        "system_pool_present": len(system) == 1 and system[0].get("count", 0) >= 1
-            and bool(system[0].get("vmSize")),
+        "system_pool_present": system_pool and bool(system[0].get("vmSize")),
         "benchmark_worker_pool_matches_topology": len(workers) == 1 and workers[0].get("count") == worker_count
             and bool(workers[0].get("vmSize"))
+            and (workers[0].get("nodeLabels") or {}).get("workload") == "kaveon-benchmark-worker"
             and "kaveon.io/benchmark=true:NoSchedule" in (workers[0].get("nodeTaints") or []),
         "benchmark_coordinator_pool_present": len(coordinators) == 1 and coordinators[0].get("count", 0) >= 1
             and bool(coordinators[0].get("vmSize"))
             and "kaveon.io/benchmark=true:NoSchedule" in (coordinators[0].get("nodeTaints") or []),
+        "same_benchmark_node_sku": bool(workers and coordinators)
+            and workers[0].get("vmSize") == coordinators[0].get("vmSize"),
+
         "all_statefulsets_present": found,
         "production_engine_healthy_and_separate": production_ready and all(
             names[key] not in {"kaveon-coordinator", "kaveon-worker"} for key in ("kc", "kw")),
@@ -133,7 +139,17 @@ def evaluate(snapshot, manifest, expected_subscription, expected_kaveon_digest, 
             == objects[names["tw"]]["spec"]["template"]["spec"]["containers"][0]["image"],
     }
     checks.update(workload_checks)
-    return {"checks": checks, "ready": all(checks.values()),
+    topology = {
+        "system_pool": [{"name": pool.get("name"), "count": pool.get("count"), "vm_size": pool.get("vmSize")}
+                        for pool in system],
+        "worker_pool": [{"name": pool.get("name"), "count": pool.get("count"), "vm_size": pool.get("vmSize"),
+                         "labels": pool.get("nodeLabels"), "taints": pool.get("nodeTaints")}
+                        for pool in workers],
+        "coordinator_pool": [{"name": pool.get("name"), "count": pool.get("count"), "vm_size": pool.get("vmSize"),
+                              "labels": pool.get("nodeLabels"), "taints": pool.get("nodeTaints")}
+                             for pool in coordinators],
+    }
+    return {"checks": checks, "topology": topology, "ready": all(checks.values()),
             "blocked_by": [name for name, passed in checks.items() if not passed]}
 
 

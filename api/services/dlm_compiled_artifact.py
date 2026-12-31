@@ -340,8 +340,26 @@ def read(dataset_id: str, actor: str, role: str,
             or re.fullmatch(r"[0-9a-f]{64}", str(artifact.get("sha256") or "")) is None):
         raise RuntimeError("Compiled DLM run artifact reference is invalid")
     content = _client().read(expected_path, MAX_BYTES + 1)
-    if content is None or len(content) > MAX_BYTES or hashlib.sha256(content).hexdigest() != artifact["sha256"]:
-        raise RuntimeError("Compiled DLM artifact is missing or corrupt")
+    # Absent is not corrupt, and the difference decides whether the dataset can
+    # ever be compiled again.
+    #
+    # Bytes that are simply gone — the object store was replaced while the
+    # records survived, which is what recreating the engine container does —
+    # leave this dataset with no readable artifact. That is the same absence as
+    # a dataset nobody has compiled, so it is reported as one: serving answers
+    # "no context compiled yet" and generation builds from scratch. Raising
+    # instead made the *prior-artifact read at the top of generation* fail, so
+    # the one operation that could repair the dataset was the one thing it
+    # refused to do, `force=true` included.
+    #
+    # Bytes that are present but do not match what the run recorded are a
+    # different matter and still fail loudly: serving them would serve content
+    # that disagrees with its own identity.
+    if content is None:
+        raise DefinitionUnavailable(
+            f"Compiled DLM artifact bytes are absent for dataset {dataset_id} v{version}")
+    if len(content) > MAX_BYTES or hashlib.sha256(content).hexdigest() != artifact["sha256"]:
+        raise RuntimeError("Compiled DLM artifact is corrupt")
     try:
         payload = json.loads(content)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

@@ -9,6 +9,8 @@ import {
 	startPass, stopPass, subscribe, writeInterval,
 } from "../../../utils/previewRefresh";
 import { unknownText } from "../../../components/Reading";
+import ContextFreshness from "./ContextFreshness";
+import VocabularyGaps from "./VocabularyGaps";
 import g from "../governance/governance.module.css";
 import s from "../settings.module.css";
 
@@ -446,6 +448,14 @@ export default function MaintenancePage() {
 
 	return (
 		<div className={s.stack}>
+			{/* Server-side state, and the only cards here whose staleness changes an
+			    answer rather than a thumbnail — so they lead. */}
+			<ContextFreshness />
+			{/* A queue rather than a schedule: it only has rows when readers have
+			    asked something their dataset could not place. */}
+			<VocabularyGaps />
+			{/* This lead arrived when the page was only about previews. It now
+			    introduces the two cards under it rather than the page. */}
 			<p className={s.lead}>Manage the thumbnail images shown in the Library.</p>
 			<PassCard pass={dashboards} icon={<ImagesIcon />} />
 			<PassCard pass={charts} icon={<ChartIcon />} />

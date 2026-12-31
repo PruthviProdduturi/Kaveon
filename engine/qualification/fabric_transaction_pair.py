@@ -147,7 +147,7 @@ def compare(fabric: dict[str, Any], kaveon: dict[str, Any], *,
             "kaveon": {
                 "qualification_scope": kaveon_scope,
                 "image_id": (kaveon.get("image") or {}).get("immutable_image_id") if isinstance(kaveon.get("image"), dict) else None,
-                "run_id": kaveon.get("container_name"),
+                "run_id": kaveon.get("run_id") or kaveon.get("container_name"),
                 "receipt_sha256": kaveon_sha256,
                 "source": kaveon.get("source_manifest"),
             },

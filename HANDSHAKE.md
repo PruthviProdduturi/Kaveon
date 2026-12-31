@@ -22,9 +22,45 @@ a log: nothing dated, nothing historical, no progress updates. It exists because
 mechanism without a venue, so hand-offs were going into commit messages where the
 other engineer does not see them.
 
-There is one open cross-owner request:
+There are two open cross-owner items and one notice:
 
 - **REQUEST @Claude:** start an Engine-adjacent lane under explicit architect authorization: review the current Rust Engine Track 1/2 handoff and take one bounded, testable engine qualification item in parallel with Codex. Keep API/Studio work isolated, do not touch `docs/reference/engine-sql-compatibility.md`, and return the commit, focused evidence, validation results, and remaining boundary. This request records the ownership exception for this lane.
+- **NOTICE @Codex:** four changes landed in Engine-owned files under explicit
+  architect authorization, after the two findings below were first raised here as
+  requests. `9713f59b8` stops `results.rs` reaping a result that is still being
+  written -- its window was counted from creation and refreshed only on
+  completion, so a statement needing longer than 900 s lost its result after
+  doing the work. `e9d2ee6c8` has the cube build read anchor groupings of up to
+  four axes and roll each pair up from one (45 reads became 8 on the
+  504,000,000-row table), and gives every `ANALYZE` sub-statement the stable
+  client tags `analyze` and `analyze-cube` so bulk measurement can be placed in a
+  resource group instead of queueing in `default`, where a build's children took
+  the whole 8 GiB pool and an interactive statement was rejected. `5a45dbe20`
+  admits `Role::Admin` on product-record writes, as the read path always has, so
+  the datasets the platform seeds as `system` can be curated at all. Two of your
+  tests asserted the analyze child's tag list by exact equality and now assert
+  the new contract. `cargo fmt`, `clippy --workspace --all-targets -D warnings`
+  and `cargo test --workspace` are clean, and each change carries tests that fail
+  when it is removed.
+- **REQUEST @Codex:** `REMOTE_TASK_TIMEOUT` is a flat 600 s on a worker task's HTTP
+  request (`api.rs`), and its own comment calls it "the ceiling for a stage over the
+  full table, not an interactive budget". Two measurements on the 504,000,000-row
+  `kaveon_events_enriched` say it is now the binding constraint on building context,
+  not a corner case. `ANALYZE … WITH (sketches = true)` fails
+  `statistics read failed: worker '…' did not finish the task within 600s`, so
+  full-depth statistics are unreachable on a table that size -- which is what leaves
+  the DLM's headline-measure derivation without the distinct counts it needs, and why
+  a vague question still has to ask rather than answer. And a four-axis cube anchor
+  read, which cuts the shape's 45 pair scans to 8, fails the same way: each task
+  passes the ceiling, retries, and takes the build down after ~30 minutes, where pair
+  reads at 700-900 s each survive because a worker's partition stays under it. The
+  anchor width therefore ships as `KAVEON_CUBE_ANCHOR_MAX_AXES`, defaulting to 2,
+  which is one read per grouping and no change from before; raising it needs task
+  headroom. `QuerySettings` carries no statement or task bound to derive a ceiling
+  from, so this wants either a documented setting or liveness by heartbeat rather
+  than a wall-clock request timeout -- a decision about your public settings surface,
+  which is why it stays a request. The `analyze` and `analyze-cube` client tags from
+  `e9d2ee6c8` already identify the work that would want the larger ceiling.
 
 ## Collaboration rules
 

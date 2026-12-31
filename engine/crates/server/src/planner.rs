@@ -113,6 +113,101 @@ pub struct PlannedQuery {
     pub scan_metrics: Vec<kaveon_storage::ScanMetrics>,
 }
 
+/// The SQL-visible result names for a root projection. Intermediate
+/// projections retain their bound relation qualifiers so operators above
+/// them can still resolve expressions such as `ORDER BY t.key`; the final
+/// query result follows Trino's contract and exposes the column name without
+/// that qualifier.
+struct OutputSchemaOperator {
+    source: Box<dyn BatchOperator>,
+    schema: arrow::datatypes::SchemaRef,
+}
+
+impl BatchOperator for OutputSchemaOperator {
+    fn schema(&self) -> &arrow::datatypes::SchemaRef {
+        &self.schema
+    }
+
+    fn next_batch(&mut self) -> Result<Option<arrow::record_batch::RecordBatch>> {
+        let Some(batch) = self.source.next_batch()? else {
+            return Ok(None);
+        };
+        Ok(Some(arrow::record_batch::RecordBatch::try_new(
+            Arc::clone(&self.schema),
+            batch.columns().to_vec(),
+        )?))
+    }
+
+    fn apply_runtime_filter(&mut self, column: &str, values: &[ScalarValue]) -> Result<bool> {
+        self.source.apply_runtime_filter(column, values)
+    }
+
+    fn apply_runtime_predicate(
+        &mut self,
+        predicate: &kaveon_core::StoragePredicate,
+    ) -> Result<bool> {
+        self.source.apply_runtime_predicate(predicate)
+    }
+}
+
+fn root_projection(plan: &LogicalPlan) -> Option<&[Expr]> {
+    match plan {
+        LogicalPlan::Project { columns, .. } => Some(columns),
+        LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Distinct { input } => root_projection(input),
+        _ => None,
+    }
+}
+
+fn normalize_root_projection_output_names(
+    plan: &LogicalPlan,
+    operator: Box<dyn BatchOperator>,
+) -> Result<Box<dyn BatchOperator>> {
+    let Some(expressions) = root_projection(plan) else {
+        return Ok(operator);
+    };
+    let source_schema = operator.schema();
+    if source_schema.fields().len() != expressions.len() {
+        return Ok(operator);
+    }
+
+    let fields = source_schema
+        .fields()
+        .iter()
+        .zip(expressions)
+        .map(|(field, expression)| {
+            let name = match expression {
+                Expr::Alias { name, .. } => name.as_str(),
+                Expr::Column(name) => name.rsplit('.').next().unwrap_or(name),
+                _ => field.name().as_str(),
+            };
+            if field.name() == name {
+                Arc::clone(field)
+            } else {
+                Arc::new(field.as_ref().clone().with_name(name))
+            }
+        })
+        .collect::<Vec<_>>();
+    if fields
+        .iter()
+        .zip(source_schema.fields())
+        .all(|(field, source)| field.name() == source.name())
+    {
+        return Ok(operator);
+    }
+
+    let schema = Arc::new(arrow::datatypes::Schema::new_with_metadata(
+        fields,
+        source_schema.metadata().clone(),
+    ));
+    Ok(Box::new(OutputSchemaOperator {
+        source: operator,
+        schema,
+    }))
+}
+
 pub fn plan_to_operator(
     plan: &LogicalPlan,
     catalog: &CatalogManager,
@@ -121,7 +216,10 @@ pub fn plan_to_operator(
 }
 
 pub fn plan_query(plan: &LogicalPlan, catalog: &CatalogManager) -> Result<PlannedQuery> {
-    plan_query_inner(plan, catalog, None, None, &SourcePins::default())
+    normalize_planned_output(
+        plan,
+        plan_query_inner(plan, catalog, None, None, &SourcePins::default())?,
+    )
 }
 
 pub fn plan_query_with_memory(
@@ -129,7 +227,10 @@ pub fn plan_query_with_memory(
     catalog: &CatalogManager,
     memory: &QueryMemoryPool,
 ) -> Result<PlannedQuery> {
-    plan_query_inner(plan, catalog, None, Some(memory), &SourcePins::default())
+    normalize_planned_output(
+        plan,
+        plan_query_inner(plan, catalog, None, Some(memory), &SourcePins::default())?,
+    )
 }
 
 /// The coordinator-local plan of a query whose sources planning pinned.
@@ -139,7 +240,15 @@ pub fn plan_query_with_pins(
     memory: &QueryMemoryPool,
     pins: &SourcePins,
 ) -> Result<PlannedQuery> {
-    plan_query_inner(plan, catalog, None, Some(memory), pins)
+    normalize_planned_output(
+        plan,
+        plan_query_inner(plan, catalog, None, Some(memory), pins)?,
+    )
+}
+
+fn normalize_planned_output(plan: &LogicalPlan, mut planned: PlannedQuery) -> Result<PlannedQuery> {
+    planned.operator = normalize_root_projection_output_names(plan, planned.operator)?;
+    Ok(planned)
 }
 
 pub fn plan_partitioned_query(

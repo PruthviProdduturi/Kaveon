@@ -178,7 +178,7 @@ Windows may warn that Cargo incremental hard links are unavailable and copy file
 
 ## Documentation and UI completed
 
-- Engine documentation references: `docs/engine/`.
+- Engine documentation: `docs/engine/`.
 - Memory reference: `docs/reference/engine-memory-management.md`.
 - Mirrored Studio routes under `/docs/engine/*` and `/docs/memory`.
 - About Features has an explicit fixed-header scroll offset.

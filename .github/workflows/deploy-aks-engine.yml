@@ -27,11 +27,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: plan renders and reports drift; apply runs helm upgrade
+        description: plan reports drift; apply deploys Engine; repair-egress reconciles Work AKS egress; restore-capacity enables the declared worker autoscaler and restores AKS node capacity
         required: true
         default: plan
         type: choice
-        options: [plan, apply]
+        options: [plan, apply, repair-egress, restore-capacity]
+      confirm_egress_migration:
+        description: Required for repair-egress; the cluster's outbound public IP will change.
+        required: false
+        default: false
+        type: boolean
+      confirm_capacity_change:
+        description: Required for restore-capacity; adds one system node and enables 1–4 autoscaled worker nodes.
+        required: false
+        default: false
+        type: boolean
       image_digest:
         description: >-
           Engine image digest to deploy (sha256:...). Empty keeps the digest
@@ -136,7 +146,7 @@ env:
 
 jobs:
   deploy:
-    name: ${{ inputs.mode == 'apply' && 'Deploy the Engine chart' || 'Render and report drift' }}
+    name: ${{ inputs.mode == 'apply' && 'Deploy the Engine chart' || inputs.mode == 'restore-capacity' && 'Restore Work AKS compute capacity' || 'Render and report drift' }}
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -149,6 +159,8 @@ jobs:
       ALLOW_RESOURCE_GROUPS: ${{ inputs.allow_resource_groups_takeover || false }}
       ALLOW_CATALOG_CHANGE: ${{ inputs.allow_product_catalog_change || false }}
       BUDGET_APPROVED: ${{ inputs.budget_approved || false }}
+      CONFIRM_EGRESS_MIGRATION: ${{ inputs.confirm_egress_migration || false }}
+      CONFIRM_CAPACITY_CHANGE: ${{ inputs.confirm_capacity_change || false }}
     steps:
       - uses: actions/checkout@v4
 
@@ -182,14 +194,200 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ -n "${AZURE_SUBSCRIPTION_ID:-}" ]] || { echo 'Missing secret AZURE_SUBSCRIPTION_ID' >&2; exit 1; }
+          mkdir -p tmp
           az account set --subscription "$AZURE_SUBSCRIPTION_ID"
-          az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
-            --query '{state:provisioningState,power:powerState.code}' -o tsv \
-            | grep -q $'Succeeded\tRunning' \
-            || { echo 'AKS is not in Succeeded/Running state' >&2; exit 1; }
+          if ! cluster_state="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
+              --query '{state:provisioningState,power:powerState.code,outboundType:networkProfile.outboundType,kubernetesVersion:kubernetesVersion}' \
+              -o json 2>tmp/aks-show.err)"; then
+            cat tmp/aks-show.err >&2
+            echo "Could not read AKS cluster $AZURE_RESOURCE_GROUP/$AZURE_AKS_NAME." >&2
+            exit 1
+          fi
+          printf 'AKS target %s/%s: %s\n' "$AZURE_RESOURCE_GROUP" "$AZURE_AKS_NAME" "$cluster_state"
+          read -r cluster_provisioning cluster_power < <(python3 -c \
+            'import json,sys; x=json.load(sys.stdin); print(x.get("state", ""), x.get("power", ""))' \
+            <<<"$cluster_state")
+          cluster_outbound="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("outboundType", ""))' <<<"$cluster_state")"
+          if [[ "$MODE" == repair-egress ]]; then
+            [[ "$CONFIRM_EGRESS_MIGRATION" == true ]] || {
+              echo 'Refusing egress repair: confirm_egress_migration must be true.' >&2
+              exit 1
+            }
+            [[ "$cluster_provisioning" == Failed && "$cluster_power" == Running ]] || {
+              echo "Refusing egress repair outside the observed Failed/Running state: $cluster_provisioning/$cluster_power." >&2
+              exit 1
+            }
+            [[ "$cluster_outbound" == userAssignedNATGateway ]] || {
+              echo "Refusing egress repair: expected userAssignedNATGateway, found '$cluster_outbound'." >&2
+              exit 1
+            }
+            subnet_id="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
+              --query "agentPoolProfiles[?mode=='System'] | [0].vnetSubnetId" -o tsv)"
+            [[ "$subnet_id" == *'/virtualNetworks/kaveon-vnet/subnets/aks' ]] || {
+              echo "Refusing egress repair for unexpected system subnet '$subnet_id'." >&2
+              exit 1
+            }
+            nat_id="$(az network vnet subnet show --ids "$subnet_id" --query natGateway.id -o tsv)"
+            [[ -z "$nat_id" || "$nat_id" == None ]] || {
+              echo "Refusing egress repair: subnet already has NAT gateway '$nat_id'." >&2
+              exit 1
+            }
+            echo 'Reconcile to the repository-configured loadBalancer egress. No NAT gateway or subscription policy is created or changed.'
+            echo 'The cluster outbound public IP changes; current Kaveon pods are Pending.'
+            az aks update -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --outbound-type loadBalancer
+            for attempt in $(seq 1 60); do
+              cluster_provisioning="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query provisioningState -o tsv)"
+              cluster_power="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query powerState.code -o tsv)"
+              cluster_outbound="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --query networkProfile.outboundType -o tsv)"
+              printf 'AKS reconciliation %s/60: state=%s power=%s outbound=%s\n' \
+                "$attempt" "$cluster_provisioning" "$cluster_power" "$cluster_outbound"
+              if [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running && "$cluster_outbound" == loadBalancer ]]; then
+                break
+              fi
+              if [[ "$cluster_provisioning" == Failed ]]; then
+                echo 'AKS reconciliation failed; inspect Azure Activity Log before retrying.' >&2
+                az monitor activity-log list \
+                  --resource-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME" \
+                  --offset 2h --status Failed --max-events 10 \
+                  --query '[].{time:eventTimestamp,operation:operationName.localizedValue,message:properties.statusMessage}' \
+                  -o json >&2 || true
+                exit 1
+              fi
+              sleep 30
+            done
+            [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running && "$cluster_outbound" == loadBalancer ]] || {
+              echo 'Timed out waiting for AKS egress reconciliation.' >&2
+              exit 1
+            }
+            echo 'AKS egress reconciled successfully; continuing with a read-only Engine release plan.'
+          fi
+          if [[ "$MODE" == restore-capacity ]]; then
+            [[ "$CONFIRM_CAPACITY_CHANGE" == true ]] || {
+              echo 'Refusing capacity recovery: confirm_capacity_change must be true.' >&2
+              exit 1
+            }
+            [[ "$cluster_provisioning" == Succeeded && "$cluster_power" == Running ]] || {
+              echo "Refusing capacity recovery unless AKS is Succeeded/Running: $cluster_provisioning/$cluster_power." >&2
+              exit 1
+            }
+            system_pool="$(az aks nodepool show -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+              -n system --query '{mode:mode,vmSize:vmSize,state:provisioningState,count:count}' -o json)"
+            worker_pool="$(az aks nodepool show -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+              -n workers --query '{mode:mode,vmSize:vmSize,state:provisioningState,count:count,nodeLabels:nodeLabels}' -o json)"
+            python3 - "$system_pool" "$worker_pool" <<'PY'
+          import json, sys
+
+          system, workers = map(json.loads, sys.argv[1:])
+          if (system.get('mode') != 'System' or system.get('vmSize') != 'Standard_D4s_v3'
+                  or system.get('state') != 'Succeeded' or system.get('count') not in (1, 2)):
+              raise SystemExit(f'Refusing unexpected system pool: {system!r}')
+          if (workers.get('mode') != 'User' or workers.get('vmSize') != 'Standard_D4s_v3'
+                  or workers.get('state') != 'Succeeded' or workers.get('count') not in range(5)
+                  or (workers.get('nodeLabels') or {}).get('workload') != 'kaveon-worker'):
+              raise SystemExit(f'Refusing unexpected workers pool: {workers!r}')
+          PY
+            echo 'Restoring Work AKS compute capacity: system pool 1 → 2 Standard_D4s_v3 nodes; worker pool autoscaler 1 → 4 Standard_D4s_v3 nodes.'
+            echo 'This adds capacity only; it does not change workloads or Helm releases.'
+            system_count="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["count"])' <<<"$system_pool")"
+            if [[ "$system_count" != 2 ]]; then
+              az aks nodepool scale -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+                -n system --node-count 2
+            else
+              echo 'System pool already has two nodes; no scale operation needed.'
+            fi
+            az aks nodepool update -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+              -n workers --enable-cluster-autoscaler --min-count 1 --max-count 4
+            az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
+            kubelogin convert-kubeconfig -l azurecli >/dev/null
+            for attempt in $(seq 1 40); do
+              system_ready="$(kubectl get nodes -o json | jq '[.items[] | select(.metadata.labels["kubernetes.azure.com/agentpool"] == "system") | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
+              worker_ready="$(kubectl get nodes -o json | jq '[.items[] | select(.metadata.labels["workload"] == "kaveon-worker") | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
+              printf 'AKS capacity readiness %s/40: system=%s/2 workers=%s/3 ready\n' \
+                "$attempt" "$system_ready" "$worker_ready"
+              if (( system_ready >= 2 && worker_ready >= 3 )); then break; fi
+              sleep 30
+            done
+            (( system_ready >= 2 && worker_ready >= 3 )) || {
+              echo 'AKS capacity did not reach two system and three worker nodes within 20 minutes.' >&2
+              exit 1
+            }
+            echo 'AKS capacity restored; continuing with read-only Engine and workload diagnostics.'
+          fi
+          if [[ "$cluster_provisioning" != Succeeded || "$cluster_power" != Running ]]; then
+            echo "AKS state is $cluster_provisioning/$cluster_power." >&2
+            resource_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP/providers/Microsoft.ContainerService/managedClusters/$AZURE_AKS_NAME"
+            echo 'Recent failed AKS control-plane operations (last 7 days):' >&2
+            if az monitor activity-log list --resource-id "$resource_id" --offset 7d \
+                --status Failed --max-events 10 -o json > tmp/aks-failed-operations.json; then
+              python3 - <<'PY' >&2
+          import json
+
+          with open('tmp/aks-failed-operations.json') as handle:
+              events = json.load(handle)
+          for event in events:
+              props = event.get('properties') or {}
+              message = props.get('statusMessage') or props.get('message')
+              if isinstance(message, str):
+                  try:
+                      message = json.loads(message)
+                  except ValueError:
+                      pass
+              if isinstance(message, dict):
+                  message = message.get('message') or json.dumps(message, sort_keys=True)
+              operation = (event.get('operationName') or {}).get('localizedValue', '?')
+              status = (event.get('status') or {}).get('localizedValue', '?')
+              print(f"{event.get('eventTimestamp', '?')} {operation}: {status}: {message}")
+          PY
+            else
+              echo 'Activity-log details could not be read with the deployment identity.' >&2
+            fi
+            subnet_id="$(az aks show -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" \
+              --query "agentPoolProfiles[?mode=='System'] | [0].vnetSubnetId" -o tsv 2>/dev/null || true)"
+            if [[ -n "$subnet_id" && "$subnet_id" != None ]]; then
+              echo "AKS system-pool subnet: $subnet_id" >&2
+              az network vnet subnet show --ids "$subnet_id" \
+                --query '{natGateway:natGateway.id,networkSecurityGroup:networkSecurityGroup.id,routeTable:routeTable.id}' \
+                -o json >&2 || echo 'Could not read AKS subnet associations.' >&2
+            fi
+            echo 'AKS node-pool state:' >&2
+            az aks nodepool list -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+              --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,subnet:vnetSubnetId}' \
+              -o table >&2 || echo 'Could not read AKS node pools.' >&2
+            echo 'NAT gateways available in the selected subscription:' >&2
+            az network nat gateway list \
+              --query '[].{name:name,resourceGroup:resourceGroup,state:provisioningState,subnets:subnets[].id,publicIps:publicIpAddresses[].id}' \
+              -o json >&2 || echo 'Could not read NAT gateways.' >&2
+            if [[ "$cluster_power" != Running || "$MODE" == apply ]]; then
+              echo 'Refusing: a rollout requires a Succeeded/Running cluster.' >&2
+              exit 1
+            fi
+            echo 'Continuing with read-only plan checks; apply remains blocked until the cluster is Succeeded.' >&2
+          fi
           az aks get-credentials -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_AKS_NAME" --overwrite-existing >/dev/null
           kubelogin convert-kubeconfig -l azurecli >/dev/null
           kubectl get namespace "$NAMESPACE" >/dev/null
+          echo 'Live Engine pods (read-only):'
+          kubectl -n "$NAMESPACE" get pods \
+            -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,STATUS:.status.phase,RESTARTS:.status.containerStatuses[*].restartCount,AGE:.metadata.creationTimestamp,IMAGE:.spec.containers[*].image'
+          echo 'AKS node-pool state (read-only):'
+          az aks nodepool list -g "$AZURE_RESOURCE_GROUP" --cluster-name "$AZURE_AKS_NAME" \
+            --query '[].{name:name,mode:mode,state:provisioningState,power:powerState.code,count:count,vmSize:vmSize,autoscaling:enableAutoScaling,min:minCount,max:maxCount}' \
+            -o table
+          echo 'Running but unready pod details (read-only):'
+          kubectl -n "$NAMESPACE" get pods -o json | jq -c \
+            '.items[] | select(.status.phase == "Running") | select(any(.status.containerStatuses[]?; .ready == false)) | {name:.metadata.name,phase:.status.phase,node:.spec.nodeName,conditions:[.status.conditions[]? | {type,status,reason,message}],containers:[.status.containerStatuses[]? | {name,ready,restartCount,state:(if .state.waiting then {waitingReason:.state.waiting.reason} elif .state.terminated then {terminatedReason:.state.terminated.reason,exitCode:.state.terminated.exitCode} else {running:true} end)}]}'
+          echo 'Pending pod details (read-only):'
+          kubectl -n "$NAMESPACE" get pods -o json | jq -c \
+            '.items[] | select(.status.phase == "Pending") | {name:.metadata.name,phase:.status.phase,node:.spec.nodeName,conditions:[.status.conditions[]? | {type,status,reason,message}]}'
+          echo 'Failed pod termination details (read-only):'
+          kubectl -n "$NAMESPACE" get pods -o json | jq -c \
+            '.items[] | select(.status.phase == "Failed") | {name:.metadata.name,phase:.status.phase,containers:[.status.containerStatuses[]? | {name,restartCount,state:(if .state.terminated then {terminatedReason:.state.terminated.reason,exitCode:.state.terminated.exitCode} else {other:true} end)}]}'
+          echo 'Failed batch Jobs (read-only):'
+          kubectl -n "$NAMESPACE" get jobs \
+            -o custom-columns='NAME:.metadata.name,FAILED:.status.failed,ACTIVE:.status.active,SUCCEEDED:.status.succeeded,AGE:.metadata.creationTimestamp' \
+            --no-headers | grep -E '[[:space:]][1-9][0-9]*[[:space:]]' || true
+          echo 'Recent namespace events (read-only):'
+          kubectl -n "$NAMESPACE" get events --sort-by=.metadata.creationTimestamp | tail -n 60
 
       - name: Refuse a release that is mid-operation
         shell: bash
@@ -298,8 +496,12 @@ jobs:
           coord_replicas="$(resolve "$INPUT_COORDINATOR_REPLICAS" "$live_coord_replicas" 1 coordinator)"
           worker_replicas="$(resolve "$INPUT_WORKER_REPLICAS" "$live_worker_replicas" 1 worker)"
           if [[ "$MODE" == apply ]] && (( worker_replicas > 2 )); then
-            echo "Refusing Engine apply: worker replicas $worker_replicas exceeds the budget-capped maximum of 2." >&2
-            exit 1
+            if [[ -n "$live_worker_replicas" ]] && (( worker_replicas <= live_worker_replicas )); then
+              echo "Preserving the existing $live_worker_replicas worker replicas; this rollout does not increase worker capacity."
+            else
+              echo "Refusing Engine apply: increasing worker replicas to $worker_replicas exceeds the budget-capped maximum of 2." >&2
+              exit 1
+            fi
           fi
 
           mkdir -p tmp
@@ -458,31 +660,82 @@ jobs:
                     file=sys.stderr)
               raise SystemExit(2)
 
-          FIELDS = ('image', 'env', 'envOrder', 'resources', 'nodeSelector',
-                    'affinity', 'volumes')
-
           def entry(variable):
               """A value or a reference; a changed secret name matters as much."""
               if 'valueFrom' in variable:
-                  return json.dumps(variable['valueFrom'], sort_keys=True)
+                  reference = json.loads(json.dumps(variable['valueFrom']))
+                  # The API server defaults ObjectFieldSelector.apiVersion to
+                  # v1. The rendered manifest omits that default while a live
+                  # StatefulSet includes it, so compare the effective value.
+                  field_ref = reference.get('fieldRef')
+                  if field_ref is not None:
+                      field_ref.setdefault('apiVersion', 'v1')
+                  return json.dumps(reference, sort_keys=True)
               return variable.get('value')
 
           def shape(spec):
-              pod = spec['template']['spec']
-              container = pod['containers'][0]
-              variables = container.get('env') or []
+              template = spec['template']
+              pod = json.loads(json.dumps(template['spec']))
+              # The API server materializes these defaults in the live
+              # StatefulSet. Helm omits them when they were not specified in
+              # values, so treat the effective Pod template as equal.
+              for field, value in {
+                  'dnsPolicy': 'ClusterFirst',
+                  'restartPolicy': 'Always',
+                  'schedulerName': 'default-scheduler',
+              }.items():
+                  pod.setdefault(field, value)
+              if pod.get('serviceAccount') == pod.get('serviceAccountName'):
+                  # Deprecated API alias for serviceAccountName.
+                  pod.pop('serviceAccount', None)
+              containers = []
+              for container in pod.get('containers') or []:
+                  variables = container.get('env') or []
+                  container['env'] = {v['name']: entry(v) for v in variables}
+                  container['envOrder'] = [v['name'] for v in variables]
+                  container.setdefault('terminationMessagePath', '/dev/termination-log')
+                  container.setdefault('terminationMessagePolicy', 'File')
+                  for port in container.get('ports') or []:
+                      port.setdefault('protocol', 'TCP')
+                  for probe_name in ('startupProbe', 'readinessProbe', 'livenessProbe'):
+                      probe = container.get(probe_name)
+                      if probe is not None:
+                          for field, value in {
+                              'initialDelaySeconds': 0,
+                              'timeoutSeconds': 1,
+                              'periodSeconds': 10,
+                              'successThreshold': 1,
+                              'failureThreshold': 3,
+                          }.items():
+                              probe.setdefault(field, value)
+                  containers.append(container)
+              pod['containers'] = containers
               return {
-                  'image': container['image'],
-                  'env': {v['name']: entry(v) for v in variables},
-                  'envOrder': [v['name'] for v in variables],
-                  'resources': container.get('resources') or {},
-                  'nodeSelector': pod.get('nodeSelector') or {},
-                  'affinity': pod.get('affinity') or {},
-                  'volumes': sorted(
-                      (v['name'], json.dumps({k: x for k, x in v.items() if k != 'name'},
-                                             sort_keys=True))
-                      for v in pod.get('volumes') or []),
+                  'podSpec': pod,
+                  'labels': (template.get('metadata') or {}).get('labels') or {},
+                  'annotations': (template.get('metadata') or {}).get('annotations') or {},
               }
+
+          def changed_paths(left, right, path=''):
+              if isinstance(left, dict) and isinstance(right, dict):
+                  changes = []
+                  for key in sorted(set(left) | set(right)):
+                      child = f'{path}.{key}' if path else key
+                      if key not in left or key not in right:
+                          changes.append(child)
+                      else:
+                          changes.extend(changed_paths(left[key], right[key], child))
+                  return changes
+              if isinstance(left, list) and isinstance(right, list):
+                  changes = []
+                  for index in range(max(len(left), len(right))):
+                      child = f'{path}[{index}]'
+                      if index >= len(left) or index >= len(right):
+                          changes.append(child)
+                      else:
+                          changes.extend(changed_paths(left[index], right[index], child))
+                  return changes
+              return [] if left == right else [path]
 
           rendered = {}
           with open('tmp/rendered.yaml') as handle:
@@ -500,24 +753,9 @@ jobs:
               if have is None:
                   differs.append(f'{name} (does not exist yet)')
                   continue
-              for field in FIELDS:
-                  if want[field] == have[field]:
-                      continue
-                  differs.append(f'{name}.{field}')
-                  if field == 'env':
-                      for key in sorted(set(want['env']) | set(have['env'])):
-                          if want['env'].get(key) != have['env'].get(key):
-                              print(f'    {name} {key}: running '
-                                    f'{have["env"].get(key)!r} -> rendered '
-                                    f'{want["env"].get(key)!r}')
-                  elif field == 'envOrder':
-                      print(f'    {name} environment order differs (same names, '
-                            'different sequence - Kubernetes sees a changed pod '
-                            'template and rolls the set)')
-                  else:
-                      print(f'    {name} {field}:')
-                      print(f'      running  {json.dumps(have[field], sort_keys=True)}')
-                      print(f'      rendered {json.dumps(want[field], sort_keys=True)}')
+              for path in changed_paths(have, want):
+                  differs.append(f'{name}.{path}')
+                  print(f'    {name} changed pod-template field: {path} (values omitted)')
 
           output = os.environ['GITHUB_OUTPUT']
           with open(output, 'a') as handle:
@@ -538,7 +776,13 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          echo 'Plan only. The cluster was read and nothing was changed.'
+          if [[ "$MODE" == repair-egress ]]; then
+            echo 'AKS egress recovery was applied. No Engine release was changed.'
+          elif [[ "$MODE" == restore-capacity ]]; then
+            echo 'AKS compute capacity was restored. No Engine release was changed.'
+          else
+            echo 'Plan only. The cluster was read and nothing was changed.'
+          fi
           echo "Would roll the Engine: ${{ steps.restart.outputs.rolls }}"
           echo "Live worker replicas: ${{ steps.live.outputs.live_worker_replicas }} (chart declares ${{ steps.live.outputs.chart_worker_replicas }})"
           echo 'Re-run with workflow_dispatch, mode: apply to deploy.'

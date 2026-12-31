@@ -72,12 +72,20 @@
     "sql": "SELECT ARRAY[DECIMAL '123.4500', DECIMAL '-0.0001', NULL] AS amounts"
   },
   {
+    "name": "array of decimal values",
+    "sql": "SELECT ARRAY[CAST(DECIMAL '123.4500' AS DECIMAL(11, 4))] AS amounts"
+  },
+  {
     "name": "map and bounded key type",
     "sql": "SELECT MAP(ARRAY['a','bb'], ARRAY[1,2]) AS values_by_key"
   },
   {
     "name": "map with decimal keys",
     "sql": "SELECT MAP(ARRAY[DECIMAL '1.20', DECIMAL '2.00'], ARRAY['a','b']) AS values_by_key"
+  },
+  {
+    "name": "map with integer key",
+    "sql": "SELECT MAP(ARRAY[7], ARRAY['east']) AS values_by_key"
   },
   {
     "name": "row and bounded text field",

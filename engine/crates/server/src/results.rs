@@ -383,7 +383,26 @@ impl ResultStore {
     }
     pub fn cleanup(&self) {
         if let Ok(mut entries) = self.results.lock() {
-            entries.retain(|_, entry| entry.expires > Instant::now());
+            entries.retain(|_, entry| {
+                // A result still being produced has not started its window:
+                // `begin` set the expiry at creation and `publish` resets it
+                // when the state flips to `COMPLETE`, so retaining an
+                // in-progress result costs nothing in how long a finished one
+                // is kept. Evicting one instead reaped live work: a statement
+                // that took longer than the window to produce its result lost
+                // it at the very end, with `publish` failing on an entry that
+                // was no longer there -- a cube grouping over 504M rows ran
+                // 1,063,742 ms and died that way, 164 s past a 900 s window,
+                // while the one that finished 5 s past it survived only
+                // because no cleanup had run in between.
+                //
+                // A producer that dies does not leak: the writer's `Drop`
+                // marks the pages `ABORTED`, which falls to the rule below.
+                if entry.pages.state.load(Ordering::Acquire) == IN_PROGRESS {
+                    return true;
+                }
+                entry.expires > Instant::now()
+            });
         }
     }
 }
@@ -1000,6 +1019,52 @@ mod tests {
             store.page("query", 0, &alice).unwrap_err(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn a_result_still_being_produced_outlives_its_creation_window() {
+        let store = ResultStore::default();
+        let alice = analyst("alice");
+        let mut writer = store.begin("query", "alice").unwrap();
+        writer.push(vec![Value::from(1)]).unwrap();
+        // The window as `begin` set it has passed while the writer is still
+        // producing -- a statement that takes longer than the retention window.
+        store
+            .results
+            .lock()
+            .unwrap()
+            .get_mut("query")
+            .unwrap()
+            .expires = Instant::now();
+        store.cleanup();
+        // The work survives and still publishes.
+        store.publish("query", writer).unwrap();
+        let page = ready(store.page("query", 0, &alice));
+        assert_eq!(page["data"], serde_json::json!([[1]]));
+        assert_eq!(page["complete"], Value::Bool(true));
+        // And the window a reader gets starts from completion, not creation.
+        let expires = store.results.lock().unwrap().get("query").unwrap().expires;
+        assert!(expires > Instant::now());
+    }
+
+    #[test]
+    fn an_abandoned_in_progress_result_is_still_reaped() {
+        // Retaining live work must not retain dead work: the writer's drop
+        // marks the pages aborted, so an expired tombstone still goes.
+        let store = ResultStore::default();
+        let mut writer = store.begin("query", "alice").unwrap();
+        writer.push(vec![Value::from(1)]).unwrap();
+        drop(writer);
+        store
+            .results
+            .lock()
+            .unwrap()
+            .get_mut("query")
+            .unwrap()
+            .expires = Instant::now();
+        store.cleanup();
+        assert!(!store.results.lock().unwrap().contains_key("query"));
+        assert_eq!(store.used.load(Ordering::Acquire), 0);
     }
 
     #[test]

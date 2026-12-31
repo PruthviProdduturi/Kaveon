@@ -1,61 +1,50 @@
-# Engine
+# Kaveon Engine
 
-Kaveon Engine is Kaveon’s distributed columnar SQL engine. It plans supported analytical queries centrally, executes vectorized work across workers, and reads registered lake data in place. KaveonDB owns Studio’s transactional product records; Kaveon Engine has a separate catalog for analytical metadata.
+Kaveon Engine is the distributed SQL query engine in Kaveon: a Rust coordinator plans supported analytical queries, Arrow workers execute fragments, and readers access registered lake data in place. KaveonDB owns Studio's transactional product records; the Engine has its own analytical catalog metadata.
 
-## Vision
+## Query architecture
 
-The Engine keeps three responsibilities explicit:
+![Kaveon Engine architecture: clients submit SQL to a coordinator; workers execute distributed fragments over pinned lake snapshots, exchange Arrow partitions, and return measured results](../reference/kaveon-engine-architecture.svg)
 
-- **Plan once.** The coordinator resolves the caller-visible catalog and source snapshots, binds SQL, applies supported optimizer rules, and builds the stage graph.
-- **Execute in parallel.** Workers run validated fragments over Arrow batches and exchange bounded intermediate partitions.
-- **Keep data in place.** Readers access registered local or object-storage paths. Provider, format, identity, and protocol boundaries are stated in the storage guide.
+A statement follows one coordinated path:
 
-This is an analytical query engine, not a general table-mutation interface or a shared multi-coordinator database. Transactional writes for Studio product records use KaveonDB.
+`Connect → resolve catalog and snapshot → parse and bind → optimize → build stages → admit and schedule → execute and exchange → collect result`
 
-## Architecture
+The coordinator owns session and catalog resolution, planning, admission, stage scheduling, cancellation, retry decisions, and root-result collection. Workers validate and execute assigned fragments, read their pinned table inputs, and report task state. When a plan requires repartitioning, workers exchange bounded Arrow IPC data. Table bytes do not pass through the coordinator.
 
-![Kaveon Engine architecture: clients submit SQL to a coordinator; workers execute distributed fragments over pinned lake snapshots; Engine catalog metadata and KaveonDB product state have separate owners](../../studio/public/docs/architecture/kaveon-engine-architecture.svg)
+The native Engine catalog currently uses coordinator-local SQLite/WAL. It is not shared high-availability metadata. KaveonDB is a separate transaction authority for datasets, charts, dashboards, saved queries, and other Studio product records; it is outside the analytical query data path.
 
-The coordinator owns session and catalog resolution, planning, admission, stage scheduling, cancellation, retry decisions, and root-result collection. Workers execute the assigned fragments and report task state. When a plan requires repartitioning, workers exchange bounded Arrow IPC data. Workers read the pinned table inputs directly; table data does not pass through the coordinator.
+## Engine section
 
-The native Engine catalog currently uses coordinator-local SQLite/WAL. It is not a shared high-availability metadata service. KaveonDB is a separate transaction authority for datasets, charts, dashboards, query history, and other Studio product records; it is outside the Engine's analytical query data path.
+Use the product pages for the Engine overview and focused feature guides. The repository references below hold implementation, operator, and qualification detail.
 
-### Query lifecycle
+| Reader's question | Product page | Repository reference |
+|---|---|---|
+| What is Engine and where does it fit? | [Engine overview](https://kaveon.io/docs/engine) | This page |
+| How does a query move through the system? | [Architecture](https://kaveon.io/docs/engine/architecture) | [Architecture and startup](architecture-and-startup.md) |
+| Which features and limits are available? | [Engine features](https://kaveon.io/docs/engine/capabilities) | [Operations and roadmap](operations-and-roadmap.md) |
+| Which SQL forms, types, and result semantics work? | [SQL and execution](https://kaveon.io/docs/engine/sql) · [SQL compatibility](https://kaveon.io/docs/engine/sql-compatibility) | [SQL compatibility reference](../reference/engine-sql-compatibility.md) |
+| How does the optimizer reduce work? | [Query optimization](https://kaveon.io/docs/engine/optimizer) · [Statistics and precomputed answers](https://kaveon.io/docs/engine/statistics) | [Statistics and precomputed answers](statistics-and-precomputed-answers.md) |
+| How do stages, exchange, retry, and cancellation work? | [Distributed runtime](https://kaveon.io/docs/engine/distributed) | [Distributed runtime](distributed-runtime.md) |
+| Which storage and catalog paths are supported? | [Storage and catalogs](https://kaveon.io/docs/engine/storage) | [Storage and catalogs](storage-and-catalogs.md) · [Connector matrix](../reference/connector-capabilities.md) |
+| How are memory and admission bounded? | [Memory management](https://kaveon.io/docs/engine/memory) | [Memory reference](../reference/engine-memory-management.md) |
+| Which settings can operators change? | [Configuration](https://kaveon.io/docs/engine/configuration) | [Settings reference](settings.md) |
+| What is qualified? | [Qualification](https://kaveon.io/docs/engine/qualification) | [Qualification boundaries](qualification-evidence.md) · [Sanitized 504M receipts](../engineering/evidence/engine-504m-local-receipts-2026-12-09.json) |
+| How do clients connect and administer the Engine? | [Kaveon CLI](https://kaveon.io/docs/cli) · [API reference](https://kaveon.io/docs/api-reference) | [CLI guide](../guides/engine-cli.md) · [HTTP API](../reference/api.md) |
+| How are catalog access and audit controlled? | [Authentication and access](https://kaveon.io/docs/auth) | [Engine governance](governance.md) |
 
-`Connect → resolve and bind → optimize and plan → admit and schedule → execute and exchange → collect and return`
-
-The [architecture guide](/docs/engine/architecture) shows this flow in one diagram and names the owner of each phase. Keeping a single canonical diagram avoids two similar images drifting apart.
-
-## Capabilities
-
-The [Engine overview](/docs/engine) presents the product and links to focused subsystem guides. The [capability map](/docs/engine/capabilities) separates implemented behavior, planned work, and qualification evidence still required. Each guide defines its behavior and supported boundaries.
-
-| Capability | Guide |
-|---|---|
-| SQL language and execution | [SQL and execution](/docs/engine/sql) |
-| Syntax, functions, types, and result semantics | [SQL compatibility](/docs/engine/sql-compatibility) |
-| Implementation status and planned capabilities | [Capabilities](/docs/engine/capabilities) |
-| Query optimization and plan inspection | [Query optimization](/docs/engine/optimizer) |
-| Distributed stages, exchange, retry, and cancellation | [Distributed execution](/docs/engine/distributed) |
-| Result caching | [Result caching](/docs/engine/caching) |
-| Lake formats, snapshots, and Engine catalogs | [Storage and catalogs](/docs/engine/storage) |
-| Parquet compaction and clustered rewrites | [Storage and catalogs](/docs/engine/storage#parquet-maintenance) |
-| Admission, memory accounting, and spill | [Memory and resource controls](/docs/engine/memory) |
-| Configuration and qualification | [Configuration](/docs/engine/configuration) · [Qualification](/docs/engine/qualification) |
-
-Each guide states the query shapes and deployment conditions covered by its evidence. Implemented behavior does not, by itself, establish a production-scale performance or reliability guarantee.
+Installation, deployment, upgrades, and service operation are shared under [Deploy & Operate](https://kaveon.io/docs/installation); the Engine section links to those pages rather than maintaining a competing deployment guide.
 
 ## Availability and evidence
 
-Feature availability is bounded by the listed SQL forms, type combinations, storage paths, and execution shapes. Performance or reliability claims apply only to the exact build and workload that were measured. Local Docker evidence is not cloud or production qualification.
+“Available” means implemented within the boundary stated by the feature page. It does not mean every query, provider, cluster size, or failure mode is production-qualified. A performance or reliability statement must identify the build, query or corpus, source snapshot, cache conditions, resource limits, topology, repetitions, and exact-result/schema outcome that support it.
 
-Qualification should identify the build, SQL and parameters, immutable input snapshot, client-visible schema and exact results, worker topology, resource limits, cache state, repeated latency samples, failures, and resource use. See the [qualification summary](qualification-evidence.md) for the current evidence scope and limitations.
+Local Docker evidence is local evidence. It is not cloud or production qualification. The 504M receipts in this repository describe an isolated candidate build and a bounded set of shapes; they do not establish general superiority for either engine. The active evidence ledger and outstanding work are in the [Engine competitive qualification handoff](../engineering/engine-competitive-qualification-handoff.md).
 
 ## Related product guides
 
-- [Deploy Kaveon](/docs/installation) — installation and infrastructure.
-- [Kaveon CLI](/docs/cli) — install, connect, query, and administer Engine catalogs.
-- [Authentication and access](/docs/auth) — identities and access behavior.
-- [Operations](/docs/operations) — health, maintenance, and deployment operations.
-- [Settings reference](settings.md) — supported Engine settings, defaults, units, and limits.
+- [Deploy Kaveon](https://kaveon.io/docs/installation) — installation and infrastructure.
+- [Kaveon CLI](https://kaveon.io/docs/cli) — install, connect, query, and administer Engine catalogs.
+- [Authentication and access](https://kaveon.io/docs/auth) — identities and access behavior.
+- [Operations](https://kaveon.io/docs/operations) — health, maintenance, and deployment operations.
 - [HTTP API](../reference/api.md) — platform and Engine endpoints.

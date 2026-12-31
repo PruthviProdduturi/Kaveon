@@ -1,0 +1,19 @@
+{{- if or .Values.runner.enabled .Values.clientContract.enabled }}
+{{- if and .Values.runner.enabled .Values.clientContract.enabled (ne .Values.runner.resultsClaim .Values.clientContract.resultsClaim) }}
+{{- fail "runner.resultsClaim and clientContract.resultsClaim must match when both Jobs are enabled" }}
+{{- end }}
+{{- $claim := .Values.runner.resultsClaim -}}
+{{- if .Values.clientContract.enabled -}}
+{{- $claim = .Values.clientContract.resultsClaim -}}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: managed-csi
+  resources:
+    requests: {storage: 1Gi}
+{{- end }}

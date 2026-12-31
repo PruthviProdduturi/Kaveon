@@ -282,3 +282,51 @@ def test_no_statistics_falls_back_to_the_name_heuristic():
     # every dataset dimension is kept, and nothing claims statistical evidence
     assert set(spec["dimensions"]) == {"country", "note", "usage_date"}
     assert "derived_from" not in spec
+
+
+# A date bound arrives as Arrow sends it: `{"Date": 20665}`, days since
+# 1970-01-01. Unwrapping the tagged object left the day number standing where a
+# date belongs, so a dataset recorded `max: 20665` and `latest: "20665"` for a
+# column whose last day is 2026-07-31, and every question needing a time window
+# died in `period_bounds` with `Invalid isoformat string: '20665'` -- a 500,
+# not a declined answer. Only a full ANALYZE puts exact bounds on the record,
+# so a deployment that had never analysed deeper than metadata never saw it.
+
+
+def test_a_date_day_number_becomes_an_iso_date():
+    assert curation._scalar({"Date": 20665}) == "2026-07-31"
+
+
+def test_the_day_number_really_is_that_date():
+    """Teeth: the constant above is the arithmetic, not a guess."""
+    from datetime import date, timedelta
+    assert (date(1970, 1, 1) + timedelta(days=20665)).isoformat() == "2026-07-31"
+
+
+def test_a_date_already_spelled_out_is_left_alone():
+    assert curation._scalar({"Date": "2026-07-31"}) == "2026-07-31"
+
+
+def test_other_tagged_scalars_are_unchanged():
+    assert curation._scalar({"Int": 44000}) == 44000
+    assert curation._scalar({"Text": "Web"}) == "Web"
+
+
+def test_a_bare_scalar_is_unchanged():
+    assert curation._scalar(20665) == 20665
+    assert curation._scalar(None) is None
+
+
+def test_the_derived_time_block_carries_dates():
+    """End to end through `derive_time`, which writes the spec the ask path
+    reads."""
+    facts = curation.TableFacts(rows=1000, columns={
+        "event_date": {"data_type": "date", "min": {"Date": 20638},
+                       "max": {"Date": 20665}, "distinct": 28,
+                       "null_count": 0, "bounds_exact": True},
+    })
+    time = curation.derive_time(
+        [{"column_name": "event_date", "data_type": "date"}], facts, None)
+    assert time["min"] == "2026-07-04"
+    assert time["max"] == "2026-07-31"
+    assert time["latest"] == "2026-07-31"

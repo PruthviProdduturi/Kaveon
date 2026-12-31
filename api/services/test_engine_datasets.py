@@ -143,7 +143,7 @@ class BindingTests(unittest.TestCase):
         a, b, c = _bridge()
         stored = {}
 
-        def create(payload, actor):
+        def create(payload, actor, role):
             stored.update(payload)
             return {"id": "9", **payload}
 

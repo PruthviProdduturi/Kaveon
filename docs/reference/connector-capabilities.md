@@ -118,8 +118,31 @@ or as Arrow type names and values:
 }
 ```
 
-A successful `POST` returns the active Engine definition and the verification —
-`{"probe": {"rowCount": 5, "elapsedMs": 12, "queryId": "…"}}`. An unreadable
+`POST /engine/catalog/tables/{table_id}/analyze` takes `sketches`, `distinct`, `cube` and `columns`. `columns` measures selected dimension cardinalities without reading unrelated columns; `distinct` reads all columns, while `sketches` profiles the full table. The DLM's value index and headline-measure derivation use cardinality for selected dimensions. `distinct` and `columns` are two spellings of the same count and are refused together.
+
+```json
+{"columns": ["surface", "platform", "license"]}
+```
+
+A table body may also declare the **shape** used to build a cube with `ANALYZE … WITH (cube = true)`. A cube build is refused with `no_shape` if no shape is declared. `dimensions` are axes with a `cap` on distinct values; an axis above its cap is omitted from the build (default 10,000). `measures` name a column and supported aggregates (`sum`, `count`, `min`, `max`, `count_distinct`); `count_distinct` uses a HyperLogLog sketch, which is mergeable but not subtractable. `time` is the single time axis at `day` or `month` grain, with a default cap of 3,660 days or 120 months.
+
+```json
+{
+  "shape": {
+    "dimensions": [{"name": "surface"}, {"name": "region", "cap": 50}],
+    "measures": [
+      {"column": "actions", "aggregates": ["sum"]},
+      {"column": "latency_p75_ms", "aggregates": ["sum", "count"]},
+      {"column": "user_id", "aggregates": ["count_distinct"]}
+    ],
+    "time": {"column": "event_date", "grain": "day"}
+  }
+}
+```
+
+An average is represented by a sum over a count, so its measure declares both. On `PUT`, omitting `shape` retains the current declaration; an explicit `"shape": null` clears it.
+
+The table-registration `POST` returns the active Engine definition and verification —`{"probe": {"rowCount": 5, "elapsedMs": 12, "queryId": "…"}}`. An unreadable
 table returns `422` with `{"code": "table_unreadable", "message": "<the
 Engine's error>", "removed": true}`. `verify: false` skips the read, for a
 location that is known to be empty for now. A catalog body gives the name,
@@ -219,7 +242,30 @@ are left unchanged.
 - SQL Lab lists native Engine catalogs in its source picker where
   `KAVEON_ENGINE_URL` is configured.
 
-See the [Engine storage and catalogs guide](../engine/storage-and-catalogs.md),
-the [registration guide](../guides/register-engine-catalog.md), the
+`POST /engine/catalog/tables/{table_id}/analyze` takes `sketches`, `distinct`, `cube` and `columns`. `columns` measures selected dimension cardinalities without reading unrelated columns; `distinct` reads all columns, while `sketches` profiles the full table. The DLM's value index and headline-measure derivation use cardinality for selected dimensions. `distinct` and `columns` are two spellings of the same count and are refused together.
+
+```json
+{"columns": ["surface", "platform", "license"]}
+```
+
+A table body may also declare the **shape** used to build a cube with `ANALYZE … WITH (cube = true)`. A cube build is refused with `no_shape` if no shape is declared. `dimensions` are axes with a `cap` on distinct values; an axis above its cap is omitted from the build (default 10,000). `measures` name a column and supported aggregates (`sum`, `count`, `min`, `max`, `count_distinct`); `count_distinct` uses a HyperLogLog sketch, which is mergeable but not subtractable. `time` is the single time axis at `day` or `month` grain, with a default cap of 3,660 days or 120 months.
+
+```json
+{
+  "shape": {
+    "dimensions": [{"name": "surface"}, {"name": "region", "cap": 50}],
+    "measures": [
+      {"column": "actions", "aggregates": ["sum"]},
+      {"column": "latency_p75_ms", "aggregates": ["sum", "count"]},
+      {"column": "user_id", "aggregates": ["count_distinct"]}
+    ],
+    "time": {"column": "event_date", "grain": "day"}
+  }
+}
+```
+
+An average is represented by a sum over a count, so its measure declares both. On `PUT`, omitting `shape` retains the current declaration; an explicit `"shape": null` clears it.
+
+The table-registration `POST` returns the active Engine definition and verification —the [registration guide](../guides/register-engine-catalog.md), the
 [data-source guide](../guides/data-sources.md), [configuration](configuration.md)
 and [security](../../SECURITY.md).
