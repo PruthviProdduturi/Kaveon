@@ -11,6 +11,7 @@ pub mod lateral_unnest;
 pub mod limit;
 pub mod local_parallel;
 pub mod metadata_count;
+pub mod number;
 pub mod offset;
 pub mod partitioned;
 pub mod project;

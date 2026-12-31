@@ -1988,6 +1988,7 @@ dependencies = [
  "ahash",
  "arrow",
  "base64",
+ "bigdecimal",
  "chrono",
  "chrono-tz",
  "criterion",

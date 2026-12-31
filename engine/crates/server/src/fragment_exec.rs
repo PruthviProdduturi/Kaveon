@@ -2699,7 +2699,21 @@ fn finalized_aggregate_batch(
         columns.push(group_column(groups, index, data_type)?);
     }
     for (index, aggregate) in aggregates.iter().enumerate() {
-        if kaveon_exec::aggregate::interval_type(&output_types[index]) {
+        if kaveon_exec::number::is_number(&output_types[index]) {
+            let values = groups
+                .iter()
+                .map(|g| match g.values.get(index) {
+                    Some(FinalAggregateValue::Number(value)) => Ok(value.clone()),
+                    _ => Err(exec_err("invalid final NUMBER aggregate")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                output_types[index].clone(),
+                true,
+            ));
+            columns.push(kaveon_exec::number::column(values)?);
+        } else if kaveon_exec::aggregate::interval_type(&output_types[index]) {
             let totals = groups
                 .iter()
                 .map(|g| match g.values.get(index) {
@@ -4104,6 +4118,7 @@ mod tests {
                 ),
             ])) as ArrayRef
         };
+        let number = |s: &str| kaveon_exec::number::column(vec![Some(s.into()), None]).unwrap();
         let schema = Arc::new(Schema::new(vec![
             Field::new("key", DataType::Utf8, false),
             Field::new("active", DataType::Boolean, true),
@@ -4120,6 +4135,7 @@ mod tests {
                 DataType::Duration(arrow::datatypes::TimeUnit::Microsecond),
                 true,
             ),
+            Field::new("amount", number("1").data_type().clone(), true),
         ]));
         let first = RecordBatch::try_new(
             schema.clone(),
@@ -4140,6 +4156,7 @@ mod tests {
                     Some(1000),
                     None,
                 ])),
+                number("1e50"),
             ],
         )
         .unwrap();
@@ -4162,6 +4179,7 @@ mod tests {
                     Some(2000),
                     None,
                 ])),
+                number("1"),
             ],
         )
         .unwrap();
@@ -4239,6 +4257,7 @@ mod tests {
         for (function, name) in [
             (AggregateFunction::Avg, "months"),
             (AggregateFunction::Sum, "elapsed"),
+            (AggregateFunction::Sum, "amount"),
         ] {
             aggregates.push(AggregateSpec {
                 function,
@@ -4341,6 +4360,11 @@ mod tests {
         assert_eq!(months.value(west), -1);
         assert_eq!(elapsed.value(west), 3000);
         assert!(months.is_null(east) && elapsed.is_null(east));
+        assert_eq!(
+            kaveon_exec::number::strings(result.column(17)).value(west),
+            format!("1{}1e0", "0".repeat(49))
+        );
+        assert!(result.column(17).is_null(east));
         let map = result
             .column(14)
             .as_any()

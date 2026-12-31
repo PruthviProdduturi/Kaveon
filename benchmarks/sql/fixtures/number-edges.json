@@ -1,0 +1,94 @@
+[
+  {
+    "name": "number total 0",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1'),('2'),('2')) t(v)"
+  },
+  {
+    "name": "number total 1",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1.000'),('2.00')) t(v)"
+  },
+  {
+    "name": "number total 2",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1e50'),('1')) t(v)"
+  },
+  {
+    "name": "number total 3",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1e50'),('1'),('-1e50')) t(v)"
+  },
+  {
+    "name": "number total 4",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('0.1'),('0.2')) t(v)"
+  },
+  {
+    "name": "number total 5",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1'),(NULL)) t(v)"
+  },
+  {
+    "name": "number total 6",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1e-8'),('0'),('0')) t(v)"
+  },
+  {
+    "name": "number total 7",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1000'),('0')) t(v)"
+  },
+  {
+    "name": "number total 8",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('1e-100'),('0')) t(v)"
+  },
+  {
+    "name": "number total 9",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('Infinity'),('1')) t(v)"
+  },
+  {
+    "name": "number total 10",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('-Infinity'),('Infinity')) t(v)"
+  },
+  {
+    "name": "number total 11",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('NaN'),('1')) t(v)"
+  },
+  {
+    "name": "number total 12",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES (CAST(NULL AS VARCHAR)),(NULL)) t(v)"
+  },
+  {
+    "name": "number total 13",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('12345678901234567890.123456789'),('0'),('0')) t(v)"
+  },
+  {
+    "name": "number total 14",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES ('-0.000001'),('0'),('0'),('0'),('0'),('0'),('0'),('0')) t(v)"
+  },
+  {
+    "name": "number empty",
+    "sql": "SELECT SUM(CAST(v AS NUMBER)) AS total FROM (VALUES 1) t(v) WHERE false"
+  },
+  {
+    "name": "number groups",
+    "sql": "SELECT g, SUM(CAST(v AS NUMBER)) AS total, AVG(CAST(v AS NUMBER)) AS mean FROM (VALUES (1,3),(1,4),(2,NULL),(3,-1)) t(g,v) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "number cast",
+    "sql": "SELECT CAST('123.45000' AS NUMBER) AS probe"
+  },
+  {
+    "name": "number bad cast",
+    "sql": "SELECT CAST('bad' AS NUMBER) AS probe"
+  },
+  {
+    "name": "number try",
+    "sql": "SELECT TRY_CAST('bad' AS NUMBER) AS probe"
+  },
+  {
+    "name": "number narrow",
+    "sql": "SELECT CAST(123 AS NUMBER) AS probe"
+  },
+  {
+    "name": "number decimal",
+    "sql": "SELECT CAST(DECIMAL '1.20' AS NUMBER) AS probe"
+  },
+  {
+    "name": "number wide",
+    "sql": "SELECT CAST('1e1000' AS NUMBER) AS probe"
+  }
+]

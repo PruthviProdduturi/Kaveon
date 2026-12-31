@@ -9998,6 +9998,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
     if let Some(target) = upper.strip_prefix("TRY_CAST_") {
         check_arity(name, args, 1)?;
         let target = match target {
+            "NUMBER" => return crate::number::cast(&args[0], true),
             "BOOLEAN" => CastTarget::Boolean,
             "INT8" => CastTarget::Int8,
             "INT16" => CastTarget::Int16,
@@ -15494,6 +15495,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Arc::new(StringArray::from(result)))
+        }
+        "CAST_NUMBER" => {
+            check_arity(name, args, 1)?;
+            crate::number::cast(&args[0], false)
         }
         "INTERVAL_MONTHS" | "INTERVAL_MICROS" | "INTERVAL_SCALE" => {
             let scale = name.eq_ignore_ascii_case("INTERVAL_SCALE");

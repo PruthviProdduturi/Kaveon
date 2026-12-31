@@ -5285,6 +5285,18 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             ..
         } => {
             let inner = ast_expr_to_expr(expr)?;
+            if matches!(data_type, ast::DataType::Custom(name,params) if params.is_empty() && name.to_string().eq_ignore_ascii_case("number"))
+            {
+                return Ok(Expr::Function {
+                    name: if matches!(kind, ast::CastKind::TryCast | ast::CastKind::SafeCast) {
+                        "TRY_CAST_NUMBER"
+                    } else {
+                        "CAST_NUMBER"
+                    }
+                    .into(),
+                    args: vec![inner],
+                });
+            }
             if let Some((length, fixed_width)) = sized_text_cast_spec(data_type)? {
                 return Ok(Expr::Function {
                     name: format!(
