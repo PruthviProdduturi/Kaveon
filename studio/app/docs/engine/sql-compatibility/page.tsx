@@ -41,6 +41,6 @@ export default function EngineSqlCompatibilityDocs() {
     <p>For reproducible comparison procedure and the evidence a pass establishes, see <a href="/docs/engine/qualification">Qualification boundaries</a>. For current implementation and roadmap status, see <a href="/docs/engine/capabilities">Engine capabilities</a>.</p>
     <Callout type="warn">Kaveon Engine does not claim complete Trino, SQL Server, or Fabric Warehouse SQL compatibility. Compatibility advances through named cases and versioned evidence; unlisted combinations remain unsupported or unqualified.</Callout>
 
-    <Pager prev={{ href: "/docs/engine/sql", title: "SQL and execution" }} next={{ href: "/docs/engine/optimizer", title: "Query optimization" }} />
+    <Pager prev={{ href: "/docs/engine/functions", title: "SQL function reference" }} next={{ href: "/docs/engine/optimizer", title: "Query optimization" }} />
   </div>;
 }

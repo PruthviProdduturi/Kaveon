@@ -30,7 +30,7 @@ export default function EngineSqlDocs() {
         <tr><td><strong>Parquet maintenance</strong></td><td>Admin-only <code>OPTIMIZE</code> compacts and rewrites selected Parquet files using their registered layout. Delta and Iceberg rewrites are rejected; their transaction logs are not written by the Engine.</td></tr>
       </tbody>
     </table></div>
-    <p>Each entry has a finite semantic boundary. For exact functions, types, null behavior, and rejected forms, see the <a href="/docs/engine/sql-compatibility">SQL compatibility reference</a>.</p>
+    <p>Search the <a href="/docs/engine/functions">SQL function reference</a> for argument types and examples. For supported statements and limits, see the <a href="/docs/engine/sql-compatibility">SQL compatibility reference</a>.</p>
 
     <h2>Example</h2>
     <Code lang="sql">{`SELECT region,
@@ -55,7 +55,7 @@ LIMIT 20;`}</Code>
     <h2>Explicit boundaries</h2>
     <ul>
       <li>General lake-table DML such as <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, and <code>MERGE</code> is not part of the analytical SQL surface. <code>OPTIMIZE</code> is the bounded Parquet-maintenance exception; it does not mutate Delta or Iceberg tables. Product-record writes use KaveonDB&apos;s transaction API.</li>
-      <li>General recursive CTE graphs, arbitrary correlated subqueries, table-valued functions, and unrestricted <code>APPLY</code> remain unsupported; only listed bounded forms execute.</li>
+      <li>Use <code>TABLE(sequence(...))</code> for integer ranges. General recursive CTE graphs, arbitrary correlated subqueries and unrestricted <code>APPLY</code> remain unsupported.</li>
       <li>Non-equality predicates can be evaluated for supported inner joins, but outer-join residual predicates have narrower binding rules. See the compatibility reference before relying on a complex <code>ON</code> clause.</li>
       <li>Some mixed-key and parallel window shapes, complex-type combinations, decimal edges, and date/time edge cases remain outside the qualified surface.</li>
     </ul>
@@ -64,6 +64,6 @@ LIMIT 20;`}</Code>
       rather than treated as available because it parses.
     </Callout>
 
-    <Pager prev={{ href: "/docs/engine/architecture", title: "Architecture" }} next={{ href: "/docs/engine/sql-compatibility", title: "SQL compatibility" }} />
+    <Pager prev={{ href: "/docs/engine/architecture", title: "Architecture" }} next={{ href: "/docs/engine/functions", title: "SQL function reference" }} />
   </div>;
 }

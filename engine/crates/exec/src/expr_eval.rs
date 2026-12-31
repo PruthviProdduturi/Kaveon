@@ -1,6 +1,7 @@
 mod base32;
 mod binops;
 mod calendar;
+mod color;
 mod date_patterns;
 mod decops;
 mod digests;
@@ -8634,6 +8635,9 @@ fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
+    if matches!(upper.as_str(), "RGB" | "COLOR" | "RENDER" | "BAR") {
+        return color::evaluate(&upper, args, num_rows);
+    }
     if upper.starts_with("ST_")
         || matches!(
             upper.as_str(),

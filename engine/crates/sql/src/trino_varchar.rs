@@ -255,6 +255,12 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                     source @ OutputType::Varchar(_) => source,
                     _ => OutputType::Unknown,
                 },
+                ("RENDER", [_]) => OutputType::Varchar(Some(16)),
+                ("RENDER", [value, _]) => match expression(value, input) {
+                    OutputType::Varchar(n) => OutputType::Varchar(n.map(|n| n.saturating_add(15))),
+                    OutputType::Primitive("integer" | "bigint") => OutputType::Varchar(Some(35)),
+                    _ => OutputType::Unknown,
+                },
                 ("SOUNDEX", [_]) => OutputType::Varchar(Some(4)),
                 ("__KAVEON_TOP_N" | "SLICE", [source, _, _]) => expression(source, input),
                 ("SPLIT" | "REGEXP_SPLIT", [source, ..]) => {
@@ -432,6 +438,18 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                 .cloned()
                 .zip(expressions.iter().map(|e| {
                     match e {
+                        Expr::Function { name, args }
+                            if name == "$SEQUENCE_TABLE"
+                                || (name == "SEQUENCE"
+                                    && args.iter().all(|arg| {
+                                        matches!(
+                                            expression(arg, &[]),
+                                            OutputType::Primitive("bigint" | "integer")
+                                        )
+                                    })) =>
+                        {
+                            OutputType::Primitive("bigint")
+                        }
                         Expr::Function { name, args } if name == "ARRAY" => args
                             .iter()
                             .fold(OutputType::Null, |ty, e| ty.common(expression(e, &[]))),
