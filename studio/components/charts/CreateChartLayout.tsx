@@ -28,7 +28,6 @@ const CreateChartLayout: React.FC = () => {
           ? "chart-builder-layout chart-builder-layout-source-collapsed"
           : "chart-builder-layout"
       }
-      style={{ marginTop: 12 }}
     >
         <div
           className={

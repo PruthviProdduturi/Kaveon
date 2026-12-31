@@ -2129,7 +2129,9 @@ const ChartPreview: React.FC<ChartPreviewProps> = ({ onCrossFilter, onRegisterEx
             <i className="fas fa-triangle-exclamation" style={{ fontSize: 30, color: 'var(--warning)', marginBottom: 10 }} />
             <div className="chart-preview-empty-title" style={{ color: 'var(--text-primary)' }}>Couldn&apos;t load this chart</div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 6, maxWidth: 360, wordBreak: 'break-word', lineHeight: 1.4 }}>
-              {String(sqlPreview.error)}
+              {String(sqlPreview.error).includes("DISTRIBUTED_EXECUTION_ERROR")
+                ? "The Engine could not finish the query. Retry or open SQL for details."
+                : String(sqlPreview.error).slice(0, 160)}
             </div>
             <button
               onClick={() => { void runPreviewQuery(true); }}

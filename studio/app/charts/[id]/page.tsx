@@ -457,7 +457,7 @@ const ChartDetailPage: React.FC = () => {
   };
 
   return (
-    <div className="page-shell page-shell-wide">
+    <div className="page-shell page-shell-wide chart-editor-shell">
       {!isAuthenticated && (
         <p className="muted">Sign in to view chart details.</p>
       )}
