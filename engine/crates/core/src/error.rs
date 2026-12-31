@@ -14,6 +14,9 @@ pub enum KaveonError {
     #[error("invalid cast argument: {0}")]
     InvalidCastArgument(String),
 
+    #[error("invalid literal: {0}")]
+    InvalidLiteral(String),
+
     #[error("invalid function argument: {0}")]
     InvalidFunctionArgument(String),
 

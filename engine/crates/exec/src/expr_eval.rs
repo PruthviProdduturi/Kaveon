@@ -11,6 +11,7 @@ mod epoch;
 mod format_number;
 mod isofmt;
 mod isoparse;
+mod network;
 mod normal;
 mod probability;
 mod radix;
@@ -16360,27 +16361,21 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .collect::<Result<Vec<_>>>()?;
             Ok(Arc::new(StringArray::from(result)))
         }
-        "IPADDRESS_LITERAL" => {
-            check_arity(name, args, 1)?;
-            let values = as_string_array(&args[0])?;
-            let result = (0..num_rows)
-                .map(|row| {
-                    if values.is_null(row) {
-                        return Ok(None);
-                    }
-                    values
-                        .value(row)
-                        .parse::<std::net::IpAddr>()
-                        .map(|address| Some(canonical_ip_address(address)))
-                        .map_err(|_| {
-                            KaveonError::Execution(format!(
-                                "invalid IPADDRESS literal: '{}'",
-                                values.value(row)
-                            ))
-                        })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(Arc::new(StringArray::from(result)))
+        "IPADDRESS_LITERAL" | "KAVEON_CAST_IP" | "KAVEON_TRY_CAST_IP" => {
+            network::address(&upper, args, num_rows)
+        }
+        "KAVEON_NETWORK_CONTAINS" => network::contains(args, num_rows),
+        "KAVEON_TYPED_CONTAINS" => {
+            check_arity(name, args, 2)?;
+            if !matches!(
+                args[0].data_type(),
+                DataType::List(_) | DataType::LargeList(_)
+            ) {
+                return Err(KaveonError::FunctionNotFound(
+                    "contains requires an array or an IP address".into(),
+                ));
+            }
+            eval_scalar_function("CONTAINS", args, num_rows)
         }
         "TIME_FROM_PARTS" => {
             check_arity(name, args, 5)?;
@@ -19092,62 +19087,6 @@ fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
     let doy = (153 * m_adj + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe as i64 - 719468
-}
-
-/// Render addresses with Python/Trino client-compatible canonical text.
-/// Rust's `Ipv6Addr::to_string()` uses dotted-decimal notation for mapped
-/// addresses, while Trino's client returns the `ipaddress` object's RFC 5952
-/// hexadecimal form.
-fn canonical_ip_address(address: std::net::IpAddr) -> String {
-    match address {
-        std::net::IpAddr::V4(address) => address.to_string(),
-        std::net::IpAddr::V6(address) => {
-            let octets = address.octets();
-            let segments: [u16; 8] = std::array::from_fn(|index| {
-                u16::from_be_bytes([octets[index * 2], octets[index * 2 + 1]])
-            });
-
-            let mut best_start = 8usize;
-            let mut best_len = 0usize;
-            let mut index = 0usize;
-            while index < segments.len() {
-                if segments[index] != 0 {
-                    index += 1;
-                    continue;
-                }
-                let start = index;
-                while index < segments.len() && segments[index] == 0 {
-                    index += 1;
-                }
-                let len = index - start;
-                if len >= 2 && len > best_len {
-                    best_start = start;
-                    best_len = len;
-                }
-            }
-
-            let mut rendered = String::new();
-            index = 0;
-            while index < segments.len() {
-                if index == best_start {
-                    rendered.push_str("::");
-                    index += best_len;
-                    if index == segments.len() {
-                        break;
-                    }
-                    continue;
-                }
-                if !rendered.is_empty() && !rendered.ends_with(':') {
-                    rendered.push(':');
-                }
-                use std::fmt::Write as _;
-                write!(&mut rendered, "{:x}", segments[index])
-                    .expect("writing to a String cannot fail");
-                index += 1;
-            }
-            rendered
-        }
-    }
 }
 
 fn parse_time_literal(text: &str) -> Option<i64> {
@@ -34005,7 +33944,7 @@ mod tests {
             .as_any()
             .downcast_ref::<StringArray>()
             .expect("mapped address text");
-        assert_eq!(mapped.value(0), "::ffff:c000:201");
+        assert_eq!(mapped.value(0), "192.0.2.1");
 
         let invalid = Expr::Function {
             name: "IPADDRESS_LITERAL".into(),

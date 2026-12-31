@@ -3660,6 +3660,8 @@ fn task_execution_user_error_code(message: &str) -> Option<&'static str> {
         Some("DIVISION_BY_ZERO")
     } else if message.starts_with("invalid cast argument: ") {
         Some("INVALID_CAST_ARGUMENT")
+    } else if message.starts_with("invalid literal: ") {
+        Some("INVALID_LITERAL")
     } else if message.starts_with("invalid parameter usage: ") {
         Some("INVALID_PARAMETER_USAGE")
     } else if message.starts_with("invalid function argument: ") {
@@ -3695,6 +3697,7 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::AmbiguousFunctionCall(_) => {
             (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL")
         }
+        kaveon_core::KaveonError::InvalidLiteral(_) => (StatusCode::BAD_REQUEST, "INVALID_LITERAL"),
         kaveon_core::KaveonError::InvalidParameterUsage(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE")
         }
@@ -3729,6 +3732,7 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
 fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
     match error {
         kaveon_core::KaveonError::FunctionNotFound(_)
+        | kaveon_core::KaveonError::InvalidLiteral(_)
         | kaveon_core::KaveonError::InvalidParameterUsage(_)
         | kaveon_core::KaveonError::InvalidFunctionArgument(_)
         | kaveon_core::KaveonError::NestedAggregation => local_execution_error_code(error),
@@ -4805,6 +4809,11 @@ fn trino_output_metadata_with_catalog(
             // references. Recover the logical type from the producing aggregate.
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
                 if let LogicalPlan::Project { input, .. } = projected
+                    && kaveon_sql::logical_plan::ip_expression(input, expression)
+                {
+                    return "ipaddress".to_owned();
+                }
+                if let LogicalPlan::Project { input, .. } = projected
                     && kaveon_sql::logical_plan::sketch_expression(input, expression)
                 {
                     return "HyperLogLog".to_owned();
@@ -5824,7 +5833,12 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("UUID_LITERAL") => {
             "uuid".to_owned()
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("IPADDRESS_LITERAL") => {
+        Expr::Function { name, .. }
+            if matches!(
+                name.as_str(),
+                "IPADDRESS_LITERAL" | "KAVEON_CAST_IP" | "KAVEON_TRY_CAST_IP"
+            ) =>
+        {
             "ipaddress".to_owned()
         }
         Expr::Function { name, args }
@@ -8898,6 +8912,9 @@ async fn shape_trino_response_with_metadata(
             (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL") => {
                 Some((32, "AMBIGUOUS_FUNCTION_CALL", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "INVALID_LITERAL") => {
+                Some((59, "INVALID_LITERAL", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE") => {
                 Some((80, "INVALID_PARAMETER_USAGE", "USER_ERROR"))
             }
@@ -10183,6 +10200,7 @@ async fn run_statement_dialect(
             if matches!(
                 &e,
                 kaveon_core::KaveonError::FunctionNotFound(_)
+                    | kaveon_core::KaveonError::InvalidLiteral(_)
                     | kaveon_core::KaveonError::InvalidParameterUsage(_)
                     | kaveon_core::KaveonError::InvalidFunctionArgument(_)
                     | kaveon_core::KaveonError::AmbiguousFunctionCall(_)
