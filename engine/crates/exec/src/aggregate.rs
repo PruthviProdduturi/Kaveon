@@ -6230,14 +6230,25 @@ impl HashAggregate {
                     .field_with_name(&self.group_by[0])?
                     .data_type(),
             )
-            && self
-                .source
-                .schema()
+        {
+            let schema = self.source.schema();
+            match schema
                 .field_with_name(&self.aggregates[1].column)?
                 .data_type()
-                == &DataType::Int64
-        {
-            return self.collect_coded_string_count_sum_states();
+            {
+                DataType::Int64 => {
+                    return self.collect_coded_string_count_sum_states::<Int64Type>(None);
+                }
+                // A batch of up to 19-digit terms fits in i128. Wider
+                // decimals retain per-row overflow checks in input order.
+                DataType::Decimal128(1..=19, scale) => {
+                    return self
+                        .collect_coded_string_count_sum_states::<arrow::datatypes::Decimal128Type>(
+                            Some(*scale),
+                        );
+                }
+                _ => {}
+            }
         }
         if let Some(key_types) = self.columnar_key_types() {
             let (groups, mut reservations) = self.collect_columnar(key_types)?;
@@ -7292,9 +7303,13 @@ impl HashAggregate {
     /// `prepare_keys`); rows then index a per-batch state vector by code —
     /// no hashing, no key materialisation per row — and the batch's few
     /// distinct values are merged into the global map once per batch.
-    fn collect_coded_string_count_sum_states(
+    fn collect_coded_string_count_sum_states<T: arrow::datatypes::ArrowPrimitiveType>(
         &mut self,
-    ) -> Result<(GroupStateMap, Vec<MemoryReservation>)> {
+        decimal_scale: Option<i8>,
+    ) -> Result<(GroupStateMap, Vec<MemoryReservation>)>
+    where
+        T::Native: Into<i128>,
+    {
         let mut global: AHashMap<GroupKey, DenseCountSumState> = AHashMap::new();
         let mut null = None::<DenseCountSumState>;
         let mut reservations = ReservationSlab::default();
@@ -7330,7 +7345,7 @@ impl HashAggregate {
                         .index_of(&self.aggregates[1].column)
                         .expect("validated aggregate input"),
                 )
-                .as_primitive::<Int64Type>();
+                .as_primitive::<T>();
             let PreparedKeys::Coded { codes, table } = prepare_keys(keys) else {
                 return Err(exec_err("string group key was not coded"));
             };
@@ -7360,7 +7375,7 @@ impl HashAggregate {
                 if !values.is_null(row) {
                     state.sum = state
                         .sum
-                        .checked_add(values.value(row) as i128)
+                        .checked_add(values.value(row).into())
                         .ok_or_else(|| exec_err("integer SUM overflow"))?;
                     state.sum_count = state
                         .sum_count
@@ -7406,9 +7421,16 @@ impl HashAggregate {
         let states = |state: DenseCountSumState| {
             vec![
                 AggregateState::Count(state.count),
-                AggregateState::IntegerSum {
-                    sum: state.sum,
-                    count: state.sum_count,
+                match decimal_scale {
+                    Some(scale) => AggregateState::DecimalSum {
+                        sum: state.sum,
+                        count: state.sum_count,
+                        scale,
+                    },
+                    None => AggregateState::IntegerSum {
+                        sum: state.sum,
+                        count: state.sum_count,
+                    },
                 },
             ]
         };
@@ -11579,6 +11601,63 @@ mod tests {
             drop(output);
             drop(aggregate);
             assert_eq!(pool.snapshot().current_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn coded_decimal_groups_preserve_scale_nulls_and_wide_intermediate_sums() {
+        use arrow::array::Decimal128Array;
+        let batch = |keys: Vec<Option<&str>>, values: Vec<Option<i128>>| {
+            RecordBatch::try_from_iter(vec![
+                ("k", Arc::new(StringArray::from(keys)) as ArrayRef),
+                (
+                    "v",
+                    Arc::new(
+                        Decimal128Array::from(values)
+                            .with_precision_and_scale(19, 2)
+                            .unwrap(),
+                    ) as ArrayRef,
+                ),
+            ])
+            .unwrap()
+        };
+        let large = i64::MAX as i128;
+        let mut input = Input::new(batch(
+            vec![Some("a"), None, Some("b")],
+            vec![Some(large), Some(-45), None],
+        ));
+        input.batches.push_back(batch(
+            vec![Some("b"), Some("a"), None],
+            vec![None, Some(large), Some(37)],
+        ));
+        let pool = QueryMemoryPool::new("coded-decimals", 1024 * 1024).unwrap();
+        let mut op = HashAggregate::new_with_memory(
+            Box::new(input),
+            vec!["k".into()],
+            vec![
+                AggExpr::new(AggFunc::Count, "*"),
+                AggExpr::new(AggFunc::Sum, "v"),
+            ],
+            pool.operator("agg").unwrap(),
+        )
+        .unwrap();
+        let out = op.next_batch().unwrap().unwrap();
+        assert_eq!(out.num_rows(), 3);
+        assert_eq!(out.column(2).data_type(), &DataType::Decimal128(38, 2));
+        let keys = out.column(0).as_string::<i32>();
+        let sums = out
+            .column(2)
+            .as_primitive::<arrow::datatypes::Decimal128Type>();
+        for row in 0..3 {
+            assert_eq!(out.column(1).as_primitive::<Int64Type>().value(row), 2);
+            if keys.is_null(row) {
+                assert_eq!(sums.value(row), -8);
+            } else if keys.value(row) == "a" {
+                assert_eq!(sums.value(row), large * 2);
+            } else {
+                assert_eq!(keys.value(row), "b");
+                assert!(sums.is_null(row));
+            }
         }
     }
 
