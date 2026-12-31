@@ -2825,9 +2825,17 @@ mod tests {
     fn window_distinct_and_semi_join_fail_at_budget_and_release_on_drop() {
         let values = (0..1000).map(Some).collect::<Vec<_>>();
         let pool = QueryMemoryPool::new("bounded-operators", 4096).unwrap();
-        let mut distinct = crate::distinct::DistinctOperator::new(input(values.clone(), 10))
+        // Put each ID in a separate bitmap word to force growth under 4 KiB.
+        let sparse = (0..1000).map(|i| Some(i * 64)).collect();
+        let mut distinct = crate::distinct::DistinctOperator::new(input(sparse, 10))
             .with_memory(pool.operator("distinct").unwrap());
-        while matches!(distinct.next_batch(), Ok(Some(_))) {}
+        loop {
+            match distinct.next_batch() {
+                Ok(Some(_)) => continue,
+                Err(KaveonError::MemoryLimit(_)) => break,
+                _ => panic!("expected DISTINCT to exhaust its memory budget"),
+            }
+        }
         assert!(pool.snapshot().current_bytes > 0);
         drop(distinct);
         assert_eq!(pool.snapshot().current_bytes, 0);

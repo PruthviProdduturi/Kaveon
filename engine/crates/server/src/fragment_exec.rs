@@ -845,7 +845,7 @@ fn sole_fragment_consumer<'a>(
     consumers.next().is_none().then_some(consumer)
 }
 
-/// Read-ahead is used only by a single exact partial aggregate consumer,
+/// Read-ahead is used only by a single exact partial aggregate or DISTINCT consumer,
 /// optionally behind a unary filter chain. Worker lanes are split into
 /// contiguous ranges and emitted in range order, preserving the serial file
 /// and batch order. Approximate, ordered, and floating-point aggregates retain
@@ -868,6 +868,20 @@ fn delta_read_ahead_is_exact(
             // unary filter chain while keeping every intermediate node's
             // consumer unique; branching plans must retain the serial scan.
             FragmentOperator::Filter { .. } => input = node.id,
+            // DISTINCT compares exact keys. The planner may project a
+            // column before deduplication. Only allow direct column picks
+            // with one consumer, never computed or volatile expressions.
+            FragmentOperator::Distinct => return true,
+            FragmentOperator::Project { expressions } => {
+                return !expressions.is_empty()
+                    && expressions
+                        .iter()
+                        .all(|e| matches!(e.expression, Expr::Column(_)))
+                    && sole_fragment_consumer(node.id, nodes).is_some_and(|next| {
+                        next.inputs.as_slice() == [node.id]
+                            && matches!(next.operator, FragmentOperator::Distinct)
+                    });
+            }
             FragmentOperator::Aggregate {
                 mode: AggregateMode::Partial,
                 aggregates,
@@ -3642,6 +3656,43 @@ mod tests {
         ));
 
         let competing_consumer = node(4, vec![1], FragmentOperator::Limit { limit: 1 });
+        let projected = node(
+            5,
+            vec![1],
+            FragmentOperator::Project {
+                expressions: vec![kaveon_core::NamedExpr {
+                    name: "x".into(),
+                    expression: Expr::Column("actions".into()),
+                }],
+            },
+        );
+        let distinct = node(6, vec![5], FragmentOperator::Distinct);
+        let eligible = |nodes: &[&FragmentNode]| {
+            let graph = nodes.iter().map(|&n| (n.id, n)).collect();
+            delta_read_ahead_is_exact(FragmentNodeId(1), &graph, &schema)
+        };
+        assert!(eligible(&[&scan, &projected, &distinct]));
+        assert!(eligible(&[
+            &scan,
+            &node(6, vec![1], FragmentOperator::Distinct)
+        ]));
+        assert!(!eligible(&[
+            &scan,
+            &projected,
+            &distinct,
+            &competing_consumer
+        ]));
+        assert!(!eligible(&[
+            &scan,
+            &projected,
+            &distinct,
+            &node(7, vec![5], FragmentOperator::Limit { limit: 1 })
+        ]));
+        let mut computed = projected.clone();
+        if let FragmentOperator::Project { expressions } = &mut computed.operator {
+            expressions[0].expression = Expr::Literal(ScalarValue::Utf8("x".into()));
+        }
+        assert!(!eligible(&[&scan, &computed, &distinct]));
         let branching_nodes = [scan, filter, filtered_aggregate, competing_consumer]
             .into_iter()
             .map(|node| (node.id, node))
