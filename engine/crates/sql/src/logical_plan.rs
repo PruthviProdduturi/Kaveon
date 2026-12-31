@@ -6169,6 +6169,12 @@ fn ast_value_to_expr(value: &ast::Value) -> Result<Expr> {
         ast::Value::SingleQuotedString(s) | ast::Value::DoubleQuotedString(s) => {
             Ok(Expr::Literal(ScalarValue::Utf8(s.clone())))
         }
+        ast::Value::HexStringLiteral(hex) => Ok(Expr::Function {
+            name: "FROM_HEX".into(),
+            args: vec![Expr::Literal(ScalarValue::Utf8(
+                hex.split_whitespace().collect(),
+            ))],
+        }),
         ast::Value::Boolean(b) => Ok(Expr::Literal(ScalarValue::Bool(*b))),
         ast::Value::Null => Ok(Expr::Literal(ScalarValue::Null)),
         ast::Value::Placeholder(name) => Err(sql_err(format!(
@@ -13940,6 +13946,19 @@ mod tests {
             percent_error.to_string().contains("ORDER BY"),
             "{percent_error}"
         );
+    }
+
+    #[test]
+    fn lowers_hex_literals_to_binary_inputs_for_substr() {
+        let LogicalPlan::Project { columns, .. } = sql_to_logical_plan(
+            "SELECT substr(X'ff001122ee', 1), substr(from_hex('ff001122ee'), 1), \
+                    substr(X'FF 00', 1, 1), substr(from_hex('FF00'), 1, 1)",
+        )
+        .unwrap() else {
+            panic!("expected projection");
+        };
+        assert_eq!(columns[0], columns[1]);
+        assert_eq!(columns[2], columns[3]);
     }
 
     #[test]

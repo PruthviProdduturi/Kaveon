@@ -11930,21 +11930,51 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let lengths = length_values
                 .as_ref()
                 .map(|values| values.as_primitive::<Int64Type>());
+            let bounds = |row: usize, size: usize| {
+                if starts.is_null(row) || lengths.is_some_and(|lens| lens.is_null(row)) {
+                    return None;
+                }
+                let start = starts.value(row);
+                let offset = if start < 0 {
+                    size.checked_sub(start.unsigned_abs() as usize)
+                        .unwrap_or(size)
+                } else if start == 0 {
+                    size
+                } else {
+                    ((start - 1) as usize).min(size)
+                };
+                let count = lengths.map_or(size, |lens| lens.value(row).max(0) as usize);
+                Some(offset..offset.saturating_add(count).min(size))
+            };
+            if matches!(
+                args[0].data_type(),
+                DataType::Binary | DataType::LargeBinary | DataType::FixedSizeBinary(_)
+            ) {
+                let mut result = BinaryBuilder::with_capacity(num_rows, 0);
+                for row in 0..num_rows {
+                    if let Some(value) = binary_value(&args[0], row)?
+                        && let Some(range) = bounds(row, value.len())
+                    {
+                        result.append_value(&value[range]);
+                    } else {
+                        result.append_null();
+                    }
+                }
+                return Ok(Arc::new(result.finish()));
+            }
             let value_at = |row: usize| -> Result<Option<String>> {
                 let Some(value) = text_value(&args[0], row)? else {
                     return Ok(None);
                 };
-                if starts.is_null(row) {
-                    return Ok(None);
-                }
-                let start = (starts.value(row) - 1).max(0) as usize;
-                let chars = value.chars().skip(start);
-                Ok(Some(match lengths {
-                    Some(lens) if !lens.is_null(row) => {
-                        chars.take(lens.value(row).max(0) as usize).collect()
-                    }
-                    _ => chars.collect(),
-                }))
+                // Only a negative start needs the exact code point count.
+                // For forward slices, the byte length is a safe upper bound.
+                let size = if starts.value(row) < 0 {
+                    value.chars().count()
+                } else {
+                    value.len()
+                };
+                Ok(bounds(row, size)
+                    .map(|range| value.chars().skip(range.start).take(range.len()).collect()))
             };
             if args[0].data_type() == &DataType::LargeUtf8 {
                 let mut result = LargeStringBuilder::with_capacity(num_rows, 0);
@@ -37609,6 +37639,51 @@ mod tests {
             values.iter().collect::<Vec<_>>(),
             vec![Some(true), Some(false), Some(false)]
         );
+    }
+
+    #[test]
+    fn substr_counts_unicode_and_preserves_char_padding_and_null_lengths() {
+        let source = Arc::new(StringArray::from(vec!["a\u{1f600}  "; 6])) as ArrayRef;
+        let starts = Arc::new(Int64Array::from(vec![-3, -1, 0, i64::MIN, 1, 2])) as ArrayRef;
+        let lengths = Arc::new(Int64Array::from(vec![
+            Some(1),
+            Some(i64::MAX),
+            Some(1),
+            Some(1),
+            Some(-1),
+            None,
+        ])) as ArrayRef;
+        let out = eval_scalar_function("SUBSTR", &[source, starts, lengths], 6).unwrap();
+        assert_eq!(
+            out.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![
+                Some("\u{1f600}"),
+                Some(" "),
+                Some(""),
+                Some(""),
+                Some(""),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn substr_slices_varbinary_by_byte() {
+        let source = Arc::new(arrow::array::BinaryArray::from(vec![
+            &b"\xff\x00\xee"[..];
+            4
+        ])) as ArrayRef;
+        let starts = Arc::new(Int64Array::from(vec![-2, 0, -4, 1])) as ArrayRef;
+        let args = [source, starts, Arc::new(Int64Array::from(vec![1, 1, 1, 0]))];
+        let suffix = eval_scalar_function("SUBSTR", &args[..2], 4).unwrap();
+        assert_eq!(suffix.as_binary::<i32>().value(0), b"\x00\xee");
+        let out = eval_scalar_function("SUBSTR", &args, 4).unwrap();
+        let bytes = out.as_binary::<i32>();
+        assert_eq!(bytes.value(0), b"\x00");
+        for row in 1..4 {
+            assert!(!bytes.is_null(row));
+            assert!(bytes.value(row).is_empty());
+        }
     }
 
     #[test]

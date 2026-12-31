@@ -5437,10 +5437,16 @@ fn trino_expr_type(expression: &Expr) -> String {
                 .iter()
                 .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
         {
-            args.first()
-                .map(trino_expr_type)
-                .filter(|data_type| data_type.starts_with("varchar"))
-                .unwrap_or_else(|| "varchar".to_owned())
+            let source = args.first().map(trino_expr_type).unwrap_or_default();
+            if source.starts_with("varchar")
+                || (source == "varbinary" && !name.eq_ignore_ascii_case("REGEXP_EXTRACT"))
+            {
+                source
+            } else if source.starts_with("char(") {
+                format!("var{source}")
+            } else {
+                "varchar".to_owned()
+            }
         }
         Expr::Function { name, args }
             if ["REGEXP_EXTRACT_ALL", "REGEXP_SPLIT", "SPLIT"]
@@ -32478,6 +32484,16 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn substring_preserves_width_and_binary_type() {
+        let metadata = trino_output_metadata(
+            "SELECT SUBSTR(CAST('abc' AS CHAR(6)), -1) AS tail, SUBSTR(X'ff0011', 2) AS bytes",
+        )
+        .unwrap();
+        assert_eq!(metadata[0].1, "varchar(6)");
+        assert_eq!(metadata[1].1, "varbinary");
     }
 
     #[test]
