@@ -5454,15 +5454,41 @@ fn trino_expr_type(expression: &Expr) -> String {
             .map(trino_expr_type)
             .unwrap_or_else(|| "unknown".to_owned()),
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("TO_BASE64") || name.eq_ignore_ascii_case("TO_HEX") =>
+            if name.eq_ignore_ascii_case("TO_BASE64")
+                || name.eq_ignore_ascii_case("TO_BASE64URL")
+                || name.eq_ignore_ascii_case("TO_HEX")
+                || name.eq_ignore_ascii_case("FROM_UTF8") =>
         {
             "varchar".to_owned()
         }
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("FROM_BASE64")
-                || name.eq_ignore_ascii_case("FROM_HEX") =>
+            if [
+                "FROM_BASE64",
+                "FROM_BASE64URL",
+                "KAVEON_CAST_VARBINARY",
+                "FROM_HEX",
+                "TO_UTF8",
+                "TO_BIG_ENDIAN_32",
+                "TO_BIG_ENDIAN_64",
+                "TO_IEEE754_32",
+                "TO_IEEE754_64",
+            ]
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
         {
             "varbinary".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_BIG_ENDIAN_32") => {
+            "integer".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_BIG_ENDIAN_64") => {
+            "bigint".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_IEEE754_32") => {
+            "real".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_IEEE754_64") => {
+            "double".to_owned()
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("TITLE_CASE") => {
             match args.first() {
@@ -32540,6 +32566,30 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_binary_codec_metadata_preserves_numeric_widths() {
+        for (call, expected) in [
+            ("from_utf8(X'ff')", "varchar"),
+            ("from_utf8(X'ff', '')", "varchar"),
+            ("from_utf8(X'ff', 65)", "varchar"),
+            ("to_utf8('abc')", "varbinary"),
+            ("to_base64url(X'ff')", "varchar"),
+            ("from_base64url('_w==')", "varbinary"),
+            ("to_big_endian_32(1)", "varbinary"),
+            ("to_big_endian_64(1)", "varbinary"),
+            ("to_ieee754_32(REAL '1.5')", "varbinary"),
+            ("to_ieee754_64(DOUBLE '1.5')", "varbinary"),
+            ("from_big_endian_32(X'00000001')", "integer"),
+            ("from_big_endian_64(X'0000000000000001')", "bigint"),
+            ("from_ieee754_32(X'3f800000')", "real"),
+            ("from_ieee754_64(X'3ff0000000000000')", "double"),
+            ("substr(to_big_endian_32(1), 1)", "varbinary"),
+        ] {
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
     }
 
     #[test]

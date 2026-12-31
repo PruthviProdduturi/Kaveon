@@ -1,0 +1,70 @@
+[
+  {
+    "name": "to_hex(varbinary) -> varchar",
+    "sql": "SELECT to_hex(X'fbff') AS probe"
+  },
+  {
+    "name": "from_hex(varchar(x)) -> varbinary",
+    "sql": "SELECT from_hex('FBFF') AS probe"
+  },
+  {
+    "name": "from_hex(varbinary) -> varbinary",
+    "sql": "SELECT from_hex(X'46424646') AS probe"
+  },
+  {
+    "name": "to_base64(varbinary) -> varchar",
+    "sql": "SELECT to_base64(X'fbff') AS probe"
+  },
+  {
+    "name": "from_base64(varchar(x)) -> varbinary",
+    "sql": "SELECT from_base64('+/8=') AS probe"
+  },
+  {
+    "name": "from_base64(varbinary) -> varbinary",
+    "sql": "SELECT from_base64(X'2b2f383d') AS probe"
+  },
+  {
+    "name": "to_base64url(varbinary) -> varchar",
+    "sql": "SELECT to_base64url(X'fbff') AS probe"
+  },
+  {
+    "name": "from_base64url(varchar(x)) -> varbinary",
+    "sql": "SELECT from_base64url('-_8=') AS probe"
+  },
+  {
+    "name": "from_base64url(varbinary) -> varbinary",
+    "sql": "SELECT from_base64url(X'2d5f383d') AS probe"
+  },
+  {
+    "name": "from_utf8(varbinary) -> varchar",
+    "sql": "SELECT from_utf8(X'61ff62') AS probe"
+  },
+  {
+    "name": "from_utf8(varbinary, bigint) -> varchar",
+    "sql": "SELECT from_utf8(X'61ff62', BIGINT '128578') AS probe"
+  },
+  {
+    "name": "from_utf8(varbinary, varchar(x)) -> varchar",
+    "sql": "SELECT from_utf8(X'61ff62', '?') AS probe"
+  },
+  {
+    "name": "from_big_endian_32(varbinary) -> integer",
+    "sql": "SELECT from_big_endian_32(X'80000000') AS probe"
+  },
+  {
+    "name": "from_big_endian_64(varbinary) -> bigint",
+    "sql": "SELECT from_big_endian_64(X'ffffffffffffffff') AS probe"
+  },
+  {
+    "name": "from_ieee754_32(varbinary) -> real",
+    "sql": "SELECT from_ieee754_32(X'bfa00000') AS probe"
+  },
+  {
+    "name": "from_ieee754_64(varbinary) -> double",
+    "sql": "SELECT from_ieee754_64(X'4004000000000000') AS probe"
+  },
+  {
+    "name": "to_utf8(char(x)) -> varbinary",
+    "sql": "SELECT to_utf8(CAST('A' AS CHAR(3))) AS probe"
+  }
+]

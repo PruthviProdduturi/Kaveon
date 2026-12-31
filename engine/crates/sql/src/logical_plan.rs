@@ -5340,6 +5340,13 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             ..
         } => {
             let inner = ast_expr_to_expr(expr)?;
+            if matches!(data_type, ast::DataType::Varbinary(None)) {
+                // Both casts are lossless for supported text and binary sources.
+                return Ok(Expr::Function {
+                    name: "KAVEON_CAST_VARBINARY".into(),
+                    args: vec![inner],
+                });
+            }
             if matches!(data_type, ast::DataType::Custom(name,params) if params.is_empty() && name.to_string().eq_ignore_ascii_case("number"))
             {
                 return Ok(Expr::Function {
@@ -6545,6 +6552,21 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 args,
             });
         }
+    }
+
+    match name.as_str() {
+        "FROM_UTF8" if !(1..=2).contains(&args.len()) => {
+            return Err(sql_err(
+                "FROM_UTF8 expects bytes and an optional replacement",
+            ));
+        }
+        "TO_BIG_ENDIAN_32" | "TO_BIG_ENDIAN_64" | "TO_IEEE754_32" | "TO_IEEE754_64"
+        | "FROM_BIG_ENDIAN_32" | "FROM_BIG_ENDIAN_64" | "FROM_IEEE754_32" | "FROM_IEEE754_64"
+            if args.len() != 1 =>
+        {
+            return Err(sql_err(format!("{name} expects one argument")));
+        }
+        _ => {}
     }
 
     // JSON_ARRAY_GET already emits the wire representation, including
@@ -14228,6 +14250,21 @@ mod tests {
             percent_error.to_string().contains("ORDER BY"),
             "{percent_error}"
         );
+    }
+
+    #[test]
+    fn binary_codecs_check_argument_counts() {
+        for call in [
+            "from_utf8()",
+            "from_utf8(X'ff', 65, 66)",
+            "from_big_endian_32(X'00', 1)",
+            "to_big_endian_64()",
+            "to_ieee754_32(1, 2)",
+            "from_ieee754_64()",
+        ] {
+            let error = sql_to_logical_plan(&format!("SELECT {call}")).unwrap_err();
+            assert!(error.to_string().contains("expects"), "{call}: {error}");
+        }
     }
 
     #[test]
