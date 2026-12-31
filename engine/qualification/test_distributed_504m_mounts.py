@@ -14,6 +14,20 @@ from engine.qualification.distributed_504m import (
 
 
 class LoadReliabilityTests(unittest.TestCase):
+    def test_exchange_counters_require_all_tasks_and_both_directions(self):
+        tasks = [{"execution": {"exchange_input_bytes": 0, "exchange_output_bytes": 80}},
+                 {"execution": {"exchange_input_bytes": 80, "exchange_output_bytes": 20}},
+                 {"execution": {"exchange_input_bytes": 20, "exchange_output_bytes": 0}}]
+        report = {"task_count": 3, "tasks": tasks}
+        totals = distributed_504m.exchange_payload_totals
+        self.assertEqual(totals(report), {"exchange_input_bytes": 100, "exchange_output_bytes": 100})
+        self.assertIsNone(totals(dict(report, tasks_truncated=1)))
+        self.assertIsNone(totals(dict(report, task_count=4)))
+        tasks[1]["execution"]["exchange_input_bytes"] = 7
+        self.assertEqual(totals(report)["exchange_input_bytes"], 27)
+        del tasks[1]["execution"]["exchange_input_bytes"]
+        self.assertIsNone(totals(report))
+
     def test_matched_scale_out_doubles_workers_without_changing_worker_limits(self):
         small = distributed_504m.node_shape(2, .5, 1)
         large = distributed_504m.node_shape(4, 1, 2, capacity=2)

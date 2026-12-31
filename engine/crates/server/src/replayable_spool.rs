@@ -15,12 +15,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 struct State {
-    written: u64,
     finished: bool,
     failure: Option<String>,
 }
 
 struct Inner {
+    // Readers and the writer still synchronize with the state mutex.
+    // Task metrics can outlive the spool without retaining its file or quota.
+    written: Arc<AtomicU64>,
     path: PathBuf,
     limit: u64,
     quota: Option<Quota>,
@@ -38,11 +40,7 @@ struct Quota {
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(quota) = self.quota {
-            let written = self
-                .state
-                .lock()
-                .map(|state| state.written)
-                .unwrap_or_default();
+            let written = self.written.load(Ordering::Acquire);
             quota.counter.fetch_sub(written, Ordering::AcqRel);
         }
         let _ = std::fs::remove_file(&self.path);
@@ -99,11 +97,11 @@ impl ReplayableSpool {
             std::env::temp_dir().join(format!("kaveon-replayable-{}.arrow", uuid::Uuid::new_v4()));
         let file = open_spool(&path, true)?;
         let inner = Arc::new(Inner {
+            written: Arc::new(AtomicU64::new(0)),
             path,
             limit,
             quota,
             state: Mutex::new(State {
-                written: 0,
                 finished: false,
                 failure: None,
             }),
@@ -146,11 +144,11 @@ impl ReplayableSpool {
     }
 
     pub fn bytes(&self) -> u64 {
-        self.inner
-            .state
-            .lock()
-            .map(|state| state.written)
-            .unwrap_or_default()
+        self.inner.written.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn byte_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.inner.written)
     }
 }
 
@@ -166,15 +164,17 @@ impl SpoolWriter {
                 "spool is cancelled",
             ));
         }
-        let mut state = self.inner.state.lock().expect("spool state poisoned");
+        let state = self.inner.state.lock().expect("spool state poisoned");
         if state.finished {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "spool is finished",
             ));
         }
-        let end = state
+        let end = self
+            .inner
             .written
+            .load(Ordering::Acquire)
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "spool size overflow"))?;
         if end > self.inner.limit {
@@ -197,10 +197,9 @@ impl SpoolWriter {
                 io::Error::new(io::ErrorKind::StorageFull, "process spool quota exceeded")
             })?;
         }
-        self.file
-            .as_mut()
-            .expect("writer file open")
-            .write_all(bytes)
+        let file = self.file.as_mut().expect("writer file open");
+        file.write_all(bytes)
+            .and_then(|()| file.flush())
             .inspect_err(|_error| {
                 if let Some(quota) = self.inner.quota {
                     quota
@@ -208,8 +207,7 @@ impl SpoolWriter {
                         .fetch_sub(bytes.len() as u64, Ordering::AcqRel);
                 }
             })?;
-        self.file.as_mut().expect("writer file open").flush()?;
-        state.written = end;
+        self.inner.written.store(end, Ordering::Release);
         drop(state);
         self.inner.changed.notify_all();
         Ok(())
@@ -272,8 +270,9 @@ impl Read for SpoolReader {
                 ));
             }
             let state = self.inner.state.lock().expect("spool state poisoned");
-            if self.offset < state.written {
-                let available = (state.written - self.offset) as usize;
+            let written = self.inner.written.load(Ordering::Acquire);
+            if self.offset < written {
+                let available = (written - self.offset) as usize;
                 let count = available.min(buffer.len());
                 drop(state);
                 self.file.seek(SeekFrom::Start(self.offset))?;
@@ -381,6 +380,7 @@ mod tests {
         USED.store(0, std::sync::atomic::Ordering::Release);
 
         let (spool, mut writer) = ReplayableSpool::new_with_quota(8, &USED, 8).unwrap();
+        let received = spool.byte_counter();
         writer.append(b"12345678").unwrap();
         let (blocked, mut blocked_writer) = ReplayableSpool::new_with_quota(8, &USED, 8).unwrap();
         assert_eq!(
@@ -391,6 +391,8 @@ mod tests {
         drop(blocked);
         drop(writer);
         drop(spool);
+        assert_eq!(received.load(Ordering::Acquire), 8);
+        assert_eq!(USED.load(Ordering::Acquire), 0);
 
         let (_retry, mut retry_writer) = ReplayableSpool::new_with_quota(8, &USED, 8).unwrap();
         retry_writer.append(b"retry").unwrap();

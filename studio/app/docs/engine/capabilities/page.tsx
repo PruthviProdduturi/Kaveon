@@ -108,7 +108,7 @@ const comingSoon = [
   },
   {
     title: "Streaming exchange with pipeline backpressure",
-    body: "Feed received exchange data incrementally into downstream operators and qualify bounded in-flight work under sustained multi-worker load.",
+    body: "Consumers can decode batches during download. Qualify end-to-end backpressure with slow consumers and sustained multi-worker traffic.",
   },
   {
     title: "Broader SQL compatibility",

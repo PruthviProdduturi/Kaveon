@@ -3246,12 +3246,11 @@ async fn execute_fragment_task(
         }
     })
     .await;
+    let mut input_bytes = Vec::with_capacity(fetched.len());
     for fetched in fetched {
         let (location, payload) = fetched?;
         metrics.exchange_input_payloads += 1;
-        metrics.exchange_input_bytes = metrics
-            .exchange_input_bytes
-            .saturating_add(payload.bytes() as u64);
+        input_bytes.push(payload.byte_counter());
         let schema = payload.schema();
         let entry = inputs.entry(location.exchange_id.clone()).or_default();
         if let Some(first) = entry.first()
@@ -3422,6 +3421,11 @@ async fn execute_fragment_task(
     metrics.exchange_encode_us = outputs.encode_us;
     metrics.exchange_output_copies = outputs.lanes as u64;
     metrics.exchange_output_bytes = uploaded;
+    // Count each fetched payload once, even if a retry fork replays it.
+    // A short-circuiting task reports only bytes received by completion.
+    metrics.exchange_input_bytes = input_bytes.iter().fold(0u64, |total, counter| {
+        total.saturating_add(counter.load(Ordering::Acquire))
+    });
     metrics.exchange_upload_us = elapsed_us(upload_started);
     metrics.compute_cpu_us = compute_cpu_us;
     metrics.compute_queue_us = compute_queue_us;

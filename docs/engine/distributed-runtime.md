@@ -24,8 +24,15 @@ configured memory contract.
 
 Arrow IPC exchange envelopes identify the query, stage, attempt, and partition. Stores enforce configured byte and
 count limits and idempotent writes; retries use a new attempt identity so stale output is not consumed. Producer
-outputs stream in bounded chunks. The receiving side currently stores a complete payload before decoding it in
-Arrow batches; streaming directly into the decoder remains open work.
+outputs stream in bounded chunks. The receiver writes incoming bytes to a replayable spool. Once the Arrow schema arrives, it can decode batches while the download continues. A retry can read the same spool from the beginning.
+
+### Reading exchange metrics
+
+For each completed fragment task, `exchange_input_bytes` counts encoded Arrow IPC bytes received by task completion. Replaying the same local payload adds no network bytes. `exchange_output_bytes` counts uploaded payload bytes. Both exclude HTTP headers. Neither measures decoded memory usage.
+
+For a fully consumed exchange with one fetch per output, compare the producer and consumer totals across all tasks. Early termination, retries, repeated fetches and incomplete task history can make those totals differ. Check the plan and task attempts before treating a mismatch as data loss.
+
+Set `KAVEON_EXCHANGE_COMPRESSION=lz4` on all nodes to try LZ4 framing. Compare identical snapshots and plans with compression off and on. Check result equality, CPU time, exchange bytes and latency before enabling it for a workload.
 
 The Helm chart's current defaults enable the coordinator exchange spool and disable worker exchange spooling.
 Effective values can override these defaults. Compose and other deployment profiles may differ; inspect the
@@ -52,9 +59,7 @@ qualification. A passing operator test alone does not establish those properties
 ## Remaining work
 
 - Extend the existing runtime-filter path and cost-based planning across more query shapes.
-- Stream received exchange data into consumers without first spooling the complete payload.
+- Qualify end-to-end backpressure with slow consumers and sustained multi-worker traffic.
 - Qualify aggregate and join spill under skew, disk exhaustion, and sustained multi-worker pressure; the mechanisms exist, but these operating conditions are not yet qualified.
 - Qualify storage identity, node and disk faults, upgrades, backup/restore, and rollback in each target cloud.
 - Design durable metadata consistency and recovery before supporting multiple active coordinators.
-
-\n

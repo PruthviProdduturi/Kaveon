@@ -508,6 +508,15 @@ the global count. Check the reference rows and schema in both runs. Compare
 per-task memory and exchange bytes separately because the grouped query
 exchanges distinct pairs.
 
+Run the same command with `--exchange-compression off` (default) and
+`--exchange-compression lz4` in separate output directories. The runner verifies
+the setting on every Kaveon container. The report's `initial_exchange_bytes`
+sums encoded IPC bytes across tasks for the initial query only. HTTP overhead
+and decoded batch memory are excluded. Use `--require-balanced-exchange` only
+for a fully consumed exchange with one fetch per output. It rejects missing or
+truncated task metrics, zero output and unequal byte totals. Repeated fetches,
+retries or early termination can legitimately change the totals.
+
 ```powershell
 & engine/qualification/venv/Scripts/python.exe engine/qualification/distributed_504m.py `
   --docker-image kaveon-engine:qualification-candidate `

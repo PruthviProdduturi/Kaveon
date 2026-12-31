@@ -45,6 +45,22 @@ DISTINCT_BY_SURFACE = {
 }
 
 
+def exchange_payload_totals(telemetry: dict[str, Any]) -> dict[str, int] | None:
+    """Count encoded IPC bytes once per task, only with complete counters."""
+    tasks = telemetry.get("tasks")
+    if not tasks or telemetry.get("tasks_truncated") or len(tasks) != telemetry.get("task_count"):
+        return None
+    totals = {"exchange_input_bytes": 0, "exchange_output_bytes": 0}
+    for task in tasks:
+        execution = task.get("execution") or {}
+        for field in totals:
+            value = execution.get(field)
+            if type(value) is not int or value < 0:
+                return None
+            totals[field] += value
+    return totals
+
+
 def fixture_query_specs() -> dict[str, dict[str, Any]]:
     """Load scale-fixture queries plus global and grouped DISTINCT workloads."""
     fixture = json.loads(scale.DEFAULT_FIXTURE.read_text(encoding="utf-8"))
@@ -407,6 +423,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "residency_threshold_fraction": 0.01,
             "samples": {"kaveon": [], "trino": []},
         },
+        "exchange_compression": args.exchange_compression,
         "scan_configuration": {
             "local_parallelism_per_node": args.local_parallelism,
             "scan_partitions_per_worker_override": args.scan_partitions_per_worker,
@@ -551,6 +568,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "KAVEON_QUERY_MEMORY_LIMIT_BYTES": str(int(node["memory_bytes"] * args.query_memory_limit_fraction)),
                 "KAVEON_MEMORY_ADMISSION_LIMIT_BYTES": str(int(node["memory_bytes"] * 0.82)),
             }
+            env["KAVEON_EXCHANGE_COMPRESSION"] = args.exchange_compression
             if args.scan_partitions_per_worker is not None:
                 env["KAVEON_SCAN_PARTITIONS_PER_WORKER"] = str(args.scan_partitions_per_worker)
             if args.use_utf8_view:
@@ -597,7 +615,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                  if value.startswith("KAVEON_SCAN_PARTITIONS_PER_WORKER=")),
                 None,
             )
+            compression = [value.split("=", 1)[1] for value in item["Config"].get("Env", [])
+                           if value.startswith("KAVEON_EXCHANGE_COMPRESSION=")]
+            if compression != [args.exchange_compression]:
+                raise RuntimeError(f"Unexpected exchange compression on {item['Name']}")
             actual_nodes.append({"name": item["Name"].lstrip("/"), "image_id": item["Image"],
+                                 "exchange_compression_env": compression[0],
                                  "limits": limits, "scan_partitions_per_worker_env": scan_override})
         report["cluster"]["inspected_nodes"] = actual_nodes
         monitored = [*names, trino_container]
@@ -715,6 +738,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             ),
         }]
         telemetry = first_k.get("telemetry") or {}
+        totals = exchange_payload_totals(telemetry)
+        report["initial_exchange_bytes"] = totals
+        if args.require_balanced_exchange and (
+            not totals or not totals["exchange_output_bytes"]
+            or totals["exchange_input_bytes"] != totals["exchange_output_bytes"]
+        ):
+            raise RuntimeError(f"Expected complete, nonzero, balanced IPC byte counters: {totals}")
         metadata_count_fast_path = (
             args.query_id == "count_star"
             and telemetry.get("execution_mode") == "coordinator"
@@ -978,6 +1008,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--docker-image", required=True)
+    parser.add_argument("--exchange-compression", choices=("off", "lz4"), default="off",
+                        help="Set the Arrow IPC codec on every Kaveon node.")
+    parser.add_argument("--require-balanced-exchange", action="store_true",
+                        help="Require positive, equal IPC input/output totals for a fully consumed, single-read exchange.")
     parser.add_argument("--delta-table", type=Path, default=scale.DEFAULT_DELTA)
     parser.add_argument("--data-root", type=Path, default=scale.DEFAULT_DATA_ROOT)
     parser.add_argument("--delta-version", type=int)
