@@ -5016,6 +5016,14 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         }
 
         ast::Expr::TypedString {
+            data_type: dt @ (ast::DataType::Real | ast::DataType::Double),
+            value,
+        } => Ok(Expr::Cast {
+            expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
+            data_type: ast_data_type_to_cast_target(dt)?,
+        }),
+
+        ast::Expr::TypedString {
             data_type: ast::DataType::Decimal(_) | ast::DataType::Numeric(_),
             value,
         } => Ok(Expr::Literal(parse_decimal_literal(value)?)),

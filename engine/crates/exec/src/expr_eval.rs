@@ -3334,10 +3334,77 @@ fn cast_json_value_candidates(values: &[Option<String>], target: &CastTarget) ->
     )?)
 }
 
+/// Round signed SQL integers before narrowing. Decimal ties must stay exact
+/// even when the integral part exceeds the binary floating-point mantissa.
+fn integer_input(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
+    if !target.is_signed_integer() {
+        return Ok(array.clone());
+    }
+    Ok(match array.data_type() {
+        DataType::Float32 => Arc::new(
+            array
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .unwrap()
+                .unary::<_, arrow::datatypes::Float32Type>(f32::round),
+        ),
+        DataType::Float64 => Arc::new(
+            array
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .unary::<_, arrow::datatypes::Float64Type>(f64::round),
+        ),
+        DataType::Decimal128(_, scale) if *scale > 0 => {
+            let divisor = 10_i128.pow(*scale as u32);
+            let values = array.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            Arc::new(
+                values
+                    .unary::<_, arrow::datatypes::Decimal128Type>(|v| {
+                        let q = v / divisor;
+                        if (v % divisor).abs() >= divisor / 2 {
+                            q + v.signum()
+                        } else {
+                            q
+                        }
+                    })
+                    .with_precision_and_scale(38, 0)?,
+            )
+        }
+        _ => array.clone(),
+    })
+}
+
 /// SQL CAST is strict: an invalid or overflowing conversion is a query error.
 /// Arrow's default `cast` uses safe conversion semantics that can turn bad
 /// values into NULL, which is appropriate for TRY_CAST but not CAST.
 fn strict_cast(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
+    if target.is_signed_integer() && array.data_type().is_numeric() {
+        let output = compute::cast(&integer_input(array, target)?, target)?;
+        if output.null_count() > array.null_count() {
+            let row = (0..array.len())
+                .find(|&i| array.is_valid(i) && output.is_null(i))
+                .unwrap();
+            let nan = array
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .is_some_and(|a| a.value(row).is_nan())
+                || array
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .is_some_and(|a| a.value(row).is_nan());
+            if nan {
+                return Err(KaveonError::InvalidCastArgument(format!(
+                    "Cannot cast NaN to {target}"
+                )));
+            }
+            return Err(arrow::error::ArrowError::ArithmeticOverflow(format!(
+                "Value out of range for {target}"
+            ))
+            .into());
+        }
+        return Ok(output);
+    }
     compute::cast_with_options(
         array,
         target,
@@ -9756,7 +9823,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             return Ok(Arc::new(values));
         }
         return Ok(compute::cast_with_options(
-            &args[0],
+            &integer_input(&args[0], &target.to_arrow_type())?,
             &target.to_arrow_type(),
             &compute::CastOptions {
                 safe: true,
@@ -14302,6 +14369,21 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
 
         // ── Math functions ──────────────────────────────────────────────
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND"
+            if args.len() == 1 && args[0].data_type() == &DataType::Float32 =>
+        {
+            let op = match upper.as_str() {
+                "ABS" => f32::abs,
+                "CEIL" | "CEILING" => f32::ceil,
+                "FLOOR" => f32::floor,
+                _ => f32::round,
+            };
+            Ok(Arc::new(
+                args[0]
+                    .as_primitive::<Float32Type>()
+                    .unary::<_, Float32Type>(op),
+            ))
+        }
         "ABS" => {
             check_arity(name, args, 1)?;
             unary_float_fn(&args[0], f64::abs)
@@ -14365,7 +14447,11 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         }
                     })
                     .collect();
-                Ok(Arc::new(result))
+                if args[0].data_type() == &DataType::Float32 {
+                    Ok(compute::cast(&result, &DataType::Float32)?)
+                } else {
+                    Ok(Arc::new(result))
+                }
             }
         }
         "TRUNCATE" | "TRUNC" => {
@@ -20516,7 +20602,10 @@ mod tests {
             &overflow,
         )
         .expect_err("strict CAST must reject values outside the target integer range");
-        assert!(matches!(error, KaveonError::InvalidCastArgument(_)));
+        assert!(matches!(
+            error,
+            KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(_))
+        ));
     }
 
     #[test]
