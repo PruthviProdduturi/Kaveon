@@ -96,6 +96,15 @@ def _favorite_of(family: str, actor: str, record_id: str, document: dict,
     return product_store.read("favorite", favorite_id, actor, "Admin") is not None
 
 
+def _internal_reader(family: str, role: str) -> bool:
+    if role in {"Analyst", "Editor"}:
+        return True
+    if role != "Viewer" or family not in {"datasets", "charts", "dashboards"}:
+        return False
+    from config import settings
+    return bool(settings.demo_query_catalogs())
+
+
 def read_document(
     family: str,
     record_id: str,
@@ -167,7 +176,7 @@ def read_document(
     permitted = (
         role == "Admin"
         or visibility == "published"
-        or visibility == "internal" and role in {"Analyst", "Editor"}
+        or visibility == "internal" and _internal_reader(family, role)
         or visibility == "private" and bool(actor) and owner == actor
     )
     if actor is not None and not permitted:
@@ -252,7 +261,7 @@ def list_documents(family: str, actor: str, role: str, *,
         # history came back empty for every non-Admin read.
         owner = document.get("created_by") or document.get("owner") or document.get("user_email")
         if not (role == "Admin" or visibility == "published"
-            or visibility == "internal" and role in {"Analyst", "Editor"}
+            or visibility == "internal" and _internal_reader(family, role)
             or visibility == "private" and owner == actor): continue
         item = dict(document)
         item["favorite"] = (_KIND[family], str(item.get("id"))) in favorite_ids

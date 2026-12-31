@@ -262,7 +262,7 @@ impl SnapshotState {
 fn parse_schema(text: &str) -> Result<SchemaRef> {
     // Delta's logical strings must match the representation requested from
     // the Parquet reader; otherwise Utf8View batches fail schema validation.
-    parse_schema_with_utf8_view(text, std::env::var_os("KAVEON_USE_UTF8_VIEW").is_some())
+    parse_schema_with_utf8_view(text, crate::parquet_reader::utf8_views_enabled())
 }
 
 fn parse_schema_with_utf8_view(text: &str, use_utf8_view: bool) -> Result<SchemaRef> {

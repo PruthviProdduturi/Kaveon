@@ -38,6 +38,48 @@ class ReadOnlyDependencyTests(unittest.TestCase):
         with patch.object(charts.svc, "create_chart", return_value={"id": "c1"}):
             return self.client.post("/api/v1/charts", json={"name": "n", "dataset_id": 1, "chart_type": "bar"})
 
+    def test_demo_viewer_can_read_shared_library_and_bound_catalog_only(self):
+        from services.product_read_authority import _internal_reader
+        self.context = UserContext("visitor@example.com", "Viewer")
+        statement = {"database": "OpenSource", "dataset_id": 144, "sql_text": "SELECT actions FROM events LIMIT 50",
+                     "source": "chat", "use_cache": True}
+        def query(**changes):
+            return self.client.post("/api/v1/sql/engine", json={**statement, **changes})
+
+        with _demo(True), patch.object(demo.settings, "KAVEON_DEMO_QUERY_CATALOGS", "OpenSource,*,KaveonDB"), \
+                patch.object(demo.settings, "KAVEON_ENTRA_APP_ROLES", False), \
+                patch.object(sql, "_engine_source_for_catalog", return_value={"engine_catalog": "OpenSource"}) as source, \
+                patch.object(sql.datasets_svc, "get_dataset_by_id", return_value={
+                    "database_name": "OpenSource", "schema_name": "public"}) as dataset, \
+                patch.object(sql, "_execute_engine_chart_statement", return_value=({"columns": [], "rows": []}, None)) as run, \
+                patch.object(sql, "_cache_get") as cache, patch.object(sql.history_svc, "create_history"):
+            self.assertEqual(self._create_chart().status_code, 403)
+            for family in ("charts", "datasets", "dashboards"):
+                self.assertTrue(_internal_reader(family, "Viewer"))
+            self.assertFalse(_internal_reader("saved_queries", "Viewer"))
+            self.assertFalse(_internal_reader("charts", "NoAccess"))
+            headers = engine_bridge._caller_headers(self.context.email, "analyst")
+            self.assertEqual(headers["x-kaveon-catalog-claims"], "OpenSource")
+            result = query()
+            self.assertEqual(result.status_code, 200, result.text)
+            dataset.assert_called_once_with("144", self.context.email, "Viewer")
+            self.assertEqual(run.call_args.args[2].role, "Analyst")
+            self.assertEqual(run.call_args.args[2].email, self.context.email)
+            self.assertEqual(self.context.role, "Viewer")
+            cache.assert_not_called()
+            self.assertEqual(query(sql_text="DROP TABLE events").status_code, 403)
+            self.assertEqual(query(database="KaveonDB").status_code, 403)
+            self.assertEqual(query(database="other").status_code, 403)
+            source.return_value = {"engine_catalog": "other"}
+            self.assertEqual(query().status_code, 403)
+            with _demo(False):
+                self.assertFalse(_internal_reader("charts", "Viewer"))
+                self.assertEqual(query().status_code, 403)
+            with patch.object(demo.settings, "KAVEON_ENTRA_APP_ROLES", True):
+                self.assertFalse(_internal_reader("charts", "Viewer"))
+                self.assertEqual(query().status_code, 403)
+            run.assert_called_once()
+
     def test_a_mutating_route_is_refused_for_an_editor_only_while_demo_mode_is_on(self):
         with _demo(True):
             refused = self._create_chart()

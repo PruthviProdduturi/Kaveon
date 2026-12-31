@@ -1440,7 +1440,7 @@ impl ParquetReader {
                 &Arc::new(schema),
                 &self.dictionary_keys,
             ))
-        } else if std::env::var_os("KAVEON_USE_UTF8_VIEW").is_some() {
+        } else if crate::parquet_reader::utf8_views_enabled() {
             Self::utf8_view_reader_options(&metadata)
         } else {
             ArrowReaderOptions::new()
@@ -2459,6 +2459,30 @@ fn parquet_error(error: parquet::errors::ParquetError) -> KaveonError {
     storage_error(error.to_string())
 }
 
+// Compose injects an empty value when the experimental switch is unset.
+// Only explicit opt-in can change the Arrow representation of Delta strings.
+pub(crate) fn utf8_views_enabled() -> bool {
+    view_flag(
+        std::env::var("KAVEON_USE_UTF8_VIEW")
+            .as_deref()
+            .unwrap_or_default(),
+    )
+}
+
+fn view_flag(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+#[test]
+fn utf8_views_require_explicit_opt_in() {
+    for value in ["", " ", "0", "false", "off", "invalid"] {
+        assert!(!view_flag(value));
+    }
+    for value in ["1", "true", "TRUE", " 1 "] {
+        assert!(view_flag(value));
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

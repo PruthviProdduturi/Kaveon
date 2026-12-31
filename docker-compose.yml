@@ -73,6 +73,7 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
     environment:
+      KAVEON_DEMO_QUERY_CATALOGS: ${KAVEON_DEMO_QUERY_CATALOGS:-}
       KAVEON_NODE_ID: coordinator-1
       KAVEON_ENVIRONMENT: docker
       KAVEON_COORDINATOR: "true"
@@ -230,6 +231,8 @@ services:
     environment:
       # Trust only the identity stamped by Studio's authenticated server-side proxy.
       NODE_ENV: production
+      KAVEON_DEMO_MODE: ${KAVEON_DEMO_MODE:-false}
+      KAVEON_DEMO_QUERY_CATALOGS: ${KAVEON_DEMO_QUERY_CATALOGS:-}
       API_PORT: "8080"
       WEB_URL: http://localhost:3000
       KAVEON_LOCAL_PRODUCT_MODE: "true"

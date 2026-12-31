@@ -424,7 +424,9 @@ def _execute_engine_chart_statement(
 
 
 def _assert_engine_execute_permission(data: SqlExecuteBody, ctx: UserContext) -> None:
-    """Engine chart SQL requires a verified Analyst-level principal."""
+    """Allow demo viewers only on explicitly selected Engine catalogs."""
+    if ctx.role == "Viewer" and data.database in settings.demo_query_catalogs():
+        return
     from middleware.permissions import ROLE_LEVELS
     if ROLE_LEVELS.get(ctx.role, 0) < ROLE_LEVELS["Analyst"]:
         raise HTTPException(
@@ -924,6 +926,14 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
     source = _engine_source_for_catalog(data.database)
     if not source:
         raise HTTPException(status_code=404, detail="Active Engine catalog source not found")
+    # Authorize the resolved catalog as well as the supplied name. Keep the
+    # original role for dataset visibility, caching and history.
+    execution_ctx = ctx
+    if ctx.role == "Viewer":
+        if source["engine_catalog"] not in settings.demo_query_catalogs():
+            raise HTTPException(403, "Catalog is outside this demo")
+        from dataclasses import replace
+        execution_ctx = replace(ctx, role="Analyst")
     # Engine requires a selected schema.  Resolve it from the authorized saved
     # dataset instead of accepting a browser-supplied schema name.
     if data.dataset_id is None:
@@ -954,7 +964,7 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
         source_fingerprint=engine_fingerprint, row_limit=hard_limit,
     )
     cache_ttl = data.cache_ttl or 300
-    if data.use_cache and not settings.KAVEON_ENTRA_APP_ROLES:
+    if data.use_cache and ctx.role != "Viewer" and not settings.KAVEON_ENTRA_APP_ROLES:
         cached = _cache_get(cache_key, cache_ttl)
         if cached is not None:
             return {
@@ -969,7 +979,7 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
     started_at = int(time.time() * 1000)
     try:
         result, finished = _execute_engine_chart_statement(
-            data.sql_text, source["engine_catalog"], ctx, schema,
+            data.sql_text, source["engine_catalog"], execution_ctx, schema,
             data.cancel_token)
     except HTTPException as error:
         failure = error.detail if isinstance(error.detail, dict) else {}
@@ -1005,7 +1015,7 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
     truncated = len(rows) > hard_limit
     rows = rows[:hard_limit]
     approximate = _engine_approximate(result)
-    if data.use_cache and not settings.KAVEON_ENTRA_APP_ROLES:
+    if data.use_cache and ctx.role != "Viewer" and not settings.KAVEON_ENTRA_APP_ROLES:
         _cache_set(cache_key, {"columns": columns, "rows": rows,
                                "row_count": len(rows), "approx": approximate,
                                "truncated": truncated})
