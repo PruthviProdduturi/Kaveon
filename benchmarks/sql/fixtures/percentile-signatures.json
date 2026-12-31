@@ -1,0 +1,26 @@
+[
+  {
+    "name": "approx_percentile(bigint, array(double)) -> array(bigint)",
+    "sql": "SELECT approx_percentile(CAST(t AS bigint), ARRAY[DOUBLE '0.1',DOUBLE '0.5',DOUBLE '0.9']) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_percentile(bigint, double) -> bigint",
+    "sql": "SELECT approx_percentile(CAST(t AS bigint), DOUBLE '0.5') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_percentile(double, array(double)) -> array(double)",
+    "sql": "SELECT approx_percentile(CAST(t AS double), ARRAY[DOUBLE '0.1',DOUBLE '0.5',DOUBLE '0.9']) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_percentile(double, double) -> double",
+    "sql": "SELECT approx_percentile(CAST(t AS double), DOUBLE '0.5') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_percentile(real, array(double)) -> array(real)",
+    "sql": "SELECT approx_percentile(CAST(t AS real), ARRAY[DOUBLE '0.1',DOUBLE '0.5',DOUBLE '0.9']) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_percentile(real, double) -> real",
+    "sql": "SELECT approx_percentile(CAST(t AS real), DOUBLE '0.5') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  }
+]

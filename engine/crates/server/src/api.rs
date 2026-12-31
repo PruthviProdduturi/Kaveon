@@ -3660,6 +3660,9 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::InvalidCastArgument(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT")
         }
+        kaveon_core::KaveonError::AmbiguousFunctionCall(_) => {
+            (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL")
+        }
         kaveon_core::KaveonError::InvalidFunctionArgument(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT")
         }
@@ -8241,6 +8244,9 @@ async fn shape_trino_response_with_metadata(
             (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT") => {
                 Some((9, "INVALID_CAST_ARGUMENT", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "AMBIGUOUS_FUNCTION_CALL") => {
+                Some((32, "AMBIGUOUS_FUNCTION_CALL", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT") => {
                 Some((7, "INVALID_FUNCTION_ARGUMENT", "USER_ERROR"))
             }
@@ -9523,6 +9529,8 @@ async fn run_statement_dialect(
             if matches!(
                 &e,
                 kaveon_core::KaveonError::FunctionNotFound(_)
+                    | kaveon_core::KaveonError::InvalidFunctionArgument(_)
+                    | kaveon_core::KaveonError::AmbiguousFunctionCall(_)
                     | kaveon_core::KaveonError::NestedAggregation
             ) {
                 return (
@@ -14803,22 +14811,16 @@ fn context_answer(plan: &LogicalPlan, planning: &PlanningStatistics) -> Option<C
                     error: sketch.rank_error(),
                     error_kind: "rank_error",
                 });
-                let (data_type, value) = if percentiles.list {
-                    (
-                        presented_type(&kaveon_exec::aggregate::percentile_list_type()),
-                        values.map_or(serde_json::Value::Null, |values| {
-                            serde_json::Value::Array(
-                                values.into_iter().map(|v| serde_json::json!(v)).collect(),
-                            )
-                        }),
-                    )
-                } else {
-                    (
-                        presented_type(&arrow::datatypes::DataType::Float64),
-                        serde_json::json!(values.and_then(|values| values[0])),
-                    )
-                };
-                (data_type, value)
+                let field = relation
+                    .schema
+                    .field_with_name(column.rsplit('.').next()?)
+                    .ok()?;
+                let ty = kaveon_exec::aggregate::percentile_output_type(
+                    field.data_type(),
+                    percentiles.list,
+                );
+                let result = kaveon_exec::aggregate::percentile_column(vec![values], &ty).ok()?;
+                (presented_type(&ty), array_value_to_json(result))
             }
             ContextAggregate::Min(column) | ContextAggregate::Max(column) => {
                 let column = statistics_column(column)?;

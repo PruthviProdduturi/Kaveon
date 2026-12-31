@@ -781,7 +781,8 @@ impl KllSketch {
         if fraction >= 1.0 {
             return Some(self.max);
         }
-        let target = (fraction * self.n as f64).ceil().max(1.0) as u64;
+        // Use the upper order statistic at exact rank boundaries.
+        let target = ((fraction * self.n as f64).floor() as u64).saturating_add(1);
         let mut cumulative = 0;
         for (value, weight) in self.weighted() {
             cumulative += weight;

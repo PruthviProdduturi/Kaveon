@@ -17,6 +17,9 @@ pub enum KaveonError {
     #[error("invalid function argument: {0}")]
     InvalidFunctionArgument(String),
 
+    #[error("ambiguous function call: {0}")]
+    AmbiguousFunctionCall(String),
+
     /// The call has no registered overload for the supplied argument types.
     /// Kept distinct from runtime argument failures so the protocol can
     /// report Trino's stable FUNCTION_NOT_FOUND identity.

@@ -1,0 +1,326 @@
+[
+  {
+    "name": "percentile ranks BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 3",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 4",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 5",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 6",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 10",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) r(x)"
+  },
+  {
+    "name": "percentile ranks BIGINT 11",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) r(x)"
+  },
+  {
+    "name": "percentile group BIGINT",
+    "sql": "SELECT g,approx_percentile(CAST(x AS BIGINT),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS BIGINT),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "percentile empty BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS BIGINT),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE false"
+  },
+  {
+    "name": "percentile filtered BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS BIGINT),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE x>=2"
+  },
+  {
+    "name": "percentile ranks INTEGER 1",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 2",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 3",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 4",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 5",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 6",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 10",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) r(x)"
+  },
+  {
+    "name": "percentile ranks INTEGER 11",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) r(x)"
+  },
+  {
+    "name": "percentile group INTEGER",
+    "sql": "SELECT g,approx_percentile(CAST(x AS INTEGER),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS INTEGER),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "percentile empty INTEGER",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS INTEGER),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE false"
+  },
+  {
+    "name": "percentile filtered INTEGER",
+    "sql": "SELECT approx_percentile(CAST(x AS INTEGER),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS INTEGER),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE x>=2"
+  },
+  {
+    "name": "percentile ranks DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 3",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 4",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 5",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 6",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 10",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) r(x)"
+  },
+  {
+    "name": "percentile ranks DOUBLE 11",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) r(x)"
+  },
+  {
+    "name": "percentile group DOUBLE",
+    "sql": "SELECT g,approx_percentile(CAST(x AS DOUBLE),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DOUBLE),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "percentile empty DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DOUBLE),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE false"
+  },
+  {
+    "name": "percentile filtered DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DOUBLE),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE x>=2"
+  },
+  {
+    "name": "percentile ranks REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 3",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 4",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 5",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 6",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 10",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) r(x)"
+  },
+  {
+    "name": "percentile ranks REAL 11",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) r(x)"
+  },
+  {
+    "name": "percentile group REAL",
+    "sql": "SELECT g,approx_percentile(CAST(x AS REAL),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS REAL),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "percentile empty REAL",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS REAL),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE false"
+  },
+  {
+    "name": "percentile filtered REAL",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS REAL),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE x>=2"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 3",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 4",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 5",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 6",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 10",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) r(x)"
+  },
+  {
+    "name": "percentile ranks DECIMAL(10,2) 11",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.0,0.1,0.25,0.375,0.5,0.75,0.9,1.0]) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) r(x)"
+  },
+  {
+    "name": "percentile group DECIMAL(10,2)",
+    "sql": "SELECT g,approx_percentile(CAST(x AS DECIMAL(10,2)),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "percentile empty DECIMAL(10,2)",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE false"
+  },
+  {
+    "name": "percentile filtered DECIMAL(10,2)",
+    "sql": "SELECT approx_percentile(CAST(x AS DECIMAL(10,2)),DOUBLE '0.5') AS p,approx_percentile(CAST(x AS DECIMAL(10,2)),ARRAY[0.9,0.2,0.5,0.5]) AS q FROM (VALUES (1,1),(1,2),(1,NULL),(2,NULL),(3,3),(3,4),(3,5)) r(g,x) WHERE x>=2"
+  },
+  {
+    "name": "percentile special 0 0",
+    "sql": "SELECT approx_percentile(BIGINT '9007199254740993',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 0 1",
+    "sql": "SELECT approx_percentile(BIGINT '9007199254740993',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 1 0",
+    "sql": "SELECT approx_percentile(BIGINT '9223372036854775807',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 1 1",
+    "sql": "SELECT approx_percentile(BIGINT '9223372036854775807',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 2 0",
+    "sql": "SELECT approx_percentile(BIGINT '-9223372036854775808',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 2 1",
+    "sql": "SELECT approx_percentile(BIGINT '-9223372036854775808',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 3 0",
+    "sql": "SELECT approx_percentile(NULL,0.5) AS probe"
+  },
+  {
+    "name": "percentile special 3 1",
+    "sql": "SELECT approx_percentile(NULL,ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 4 0",
+    "sql": "SELECT approx_percentile(DOUBLE 'NaN',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 4 1",
+    "sql": "SELECT approx_percentile(DOUBLE 'NaN',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 5 0",
+    "sql": "SELECT approx_percentile(DOUBLE 'Infinity',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 5 1",
+    "sql": "SELECT approx_percentile(DOUBLE 'Infinity',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 6 0",
+    "sql": "SELECT approx_percentile(DOUBLE '-Infinity',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 6 1",
+    "sql": "SELECT approx_percentile(DOUBLE '-Infinity',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 7 0",
+    "sql": "SELECT approx_percentile(REAL '1.2',0.5) AS probe"
+  },
+  {
+    "name": "percentile special 7 1",
+    "sql": "SELECT approx_percentile(REAL '1.2',ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile special 8 0",
+    "sql": "SELECT approx_percentile(0.23,0.5) AS probe"
+  },
+  {
+    "name": "percentile special 8 1",
+    "sql": "SELECT approx_percentile(0.23,ARRAY[0.5]) AS probe"
+  },
+  {
+    "name": "percentile fraction 0",
+    "sql": "SELECT approx_percentile(x,-0.1) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 1",
+    "sql": "SELECT approx_percentile(x,1.1) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 2",
+    "sql": "SELECT approx_percentile(x,NULL) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 3",
+    "sql": "SELECT approx_percentile(x,ARRAY[]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 4",
+    "sql": "SELECT approx_percentile(x,ARRAY[0.1,NULL]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 5",
+    "sql": "SELECT approx_percentile(x,ARRAY[1.1]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 6",
+    "sql": "SELECT approx_percentile(x,ARRAY[0,1]) AS probe FROM (VALUES (1),(2)) r(x)"
+  },
+  {
+    "name": "percentile fraction 7",
+    "sql": "SELECT approx_percentile(x,CAST(0.5 AS DOUBLE)) AS probe FROM (VALUES (1),(2)) r(x)"
+  }
+]

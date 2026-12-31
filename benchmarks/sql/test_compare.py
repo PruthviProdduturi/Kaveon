@@ -60,12 +60,13 @@ class TrinoSqlParityTests(unittest.TestCase):
             fixtures / "sequence-batches.json",
             fixtures / "bucket-edges.json",
             fixtures / "distinct-edges.json",
+            fixtures / "percentile-edges.json",
             fixtures / "distinct-cardinality.json",
             fixtures / "distinct-precision.json",
             fixtures / "keyed-extrema.json", fixtures / "histogram.json",
             fixtures / "numeric-edges.json", fixtures / "bitwise-aggregates.json", fixtures / "regression.json",
         ])
-        self.assertGreaterEqual(len(cases), 1867)
+        self.assertGreaterEqual(len(cases), 1954)
         for case in cases:
             self.assertTrue(case["sql"].strip().upper().startswith(("SELECT ", "WITH ", "VALUES ", "(")),
                             case["name"])
