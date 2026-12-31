@@ -1,0 +1,346 @@
+[
+  {
+    "name": "vector cosine_similarity 1",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 2",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE)),CAST(ARRAY[2,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 3",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[] AS ARRAY(DOUBLE)),CAST(ARRAY[] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 4",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 5",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[-1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1,-2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 6",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[-4,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 7",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1.5,-3,7] AS ARRAY(DOUBLE)),CAST(ARRAY[0,1.25,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 8",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1e200,1] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 9",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1e-200,1e-200] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_similarity 10",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,NULL] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 1",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a','b'],CAST(ARRAY[1,2] AS ARRAY(DOUBLE))),MAP(ARRAY['b','a'],CAST(ARRAY[4,3] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 2",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a'],CAST(ARRAY[0] AS ARRAY(DOUBLE))),MAP(ARRAY['b'],CAST(ARRAY[1] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 3",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a','b'],CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))),MAP(ARRAY['a'],CAST(ARRAY[2] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 4",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['x'],CAST(ARRAY[3] AS ARRAY(DOUBLE))),MAP(ARRAY['y'],CAST(ARRAY[5] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 5",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['x','y'],CAST(ARRAY[-3,4] AS ARRAY(DOUBLE))),MAP(ARRAY['y'],CAST(ARRAY[4] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 6",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a'],CAST(ARRAY[1] AS ARRAY(DOUBLE))),MAP(ARRAY['a'],CAST(ARRAY[-1] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_similarity 7",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a'],CAST(ARRAY[1] AS ARRAY(DOUBLE))),MAP(ARRAY['a','b'],CAST(ARRAY[1,NULL] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 1",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 2",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE)),CAST(ARRAY[2,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 3",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[] AS ARRAY(DOUBLE)),CAST(ARRAY[] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 4",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 5",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[-1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1,-2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 6",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[-4,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 7",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1.5,-3,7] AS ARRAY(DOUBLE)),CAST(ARRAY[0,1.25,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 8",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1e200,1] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 9",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1e-200,1e-200] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector cosine_distance 10",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,NULL] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 1",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a','b'],CAST(ARRAY[1,2] AS ARRAY(DOUBLE))),MAP(ARRAY['b','a'],CAST(ARRAY[4,3] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 2",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a'],CAST(ARRAY[0] AS ARRAY(DOUBLE))),MAP(ARRAY['b'],CAST(ARRAY[1] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 3",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a','b'],CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))),MAP(ARRAY['a'],CAST(ARRAY[2] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 4",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['x'],CAST(ARRAY[3] AS ARRAY(DOUBLE))),MAP(ARRAY['y'],CAST(ARRAY[5] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 5",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['x','y'],CAST(ARRAY[-3,4] AS ARRAY(DOUBLE))),MAP(ARRAY['y'],CAST(ARRAY[4] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 6",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a'],CAST(ARRAY[1] AS ARRAY(DOUBLE))),MAP(ARRAY['a'],CAST(ARRAY[-1] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "sparse cosine_distance 7",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a'],CAST(ARRAY[1] AS ARRAY(DOUBLE))),MAP(ARRAY['a','b'],CAST(ARRAY[1,NULL] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "vector dot_product 1",
+    "sql": "SELECT dot_product(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 2",
+    "sql": "SELECT dot_product(CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE)),CAST(ARRAY[2,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 3",
+    "sql": "SELECT dot_product(CAST(ARRAY[] AS ARRAY(DOUBLE)),CAST(ARRAY[] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 4",
+    "sql": "SELECT dot_product(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 5",
+    "sql": "SELECT dot_product(CAST(ARRAY[-1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1,-2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 6",
+    "sql": "SELECT dot_product(CAST(ARRAY[3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[-4,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 7",
+    "sql": "SELECT dot_product(CAST(ARRAY[1.5,-3,7] AS ARRAY(DOUBLE)),CAST(ARRAY[0,1.25,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 8",
+    "sql": "SELECT dot_product(CAST(ARRAY[1e200,1] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 9",
+    "sql": "SELECT dot_product(CAST(ARRAY[1e-200,1e-200] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector dot_product 10",
+    "sql": "SELECT dot_product(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,NULL] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 1",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 2",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE)),CAST(ARRAY[2,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 3",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[] AS ARRAY(DOUBLE)),CAST(ARRAY[] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 4",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 5",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[-1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[1,-2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 6",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[-4,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 7",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1.5,-3,7] AS ARRAY(DOUBLE)),CAST(ARRAY[0,1.25,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 8",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1e200,1] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 9",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1e-200,1e-200] AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector euclidean_distance 10",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,NULL] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 0",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[-1,-2,-3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 1",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 2",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1,0] AS ARRAY(DOUBLE)),CAST(ARRAY[2,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 3",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[0,0] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 4",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[0.1,0.25,0.375] AS ARRAY(DOUBLE)),CAST(ARRAY[0.125,0.25,0.5] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_similarity 5",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1.125,2.25,0.01] AS ARRAY(DOUBLE)),CAST(ARRAY[0,4.105,2.345] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector outer null cosine_similarity",
+    "sql": "SELECT cosine_similarity(CAST(NULL AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector batch cosine_similarity",
+    "sql": "SELECT cosine_similarity(a,b) AS probe FROM (VALUES (1,CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4] AS ARRAY(DOUBLE))),(2,CAST(ARRAY[2,3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4,5] AS ARRAY(DOUBLE)))) t(i,a,b) ORDER BY i"
+  },
+  {
+    "name": "vector numeric cosine_distance 0",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[-1,-2,-3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_distance 1",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_distance 2",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1,0] AS ARRAY(DOUBLE)),CAST(ARRAY[2,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_distance 3",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[0,0] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_distance 4",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[0.1,0.25,0.375] AS ARRAY(DOUBLE)),CAST(ARRAY[0.125,0.25,0.5] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric cosine_distance 5",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1.125,2.25,0.01] AS ARRAY(DOUBLE)),CAST(ARRAY[0,4.105,2.345] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector outer null cosine_distance",
+    "sql": "SELECT cosine_distance(CAST(NULL AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector batch cosine_distance",
+    "sql": "SELECT cosine_distance(a,b) AS probe FROM (VALUES (1,CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4] AS ARRAY(DOUBLE))),(2,CAST(ARRAY[2,3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4,5] AS ARRAY(DOUBLE)))) t(i,a,b) ORDER BY i"
+  },
+  {
+    "name": "vector numeric dot_product 0",
+    "sql": "SELECT dot_product(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[-1,-2,-3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric dot_product 1",
+    "sql": "SELECT dot_product(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric dot_product 2",
+    "sql": "SELECT dot_product(CAST(ARRAY[1,0] AS ARRAY(DOUBLE)),CAST(ARRAY[2,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric dot_product 3",
+    "sql": "SELECT dot_product(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[0,0] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric dot_product 4",
+    "sql": "SELECT dot_product(CAST(ARRAY[0.1,0.25,0.375] AS ARRAY(DOUBLE)),CAST(ARRAY[0.125,0.25,0.5] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric dot_product 5",
+    "sql": "SELECT dot_product(CAST(ARRAY[1.125,2.25,0.01] AS ARRAY(DOUBLE)),CAST(ARRAY[0,4.105,2.345] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector outer null dot_product",
+    "sql": "SELECT dot_product(CAST(NULL AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector batch dot_product",
+    "sql": "SELECT dot_product(a,b) AS probe FROM (VALUES (1,CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4] AS ARRAY(DOUBLE))),(2,CAST(ARRAY[2,3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4,5] AS ARRAY(DOUBLE)))) t(i,a,b) ORDER BY i"
+  },
+  {
+    "name": "vector numeric euclidean_distance 0",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[-1,-2,-3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric euclidean_distance 1",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[NULL,1] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric euclidean_distance 2",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1,0] AS ARRAY(DOUBLE)),CAST(ARRAY[2,3] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric euclidean_distance 3",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[0,0] AS ARRAY(DOUBLE)),CAST(ARRAY[0,0] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric euclidean_distance 4",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[0.1,0.25,0.375] AS ARRAY(DOUBLE)),CAST(ARRAY[0.125,0.25,0.5] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector numeric euclidean_distance 5",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1.125,2.25,0.01] AS ARRAY(DOUBLE)),CAST(ARRAY[0,4.105,2.345] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector outer null euclidean_distance",
+    "sql": "SELECT euclidean_distance(CAST(NULL AS ARRAY(DOUBLE)),CAST(ARRAY[1,2] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "vector batch euclidean_distance",
+    "sql": "SELECT euclidean_distance(a,b) AS probe FROM (VALUES (1,CAST(ARRAY[1,2] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4] AS ARRAY(DOUBLE))),(2,CAST(ARRAY[2,3,4] AS ARRAY(DOUBLE)),CAST(ARRAY[3,4,5] AS ARRAY(DOUBLE)))) t(i,a,b) ORDER BY i"
+  }
+]

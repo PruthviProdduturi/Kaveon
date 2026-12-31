@@ -1,0 +1,26 @@
+[
+  {
+    "name": "cosine_similarity(array(double), array(double)) -> double",
+    "sql": "SELECT cosine_similarity(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[4,5,6] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "cosine_similarity(map(varchar,double), map(varchar,double)) -> double",
+    "sql": "SELECT cosine_similarity(MAP(ARRAY['a','b'],CAST(ARRAY[1,2] AS ARRAY(DOUBLE))),MAP(ARRAY['b','c'],CAST(ARRAY[3,4] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "cosine_distance(array(double), array(double)) -> double",
+    "sql": "SELECT cosine_distance(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[4,5,6] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "cosine_distance(map(varchar,double), map(varchar,double)) -> double",
+    "sql": "SELECT cosine_distance(MAP(ARRAY['a','b'],CAST(ARRAY[1,2] AS ARRAY(DOUBLE))),MAP(ARRAY['b','c'],CAST(ARRAY[3,4] AS ARRAY(DOUBLE)))) AS probe"
+  },
+  {
+    "name": "dot_product(array(double), array(double)) -> double",
+    "sql": "SELECT dot_product(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[4,5,6] AS ARRAY(DOUBLE))) AS probe"
+  },
+  {
+    "name": "euclidean_distance(array(double), array(double)) -> double",
+    "sql": "SELECT euclidean_distance(CAST(ARRAY[1,2,3] AS ARRAY(DOUBLE)),CAST(ARRAY[4,5,6] AS ARRAY(DOUBLE))) AS probe"
+  }
+]

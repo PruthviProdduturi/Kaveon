@@ -7701,58 +7701,161 @@ fn array_first_last<L: OffsetSizeTrait>(
     Ok(compute::concat(&chunks)?)
 }
 
-fn array_vector_metric(
-    name: &str,
-    args: &[ArrayRef],
-    num_rows: usize,
-    euclidean: bool,
-) -> Result<ArrayRef> {
-    check_arity(name, args, 2)?;
-    let left = args[0]
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .ok_or_else(|| KaveonError::Execution(format!("{name} requires ARRAY values")))?;
-    let right = args[1]
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .ok_or_else(|| KaveonError::Execution(format!("{name} requires ARRAY values")))?;
-    if left.len() != num_rows || right.len() != num_rows {
-        return Err(KaveonError::Execution(format!(
-            "{name} requires one array value per row"
-        )));
+// Convert the child buffer once for the batch, then work on row ranges.
+// This also handles sliced lists whose first offset is nonzero.
+fn vector_values(values: &ArrayRef) -> Result<ArrayRef> {
+    if !values.data_type().is_numeric() && values.data_type() != &DataType::Null {
+        return Err(KaveonError::FunctionNotFound(
+            "expected numeric vector elements".into(),
+        ));
     }
-    let mut result = Vec::with_capacity(num_rows);
-    for row in 0..num_rows {
-        if left.is_null(row) || right.is_null(row) {
-            result.push(None);
-            continue;
-        }
-        let left_values = compute::cast(&left.value(row), &DataType::Float64)?;
-        let right_values = compute::cast(&right.value(row), &DataType::Float64)?;
-        let left_values = left_values.as_primitive::<Float64Type>();
-        let right_values = right_values.as_primitive::<Float64Type>();
-        if left_values.len() != right_values.len() {
-            return Err(KaveonError::Execution(format!(
-                "{name} requires arrays with equal cardinality"
+    Ok(compute::cast(values, &DataType::Float64)?)
+}
+
+// Preserve the overload-specific order of operations. Taking two roots
+// instead of one changes the final bits even for small integer inputs.
+fn cosine_result(metric: &str, similarity: f64) -> f64 {
+    if metric == "COSINE_DISTANCE" {
+        1.0 - similarity
+    } else {
+        similarity
+    }
+}
+
+fn sparse_cosine(metric: &str, left: &MapArray, right: &MapArray) -> Result<ArrayRef> {
+    for keys in [left.keys(), right.keys()] {
+        if !matches!(
+            keys.data_type(),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        ) {
+            return Err(KaveonError::FunctionNotFound(format!(
+                "{metric} expects string keys"
             )));
         }
-        let mut total = 0.0_f64;
-        let mut valid = true;
-        for index in 0..left_values.len() {
-            if left_values.is_null(index) || right_values.is_null(index) {
-                valid = false;
-                break;
+    }
+    let lk = compute::cast(left.keys(), &DataType::Utf8)?;
+    let rk = compute::cast(right.keys(), &DataType::Utf8)?;
+    let (lk, rk) = (lk.as_string::<i32>(), rk.as_string::<i32>());
+    let lv = vector_values(left.values())?;
+    let rv = vector_values(right.values())?;
+    let (lv, rv) = (
+        lv.as_primitive::<Float64Type>(),
+        rv.as_primitive::<Float64Type>(),
+    );
+    let mut index = std::collections::HashMap::new();
+    let result = Float64Array::from_iter((0..left.len()).map(|row| {
+        if left.is_null(row) || right.is_null(row) {
+            return None;
+        }
+        index.clear();
+        let (mut l2, mut r2, mut dot) = (0.0, 0.0, 0.0);
+        let lo = left.value_offsets();
+        let ro = right.value_offsets();
+        for i in lo[row] as usize..lo[row + 1] as usize {
+            if lv.is_null(i) {
+                return None;
             }
-            if euclidean {
-                let delta = left_values.value(index) - right_values.value(index);
-                total += delta * delta;
-            } else {
-                total += left_values.value(index) * right_values.value(index);
+            let x = lv.value(i);
+            l2 += x * x;
+            index.insert(lk.value(i), x);
+        }
+        for i in ro[row] as usize..ro[row + 1] as usize {
+            if rv.is_null(i) {
+                return None;
+            }
+            let y = rv.value(i);
+            r2 += y * y;
+            if let Some(x) = index.get(rk.value(i)) {
+                dot += x * y;
             }
         }
-        result.push(valid.then(|| if euclidean { total.sqrt() } else { total }));
+        // Sparse maps use IEEE division for a zero norm.
+        Some(cosine_result(metric, dot / (l2.sqrt() * r2.sqrt())))
+    }));
+    Ok(Arc::new(result))
+}
+
+fn array_vector_metric(metric: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
+    check_arity(metric, args, 2)?;
+    if args.iter().any(|arg| arg.len() != num_rows) {
+        return Err(KaveonError::Execution(format!(
+            "{metric} requires one vector per row"
+        )));
     }
-    Ok(Arc::new(Float64Array::from(result)))
+    let cosine = matches!(metric, "COSINE_DISTANCE" | "COSINE_SIMILARITY");
+    if cosine
+        && let (Some(l), Some(r)) = (
+            args[0].as_any().downcast_ref::<MapArray>(),
+            args[1].as_any().downcast_ref::<MapArray>(),
+        )
+    {
+        return sparse_cosine(metric, l, r);
+    }
+    fn parts(a: &ArrayRef) -> Result<(&ArrayRef, &[i32])> {
+        let l = a
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .ok_or_else(|| KaveonError::FunctionNotFound("expected ARRAY vector".into()))?;
+        Ok((l.values(), l.value_offsets()))
+    }
+    let (x, lo) = parts(&args[0])?;
+    let (y, ro) = parts(&args[1])?;
+    let x = vector_values(x)?;
+    let y = vector_values(y)?;
+    let (x, y) = (
+        x.as_primitive::<Float64Type>(),
+        y.as_primitive::<Float64Type>(),
+    );
+    let mut out = Vec::with_capacity(num_rows);
+    let distance = metric == "EUCLIDEAN_DISTANCE";
+    for row in 0..num_rows {
+        if args[0].is_null(row) || args[1].is_null(row) {
+            out.push(None);
+            continue;
+        }
+        let l = lo[row] as usize..lo[row + 1] as usize;
+        let r = ro[row] as usize..ro[row + 1] as usize;
+        if l.len() != r.len() {
+            return Err(KaveonError::InvalidFunctionArgument(format!(
+                "{metric} requires arrays with equal cardinality"
+            )));
+        }
+        let (mut total, mut l2, mut r2) = (0.0, 0.0, 0.0);
+        let mut null = false;
+        for (i, j) in l.zip(r) {
+            if cosine && (x.is_null(i) || y.is_null(j)) {
+                null = true;
+                break;
+            }
+            let a = if x.is_null(i) { 0.0 } else { x.value(i) };
+            let b = if y.is_null(j) { 0.0 } else { y.value(j) };
+            if distance {
+                let diff = a - b;
+                total += diff * diff;
+            } else {
+                total += a * b;
+            }
+            if cosine {
+                l2 += a * a;
+                r2 += b * b;
+            }
+        }
+        out.push(if null {
+            None
+        } else if cosine {
+            if l2 == 0.0 || r2 == 0.0 {
+                return Err(KaveonError::InvalidFunctionArgument(format!(
+                    "{metric} requires nonzero vectors"
+                )));
+            }
+            Some(cosine_result(metric, total / (l2 * r2).sqrt()))
+        } else if distance {
+            Some(total.sqrt())
+        } else {
+            Some(total)
+        });
+    }
+    Ok(Arc::new(Float64Array::from(out)))
 }
 
 fn array_zip<L: OffsetSizeTrait>(arrays: &[&GenericListArray<L>]) -> Result<ArrayRef> {
@@ -8174,16 +8277,22 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         // and scale shared by all decimal elements; when their combined
         // precision exceeds DECIMAL(38), reduce scale only as much as Trino's
         // common-type rule requires.
-        let decimal_only = args
-            .iter()
-            .all(|arg| matches!(arg.data_type(), DataType::Decimal128(_, _) | DataType::Null));
-        if has_decimal && decimal_only {
+        let decimal_compatible = args.iter().all(|arg| {
+            arg.data_type().is_integer()
+                || matches!(arg.data_type(), DataType::Decimal128(_, _) | DataType::Null)
+        });
+        if has_decimal && decimal_compatible {
             let (integer_digits, requested_scale) = args
                 .iter()
                 .filter_map(|arg| match arg.data_type() {
                     DataType::Decimal128(precision, scale) => {
                         Some((i16::from(*precision) - i16::from(*scale), i16::from(*scale)))
                     }
+                    DataType::Int8 | DataType::UInt8 => Some((3, 0)),
+                    DataType::Int16 | DataType::UInt16 => Some((5, 0)),
+                    DataType::Int32 | DataType::UInt32 => Some((10, 0)),
+                    DataType::Int64 => Some((19, 0)),
+                    DataType::UInt64 => Some((20, 0)),
                     _ => None,
                 })
                 .fold(
@@ -8196,7 +8305,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let precision = (integer_digits + scale).clamp(1, 38);
             data_type = DataType::Decimal128(precision as u8, scale as i8);
         }
-        if has_int64 && has_integer {
+        if has_int64 && has_integer && !has_decimal {
             data_type = DataType::Int64;
         }
         if (has_integer || has_decimal)
@@ -8229,7 +8338,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                             | DataType::Decimal128(_, _)
                     ))
                 && !(data_type == DataType::LargeUtf8 && arg.data_type() == &DataType::Utf8)
-                && !(decimal_only && matches!(arg.data_type(), DataType::Decimal128(_, _)))
+                && !(has_decimal && decimal_compatible)
                 && !(data_type == DataType::Int64
                     && matches!(
                         arg.data_type(),
@@ -12640,8 +12749,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .collect::<Result<BooleanArray>>()?;
             Ok(Arc::new(result))
         }
-        "EUCLIDEAN_DISTANCE" => array_vector_metric(name, args, num_rows, true),
-        "DOT_PRODUCT" => array_vector_metric(name, args, num_rows, false),
+        "EUCLIDEAN_DISTANCE" | "DOT_PRODUCT" | "COSINE_SIMILARITY" | "COSINE_DISTANCE" => {
+            array_vector_metric(&upper, args, num_rows)
+        }
         "ARRAY_JOIN" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(KaveonError::Execution(
@@ -29446,6 +29556,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last.as_primitive::<Int64Type>().value(0), 5);
+    }
+
+    #[test]
+    fn vector_metrics_respect_sliced_offsets_nulls_and_dimensions() {
+        let vectors = ListArray::from_iter_primitive::<Float64Type, _, _>([
+            Some(vec![Some(77.)]),
+            Some(vec![Some(1.), Some(2.)]),
+            Some(vec![None, Some(2.)]),
+            None,
+        ]);
+        let other = ListArray::from_iter_primitive::<Float64Type, _, _>([
+            Some(vec![Some(-1.), Some(-2.)]),
+            Some(vec![Some(3.), Some(4.)]),
+            Some(vec![Some(9.)]),
+        ]);
+        let args = [
+            Arc::new(vectors.slice(1, 3)) as ArrayRef,
+            Arc::new(other) as ArrayRef,
+        ];
+        for (metric, want) in [
+            ("COSINE_SIMILARITY", vec![Some(-1.), None, None]),
+            ("COSINE_DISTANCE", vec![Some(2.), None, None]),
+            ("DOT_PRODUCT", vec![Some(-5.), Some(8.), None]),
+        ] {
+            let got = eval_scalar_function(metric, &args, 3).unwrap();
+            assert_eq!(
+                got.as_primitive::<Float64Type>().iter().collect::<Vec<_>>(),
+                want
+            );
+        }
+        let mismatch = [args[0].slice(0, 1), args[1].slice(2, 1)];
+        assert!(matches!(
+            eval_scalar_function("DOT_PRODUCT", &mismatch, 1),
+            Err(KaveonError::InvalidFunctionArgument(_))
+        ));
     }
 
     #[test]
