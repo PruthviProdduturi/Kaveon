@@ -3,7 +3,7 @@
 import argparse
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 from urllib.parse import urlsplit
 
 import requests
@@ -135,23 +136,38 @@ def compare_outcomes(reference, candidate):
 
 
 def run_batch(origin, cases, clients, **options):
-    """Bound in-flight queries and preserve fixture order across independent sessions."""
+    """Reuse one HTTP transport per thread while isolating SQL sessions."""
+    local = threading.local()
+    transports = []
+    lock = threading.Lock()
+
     def execute(case):
         try:
-            return run_query(origin, case["sql"], ordered=case.get("ordered", True), **options)
+            if not hasattr(local, "transport"):
+                local.transport = requests.Session()
+                with lock:
+                    transports.append(local.transport)
+            local.transport.cookies.clear()
+            return run_query(origin, case["sql"], ordered=case.get("ordered", True),
+                             transport=local.transport, **options)
         except Exception as error:
             # Keep the other cases running without logging URLs or auth details.
             return {"client_failure": {"name": type(error).__name__}}
 
-    with ThreadPoolExecutor(max_workers=clients) as pool:
-        return list(pool.map(execute, cases))
+    try:
+        with ThreadPoolExecutor(max_workers=clients) as pool:
+            return list(pool.map(execute, cases))
+    finally:
+        for transport in transports:
+            transport.close()
 
 
 def origin_address(origin):
     return origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80)
 
 
-def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, schema=None):
+def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, schema=None,
+              transport=None):
     scheme, host, port = origin_address(origin)
     options = {
         "host": host,
@@ -172,7 +188,12 @@ def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, sc
             options["schema"] = schema
         if token:
             options["auth"] = JWTAuthentication(token)
-    with closing(connect(**options)) as connection:
+    # Connection.close closes its underlying requests.Session. Batch transports
+    # belong to run_batch and must survive individual autocommit statements.
+    if transport is not None:
+        options["http_session"] = transport
+    lifetime = closing if transport is None else nullcontext
+    with lifetime(connect(**options)) as connection:
         cursor = connection.cursor()
         try:
             cursor.execute(sql)

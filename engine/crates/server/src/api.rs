@@ -5243,6 +5243,33 @@ fn trino_time_literal_precision(expression: Option<&Expr>) -> u8 {
         .unwrap_or(0)
 }
 
+fn trino_concat_type(types: &[String]) -> String {
+    let char_width = |ty: &str| {
+        ty.strip_prefix("char(")?
+            .strip_suffix(')')?
+            .parse::<u32>()
+            .ok()
+    };
+    if types.iter().any(|ty| ty == "varbinary") {
+        return "varbinary".into();
+    }
+    if let [left, right] = types
+        && let (Some(a), Some(b)) = (char_width(left), char_width(right))
+        && let Some(width) = a.checked_add(b)
+    {
+        return format!("char({width})");
+    }
+    // Unbound columns can be binary or arrays. Defer to the Arrow result
+    // schema until the input types are known.
+    if types
+        .iter()
+        .any(|ty| ty == "unknown" || ty.starts_with("array("))
+    {
+        return "unknown".into();
+    }
+    "varchar".into()
+}
+
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
         Expr::Function { name, args }
@@ -5482,14 +5509,26 @@ fn trino_expr_type(expression: &Expr) -> String {
             "varbinary".to_owned()
         }
         Expr::Function { name, .. }
-            if name.eq_ignore_ascii_case("LENGTH") || name.eq_ignore_ascii_case("CRC32") =>
+            if name.eq_ignore_ascii_case("LENGTH")
+                || name.eq_ignore_ascii_case("CRC32")
+                || name.eq_ignore_ascii_case("FROM_BASE") =>
         {
             "bigint".to_owned()
+        }
+        Expr::Function { name, .. } if name.eq_ignore_ascii_case("TO_BASE") => "varchar(64)".into(),
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("PARSE_DATA_SIZE")
+                || name.eq_ignore_ascii_case("PARSE_PRESTO_DATA_SIZE") =>
+        {
+            "decimal(38,0)".into()
+        }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("CONCAT") => {
+            trino_concat_type(&args.iter().map(trino_expr_type).collect::<Vec<_>>())
         }
         // Only select the binary overload when an input establishes its type.
         // Other overloads include strings and arrays.
         Expr::Function { name, args }
-            if ["REVERSE", "LPAD", "RPAD", "CONCAT"]
+            if ["LPAD", "RPAD"]
                 .iter()
                 .any(|function| name.eq_ignore_ascii_case(function))
                 && args.iter().any(|arg| trino_expr_type(arg) == "varbinary") =>
@@ -5508,9 +5547,17 @@ fn trino_expr_type(expression: &Expr) -> String {
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("FROM_IEEE754_64") => {
             "double".to_owned()
         }
-        Expr::Function { name, args } if name.eq_ignore_ascii_case("TITLE_CASE") => {
+        Expr::Function { name, args }
+            if ["TITLE_CASE", "LOWER", "UPPER", "REVERSE"]
+                .iter()
+                .any(|function| name.eq_ignore_ascii_case(function)) =>
+        {
             match args.first() {
-                Some(Expr::Literal(ScalarValue::Null)) => "char(0)".to_owned(),
+                Some(Expr::Literal(ScalarValue::Null))
+                    if name.eq_ignore_ascii_case("TITLE_CASE") =>
+                {
+                    "char(0)".to_owned()
+                }
                 Some(arg) => trino_expr_type(arg),
                 None => "unknown".to_owned(),
             }
@@ -5520,13 +5567,23 @@ fn trino_expr_type(expression: &Expr) -> String {
         // from the bound SQL expression before falling back to the runtime
         // result schema (which necessarily reports unbounded VARCHAR).
         Expr::Function { name, args }
-            if ["SUBSTR", "SUBSTRING", "REGEXP_EXTRACT"]
-                .iter()
-                .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
+            if [
+                "SUBSTR",
+                "SUBSTRING",
+                "REGEXP_EXTRACT",
+                "TRIM",
+                "LTRIM",
+                "RTRIM",
+                "TRIM_CHARS",
+                "TRIM_LEADING_CHARS",
+                "TRIM_TRAILING_CHARS",
+            ]
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
         {
             let source = args.first().map(trino_expr_type).unwrap_or_default();
             if source.starts_with("varchar")
-                || (source == "varbinary" && !name.eq_ignore_ascii_case("REGEXP_EXTRACT"))
+                || (source == "varbinary" && matches!(name.as_str(), "SUBSTR" | "SUBSTRING"))
             {
                 source
             } else if source.starts_with("char(") {
@@ -5702,13 +5759,9 @@ fn trino_expr_type(expression: &Expr) -> String {
             | BinaryOp::Le
             | BinaryOp::Gt
             | BinaryOp::Ge => "boolean".to_owned(),
-            BinaryOp::StringConcat
-                if trino_expr_type(left) == "varbinary"
-                    || trino_expr_type(right) == "varbinary" =>
-            {
-                "varbinary".to_owned()
+            BinaryOp::StringConcat => {
+                trino_concat_type(&[trino_expr_type(left), trino_expr_type(right)])
             }
-            BinaryOp::StringConcat => "varchar".to_owned(),
             BinaryOp::Plus
             | BinaryOp::Minus
             | BinaryOp::Multiply
@@ -32590,6 +32643,48 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_radix_and_data_size_metadata() {
+        for (call, expected) in [
+            ("from_base('ff', 16)", "bigint"),
+            ("to_base(255, 16)", "varchar(64)"),
+            ("parse_data_size('1MB')", "decimal(38, 0)"),
+            ("parse_presto_data_size('1MB')", "decimal(38, 0)"),
+        ] {
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+    }
+
+    #[test]
+    fn trino_fixed_char_function_metadata() {
+        assert_eq!(
+            trino_concat_type(&["unknown".into(), "unknown".into()]),
+            "unknown"
+        );
+        for (call, expected) in [
+            ("length(src)", "bigint"),
+            ("lower(src)", "char(6)"),
+            ("upper(src)", "char(6)"),
+            ("title_case(src)", "char(6)"),
+            ("reverse(src)", "char(6)"),
+            ("concat(src, cast('a' as char(3)))", "char(9)"),
+            ("src || src", "char(12)"),
+            ("concat(src, '!')", "varchar"),
+            ("concat(src, src, src)", "varchar"),
+            ("ltrim(src)", "varchar(6)"),
+            ("rtrim(src)", "varchar(6)"),
+            ("trim(src)", "varchar(6)"),
+            ("trim(trailing ' ' from src)", "varchar(6)"),
+            ("substring(src, 2, 1)", "varchar(6)"),
+            ("substr(src, 2)", "varchar(6)"),
+        ] {
+            let call = call.replace("src", "CAST(' ab' AS CHAR(6))");
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
     }
 
     #[test]
