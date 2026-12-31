@@ -2,6 +2,8 @@ mod calendar;
 mod date_patterns;
 mod duration;
 mod epoch;
+mod isofmt;
+mod isoparse;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
     Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, DurationMicrosecondArray,
@@ -10283,6 +10285,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             &Int64Array::from(positions),
             None,
         )?);
+    }
+    if name.starts_with("__KAVEON_ISO_") || name.starts_with("__KAVEON_PARSE_DT_") {
+        return isoparse::parse_iso(name, args, num_rows);
+    }
+    if upper == "TO_ISO8601" || upper.starts_with("__KAVEON_FORMAT_ISO_") {
+        check_arity(name, args, 1)?;
+        let precision = upper
+            .strip_prefix("__KAVEON_FORMAT_ISO_")
+            .and_then(|s| s.parse().ok());
+        return isofmt::format_iso(&args[0], precision, num_rows);
     }
     if name.starts_with("__KAVEON_EPOCH_") || name.starts_with("__KAVEON_CURRENT_ZONE_") {
         return epoch::evaluate(name, args, num_rows);

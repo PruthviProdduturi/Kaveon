@@ -5245,6 +5245,49 @@ fn trino_time_literal_precision(expression: Option<&Expr>) -> u8 {
 
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
+        Expr::Function { name, args }
+            if name.starts_with("__KAVEON_FORMAT_ISO_") || name == "TO_ISO8601" =>
+        {
+            let input = args.first().map(trino_expr_type).unwrap_or_default();
+            if name.ends_with("_DATE") || input == "date" {
+                return "varchar(16)".to_owned();
+            }
+            let Some(p) = name
+                .strip_prefix("__KAVEON_FORMAT_ISO_")
+                .and_then(|s| s.parse::<u8>().ok())
+                .or_else(|| {
+                    input
+                        .strip_prefix("timestamp(")?
+                        .split_once(')')?
+                        .0
+                        .parse()
+                        .ok()
+                })
+            else {
+                return "varchar".to_owned();
+            };
+            let width = 22usize
+                + usize::from(p)
+                + usize::from(p > 0)
+                + if input.ends_with("with time zone") {
+                    6
+                } else {
+                    0
+                };
+            format!("varchar({width})")
+        }
+        Expr::Function { name, .. }
+            if name.starts_with("__KAVEON_ISO_MS_")
+                || name.starts_with("__KAVEON_EPOCH_MS_")
+                || name.starts_with("__KAVEON_PARSE_DT_") =>
+        {
+            "timestamp(3) with time zone".into()
+        }
+        Expr::Function { name, .. }
+            if name.starts_with("__KAVEON_ISO_NS_") || name.starts_with("__KAVEON_EPOCH_NS_") =>
+        {
+            "timestamp(9) with time zone".into()
+        }
         Expr::Alias { expr, .. } => trino_expr_type(expr),
         Expr::Function { name, .. }
             if name.to_ascii_uppercase().starts_with("KAVEON_CAST_TEXT_")
