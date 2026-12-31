@@ -8,7 +8,7 @@ Qualify Kaveon Engine against Trino and Fabric Warehouse on declared workloads. 
 
 ## Verified local 504M-row evidence
 
-All listed runs use the same Delta v1 manifest (`bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92`), pinned Trino 483, four Kaveon workers, and matched aggregate limits of 4 CPU / 8 GiB. Every completed run below passed exact result and schema comparison on the distributed Engine path. “Cold” means verified guest page-cache eviction on a shared Docker volume; Docker Desktop host, filesystem, and device caches were not controlled.
+All listed runs use the same Delta snapshot version 1 manifest (`bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92`), pinned Trino 483, four Kaveon workers, and matched aggregate limits of 4 CPU / 8 GiB. Every completed run below passed exact result and schema comparison on the distributed Engine path. “Cold” means verified guest page-cache eviction on a shared Docker volume; Docker Desktop host, filesystem, and device caches were not controlled.
 
 | Shape | Kaveon warm | Trino warm | Kaveon guest-cache-evicted | Trino guest-cache-evicted |
 |---|---:|---:|---:|---:|

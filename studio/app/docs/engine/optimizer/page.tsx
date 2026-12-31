@@ -46,6 +46,13 @@ export default function EngineOptimizerDocs() {
     <p>For a single text key with <code>COUNT(*)</code> followed by <code>SUM</code>, the Engine can assign each distinct key a number within a batch. Rows update counters by number. At the batch boundary the Engine merges the counters by key, so the same label can have different numbers in different batches.</p>
     <p>This path accepts BIGINT and decimal inputs with up to 19 digits of precision. Decimal sums retain the scale and accumulate with 38 digits of precision. NULL amounts count toward the row count and contribute nothing to the sum. A group with only NULL amounts returns a NULL sum.</p>
 
+    <p>For example, a worker can keep <code>surface</code> encoded while it computes a <a href="/docs/engine/functions#checksum">checksum</a> from a different column.</p>
+    <Code lang="sql">{`SELECT surface, COUNT(*) AS n, to_hex(checksum(user_id)) AS digest
+FROM events
+GROUP BY surface
+ORDER BY surface;`}</Code>
+    <p>The scan must find a usable dictionary in every selected row group. A single projection before partial aggregation can pass the key through unchanged. If it also uses the key in another expression, such as <code>checksum(surface)</code>, the worker uses the general path for that key.</p>
+
     <h2>Exact counts of unique IDs</h2>
     <p>When a DISTINCT operator receives one BIGINT column, it stores a bitmap for each range of 64 IDs it encounters. Repeated IDs set the same bit. Missing ranges consume no bitmap entries, so a large gap between IDs does not require a large contiguous allocation.</p>
     <p>For <code>COUNT(DISTINCT user_id)</code>, workers can remove duplicates before exchanging the remaining keys. Matching keys must still meet on the same partition to avoid counting a user twice. The final count excludes NULL. For sparse IDs, check peak memory as well as elapsed time.</p>

@@ -21,7 +21,7 @@ export default function StorageCatalogDocs() { return <div className="docs-prose
     <li><strong>Reader protocol 1</strong> supports tables without reader features.</li>
     <li><strong>Reader protocol 3</strong> requires writer protocol 7 and both feature lists. Kaveon accepts an empty reader list or <code>timestampNtz</code> alone. A <code>timestamp_ntz</code> column requires that feature in both lists. Kaveon preserves its wall-clock value to microseconds without converting it to UTC.</li>
   </ul>
-  <p>Use flat tables with matching Parquet and Delta schemas. Column mapping, deletion vectors, partition reconstruction and v2 checkpoint sidecars are unsupported. The new timestamp path has been tested locally.</p>
+  <p>Reader protocol 2 is unsupported. Use flat tables with matching Parquet and Delta schemas. Column mapping, deletion vectors, partition reconstruction and v2 checkpoint sidecars are unsupported. The new timestamp path has been tested locally.</p>
 
   <h2>Lake reads and external SQL sources</h2>
   <p>Registered lake catalogs are resolved and scanned by Kaveon Engine. A registered external SQL database follows the platform&apos;s passthrough connection path; the Engine does not plan a join across a lake table and an external database today. Read the <a href="/docs/connectors">connector scope</a> before designing a multi-source query.</p>

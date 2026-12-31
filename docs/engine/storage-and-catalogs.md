@@ -7,9 +7,15 @@ footer statistics (including byte-array statistics a writer marked inexact,
 which the format still defines as bounds) and, for an equality on a column
 that carries one, on Bloom filters; a row filter over the offset index
 skips the pages a selection never reaches; execution filters preserve
-row-level correctness. Narrow integers are presented at computing widths and
-dictionary-encoded string columns are carried as dictionaries end to end,
-so predicates, functions and group keys run once per dictionary value.
+row-level correctness. Narrow integers are presented at computing widths.
+
+For grouped reads, a worker can keep a text key encoded when every selected
+row group has a usable Parquet dictionary. The scan can feed a chain of
+filters and one projection before partial aggregation. The projection must
+pass the key through unchanged and use it only once. For example, grouping
+by `surface` while computing `checksum(user_id)` can keep the codes. Computing
+`checksum(surface)` in the same query requires the general path. Codes are
+local to a batch, so the Engine merges groups by label across batches.
 
 ## Formats
 
@@ -28,7 +34,7 @@ and throughput.
 
 The snapshot number counts commits from zero. Snapshot 1 is the second commit. Reader and writer protocol numbers describe which features a client must understand. A v1 checkpoint is a separate concept describing how the snapshot is stored.
 
-Kaveon reads protocol 1 tables without reader features. For reader protocol 3 and writer protocol 7, both feature lists must be present. The reader list can be empty or contain only `timestampNtz`. A table with `timestamp_ntz` columns must declare `timestampNtz` in both lists. Writer-only features do not grant Kaveon write support.
+Kaveon reads protocol 1 tables without reader features and rejects reader protocol 2. For reader protocol 3 and writer protocol 7, both feature lists must be present. The reader list can be empty or contain only `timestampNtz`. A table with `timestamp_ntz` columns must declare `timestampNtz` in both lists. Writer-only features do not grant Kaveon write support.
 
 A `timestamp_ntz` value preserves the wall clock down to microseconds without applying a time zone. A `timestamp` value denotes an instant in UTC. The Parquet schema must match the logical columns and types. Unsupported reader features cause an error before the scan. See the [Delta protocol](https://github.com/delta-io/delta/blob/master/PROTOCOL.md#timestamp-without-timezone-timestampntz).
 

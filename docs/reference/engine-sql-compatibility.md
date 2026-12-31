@@ -298,7 +298,7 @@ plan so every worker uses the same immutable weekday/week semantics; invalid
 values remain unsupported. `ISNULL`, `DATEADD` (including microsecond offsets on
 microsecond-or-finer timestamps and nanosecond offsets on nanosecond
 timestamps), `DATEDIFF`, `DATEDIFF_BIG`, and `DATEPART` are
-qualified across the local and three-worker Parquet differential paths. The
+qualified across the local and three-worker Parquet differential paths.
 `TOP PERCENT`, `TOP PERCENT WITH TIES`, and `TOP WITH TIES` are distributed-qualified when their
 `ORDER BY` keys define a deterministic order. Without a complete tie-breaker,
 SQL permits different tied rows and the qualification is withheld. Unsupported

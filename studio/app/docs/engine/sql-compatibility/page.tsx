@@ -8,7 +8,7 @@ const groups = [
   ["Types and expressions", "Typed numeric, string, boolean, date/time, array, map, row, and JSON values with explicit coercion, NULL, overflow, and result-serialization boundaries."],
   ["Aggregates and statistics", "Exact COUNT/SUM/AVG/MIN/MAX and DISTINCT paths; bounded approximate distinct and percentile functions; ANALYZE and statistics-backed answers when the source identity and stored sketches qualify."],
   ["Planning and metadata", "EXPLAIN plan forms, executing EXPLAIN ANALYZE, ANALYZE, SHOW STATS, catalog DDL, metadata discovery, and prepared statements within the documented permissions and result contracts."],
-  ["Selected T-SQL syntax", "Selected date and time aliases, conversions, DATEFIRST settings and bit operations. See the function reference for supported inputs and return types."],
+  ["Selected T-SQL syntax", "TOP, WITH TIES, selected date and time functions, conversions, DATEFIRST settings and bit operations. See the function reference for supported inputs and return types."],
   ["KaveonDB transactional statements", "A separate, bounded product-record transaction API and SQL surface. Its INSERT/UPDATE/DELETE/MERGE support does not imply lake-table DML in the analytical Engine."],
 ];
 
@@ -28,7 +28,7 @@ export default function EngineSqlCompatibilityDocs() {
     </tbody></table></div>
 
     <h2 id="tsql">T-SQL read queries</h2>
-    <p>Use <code>TOP</code> with a deterministic <code>ORDER BY</code> to limit rows. <code>WITH TIES</code> requires ordering. Use <code>TRY_CONVERT</code> for supported conversions where invalid input should return NULL.</p>
+    <p>Use <code>TOP</code> to limit rows or <code>TOP PERCENT</code> to take a share of the result. Add a unique tie-breaker to <code>ORDER BY</code> for a repeatable cut. To include every row tied at the boundary, use <code>WITH TIES</code> and order by the values that define a tie. Use <code>TRY_CONVERT</code> for supported conversions where invalid input should return NULL.</p>
     <p>See <a href="/docs/engine/functions#bit-fields">bit operations</a> and <a href="/docs/engine/functions#statement-clock">statement time</a> for examples and differences in result types. General correlated <code>APPLY</code>, <code>PIVOT</code> and <code>UNPIVOT</code> remain outside this scope.</p>
 
     <h2>Compatibility means more than a successful query</h2>

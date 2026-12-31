@@ -112,7 +112,7 @@ const comingSoon = [
   },
   {
     title: "Broader SQL compatibility",
-    body: "Expand SQL, function, coercion, client-result, error, and T-SQL/Fabric-shaped compatibility beyond the exact combinations listed in the current reference. Full SQL Server or Fabric Warehouse compatibility is not available today.",
+    body: "Extend T-SQL support beyond the documented read queries. Planned work includes more type conversions, function signatures and client-visible error handling.",
   },
   {
     title: "Federated query planning across sources",

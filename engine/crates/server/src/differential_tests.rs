@@ -3317,6 +3317,7 @@ fn distributed_checksum_matches_local_grouped_and_filtered_sums() {
     let manager = events_catalog(&directory);
     let pool = QueryMemoryPool::new("checksum", 32 << 20).unwrap();
     for sql in [
+        "SELECT surface, COUNT(*) AS n, to_hex(checksum(user_id)) AS digest FROM events GROUP BY surface ORDER BY surface",
         "SELECT surface, to_hex(checksum(industry)) AS c, to_hex(checksum(user_id)) AS u FROM events GROUP BY surface ORDER BY surface",
         "SELECT to_hex(checksum(user_id) FILTER (WHERE industry IS NULL)) AS c FROM events",
         "SELECT to_hex(checksum(x)) AS c FROM (VALUES (1),(2),(NULL)) t(x)",
