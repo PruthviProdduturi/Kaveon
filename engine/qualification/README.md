@@ -180,7 +180,7 @@ This makes the exact reference reproducible; it does not make a mismatch
 acceptable or establish equivalence under Trino's default parallel setting.
 
 ```powershell
-python engine/qualification/tpch_local_differential.py `
+python benchmarks/tpch/run_local.py `
   --engine-image kaveon-engine:<qualified-tag> `
   --query Q3 --query Q9 `
   --reuse-fixture tmp/<fixture-run> `
@@ -600,7 +600,7 @@ file. The report records data-file hashes, the Delta-log hash, worker task
 evidence, and exact result/schema comparisons. For example:
 
 ```powershell
-python engine/qualification/native_multicatalog.py `
+python benchmarks/tpch/native_multicatalog.py `
   --engine-image sha256:<immutable-engine-image-id> `
   --trino-image trinodb/trino:483 `
   --workers 2 `

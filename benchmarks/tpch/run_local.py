@@ -8,6 +8,7 @@ under the selected work directory for inspection.
 from __future__ import annotations
 
 import argparse
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -22,7 +23,10 @@ import requests
 from trino.dbapi import connect
 from trino.exceptions import TrinoQueryError
 
-import tpch_trino_parity as parity
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from benchmarks.tpch import compare as parity
 
 
 ROOT = Path(__file__).resolve().parents[2]
