@@ -4836,6 +4836,11 @@ fn trino_output_metadata_with_catalog(
             // references. Recover the logical type from the producing aggregate.
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
                 if let LogicalPlan::Project { input, .. } = projected
+                    && kaveon_sql::logical_plan::color_expression(input, expression)
+                {
+                    return "color".into();
+                }
+                if let LogicalPlan::Project { input, .. } = projected
                     && kaveon_sql::logical_plan::object_id_expression(input, expression)
                 {
                     return "ObjectId".to_owned();
@@ -5170,6 +5175,7 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             | "varbinary"
             | "uuid"
             | "ipaddress"
+            | "color"
             | "hyperloglog"
             | "interval year to month"
             | "interval day to second" => value,
@@ -5700,6 +5706,26 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             .rev()
             .find(|(parameter, _)| parameter.eq_ignore_ascii_case(name))
             .map_or_else(|| "unknown".into(), |(_, ty)| (*ty).to_owned()),
+        Expr::Function { name, .. } if matches!(name.as_str(), "COLOR" | "RGB") => "color".into(),
+        Expr::Function { name, .. } if name == "BAR" => "varchar".into(),
+        Expr::Function { name, .. } if matches!(name.as_str(), "NAN" | "INFINITY") => {
+            "double".into()
+        }
+        Expr::Function { name, args } if name == "RENDER" => {
+            if args.len() == 1 {
+                return "varchar(16)".into();
+            }
+            let Some(value) = args.first() else {
+                return "unknown".into();
+            };
+            let ty = trino_scoped_expr_type(value, bindings);
+            match ty.as_str() {
+                "bigint" | "integer" | "smallint" | "tinyint" => "varchar(35)".into(),
+                "double" | "real" => "varchar(41)".into(),
+                _ if ty.starts_with("decimal") => "varchar(41)".into(),
+                _ => "varchar".into(),
+            }
+        }
         Expr::Function { name, .. } if name == "FEATURES" => "map(bigint,double)".into(),
         Expr::Function { name, args }
             if matches!(name.as_str(), "TRANSFORM_KEYS" | "TRANSFORM_VALUES") =>
@@ -8012,7 +8038,7 @@ fn trino_type_from_presented(native: &str) -> Option<String> {
             Some("varbinary")
         }
         "tinyint" | "smallint" | "real" | "double" | "date" | "json" | "uuid" | "ipaddress"
-        | "unknown" | "ObjectId" | "HyperLogLog" | "Geometry" | "SphericalGeography" => {
+        | "color" | "unknown" | "ObjectId" | "HyperLogLog" | "Geometry" | "SphericalGeography" => {
             return Some(native.to_owned());
         }
         "Time32(Second)" => Some("time(0)"),
@@ -8188,6 +8214,7 @@ fn trino_type_signature(data_type: &str) -> Option<serde_json::Value> {
             | "varbinary"
             | "uuid"
             | "ipaddress"
+            | "color"
             | "interval year to month"
             | "interval day to second",
             false,

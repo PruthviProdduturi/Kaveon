@@ -1,0 +1,42 @@
+[
+  {
+    "name": "bar(double, bigint) -> varchar",
+    "sql": "SELECT bar(0.5e0,6) AS probe"
+  },
+  {
+    "name": "bar(double, bigint, color, color) -> varchar",
+    "sql": "SELECT bar(1e0,5,color('#00f'),color('#f00')) AS probe"
+  },
+  {
+    "name": "color(double, color, color) -> color",
+    "sql": "SELECT color(0.25e0,color('#f00'),color('#0f0')) AS probe"
+  },
+  {
+    "name": "color(double, double, double, color, color) -> color",
+    "sql": "SELECT color(50e0,0e0,100e0,color('#000'),color('#fff')) AS probe"
+  },
+  {
+    "name": "color(varchar(x)) -> color",
+    "sql": "SELECT color('cyan') AS probe"
+  },
+  {
+    "name": "rgb(bigint, bigint, bigint) -> color",
+    "sql": "SELECT rgb(10,123,200) AS probe"
+  },
+  {
+    "name": "render(bigint, color) -> varchar(35)",
+    "sql": "SELECT render(BIGINT '-125',color('red')) AS probe"
+  },
+  {
+    "name": "render(boolean) -> varchar(16)",
+    "sql": "SELECT render(true) AS probe"
+  },
+  {
+    "name": "render(double, color) -> varchar(41)",
+    "sql": "SELECT render(1.5e0,color('#fff')) AS probe"
+  },
+  {
+    "name": "render(varchar(x), color) -> varchar(y)",
+    "sql": "SELECT render('hello',color('green')) AS probe"
+  }
+]

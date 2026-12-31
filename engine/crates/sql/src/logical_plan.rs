@@ -3009,7 +3009,7 @@ fn build_where(plan: LogicalPlan, select: &ast::Select, ctes: &Lowering) -> Resu
                     .into_iter()
                     .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)))
                     .unwrap();
-                bind_opaque_operations(&plan, &mut predicate);
+                bind_opaque_operations(&plan, &mut predicate)?;
                 Ok(LogicalPlan::Filter {
                     input: Box::new(plan),
                     predicate,
@@ -4413,7 +4413,7 @@ fn build_projection(
     }
 
     for column in &mut columns {
-        bind_opaque_operations(&plan, column);
+        bind_opaque_operations(&plan, column)?;
     }
     if is_star
         && !has_qualified_star
@@ -6739,7 +6739,12 @@ enum OpaqueType {
     Uuid,
     Sketch,
     ZonedTime,
+    Color,
     Ip,
+}
+
+pub fn color_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    opaque_expression(input, expr, OpaqueType::Color)
 }
 
 pub fn object_id_expression(input: &LogicalPlan, expr: &Expr) -> bool {
@@ -6776,6 +6781,9 @@ fn opaque_expression(input: &LogicalPlan, expr: &Expr, kind: OpaqueType) -> bool
             OpaqueType::ZonedTime => {
                 matches!(expr,Expr::Function{name,..} if name=="TIME_WITH_TIME_ZONE_LITERAL")
             }
+            OpaqueType::Color => {
+                matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"COLOR"|"RGB"))
+            }
             OpaqueType::Ip => is_ip_result(expr),
             OpaqueType::ObjectId => {
                 matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"OBJECTID"|"TIMESTAMP_OBJECTID"))
@@ -6800,7 +6808,9 @@ fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
             expressions,
             columns,
             ..
-        } if kind == OpaqueType::ZonedTime && expressions.len() == columns.len() => {
+        } if matches!(kind, OpaqueType::ZonedTime | OpaqueType::Color)
+            && expressions.len() == columns.len() =>
+        {
             let mut matches = columns
                 .iter()
                 .zip(expressions)
@@ -6862,7 +6872,7 @@ fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
     }
 }
 
-fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
+fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) -> Result<()> {
     if let Expr::Cast {
         expr: inner,
         data_type: CastTarget::Utf8,
@@ -6875,12 +6885,27 @@ fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
         };
     }
     match expr {
-        Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_opaque_operations(input, expr),
+        Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_opaque_operations(input, expr)?,
         Expr::And(left, right) | Expr::Or(left, right) | Expr::BinaryOp { left, right, .. } => {
-            bind_opaque_operations(input, left);
-            bind_opaque_operations(input, right);
+            bind_opaque_operations(input, left)?;
+            bind_opaque_operations(input, right)?;
         }
         Expr::Function { name, args } => {
+            // The physical text encoding does not give a VARCHAR color semantics.
+            let colors = match (name.as_str(), args.len()) {
+                ("COLOR", 3 | 5) | ("BAR", 4) => 2,
+                ("RENDER", 2) => 1,
+                _ => 0,
+            };
+            for value in args.iter().rev().take(colors) {
+                if !matches!(value, Expr::Literal(ScalarValue::Null))
+                    && !color_expression(input, value)
+                {
+                    return Err(KaveonError::FunctionNotFound(
+                        "expected a COLOR argument".into(),
+                    ));
+                }
+            }
             if matches!(name.as_str(), "TIMEZONE" | "__KAVEON_SESSION_TIMEZONE")
                 && let Some(arg) = args.first()
                 && opaque_expression(input, arg, OpaqueType::ZonedTime)
@@ -6907,12 +6932,13 @@ fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
             }
             if name != "__KAVEON_LAMBDA" {
                 for arg in args {
-                    bind_opaque_operations(input, arg);
+                    bind_opaque_operations(input, arg)?;
                 }
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
