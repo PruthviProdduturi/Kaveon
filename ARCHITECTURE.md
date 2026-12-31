@@ -80,14 +80,15 @@ SQL sources remain an explicit passthrough path rather than Engine federation.
 ```mermaid
 flowchart LR
     Client[Remote CLI or HTTP client] --> Coordinator[Engine coordinator]
-    Coordinator --> Catalog[(KaveonDB catalog and transaction log)]
+    Coordinator --> EngineCatalog[(Engine catalog<br/>coordinator-local SQLite / WAL)]
     Coordinator --> Parser[SQL + optimizer]
     Parser --> Graph[Stage graph + executable fragments]
     Graph --> Workers[Engine workers]
     Workers <-->|Authenticated Arrow IPC exchange| Workers
-    Workers --> Reader[Parquet / Delta readers]
-    Reader --> Local[(Customer-controlled local lake)]
+    Workers --> Reader[Registered lake readers]
+    Reader --> Lake[(Customer-controlled lake<br/>local or configured object storage)]
     Workers -->|Root Arrow results| Coordinator
+    API[Platform API] --> ProductState[(KaveonDB product records)]
 ```
 
 Today the Engine queries local Parquet, Delta, and Iceberg tables, plus Parquet and Delta objects in ADLS Gen2 through ranged object-store reads. The Iceberg reader and shared S3 object-store reader are implemented, but Iceberg has only local qualification and S3 has no live-bucket qualification yet. The coordinator builds validated stage DAGs and versioned fragments for scan/filter/project, partial/final aggregates, Sort/TopN/limit, and repartitioned or broadcast joins. Workers execute deterministic partitions, exchange Arrow IPC payloads, and support bounded retry/cancellation lifecycle behavior. Delta snapshot resolution requires supported JSON commits or v1 checkpoints; broader Delta protocol-v2 features remain unsupported. Studio and FastAPI route native analytical work and DLM scans through the Engine bridge; registered external SQL sources use a separate passthrough path rather than Engine federation. Python bindings remain a scaffold.
@@ -115,7 +116,7 @@ kaveon-cli ─────> kaveon-server ──> kaveon-sql ──> kaveon-opti
                                                 Arrow / Parquet / Delta
 
 kaveon-core: shared errors, expressions, catalog, fragment, exchange, memory, and telemetry contracts
-kaveon-catalog: KaveonDB snapshot, product-record, and catalog transaction authority
+kaveon-catalog: native Engine catalog metadata plus KaveonDB product-transaction primitives; the authorities are distinct
 kaveon-optim: wired logical filter pushdown and predicate conversion
 kaveon-python: Python boundary (scaffold)
 ```
@@ -157,7 +158,7 @@ remain separate; see the [readiness qualification](docs/engineering/engine-readi
 | Filter pushdown | **Implemented** | Wired optimizer pass converts safe predicates while retaining the row filter |
 | Distributed execution | **Implemented** | Validated fragments cover scans, aggregates, Sort/TopN, joins, retry, cancellation, bounded admission, and worker-loss recovery in the qualified local topology |
 | Exchange foundation | **Implemented** | Authenticated Arrow IPC, deterministic partitioning, byte bounds, idempotency, bounded buffering, retries, fencing, and cleanup are locally qualified |
-| Native durable catalog | **Implemented** | KaveonDB typed product records, immutable snapshots, revision CAS, lifecycle, audit, statistics, and restart reconstruction over the governed object-backed store |
+| Native Engine catalog | **Implemented** | Coordinator-local SQLite/WAL definitions, revisions, lifecycle, audit, statistics, and restart reconstruction; distinct from KaveonDB product transactions |
 
 ### Catalog identity
 
@@ -170,7 +171,7 @@ Catalog
         └── access: Shortcut | Optimized
 ```
 
-The catalog separates logical `catalog.schema.table` identity from physical location. KaveonDB stores the durable catalog snapshot and product-record transaction log; `CatalogManager` is the coordinator's process-local planning snapshot. Executable fragment version 2 carries the resolved source URI and data format, so workers do not depend on divergent local catalog state. External Hive Metastore, Glue, Unity Catalog, and Iceberg REST adapters are contracts—not implemented connectivity. See [Engine catalog architecture](engine/CATALOG.md).
+The Engine catalog separates logical `catalog.schema.table` identity from physical location. SQLite/WAL stores native Engine catalog definitions and revisions; `CatalogManager` is the coordinator's process-local planning snapshot. KaveonDB separately stores typed Studio product records through its object-backed transaction protocol. The platform's catalog-source synchronization API publishes a registered storage definition into the Engine catalog; it does not register schemas or tables. Executable fragments carry the resolved source URI and data format, so workers do not depend on divergent local catalog state. External Hive Metastore, Glue, Unity Catalog, and Iceberg REST adapters are contracts—not implemented connectivity. See [Engine catalog architecture](engine/CATALOG.md).
 
 ### Target lake-read path
 
@@ -251,7 +252,7 @@ multi-coordinator consistency, and cloud failure recovery remain open gates.
 | Browser → Studio | Auth.js session and same-origin routes | Maintain CSRF and session controls |
 | Studio → FastAPI | Proxy secret and server-created identity headers | Strip client identity headers; TLS/private ingress |
 | API → databases | Configured credentials and workload identity | Least privilege and auditable rotation |
-| Client → Engine HTTP | Catalog mutations and internal exchanges have bearer tokens; statements lack end-user auth/TLS | Service identity, query authorization, TLS, quotas |
+| Client → Engine HTTP | Configured client identity/role checks and TLS are implemented; deployment exposure and credential setup remain operator responsibilities | Rotation/revocation, tenant isolation, and deployment-specific end-to-end qualification |
 | Engine coordinator → workers | Shared bearer token on internal exchange/task control | Workload identity, rotation, TLS, network policy |
 | Engine → storage | Local filesystem access | Scoped managed/workload identity and snapshot consistency |
 
@@ -264,7 +265,7 @@ The metadata plane stores product configuration, semantic definitions, DLM artif
 | Session | Cookie and Studio runtime | Identity remains server asserted |
 | DLM context | Metadata DB and process-local compiled contexts | Coverage and freshness are observable |
 | Database pools | FastAPI process | Bounded pools and stale-connection recovery |
-| Engine catalog | KaveonDB governed object-backed snapshot plus coordinator planning snapshot | External coordination or a qualified multi-coordinator catalog service for shared-head consistency |
+| Engine catalog | Coordinator-local SQLite/WAL plus process-local planning snapshot | Shared catalog authority and revision-aware invalidation for multi-coordinator consistency |
 | Engine results | Bounded process-local query registry | Expiry, pagination, persistence policy, asynchronous retrieval |
 | Parquet batches | Pull-based storage boundary | Preserve bounded execution end to end |
 | Object metadata | Not implemented | Cache by object identity/eTag; never mix snapshots |

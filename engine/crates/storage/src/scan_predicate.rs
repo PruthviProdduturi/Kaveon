@@ -11,9 +11,14 @@
 //! Soundness rule: a compiled predicate is implied by the scan's predicate.
 //! A conjunct the storage layer cannot evaluate is left out (weaker is
 //! fine); a disjunction or negation is compiled whole or not at all.
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
 
-use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Datum, Scalar, StringViewArray};
+use arrow::array::{
+    Array, ArrayRef, AsArray, BooleanArray, Datum, Int32Array, Scalar, StringArray, StringViewArray,
+};
 use arrow::compute::kernels::cmp;
 use arrow::compute::kernels::comparison::{ilike, like, nilike, nlike};
 use arrow::datatypes::{DataType, Int32Type, SchemaRef};
@@ -26,6 +31,9 @@ use parquet::file::metadata::ParquetMetaData;
 use parquet::schema::types::SchemaDescriptor;
 
 use crate::ScanMetrics;
+
+const DICTIONARY_UTF8_EQ_KEY_FAST_PATH_ENV: &str = "KAVEON_DICTIONARY_UTF8_EQ_KEY_FAST_PATH";
+static DICTIONARY_UTF8_EQ_KEY_FAST_PATH: OnceLock<bool> = OnceLock::new();
 
 /// Over object storage a row filter fetches the predicate's columns and
 /// the rest of the projection in two rounds per row group. That pays when
@@ -64,11 +72,124 @@ pub(crate) enum CompiledPredicate {
     },
     In {
         column: usize,
-        literals: Vec<Scalar<ArrayRef>>,
+        comparison: InComparison,
     },
     And(Vec<CompiledPredicate>),
     Or(Vec<CompiledPredicate>),
     Not(Box<CompiledPredicate>),
+}
+
+#[derive(Clone)]
+pub(crate) enum InComparison {
+    Set(InLookup),
+    Comparisons(Vec<Scalar<ArrayRef>>),
+}
+
+#[derive(Clone)]
+pub(crate) enum InLookup {
+    Int64(HashSet<i64>),
+    Utf8(HashSet<String>),
+    Boolean(HashSet<bool>),
+}
+
+impl InLookup {
+    fn compile(values: &[ScalarValue], data_type: &DataType) -> Option<Self> {
+        let data_type = match data_type {
+            DataType::Dictionary(_, value_type) => value_type.as_ref(),
+            other => other,
+        };
+        match data_type {
+            DataType::Int64 => values
+                .iter()
+                .map(|value| match value {
+                    ScalarValue::Int64(value) => Some(*value),
+                    _ => None,
+                })
+                .collect::<Option<HashSet<_>>>()
+                .map(Self::Int64),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => values
+                .iter()
+                .map(|value| match value {
+                    ScalarValue::Utf8(value) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect::<Option<HashSet<_>>>()
+                .map(Self::Utf8),
+            DataType::Boolean => values
+                .iter()
+                .map(|value| match value {
+                    ScalarValue::Bool(value) => Some(*value),
+                    _ => None,
+                })
+                .collect::<Option<HashSet<_>>>()
+                .map(Self::Boolean),
+            _ => None,
+        }
+    }
+
+    fn evaluate(&self, column: &ArrayRef) -> Result<BooleanArray, ArrowError> {
+        if let DataType::Dictionary(key_type, _) = column.data_type()
+            && key_type.as_ref() == &DataType::Int32
+        {
+            let dictionary = column.as_dictionary::<Int32Type>();
+            let values = self.evaluate(dictionary.values())?;
+            let gathered = arrow::compute::take(&values, dictionary.keys(), None)?;
+            return Ok(gathered.as_boolean().clone());
+        }
+
+        let verdicts = match self {
+            Self::Int64(set) if column.data_type() == &DataType::Int64 => {
+                let values = column.as_primitive::<arrow::datatypes::Int64Type>();
+                BooleanArray::from_iter(
+                    values
+                        .iter()
+                        .map(|value| value.map(|value| set.contains(&value))),
+                )
+            }
+            Self::Utf8(set) => match column.data_type() {
+                DataType::Utf8 => {
+                    let values = column.as_string::<i32>();
+                    BooleanArray::from_iter(
+                        values
+                            .iter()
+                            .map(|value| value.map(|value| set.contains(value))),
+                    )
+                }
+                DataType::LargeUtf8 => {
+                    let values = column.as_string::<i64>();
+                    BooleanArray::from_iter(
+                        values
+                            .iter()
+                            .map(|value| value.map(|value| set.contains(value))),
+                    )
+                }
+                DataType::Utf8View => {
+                    let values = column
+                        .as_any()
+                        .downcast_ref::<StringViewArray>()
+                        .ok_or_else(|| {
+                            ArrowError::ComputeError("Utf8View IN column downcast failed".into())
+                        })?;
+                    BooleanArray::from_iter(
+                        values
+                            .iter()
+                            .map(|value| value.map(|value| set.contains(value))),
+                    )
+                }
+                _ => return Err(ArrowError::ComputeError("IN lookup type mismatch".into())),
+            },
+            Self::Boolean(set) if column.data_type() == &DataType::Boolean => {
+                let values = column.as_boolean();
+                BooleanArray::from_iter(
+                    values
+                        .iter()
+                        .map(|value| value.map(|value| set.contains(&value))),
+                )
+            }
+            _ => return Err(ArrowError::ComputeError("IN lookup type mismatch".into())),
+        };
+        Ok(verdicts)
+    }
 }
 
 impl CompiledPredicate {
@@ -105,17 +226,23 @@ impl CompiledPredicate {
             CompiledPredicate::IsNotNull { column } => {
                 arrow::compute::is_not_null(batch.column(*column))
             }
-            CompiledPredicate::In { column, literals } => {
+            CompiledPredicate::In { column, comparison } => {
                 let values = batch.column(*column);
-                let mut verdict: Option<BooleanArray> = None;
-                for literal in literals {
-                    let this = compare_column(values, CompareOp::Eq, literal)?;
-                    verdict = Some(match verdict {
-                        None => this,
-                        Some(previous) => arrow::compute::or_kleene(&previous, &this)?,
-                    });
+                match comparison {
+                    InComparison::Set(lookup) => lookup.evaluate(values),
+                    InComparison::Comparisons(literals) => {
+                        let mut verdict: Option<BooleanArray> = None;
+                        for literal in literals {
+                            let this = compare_column(values, CompareOp::Eq, literal)?;
+                            verdict = Some(match verdict {
+                                None => this,
+                                Some(previous) => arrow::compute::or_kleene(&previous, &this)?,
+                            });
+                        }
+                        Ok(verdict
+                            .unwrap_or_else(|| BooleanArray::from(vec![false; batch.num_rows()])))
+                    }
                 }
-                Ok(verdict.unwrap_or_else(|| BooleanArray::from(vec![false; batch.num_rows()])))
             }
             CompiledPredicate::And(children) => {
                 let mut verdict: Option<BooleanArray> = None;
@@ -152,6 +279,44 @@ impl CompiledPredicate {
             verdict
         })
     }
+}
+
+/// Hidden UTF-8 equality columns can stay dictionary encoded while the scan
+/// evaluates the predicate. The caller excludes output columns so the
+/// representation change cannot alter the result schema exposed upstream.
+pub(crate) fn hidden_text_equality_columns(
+    predicate: &StoragePredicate,
+    output_columns: Option<&[String]>,
+) -> Vec<String> {
+    fn collect(predicate: &StoragePredicate, columns: &mut Vec<String>) {
+        match predicate {
+            StoragePredicate::Compare {
+                column,
+                op: CompareOp::Eq,
+                value: ScalarValue::Utf8(_),
+            } => columns.push(column.clone()),
+            StoragePredicate::And(children) | StoragePredicate::Or(children) => {
+                for child in children {
+                    collect(child, columns);
+                }
+            }
+            StoragePredicate::Not(child) => collect(child, columns),
+            _ => {}
+        }
+    }
+
+    let mut candidates = Vec::new();
+    collect(predicate, &mut candidates);
+    candidates.sort_unstable();
+    candidates.dedup();
+    if let Some(output_columns) = output_columns {
+        candidates.retain(|candidate| {
+            !output_columns
+                .iter()
+                .any(|output| output.eq_ignore_ascii_case(candidate))
+        });
+    }
+    candidates
 }
 
 fn compile(
@@ -193,13 +358,19 @@ fn compile(
         StoragePredicate::In { column, values } => {
             let index = schema.index_of(column).ok()?;
             let data_type = schema.field(index).data_type();
+            if let Some(lookup) = InLookup::compile(values, data_type) {
+                return Some(CompiledPredicate::In {
+                    column: index,
+                    comparison: InComparison::Set(lookup),
+                });
+            }
             let literals = values
                 .iter()
                 .map(|value| comparison_literal(value, data_type).map(Scalar::new))
                 .collect::<Option<Vec<_>>>()?;
             Some(CompiledPredicate::In {
                 column: index,
-                literals,
+                comparison: InComparison::Comparisons(literals),
             })
         }
         StoragePredicate::And(children) => {
@@ -234,10 +405,17 @@ fn compile(
     }
 }
 
+/// Whether the scan reader can evaluate every part of this predicate against
+/// the table schema. This matches the reader's literal coercion and compiler;
+/// it is deliberately stricter than the partial predicate used for pruning.
+pub fn can_evaluate_exactly(predicate: &StoragePredicate, schema: &SchemaRef) -> bool {
+    let coerced = predicate.coerced_for(schema);
+    compile(&coerced, schema, true).is_some()
+}
+
 /// Compare a column with a literal. A dictionary column is compared through
 /// its dictionary — once per distinct value — and the verdicts are taken
-/// through the keys, so a 3 M-row batch of 26 countries costs 26 comparisons
-/// and one gather rather than 3 M string comparisons.
+/// through the keys rather than comparing every row's text independently.
 fn compare_column(
     column: &ArrayRef,
     op: CompareOp,
@@ -255,11 +433,78 @@ fn compare_column(
         && key_type.as_ref() == &DataType::Int32
     {
         let dictionary = column.as_dictionary::<Int32Type>();
+        if let Some(result) = compare_dictionary_utf8_key(dictionary, op, literal) {
+            return result;
+        }
         let verdicts = compare(dictionary.values())?;
         let gathered = arrow::compute::take(&verdicts, dictionary.keys(), None)?;
         return Ok(gathered.as_boolean().clone());
     }
     compare(column)
+}
+
+/// For a dictionary with unique, non-null UTF-8 values, equality against one
+/// literal is equality against its resolved Int32 key. This avoids building a
+/// Boolean array for each dictionary value and then gathering it once per row.
+/// Fall back for duplicate or null dictionary values so SQL null and duplicate
+/// semantics remain identical to the general value-compare-and-gather path.
+fn compare_dictionary_utf8_key(
+    dictionary: &arrow::array::DictionaryArray<Int32Type>,
+    op: CompareOp,
+    literal: &Scalar<ArrayRef>,
+) -> Option<Result<BooleanArray, ArrowError>> {
+    if !dictionary_utf8_eq_key_fast_path_enabled()
+        || !matches!(op, CompareOp::Eq | CompareOp::Ne)
+        || dictionary.values().data_type() != &DataType::Utf8
+        || dictionary.values().null_count() != 0
+    {
+        return None;
+    }
+
+    let (literal_array, is_scalar) = literal.get();
+    if !is_scalar || literal_array.data_type() != &DataType::Utf8 || literal_array.is_null(0) {
+        return None;
+    }
+    let literal_value = literal_array
+        .as_any()
+        .downcast_ref::<StringArray>()?
+        .value(0);
+    let values = dictionary.values().as_any().downcast_ref::<StringArray>()?;
+
+    let mut matching_key = None;
+    for (index, value) in values.iter().enumerate() {
+        if value == Some(literal_value) {
+            // A non-canonical dictionary may contain the same value at more
+            // than one key. The general path handles that without assumptions.
+            if matching_key.is_some() {
+                return None;
+            }
+            matching_key = Some(i32::try_from(index).ok()?);
+        }
+    }
+
+    // An out-of-range key is a safe sentinel when the literal is absent.
+    // DictionaryArray validates every non-null key against `values.len()`.
+    let key = matching_key.unwrap_or(i32::try_from(values.len()).ok()?);
+    let key_literal = Scalar::new(Arc::new(Int32Array::from(vec![key])) as ArrayRef);
+    Some(match op {
+        CompareOp::Eq => cmp::eq(dictionary.keys(), &key_literal),
+        CompareOp::Ne => cmp::neq(dictionary.keys(), &key_literal),
+        _ => unreachable!("only equality operators use the dictionary-key path"),
+    })
+}
+
+fn dictionary_utf8_eq_key_fast_path_enabled() -> bool {
+    *DICTIONARY_UTF8_EQ_KEY_FAST_PATH.get_or_init(|| {
+        std::env::var(DICTIONARY_UTF8_EQ_KEY_FAST_PATH_ENV)
+            .map(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no"
+                )
+            })
+            .unwrap_or(true)
+    })
 }
 
 /// The literal as a one-element array of the column's own type, or None when
@@ -275,6 +520,24 @@ fn comparison_literal(value: &ScalarValue, data_type: &DataType) -> Option<Array
     };
     Some(match (value, data_type) {
         (ScalarValue::Int64(value), DataType::Int64) => Arc::new(Int64Array::from(vec![*value])),
+        // SQL integer literals compared with a decimal column are exact when
+        // represented at the column's scale. Keep the pushdown type identical
+        // to the Parquet column so row-group and row predicates can evaluate
+        // the same comparison as the executor.
+        (ScalarValue::Int64(value), DataType::Decimal128(precision, scale)) => Arc::new(
+            Decimal128Array::from(vec![rescale_decimal128(i128::from(*value), 0, *scale)?])
+                .with_precision_and_scale(*precision, *scale)
+                .ok()?,
+        ),
+        (ScalarValue::Int64(value), DataType::Decimal256(precision, scale)) => Arc::new(
+            Decimal256Array::from(vec![rescale_decimal256(
+                arrow::datatypes::i256::from_i128(i128::from(*value)),
+                0,
+                *scale,
+            )?])
+            .with_precision_and_scale(*precision, *scale)
+            .ok()?,
+        ),
         // Narrower and unsigned integer columns, and day-number dates,
         // compare against the literal cast to the column's own type; a
         // literal outside that type's range is no pushdown at all.
@@ -563,7 +826,10 @@ impl ArrowPredicate for StagePredicate {
         if self.first {
             self.metrics.row_filter_examined(batch.num_rows());
         }
+        let cpu_started = crate::metrics::thread_cpu_time_if_enabled();
         let selection = self.compiled.selection(&batch)?;
+        self.metrics
+            .decoder_filter_predicate_finished(crate::metrics::thread_cpu_elapsed_ns(cpu_started));
         if self.last {
             self.metrics.row_filter_admitted(selection.true_count());
         }
@@ -680,8 +946,8 @@ impl LateMaterialisation {
 mod tests {
     use super::*;
     use arrow::array::{
-        Date64Array, Int64Array, PrimitiveDictionaryBuilder, StringArray, StringDictionaryBuilder,
-        Time64MicrosecondArray,
+        Date64Array, Int32Array, Int64Array, PrimitiveDictionaryBuilder, StringArray,
+        StringDictionaryBuilder, Time64MicrosecondArray,
     };
     use arrow::datatypes::{
         Decimal128Type, Decimal256Type, Field, Int32Type, Int64Type, Schema, TimeUnit,
@@ -722,6 +988,57 @@ mod tests {
     }
 
     #[test]
+    fn exact_scan_predicate_check_rejects_partial_compilation() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("label", DataType::Utf8, true),
+        ]));
+        let partial = StoragePredicate::And(vec![
+            StoragePredicate::Compare {
+                column: "id".into(),
+                op: CompareOp::Gt,
+                value: ScalarValue::Int64(10),
+            },
+            StoragePredicate::Compare {
+                column: "label".into(),
+                op: CompareOp::Eq,
+                value: ScalarValue::Int64(2),
+            },
+        ]);
+        let exact = StoragePredicate::Compare {
+            column: "id".into(),
+            op: CompareOp::Gt,
+            value: ScalarValue::Int64(10),
+        };
+
+        assert!(!can_evaluate_exactly(&partial, &schema));
+        assert!(can_evaluate_exactly(&exact, &schema));
+    }
+
+    #[test]
+    fn hidden_text_equality_candidates_exclude_output_columns() {
+        let predicate = StoragePredicate::And(vec![
+            StoragePredicate::Compare {
+                column: "region".into(),
+                op: CompareOp::Eq,
+                value: ScalarValue::Utf8("Europe".into()),
+            },
+            StoragePredicate::Compare {
+                column: "actions".into(),
+                op: CompareOp::Gt,
+                value: ScalarValue::Int64(0),
+            },
+        ]);
+
+        assert_eq!(
+            hidden_text_equality_columns(&predicate, Some(&["country".into(), "actions".into()]),),
+            vec!["region"]
+        );
+        assert!(hidden_text_equality_columns(&predicate, Some(&["REGION".into()])).is_empty());
+        assert!(hidden_text_equality_columns(&predicate, None).contains(&"region".into()));
+    }
+
+    #[test]
     fn decimal_runtime_filter_rescales_only_exact_values() {
         assert_eq!(rescale_decimal128(1_250, 3, 2), Some(125));
         assert_eq!(rescale_decimal128(125, 2, 3), Some(1_250));
@@ -735,6 +1052,11 @@ mod tests {
         let array = comparison_literal(&literal, &DataType::Decimal128(10, 2)).unwrap();
         assert_eq!(array.data_type(), &DataType::Decimal128(10, 2));
         assert_eq!(array.as_primitive::<Decimal128Type>().value(0), 125);
+
+        let integer = ScalarValue::Int64(24);
+        let array = comparison_literal(&integer, &DataType::Decimal128(15, 2)).unwrap();
+        assert_eq!(array.data_type(), &DataType::Decimal128(15, 2));
+        assert_eq!(array.as_primitive::<Decimal128Type>().value(0), 2_400);
     }
 
     #[test]
@@ -790,6 +1112,100 @@ mod tests {
             mask.iter().collect::<Vec<_>>(),
             vec![Some(false), Some(true), Some(false)]
         );
+    }
+
+    #[test]
+    fn dictionary_text_equality_preserves_duplicate_and_null_semantics() {
+        let keys = Int32Array::from(vec![Some(0), Some(1), Some(2), None]);
+        let values = Arc::new(StringArray::from(vec![Some("EU"), Some("EU"), None])) as ArrayRef;
+        let dictionary = arrow::array::DictionaryArray::<Int32Type>::try_new(keys, values).unwrap();
+        let batch =
+            RecordBatch::try_from_iter([("region", Arc::new(dictionary) as ArrayRef)]).unwrap();
+
+        for (op, literal, expected) in [
+            (
+                CompareOp::Eq,
+                "EU",
+                vec![Some(true), Some(true), None, None],
+            ),
+            (
+                CompareOp::Ne,
+                "EU",
+                vec![Some(false), Some(false), None, None],
+            ),
+            (
+                CompareOp::Eq,
+                "APAC",
+                vec![Some(false), Some(false), None, None],
+            ),
+            (
+                CompareOp::Ne,
+                "APAC",
+                vec![Some(true), Some(true), None, None],
+            ),
+        ] {
+            let predicate = StoragePredicate::Compare {
+                column: "region".into(),
+                op,
+                value: ScalarValue::Utf8(literal.into()),
+            };
+            let compiled = CompiledPredicate::compile(&predicate, &batch.schema()).unwrap();
+            assert_eq!(
+                compiled
+                    .evaluate(&batch)
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_text_equality_uses_keys_for_unique_values_and_missing_literals() {
+        let keys = Int32Array::from(vec![Some(0), Some(1), Some(0), None]);
+        let values = Arc::new(StringArray::from(vec!["Europe", "Asia"])) as ArrayRef;
+        let dictionary = arrow::array::DictionaryArray::<Int32Type>::try_new(keys, values).unwrap();
+        let batch =
+            RecordBatch::try_from_iter([("region", Arc::new(dictionary) as ArrayRef)]).unwrap();
+
+        for (op, literal, expected) in [
+            (
+                CompareOp::Eq,
+                "Europe",
+                vec![Some(true), Some(false), Some(true), None],
+            ),
+            (
+                CompareOp::Ne,
+                "Europe",
+                vec![Some(false), Some(true), Some(false), None],
+            ),
+            (
+                CompareOp::Eq,
+                "Africa",
+                vec![Some(false), Some(false), Some(false), None],
+            ),
+            (
+                CompareOp::Ne,
+                "Africa",
+                vec![Some(true), Some(true), Some(true), None],
+            ),
+        ] {
+            let predicate = StoragePredicate::Compare {
+                column: "region".into(),
+                op,
+                value: ScalarValue::Utf8(literal.into()),
+            };
+            let compiled = CompiledPredicate::compile(&predicate, &batch.schema()).unwrap();
+            assert_eq!(
+                compiled
+                    .evaluate(&batch)
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -1003,6 +1419,47 @@ mod tests {
                 values: vec![ScalarValue::Utf8("bing.com".into())],
             }))),
             vec![1, 4]
+        );
+    }
+
+    #[test]
+    fn large_int64_in_filter_uses_hash_membership_and_preserves_nulls() {
+        let batch = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(vec![
+                Some(0),
+                Some(99_999),
+                Some(100_000),
+                None,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let predicate = StoragePredicate::In {
+            column: "id".into(),
+            values: (0..100_000).map(ScalarValue::Int64).collect(),
+        };
+        let compiled = CompiledPredicate::compile(&predicate, &batch.schema()).unwrap();
+        assert!(matches!(
+            &compiled,
+            CompiledPredicate::In {
+                comparison: InComparison::Set(InLookup::Int64(values)),
+                ..
+            } if values.len() == 100_000
+        ));
+        let CompiledPredicate::In {
+            comparison: InComparison::Set(lookup),
+            ..
+        } = compiled
+        else {
+            unreachable!("large Int64 IN lists should use a hash lookup")
+        };
+        assert_eq!(
+            lookup
+                .evaluate(batch.column(0))
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(true), Some(false), None]
         );
     }
 

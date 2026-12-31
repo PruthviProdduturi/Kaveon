@@ -1,0 +1,780 @@
+{
+  "schema_version": 1,
+  "title": "Sanitized local 504M-row qualification receipts",
+  "generated_utc": "2026-12-31T05:11:36Z",
+  "evidence_scope": "Local Docker only. Guest page-cache eviction is recorded where enabled; host/filesystem/device caches remain uncontrolled. No cloud or engine-wide claim.",
+  "reports": [
+    {
+      "run_id": "0a6f35b5640d",
+      "started_at_utc": "2026-12-09T10:48:31Z",
+      "finished_at_utc": "2026-12-09T10:50:35Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_country",
+        "kaveon_sql": "SELECT country, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT country, SUM(actions) AS a FROM lake.dist504m_0a6f35b5640d.events GROUP BY country ORDER BY a DESC LIMIT 50",
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 1371.7902000062168,
+          "trino": 1690.596800064668
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1375.6391000933945,
+            1357.772700022906,
+            1371.7902000062168
+          ],
+          "trino": [
+            1690.596800064668,
+            1664.9462999776006,
+            1693.1343999458477
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          1512.077399995178,
+          1607.8562999609858,
+          1678.3429000061005
+        ],
+        "trino_samples_ms": [
+          1828.1618000473827,
+          1791.8958999216557,
+          1803.3784000435844
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "edb1c8b8683f",
+      "started_at_utc": "2026-12-09T10:50:44Z",
+      "finished_at_utc": "2026-12-09T10:52:51Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_country",
+        "kaveon_sql": "SELECT country, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT country, SUM(actions) AS a FROM lake.dist504m_edb1c8b8683f.events GROUP BY country ORDER BY a DESC LIMIT 50",
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 1348.333999980241,
+          "trino": 1829.7840999439359
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1355.362500064075,
+            1348.333999980241,
+            1283.4293999476358
+          ],
+          "trino": [
+            2007.5543000129983,
+            1829.7840999439359,
+            1763.9942000387236
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          1674.5968000032008,
+          1633.0388999776915,
+          1740.209799958393
+        ],
+        "trino_samples_ms": [
+          2003.9486000314355,
+          1977.4252999341115,
+          1802.5874000741169
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "aa944bde8660",
+      "started_at_utc": "2026-12-09T10:53:04Z",
+      "finished_at_utc": "2026-12-09T10:55:02Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_surface",
+        "kaveon_sql": "SELECT surface, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT surface, SUM(actions) AS a FROM lake.dist504m_aa944bde8660.events GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "rows": 6,
+        "schema": [
+          {
+            "name": "surface",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 1048.4653998864815,
+          "trino": 1319.502400001511
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1048.4653998864815,
+            1039.5865000318736,
+            1106.897099991329
+          ],
+          "trino": [
+            1319.502400001511,
+            1280.7230000616983,
+            1324.7322000097483
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          1238.0843999562785,
+          1327.9610999161378,
+          1286.0804999945685
+        ],
+        "trino_samples_ms": [
+          1426.4735000906512,
+          1339.3472000025213,
+          1360.0599999772385
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "8c0b2744f64f",
+      "started_at_utc": "2026-12-09T10:55:15Z",
+      "finished_at_utc": "2026-12-09T10:57:20Z",
+      "state": "complete",
+      "query": {
+        "id": "F03",
+        "kaveon_sql": "SELECT country, SUM(queries_run) AS \"Queries run\" FROM Kaveon.usage.kaveon_events_enriched WHERE region = 'Europe' GROUP BY country ORDER BY \"Queries run\" DESC LIMIT 50",
+        "trino_sql": "SELECT country, SUM(queries_run) AS \"Queries run\" FROM lake.dist504m_8c0b2744f64f.events WHERE region = 'Europe' GROUP BY country ORDER BY \"Queries run\" DESC LIMIT 50",
+        "rows": 40,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "Queries run",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "ce753b961fc20e488ddf9c13bcb210762c6ff7049e45383fef8c39f211ea372d",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 1161.8054000427946,
+          "trino": 1667.0595000032336
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1219.0778000513092,
+            1161.8054000427946,
+            1136.4103000378236
+          ],
+          "trino": [
+            1787.5886999536306,
+            1582.0696000009775,
+            1667.0595000032336
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          1595.3677999787033,
+          1575.191600015387,
+          1631.0694999992847
+        ],
+        "trino_samples_ms": [
+          1550.0146999256685,
+          1537.3772999737412,
+          1481.8378000054508
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "869c9b7c4c49",
+      "started_at_utc": "2026-12-09T11:00:23Z",
+      "finished_at_utc": "2026-12-09T11:03:40Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_pair",
+        "kaveon_sql": "SELECT country, industry, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT country, industry, SUM(actions) AS a FROM lake.dist504m_869c9b7c4c49.events GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "industry",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 3224.222099990584,
+          "trino": 8695.338999968953
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            3635.1630999706686,
+            3224.222099990584,
+            3218.504499993287
+          ],
+          "trino": [
+            8711.013399995863,
+            8695.338999968953,
+            8161.432599998079
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          3888.2601000368595,
+          3949.0652000531554,
+          4018.453299999237
+        ],
+        "trino_samples_ms": [
+          8203.090699971654,
+          8421.085400041193,
+          8440.826500067487
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "21be453449c4",
+      "started_at_utc": "2026-12-09T11:13:53Z",
+      "finished_at_utc": "2026-12-09T11:18:28Z",
+      "state": "complete",
+      "query": {
+        "id": "count_distinct_user_id",
+        "kaveon_sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM Kaveon.usage.kaveon_events_enriched",
+        "trino_sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM lake.dist504m_21be453449c4.events",
+        "rows": 1,
+        "schema": {
+          "name": "distinct_users",
+          "type": "bigint"
+        },
+        "result_sha256": "f5e2814bc2324fd65a3124ed5669c3acd88f798eee5058aedbf0dc9eda92c656",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 7318.481500027701,
+          "trino": 13749.686900060624
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            7318.481500027701,
+            7241.600599954836,
+            7503.624300006777
+          ],
+          "trino": [
+            13055.628100060858,
+            15719.878699979745,
+            13749.686900060624
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          8295.140300062485,
+          7794.778499985114,
+          7331.6324999323115
+        ],
+        "trino_samples_ms": [
+          14414.774000062607,
+          12254.00489999447,
+          12020.258700009435
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 17,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "b5ac12a5c43f",
+      "started_at_utc": "2026-12-09T11:20:39Z",
+      "finished_at_utc": "2026-12-09T11:22:37Z",
+      "state": "complete",
+      "query": {
+        "id": "Y05",
+        "kaveon_sql": "SELECT event_date, SUM(sessions) AS Sessions FROM Kaveon.usage.kaveon_events_enriched GROUP BY event_date ORDER BY event_date LIMIT 1000",
+        "trino_sql": "SELECT event_date, SUM(sessions) AS Sessions FROM lake.dist504m_b5ac12a5c43f.events GROUP BY event_date ORDER BY event_date LIMIT 1000",
+        "rows": 28,
+        "schema": [
+          {
+            "name": "event_date",
+            "type": "date"
+          },
+          {
+            "name": "Sessions",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "144a8c9690df46b3b53874dc053645e8a6e88aa9832ff678a1aa98a4d827d0cd",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 841.7188000166789,
+          "trino": 1287.1952999848872
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            864.3517000600696,
+            740.0382999330759,
+            841.7188000166789
+          ],
+          "trino": [
+            1398.6428999342024,
+            1281.8331000162289,
+            1287.1952999848872
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          1057.6901999302208,
+          1042.799900053069,
+          1025.4027999471873
+        ],
+        "trino_samples_ms": [
+          1540.2816999703646,
+          1354.683000012301,
+          1217.7016000496224
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 17,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "76a5dd64647d",
+      "started_at_utc": "2026-12-09T11:23:12Z",
+      "finished_at_utc": "2026-12-09T11:24:59Z",
+      "state": "complete",
+      "query": {
+        "id": "F08",
+        "kaveon_sql": "SELECT license, SUM(actions) AS \"Total actions\" FROM Kaveon.usage.kaveon_events_enriched WHERE surface = 'Chat' GROUP BY license ORDER BY \"Total actions\" DESC LIMIT 50",
+        "trino_sql": "SELECT license, SUM(actions) AS \"Total actions\" FROM lake.dist504m_76a5dd64647d.events WHERE surface = 'Chat' GROUP BY license ORDER BY \"Total actions\" DESC LIMIT 50",
+        "rows": 4,
+        "schema": [
+          {
+            "name": "license",
+            "type": "varchar"
+          },
+          {
+            "name": "Total actions",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "ad0ae8885e3fdf69f6cb8123de58fd13cfea2e5410a2825b21409ae4d2265ac2",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 488.0709999706596,
+          "trino": 477.2356000030413
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            488.0709999706596,
+            481.66990000754595,
+            507.3248000117019
+          ],
+          "trino": [
+            491.5687999455258,
+            455.07570006884634,
+            477.2356000030413
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          546.9039999879897,
+          553.4305999753997,
+          530.3999000461772
+        ],
+        "trino_samples_ms": [
+          473.77630008850247,
+          478.0519000487402,
+          382.5224000029266
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 17,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "25585d9d1a1f",
+      "started_at_utc": "2026-12-09T11:25:34Z",
+      "finished_at_utc": "2026-12-09T11:27:22Z",
+      "state": "complete",
+      "query": {
+        "id": "F08",
+        "kaveon_sql": "SELECT license, SUM(actions) AS \"Total actions\" FROM Kaveon.usage.kaveon_events_enriched WHERE surface = 'Chat' GROUP BY license ORDER BY \"Total actions\" DESC LIMIT 50",
+        "trino_sql": "SELECT license, SUM(actions) AS \"Total actions\" FROM lake.dist504m_25585d9d1a1f.events WHERE surface = 'Chat' GROUP BY license ORDER BY \"Total actions\" DESC LIMIT 50",
+        "rows": 4,
+        "schema": [
+          {
+            "name": "license",
+            "type": "varchar"
+          },
+          {
+            "name": "Total actions",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "ad0ae8885e3fdf69f6cb8123de58fd13cfea2e5410a2825b21409ae4d2265ac2",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 495.3720000339672,
+          "trino": 479.1169000091031
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            495.3720000339672,
+            401.2240000301972,
+            497.463500010781
+          ],
+          "trino": [
+            478.43900008592755,
+            516.3681999547407,
+            479.1169000091031
+          ]
+        }
+      },
+      "guest_cache_evicted": {
+        "verified": true,
+        "scope": "per-file POSIX_FADV_DONTNEED on this isolated read-only named volume; guest page cache only, no global cache flush",
+        "kaveon_samples_ms": [
+          531.2989000231028,
+          539.7779999766499,
+          535.1739999605343
+        ],
+        "trino_samples_ms": [
+          518.8222000142559,
+          472.5300999125466,
+          417.5175999989733
+        ]
+      },
+      "source": {
+        "git_head": "1d0c18278b9cd802570f6005dd7d2799bc53f5b2",
+        "runner_sha256": "42a9e85d6804eedb36d2ec4b20e584d4fc58e2a15bc86bd1e2868dcdca75996c"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:arrow60-adaptive-narrow-20261209",
+        "kaveon_image_digest": "sha256:4d4152ca0be55d56f91a434b08145803d2e23c369fc98efa148a9627826ee2cc",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 4,
+        "kaveon_total_memory_bytes": 8589934592,
+        "trino_cpu": 4,
+        "trino_memory_bytes": 8589934592,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 17,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      }
+    }
+  ]
+}

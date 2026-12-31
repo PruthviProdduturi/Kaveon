@@ -19,9 +19,10 @@ import json
 import math
 import time
 import pyodbc
+from contextlib import contextmanager
 from datetime import datetime, date
 from queue import Queue, Empty
-from threading import Lock
+from threading import Event, Lock, Thread
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, unquote, parse_qs
 
@@ -46,6 +47,50 @@ OSSRDBMS_TOKEN_URL = "https://ossrdbms-aad.database.windows.net/.default"
 
 # JavaScript MAX_SAFE_INTEGER = 2^53 − 1
 _MAX_SAFE_INTEGER = 9_007_199_254_740_991
+
+
+@contextmanager
+def _cancel_on_event(cancel_event, cancel):
+    """Run a driver cancellation callback only while its query is active.
+
+    A watcher that waits directly on ``cancel_event`` and then sets that event
+    during normal cleanup can cancel a just-finished cursor (or the next query
+    after its connection is returned to the pool). ``finished`` and the lock
+    make normal completion win that race and let the watcher exit without
+    modifying the caller's cancellation signal.
+    """
+    if cancel_event is None:
+        yield
+        return
+
+    finished = Event()
+    active_lock = Lock()
+    active = True
+
+    def watch():
+        nonlocal active
+        while not finished.wait(0.025):
+            if not cancel_event.is_set():
+                continue
+            with active_lock:
+                if active:
+                    try:
+                        cancel()
+                    except Exception:
+                        pass
+            return
+
+    watcher = Thread(target=watch, name="kaveon-source-cancel", daemon=True)
+    watcher.start()
+    try:
+        if cancel_event.is_set():
+            raise RuntimeError("Query cancelled")
+        yield
+    finally:
+        with active_lock:
+            active = False
+        finished.set()
+        watcher.join(timeout=1)
 
 
 def _safe(value: Any) -> Any:
@@ -313,46 +358,33 @@ class FabricSQLConnection:
     def execute_query_cancellable(
         self, sql: str, params: Optional[list] = None, cancel_event=None, max_rows: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Like execute_query but watches *cancel_event* (threading.Event).
-        When the event is set the pyodbc cursor is cancelled mid-flight."""
-        import threading as _threading
-
+        """Execute SQL and cancel the active ODBC cursor when requested."""
         self.connect()
         cursor = self.connection.cursor()
-
-        if cancel_event is not None:
-            def _watcher():
-                cancel_event.wait()
-                try:
-                    cursor.cancel()
-                except Exception:
-                    pass
-            _threading.Thread(target=_watcher, daemon=True).start()
-
         try:
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
+            with _cancel_on_event(cancel_event, cursor.cancel):
+                if params:
+                    cursor.execute(sql, params)
+                else:
+                    cursor.execute(sql)
 
-            sql_upper = sql.strip().upper()
-            is_modification = sql_upper.startswith(("INSERT", "UPDATE", "DELETE", "MERGE"))
+                sql_upper = sql.strip().upper()
+                is_modification = sql_upper.startswith(("INSERT", "UPDATE", "DELETE", "MERGE"))
 
-            if cursor.description:
-                columns = [col[0] for col in cursor.description]
-                rows_arrays, rows_objects, truncated = _collect_rows(cursor, columns, max_rows)
-                cursor.close()
-                if is_modification:
-                    self.connection.commit()
-                return {"columns": columns, "rows": rows_arrays, "rows_objects": rows_objects, "row_count": len(rows_arrays), "truncated": truncated}
-            else:
+                if cursor.description:
+                    columns = [col[0] for col in cursor.description]
+                    rows_arrays, rows_objects, truncated = _collect_rows(cursor, columns, max_rows)
+                    if is_modification:
+                        self.connection.commit()
+                    return {"columns": columns, "rows": rows_arrays, "rows_objects": rows_objects, "row_count": len(rows_arrays), "truncated": truncated}
                 row_count = cursor.rowcount
-                cursor.close()
                 self.connection.commit()
                 return {"columns": [], "rows": [], "rows_objects": [], "row_count": row_count}
         finally:
-            if cancel_event is not None:
-                cancel_event.set()
+            try:
+                cursor.close()
+            except Exception:
+                pass
 
     def get_tables(self) -> List[Dict[str, str]]:
         sql = """
@@ -475,46 +507,33 @@ class PostgreSQLConnection:
     def execute_query_cancellable(
         self, sql: str, params: Optional[list] = None, cancel_event=None, max_rows: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Like execute_query but watches *cancel_event* (threading.Event).
-        When set, psycopg2's thread-safe connection.cancel() aborts the query."""
-        import threading as _threading
-
+        """Execute SQL and cancel the active PostgreSQL command on request."""
         self.connect()
         cursor = self.connection.cursor()
-
-        if cancel_event is not None:
-            conn = self.connection
-            def _watcher():
-                cancel_event.wait()
-                try:
-                    conn.cancel()
-                except Exception:
-                    pass
-            _threading.Thread(target=_watcher, daemon=True).start()
-
         try:
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
-            sql_upper = sql.strip().upper()
-            is_modification = sql_upper.startswith(("INSERT", "UPDATE", "DELETE", "MERGE"))
+            with _cancel_on_event(cancel_event, self.connection.cancel):
+                if params:
+                    cursor.execute(sql, params)
+                else:
+                    cursor.execute(sql)
+                sql_upper = sql.strip().upper()
+                is_modification = sql_upper.startswith(("INSERT", "UPDATE", "DELETE", "MERGE"))
 
-            if cursor.description:
-                columns = [col[0] for col in cursor.description]
-                rows_arrays, rows_objects, truncated = _collect_rows(cursor, columns, max_rows)
-                cursor.close()
-                if is_modification:
-                    self.connection.commit()
-                return {"columns": columns, "rows": rows_arrays, "rows_objects": rows_objects, "row_count": len(rows_arrays), "truncated": truncated}
-            else:
+                if cursor.description:
+                    columns = [col[0] for col in cursor.description]
+                    rows_arrays, rows_objects, truncated = _collect_rows(cursor, columns, max_rows)
+                    if is_modification:
+                        self.connection.commit()
+                    return {"columns": columns, "rows": rows_arrays, "rows_objects": rows_objects, "row_count": len(rows_arrays), "truncated": truncated}
                 row_count = cursor.rowcount
                 cursor.close()
                 self.connection.commit()
                 return {"columns": [], "rows": [], "rows_objects": [], "row_count": row_count}
         finally:
-            if cancel_event is not None:
-                cancel_event.set()
+            try:
+                cursor.close()
+            except Exception:
+                pass
 
     def get_tables(self) -> List[Dict[str, str]]:
         result = self.execute_query("""
@@ -561,6 +580,8 @@ class MySQLConnection:
         self.database = database
         self.user = user
         self.password = password
+        self._active_user = ""
+        self._active_password = ""
         self.connection = None
         self.in_use: bool = False
         self.last_used: float = time.time()
@@ -591,6 +612,9 @@ class MySQLConnection:
                 ssl={"ssl": {}}, autocommit=True,
                 cursorclass=pymysql.cursors.Cursor,
             )
+            user, password = username, token
+        self._active_user = user
+        self._active_password = password
         print(f"[Pool] Connected (MySQL) -> {self.database}")
 
     def execute_query(self, sql: str, params: Optional[list] = None, max_rows: Optional[int] = None) -> Dict[str, Any]:
@@ -622,10 +646,61 @@ class MySQLConnection:
     def execute_query_cancellable(
         self, sql: str, params: Optional[list] = None, cancel_event=None, max_rows: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Best-effort: MySQL/StarRocks lack an in-process cancel (would need a
-        side connection issuing KILL QUERY), so this just runs to completion.
-        Defined so the cancellable code path doesn't AttributeError on MySQL."""
-        return self.execute_query(sql, params)
+        """Run a MySQL-compatible query and best-effort cancel it with KILL QUERY."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Query cancelled")
+        self.connect()
+        thread_id = int(self.connection.thread_id())
+        cursor = self.connection.cursor()
+
+        def cancel():
+            import pymysql
+
+            killer = pymysql.connect(
+                host=self.host, port=self.port, database=self.database,
+                user=self._active_user, password=self._active_password,
+                charset="utf8mb4", connect_timeout=10,
+                ssl={"ssl": {}}, autocommit=True,
+                cursorclass=pymysql.cursors.Cursor,
+            )
+            try:
+                kill_cursor = killer.cursor()
+                try:
+                    kill_cursor.execute(f"KILL QUERY {thread_id}")
+                finally:
+                    kill_cursor.close()
+            finally:
+                killer.close()
+
+        try:
+            with _cancel_on_event(cancel_event, cancel):
+                if params:
+                    cursor.execute(sql, params)
+                else:
+                    cursor.execute(sql)
+                is_modification = sql.strip().upper().startswith(
+                    ("INSERT", "UPDATE", "DELETE", "MERGE")
+                )
+                if cursor.description:
+                    columns = [col[0] for col in cursor.description]
+                    rows_arrays, rows_objects, truncated = _collect_rows(
+                        cursor, columns, max_rows,
+                    )
+                    if is_modification:
+                        self.connection.commit()
+                    return {
+                        "columns": columns, "rows": rows_arrays,
+                        "rows_objects": rows_objects,
+                        "row_count": len(rows_arrays), "truncated": truncated,
+                    }
+                row_count = cursor.rowcount
+                self.connection.commit()
+                return {"columns": [], "rows": [], "rows_objects": [], "row_count": row_count}
+        finally:
+            try:
+                cursor.close()
+            except Exception:
+                pass
 
     def get_tables(self) -> List[Dict[str, str]]:
         result = self.execute_query("""
@@ -691,7 +766,9 @@ class ConnectionPool:
                                    self.user, self.password, self.sslmode)
         raise ValueError(f"Unsupported db_type: {self.db_type}")
 
-    def get_connection(self) -> Any:
+    def get_connection(self, cancel_event=None) -> Any:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Query cancelled")
         try:
             conn = self.available.get(block=False)
             conn.in_use = True
@@ -708,14 +785,21 @@ class ConnectionPool:
                 conn.last_used = time.time()
                 return conn
 
-        # Pool full — wait up to 30 s
-        try:
-            conn = self.available.get(block=True, timeout=30)
-            conn.in_use = True
-            conn.last_used = time.time()
-            return conn
-        except Empty:
-            raise Exception(f"Timeout waiting for connection to {self.database}")
+        # Pool full — wait up to 30 s, checking cancellation while queued.
+        deadline = time.monotonic() + 30
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Query cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Exception(f"Timeout waiting for connection to {self.database}")
+            try:
+                conn = self.available.get(block=True, timeout=min(0.1, remaining))
+                conn.in_use = True
+                conn.last_used = time.time()
+                return conn
+            except Empty:
+                continue
 
     def return_connection(self, conn: Any):
         if conn and conn.connection:
@@ -754,6 +838,9 @@ class ConnectionPool:
 
 _pools: Dict[str, ConnectionPool] = {}
 _pool_lock = Lock()
+# Registered sources are kept apart from the deployment's metadata pools. A
+# source label (or physical database name) must never alias an internal pool.
+_registered_pools: Dict[str, tuple[str, ConnectionPool]] = {}
 
 
 class UnknownDataSource(Exception):
@@ -803,7 +890,7 @@ def _aad_dbs() -> set:
 
 def get_connection_pool(database: str, actor: Optional[str] = None,
                         role: str = "Viewer") -> ConnectionPool:
-    """Get or create the pool for *database* (keyed by database name).
+    """Get an internal pool or a currently registered source pool.
 
     Uses os.environ for metadata DB identity so live config updates take effect
     without requiring a full process restart.
@@ -813,17 +900,12 @@ def get_connection_pool(database: str, actor: Optional[str] = None,
     resolving a registered data source without it falls back to the legacy
     table, which no longer exists.
     """
-    with _pool_lock:
-        if database in _pools:
-            return _pools[database]
-
-        # Default the physical/cache alias to the passed key; the data-source
-        # branch overrides it with the resolved database_name. Defining it here
-        # keeps the "store under both keys" step below valid for every branch.
-        actual_db = database
-
-        _is_meta = database == _live_meta_db()
-        if _is_meta or database.lower() in _aad_dbs():
+    _is_meta = database == _live_meta_db()
+    _is_aad_db = database.lower() in _aad_dbs()
+    if _is_meta or _is_aad_db:
+        with _pool_lock:
+            if database in _pools:
+                return _pools[database]
             db_type = _live_meta_db_type()
             pool_size = settings.MAX_POOL_SIZE_METADATA if _is_meta else settings.MAX_POOL_SIZE_DATAWAREHOUSE
             if db_type in ("fabric_sql", "azure_sql"):
@@ -839,48 +921,76 @@ def get_connection_pool(database: str, actor: Optional[str] = None,
                     port=int(_os.environ.get("METADATA_PORT") or settings.METADATA_PORT or
                              (5432 if db_type == "postgresql" else 3306)),
                 )
-        else:
-            # Data source — resolve its type + connection info from data_sources.
-            ds = _resolve_data_source(database, actor, role)
-            ds_type = _map_ds_type(ds.get("type") if ds else None)
-            pool_size = settings.MAX_POOL_SIZE_DATAWAREHOUSE
-            # Use the resolved database_name for the pool key (not the passed ID)
-            actual_db = (ds.get("database_name") if ds else None) or database
-            if ds_type in ("postgresql", "mysql"):
-                # Try connection_string first, then individual host/port/user/password fields
-                conn_str = ds.get("connection_string", "") if ds else ""
-                info = parse_db_url(conn_str) if conn_str else {"host": "", "port": None, "user": "", "password": "", "sslmode": "require", "database": ""}
-                host = info["host"] or (ds.get("host", "") if ds else "")
-                port = info["port"] or (ds.get("port") if ds else None) or (5432 if ds_type == "postgresql" else 3306)
-                user = info["user"] or (ds.get("username", "") if ds else "")
-                password = info["password"] or (ds.get("password", "") if ds else "")
-                sslmode = info["sslmode"] or (ds.get("sslmode", "require") if ds else "require")
-                if not host:
-                    if ds is None:
-                        raise UnknownDataSource(database)
-                    raise ValueError(f"No host configured for {ds_type} data source: {database}")
-                # The physical DB to connect to comes from the connection string (or an
-                # explicit db field) — NOT from `database_name`, which is just the routing
-                # label datasets reference. Decoupling these lets a source be labelled
-                # "postgres"/"trino"/etc. independent of the actual db it points at.
-                phys_db = info.get("database") or (ds.get("database") if ds else None) or actual_db
-                pool = ConnectionPool(
-                    "", phys_db, pool_size=pool_size, db_type=ds_type,
-                    host=host, port=int(port), user=user, password=password, sslmode=sslmode,
-                )
-            else:
-                # Fabric SQL / Azure SQL — connection_string is the ODBC endpoint.
-                endpoint = (ds.get("connection_string", "") if ds else "") or settings.DATAWAREHOUSE_ENDPOINT or ""
-                if not endpoint:
-                    if ds is None:
-                        raise UnknownDataSource(database)
-                    raise ValueError(f"No endpoint configured for database: {database}")
-                pool = ConnectionPool(endpoint, actual_db, pool_size=pool_size)
+            _pools[database] = pool
+            return pool
 
-        # Store under both the passed key and the actual database name
-        _pools[database] = pool
-        if actual_db != database:
-            _pools[actual_db] = pool
+    # Resolve on every external-source access. Reusing a pool before this
+    # lookup let deactivated sources and changed credentials/endpoints survive
+    # indefinitely in the process cache.
+    ds = _resolve_data_source(database, actor, role)
+    if ds is None:
+        raise UnknownDataSource(database)
+
+    ds_type = _map_ds_type(ds.get("type"))
+    pool_size = settings.MAX_POOL_SIZE_DATAWAREHOUSE
+    logical_db = str(ds.get("database_name") or database)
+    conn_str = str(ds.get("connection_string") or "")
+    if ds_type in ("postgresql", "mysql"):
+        info = parse_db_url(conn_str) if conn_str else {
+            "host": "", "port": None, "user": "", "password": "",
+            "sslmode": "require", "database": "",
+        }
+        host = info["host"] or str(ds.get("host") or "")
+        port = info["port"] or ds.get("port") or (5432 if ds_type == "postgresql" else 3306)
+        user = info["user"] or str(ds.get("username") or "")
+        password = info["password"] or str(ds.get("password") or "")
+        sslmode = info["sslmode"] or str(ds.get("sslmode") or "require")
+        if not host:
+            raise ValueError(f"No host configured for {ds_type} data source: {database}")
+        # The physical DB comes from the source's credential, not its routing
+        # label. Keep pools keyed by the registered source identity below.
+        physical_db = info.get("database") or ds.get("database") or logical_db
+        pool_config = (ds_type, host, int(port), user, password, sslmode, str(physical_db))
+        create_pool = lambda: ConnectionPool(
+            "", str(physical_db), pool_size=pool_size, db_type=ds_type,
+            host=host, port=int(port), user=user, password=password, sslmode=sslmode,
+        )
+    else:
+        # External SQL must use the endpoint registered for this source. Never
+        # route a missing/incomplete registration to a deployment-wide default.
+        endpoint = conn_str
+        if not endpoint:
+            raise ValueError(f"No endpoint configured for database: {database}")
+        pool_config = (ds_type, endpoint, logical_db)
+        create_pool = lambda: ConnectionPool(endpoint, logical_db, pool_size=pool_size)
+
+    import hashlib
+    config_fingerprint = hashlib.sha256(repr(pool_config).encode("utf-8")).hexdigest()
+    source_key = str(ds.get("id") or database)
+    with _pool_lock:
+        cached = _registered_pools.get(source_key)
+        if cached and cached[0] == config_fingerprint:
+            return cached[1]
+        replacement = create_pool()
+        # A changed source gets a new pool. Close idle connections from its old
+        # pool; active requests retain their local pool reference and finish.
+        if cached:
+            old_pool = cached[1]
+            with old_pool.lock:
+                idle = [connection for connection in old_pool.all_connections if not connection.in_use]
+                old_pool.all_connections = [connection for connection in old_pool.all_connections if connection.in_use]
+                while not old_pool.available.empty():
+                    try:
+                        old_pool.available.get(block=False)
+                    except Empty:
+                        break
+            for connection in idle:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        _registered_pools[source_key] = (config_fingerprint, replacement)
+        pool = replacement
         return pool
 
 
@@ -1145,7 +1255,7 @@ def execute_query_cancellable(
     sql = adapt_sql(sql, db_pool.db_type)
     if max_rows:
         sql = _bound_rows(sql, db_pool.db_type, max_rows)
-    conn = db_pool.get_connection()
+    conn = db_pool.get_connection(cancel_event=cancel_event)
     try:
         result = conn.execute_query_cancellable(sql, params, cancel_event=cancel_event, max_rows=max_rows)
         db_pool.return_connection(conn)

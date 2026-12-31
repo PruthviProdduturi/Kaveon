@@ -3,6 +3,14 @@ use arrow::record_batch::RecordBatch;
 
 pub trait BatchSource {
     fn schema(&self) -> &arrow::datatypes::SchemaRef;
+
+    /// Return the next batch in a pull-based stream.
+    ///
+    /// Sources may keep the returned batch's memory reservation until the
+    /// next call to `next_batch`. Callers must therefore consume and drop a
+    /// batch before requesting another one. A caller that retains batches
+    /// across calls (for example, collecting a complete result) must account
+    /// for that retained memory independently before advancing the source.
     fn next_batch(&mut self) -> Result<Option<RecordBatch>>;
 
     /// Give a source an exact build-side key filter before it starts reading.
@@ -55,6 +63,13 @@ pub trait BatchSource {
 
 pub trait BatchOperator {
     fn schema(&self) -> &arrow::datatypes::SchemaRef;
+
+    /// Return the next batch in a pull-based operator stream.
+    ///
+    /// Operators may retain an input or output batch's memory reservation
+    /// until the next call. Callers must consume and drop the returned batch
+    /// before advancing the operator. Batches intentionally retained across
+    /// calls must be charged by the retaining operator or result collector.
     fn next_batch(&mut self) -> Result<Option<RecordBatch>>;
 
     /// Forward an exact build-side filter to a not-yet-started scan when the

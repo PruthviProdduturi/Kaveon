@@ -18,6 +18,7 @@ def execute_registered_source(
     params: Optional[list] = None,
     timeout_seconds: Optional[float] = None,
     max_rows: Optional[int] = None,
+    cancel_event=None,
     actor: Optional[str] = None,
     role: str = "Viewer",
 ) -> Dict[str, Any]:
@@ -29,12 +30,17 @@ def execute_registered_source(
     the API path into a cross-source executor.
     """
 
+    if cancel_event is not None:
+        return pool.execute_query_cancellable(
+            sql,
+            database,
+            params=params,
+            cancel_event=cancel_event,
+            max_rows=max_rows,
+            actor=actor,
+            role=role,
+        )
     return pool.execute_query(
-        sql,
-        database,
-        params=params,
-        timeout_seconds=timeout_seconds,
-        max_rows=max_rows,
-        actor=actor,
-        role=role,
+        sql, database, params=params, timeout_seconds=timeout_seconds,
+        max_rows=max_rows, actor=actor, role=role,
     )

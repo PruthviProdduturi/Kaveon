@@ -240,6 +240,10 @@
     "sql": "SELECT FROM_HEX('0G') AS invalid"
   },
   {
+    "name": "map subscript missing key error",
+    "sql": "SELECT MAP(ARRAY['a'], ARRAY[1])['missing'] AS value"
+  },
+  {
     "name": "map filter with null values",
     "sql": "SELECT MAP_FILTER(MAP(ARRAY['a', 'b', 'c'], ARRAY[1, NULL, 3]), (k, v) -> v IS NOT NULL) AS filtered"
   },
@@ -443,5 +447,65 @@
   {
     "name": "ARRAY_AGG accepts 17 mixed ordering keys",
     "sql": "SELECT ARRAY_AGG(v ORDER BY k1 ASC NULLS LAST, k2 DESC NULLS FIRST, k3 ASC NULLS FIRST, k4 DESC NULLS LAST, k5 ASC NULLS FIRST, k6 DESC NULLS LAST, k7 ASC NULLS FIRST, k8 DESC NULLS LAST, k9 ASC NULLS FIRST, k10 DESC NULLS LAST, k11 ASC NULLS FIRST, k12 DESC NULLS LAST, k13 ASC NULLS FIRST, k14 DESC NULLS LAST, k15 ASC NULLS FIRST, k16 DESC NULLS LAST, k17 DESC NULLS LAST) AS result FROM (VALUES (CAST(20 AS BIGINT), 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(10 AS BIGINT), 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(30 AS BIGINT), CAST(NULL AS INTEGER), 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(40 AS BIGINT), 1, CAST(NULL AS INTEGER), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (CAST(50 AS BIGINT), 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)) AS t(v, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17)"
+  },
+  {
+    "name": "BIGINT addition overflow error",
+    "sql": "SELECT CAST(9223372036854775807 AS BIGINT) + CAST(1 AS BIGINT) AS value"
+  },
+  {
+    "name": "BIGINT multiplication overflow error",
+    "sql": "SELECT CAST(9223372036854775807 AS BIGINT) * CAST(2 AS BIGINT) AS value"
+  },
+  {
+    "name": "malformed DATE cast error",
+    "sql": "SELECT CAST('2026-13-40' AS DATE) AS value"
+  },
+  {
+    "name": "decimal precision overflow error",
+    "sql": "SELECT CAST('99999999999' AS DECIMAL(10, 0)) AS value"
+  },
+  {
+    "name": "array subscript zero error",
+    "sql": "SELECT ARRAY[10, 20][0] AS value"
+  },
+  {
+    "name": "duplicate MAP keys error",
+    "sql": "SELECT MAP(ARRAY[1, 1], ARRAY['a', 'b']) AS value"
+  },
+  {
+    "name": "operator type mismatch error",
+    "sql": "SELECT 1 + 'text' AS value"
+  },
+  {
+    "name": "missing function overload error",
+    "sql": "SELECT SUBSTR('abc') AS value"
+  },
+  {
+    "name": "nested aggregate error",
+    "sql": "SELECT SUM(SUM(1)) AS value"
+  },
+  {
+    "name": "invalid timestamp cast error",
+    "sql": "SELECT CAST('2026-02-30 25:61:00' AS TIMESTAMP) AS value"
+  },
+  {
+    "name": "MAP integer keys use Trino client object encoding",
+    "sql": "SELECT MAP(ARRAY[1, 2], ARRAY['a', 'b']) AS value"
+  },
+  {
+    "name": "array subscript negative index error",
+    "sql": "SELECT ARRAY[10, 20][-1] AS value"
+  },
+  {
+    "name": "array subscript beyond end error",
+    "sql": "SELECT ARRAY[10, 20][3] AS value"
+  },
+  {
+    "name": "ELEMENT_AT zero index returns NULL",
+    "sql": "SELECT ELEMENT_AT(ARRAY[10, 20], 0) AS value"
+  },
+  {
+    "name": "ELEMENT_AT beyond end returns NULL",
+    "sql": "SELECT ELEMENT_AT(ARRAY[10, 20], 3) AS value"
   }
 ]

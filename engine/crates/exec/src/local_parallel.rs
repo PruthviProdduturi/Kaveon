@@ -96,6 +96,15 @@ pub fn query_parallelism(pool: Option<&QueryMemoryPool>) -> Result<usize> {
     let Some(pool) = pool else {
         return Ok(configured);
     };
+    // The coordinator-local small-join SUM/AVG path explicitly preserves
+    // source row order to match the selected Trino comparison contract.
+    // Splitting those rows among local hash-aggregate threads creates partial
+    // sums and changes the final IEEE-754 bits even though the query remains
+    // coordinator-local. Keep this narrow path serial; other queries retain
+    // their configured/local query parallelism.
+    if crate::aggregate::query_float_sum_input_order(Some(pool))? {
+        return Ok(1);
+    }
     Ok(pool
         .shared_resource_if_present::<usize>(QUERY_PARALLELISM_RESOURCE)?
         .map_or(configured, |ceiling| configured.min(*ceiling)))
@@ -2556,6 +2565,23 @@ mod tests {
         assert!(set_query_parallelism(&raised, 0).is_err());
         assert!(set_query_parallelism(&raised, 1).is_err());
         set_query_parallelism(&raised, configured + 8).unwrap();
+    }
+
+    #[test]
+    fn row_order_float_sum_uses_one_local_aggregate_thread() {
+        let pool = QueryMemoryPool::new("q-row-order", 1 << 20).unwrap();
+        let configured = configured_parallelism().unwrap();
+        set_query_parallelism(&pool, configured).unwrap();
+        crate::aggregate::set_query_float_sum_input_order(&pool).unwrap();
+
+        assert_eq!(query_parallelism(Some(&pool)).unwrap(), 1);
+    }
+
+    #[test]
+    fn queries_without_row_order_float_sum_keep_configured_parallelism() {
+        let pool = QueryMemoryPool::new("q-no-row-order", 1 << 20).unwrap();
+        let configured = configured_parallelism().unwrap();
+        assert_eq!(query_parallelism(Some(&pool)).unwrap(), configured);
     }
 
     /// Keeps the rows of a binary key column whose key hashes to this

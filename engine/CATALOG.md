@@ -23,7 +23,7 @@ CatalogManager snapshot ── process-local read path used by planning
 Self-contained executable fragments
         │
         ▼
-Direct Parquet / Delta access ── local storage today; ADLS Gen2 next
+Direct lake reads ── local files or configured object storage
 ```
 
 SQLite is the durable metadata system of record for one coordinator. WAL mode provides crash-safe commits and practical concurrency between catalog readers and the single writer. After a committed mutation, the coordinator refreshes the runtime `CatalogManager` snapshot used by existing SQL resolution and planning. The snapshot is derived state: restarting the coordinator reconstructs it from the durable catalog.
@@ -60,9 +60,9 @@ Kaveon's native catalog remains the default. Optional adapters are an interopera
 
 ## Control-plane integration boundary
 
-The platform API currently has its own data-source registry. That registry is not automatically authoritative for Engine planning. A deliberate integration bridge is required to translate Entra-authorized platform operations into Engine catalog API mutations, map platform source identities to stable Engine catalog IDs, pass only credential references, surface revision conflicts, and preserve audit attribution.
+The platform API owns registered catalog-source records and exposes an administrator-only, revision-aware synchronization endpoint (`POST /api/v1/catalog-sources/{id}/engine-sync`). It publishes a storage definition and credential reference to the Engine catalog and records the resulting Engine identity and revision. Synchronization does not create schema or table registrations; those remain explicit Engine catalog operations.
 
-Until that bridge is implemented and tested, registering a source in the platform API must not be assumed to register it in the Engine catalog. Studio administration, platform authorization, and Engine metadata resolution are separate control-plane responsibilities with an outstanding synchronization contract.
+The authorities remain distinct: KaveonDB stores the product's registered-source record, while the Engine's SQLite/WAL catalog is authoritative for query planning. Workers evaluate storage permission using the Engine's configured identity when they read data. See the [registration guide](../docs/guides/register-engine-catalog.md) for the operator workflow and [governance reference](../docs/engine/governance.md) for catalog access.
 
 ## Scale path
 
@@ -88,4 +88,4 @@ Hive, or platform API internals.
 
 ## Deliberate non-claims
 
-The current catalog does not provide multi-coordinator consistency, external catalog connectivity, distributed locks, automatic synchronization with the platform source registry, Delta checkpoint cataloging, or Iceberg catalog execution. Those are explicit integration and scale gates, not implicit behavior of the shipped single-coordinator catalog.
+The current catalog does not provide multi-coordinator consistency, external catalog connectivity, distributed locks, automatic synchronization with the platform source registry, Delta checkpoint cataloging, or external Iceberg catalog connectivity. Those are explicit integration and scale gates, not implicit behavior of the shipped single-coordinator catalog.

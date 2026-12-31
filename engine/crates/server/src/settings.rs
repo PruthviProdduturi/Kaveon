@@ -16,8 +16,8 @@ use serde_json::{Map, Value};
 /// a statement that set nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuerySettings {
-    /// This statement's query memory pool, at most the configured per-query
-    /// limit. Workers admit each task of the statement with the same value.
+    /// This statement's query memory pool, at most the configured query
+    /// ceiling. Workers admit each task of the statement with the same value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_memory_limit_bytes: Option<u64>,
     /// Aggregator threads per task, from one to the node's configured
@@ -59,9 +59,12 @@ impl QuerySettings {
     /// else the node's, and never more than the node's.
     pub fn query_memory_limit_bytes(&self, config: &ServerConfig) -> u64 {
         self.query_memory_limit_bytes
-            .map_or(config.query_memory_limit_bytes, |limit| {
-                limit.min(config.query_memory_limit_bytes)
-            })
+            .map_or(
+                config
+                    .default_query_memory_limit_bytes
+                    .min(config.query_memory_limit_bytes),
+                |limit| limit.min(config.query_memory_limit_bytes),
+            )
             .max(1)
     }
 
@@ -368,6 +371,7 @@ mod tests {
     fn config() -> ServerConfig {
         ServerConfig {
             query_memory_limit_bytes: 1 << 30,
+            default_query_memory_limit_bytes: 1 << 29,
             ..ServerConfig::default()
         }
     }
@@ -404,7 +408,17 @@ mod tests {
         );
         assert_eq!(
             QuerySettings::default().query_memory_limit_bytes(&config),
-            1 << 30
+            1 << 29
+        );
+    }
+
+    #[test]
+    fn default_memory_budget_is_clamped_when_a_node_ceiling_is_lowered() {
+        let mut config = config();
+        config.query_memory_limit_bytes = 1 << 20;
+        assert_eq!(
+            QuerySettings::default().query_memory_limit_bytes(&config),
+            1 << 20
         );
     }
 

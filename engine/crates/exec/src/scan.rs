@@ -90,7 +90,6 @@ impl BatchOperator for ScanOperator {
         let Some(batch) = self.source.next_batch()? else {
             return Ok(None);
         };
-
         let batch = match &self.projection {
             None => batch,
             Some(indices) => batch.project(indices)?,

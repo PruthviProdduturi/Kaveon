@@ -26,6 +26,7 @@ Internal worker traffic uses a separate exchange credential. The Engine has auth
 - Broaden dynamic-filter integration and planner coverage; the current runtime-filter path is limited to selected join and scan shapes. Expand cost-based/adaptive planning beyond those bounded choices.
 - Streaming exchange into consumers without first spooling the full payload.
 - Broader SQL/type/function combinations and larger reproducible scale workloads.
+- Extend table maintenance through the format-owned commit protocols; current `OPTIMIZE` rewrites Parquet only and refuses Delta and Iceberg.
 - Multi-coordinator catalog consistency and high-availability recovery.
 - Live qualification of additional storage-provider and format combinations.
 
@@ -33,4 +34,4 @@ Internal worker traffic uses a separate exchange credential. The Engine has auth
 
 Qualification records are tied to a specific source revision or immutable image, workload, storage identity, and worker topology. The public [qualification summary](qualification-evidence.md) describes the current scope; maintainer records hold exact image identifiers and run reports. Do not extend a result to a different build or deployment without rerunning the relevant gates.
 
-Production qualification requires a named image, workload, worker topology, storage identity, and reports for correctness, concurrency, faults, security, backup/restore, upgrade, and rollback. The [Engine guide](/docs/engine) summarizes the maturity boundary; the [readiness rubric](../engineering/engine-readiness-qualification.md) defines the release gates.
+Production qualification requires a named image, workload, worker topology, storage identity, and reports for correctness, concurrency, faults, security, backup/restore, upgrade, and rollback. The [Engine overview](/docs/engine) summarizes the maturity boundary; the [readiness rubric](../engineering/engine-readiness-qualification.md) defines the release gates.

@@ -77,6 +77,7 @@ Every memory and disk budget the Engine reads from the environment is a chart va
 | `<role>.exchange.spool` | `KAVEON_COORDINATOR_EXCHANGE_SPOOL` / `KAVEON_WORKER_EXCHANGE_SPOOL` | `true` | `false` |
 | `<role>.exchange.diskLimitBytes` | `KAVEON_EXCHANGE_DISK_LIMIT_BYTES` | 24 GiB | 8 GiB |
 | `<role>.exchange.queryDiskLimitBytes` | `KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES` | 16 GiB | 6 GiB |
+| `<role>.exchange.maxEntries` | `KAVEON_EXCHANGE_MAX_ENTRIES` | 16,384 | 16,384 |
 | `workers.stateSizeLimit` | `/state` emptyDir `sizeLimit` | 32 GiB PVC | 16Gi |
 | `spillDiskLimitBytes` | `KAVEON_HASH_SPILL_BYTES` | 4 GiB | 4 GiB |
 

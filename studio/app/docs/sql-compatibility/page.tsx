@@ -26,11 +26,12 @@ export default function SqlCompatibilityDocs() {
       <tr><td>Set operations</td><td><code>UNION</code>, <code>INTERSECT</code>, and <code>EXCEPT</code>, including supported <code>ALL</code> semantics.</td><td>Local semantics and representative distributed multiplicity cases.</td></tr>
       <tr><td>Expressions</td><td>Conditional, comparison, numeric, text, date/time, array, map, row, and JSON functions within documented type combinations.</td><td>Function-level tests and the finite end-to-end corpus; uncommon coercions and error edges remain open.</td></tr>
       <tr><td>Plans and metadata</td><td><code>EXPLAIN</code>, <code>EXPLAIN ANALYZE</code>, supported catalog DDL, table description, and metadata discovery.</td><td>Plan-only and measured-execution behavior are tested separately; catalog metadata remains coordinator-local.</td></tr>
+      <tr><td>Table maintenance</td><td><code>ANALYZE</code>, <code>SHOW STATS</code>, and admin-only <code>OPTIMIZE</code> for Parquet compaction and layout rewrites.</td><td><code>OPTIMIZE</code> selects and rewrites whole Parquet files; it does not rewrite Delta or Iceberg tables.</td></tr>
     </tbody></table>
 
     <h2>SQL that is outside this surface</h2>
     <ul>
-      <li>General table-changing SQL (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, <code>MERGE</code>); product-record transactions use the KaveonDB API.</li>
+      <li>General lake-table DML (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, <code>MERGE</code>); the supported Parquet <code>OPTIMIZE</code> command is a bounded exception. Product-record transactions use the KaveonDB API.</li>
       <li>General recursive query graphs, arbitrary correlated subqueries, unrestricted <code>APPLY</code>, and table-valued functions.</li>
       <li>Every possible type coercion, complex-type function combination, window partition strategy, and date/time edge case.</li>
     </ul>
@@ -56,6 +57,6 @@ export default function SqlCompatibilityDocs() {
       Do not infer support from a parser accepting a statement. A claim requires compatible parsing, binding,
       planning, physical execution, result semantics, and the stated qualification boundary.
     </Callout>
-    <Pager prev={{ href: "/docs/memory", title: "Engine Memory" }} next={{ href: "/docs/engine", title: "Engine overview" }} />
+    <Pager prev={{ href: "/docs/engine/sql", title: "SQL and execution" }} next={{ href: "/docs/engine/optimizer", title: "Query optimization" }} />
   </div>;
 }

@@ -1,7 +1,7 @@
 # AKS Kaveon/Trino qualification
 
 This chart adds a pinned Trino 483 coordinator and three workers to Work AKS
-`kaveon-rg/kaveon-aks`. Both Trino StatefulSets stay at zero replicas until a
+`<resource-group>/<aks-cluster>`. Both Trino StatefulSets stay at zero replicas until a
 runner Job holds the benchmark lease. The runner alternates Kaveon and Trino by
 round, runs only one engine at a time on the three existing worker nodes, warms
 the newly activated engine, and restores the original Kaveon replica counts in
@@ -36,20 +36,20 @@ evidence for the 504M workload. The runner registers the pre-existing Delta tabl
 
 ## One-time tools and variables
 
-Use the Work subscription and the current image and storage identities. Do not
+Use the selected subscription and current image and storage identities. Do not
 change Azure policy, firewall rules, node counts, or SKUs for this run. Resolve
-the ACR and storage account from the current Work deployment and its authorized
+the ACR and storage account from the current deployment and its authorized
 ADLS source; old run records and example digests are not deployment inputs.
 
 ```powershell
 $subscription = "<subscription-id>"
-$resourceGroup = "kaveon-rg"
-$cluster = "kaveon-aks"
+$resourceGroup = "<resource-group>"
+$cluster = "<aks-cluster>"
 $registry = "<current-work-acr-name>"
 $account = "<authorized-fixture-storage-account>"
 $namespace = "kaveon"
 $release = "kaveon-benchmark"
-$runId = "run-20260910-a1" # lowercase DNS label; choose a new value every run
+$runId = "run-yyyymmdd-a1" # choose a new lowercase DNS label for every run
 $prefix = "benchmarks/$runId"
 $kaveonDigest = "<current-kaveon-engine-image-digest>"
 $apiDigest = "<current-api-image-digest>"

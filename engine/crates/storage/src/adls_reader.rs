@@ -100,6 +100,25 @@ pub(crate) fn cache_object_store(key: String, store: Arc<dyn ObjectStore>) {
     cache.insert(key, store);
 }
 
+fn cached_object_store_or_try_insert(
+    key: String,
+    build: impl FnOnce() -> Result<Arc<dyn ObjectStore>>,
+) -> Result<Arc<dyn ObjectStore>> {
+    let cache = OBJECT_STORE_CACHE.get_or_init(Default::default);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(store) = cache.get(&key) {
+        return Ok(Arc::clone(store));
+    }
+    let store = build()?;
+    if cache.len() >= MAX_OBJECT_STORE_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&store));
+    Ok(store)
+}
+
 fn cached_object_metadata(key: &str) -> Option<object_store::ObjectMeta> {
     OBJECT_METADATA_CACHE
         .get_or_init(Default::default)
@@ -471,7 +490,13 @@ impl AdlsObjectReader {
     ) -> Self {
         let shared = cache_key.and_then(|key| full_object_entry(key, metadata.size));
         Self {
-            inner: ParquetObjectReader::new(store.clone(), metadata.clone()),
+            // Parquet's metadata reader uses `ObjectStore::get_range` rather
+            // than this adapter's `get_bytes` callback. Keep it on the same
+            // bounded transient-retry path as generic Parquet scans.
+            inner: ParquetObjectReader::new(
+                crate::object_reader::metered_store(store.clone(), &metrics),
+                metadata.clone(),
+            ),
             store,
             path: metadata.location,
             size: metadata.size,
@@ -493,21 +518,18 @@ impl AdlsObjectReader {
             .bytes
             .get_or_try_init(|| async move {
                 entry.fetches.fetch_add(1, Ordering::AcqRel);
-                store
-                    .get_opts(
-                        &path,
-                        GetOptions {
-                            if_match: e_tag,
-                            version,
-                            range: Some((0..size).into()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(|error| ParquetError::External(Box::new(error)))?
-                    .bytes()
-                    .await
-                    .map_err(|error| ParquetError::External(Box::new(error)))
+                crate::object_reader::get_opts_bytes_with_retry(
+                    store.as_ref(),
+                    &path,
+                    GetOptions {
+                        if_match: e_tag,
+                        version,
+                        range: Some((0..size).into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| ParquetError::External(Box::new(error)))
             })
             .await
             .cloned()
@@ -526,21 +548,18 @@ impl AsyncFileReader for AdlsObjectReader {
             let e_tag = self.e_tag.clone();
             let version = self.version.clone();
             return async move {
-                store
-                    .get_opts(
-                        &path,
-                        GetOptions {
-                            if_match: e_tag,
-                            version,
-                            range: Some(range.into()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(|error| ParquetError::External(Box::new(error)))?
-                    .bytes()
-                    .await
-                    .map_err(|error| ParquetError::External(Box::new(error)))
+                crate::object_reader::get_opts_bytes_with_retry(
+                    store.as_ref(),
+                    &path,
+                    GetOptions {
+                        if_match: e_tag,
+                        version,
+                        range: Some(range.into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| ParquetError::External(Box::new(error)))
             }
             .boxed();
         }
@@ -575,21 +594,18 @@ impl AsyncFileReader for AdlsObjectReader {
                     let e_tag = e_tag.clone();
                     let version = version.clone();
                     async move {
-                        store
-                            .get_opts(
-                                &path,
-                                GetOptions {
-                                    if_match: e_tag,
-                                    version,
-                                    range: Some(range.into()),
-                                    ..Default::default()
-                                },
-                            )
-                            .await
-                            .map_err(|error| ParquetError::External(Box::new(error)))?
-                            .bytes()
-                            .await
-                            .map_err(|error| ParquetError::External(Box::new(error)))
+                        crate::object_reader::get_opts_bytes_with_retry(
+                            store.as_ref(),
+                            &path,
+                            GetOptions {
+                                if_match: e_tag,
+                                version,
+                                range: Some(range.into()),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(|error| ParquetError::External(Box::new(error)))
                     }
                 }))
                 .buffered(MAX_REMOTE_RANGE_CONCURRENCY)
@@ -909,7 +925,7 @@ impl AdlsParquetReader {
             object_path: object_path.into(),
             auth_mode: AdlsAuthMode::Environment,
             store: None,
-            batch_size: DEFAULT_BATCH_SIZE,
+            batch_size: configured_scan_batch_size(),
             columns: None,
             predicate: None,
             partition: None,
@@ -1127,10 +1143,6 @@ impl AdlsParquetReader {
             identity,
             metadata,
         } = opened;
-        let preload =
-            should_preload_object(object_metadata.size, metadata.metadata().num_row_groups());
-        let object_cache_key = preload.then(|| format!("{cache_key}:{identity}"));
-        let batch_size = effective_batch_size(self.batch_size, preload);
         let schema = Arc::clone(metadata.schema());
         let projection = self
             .columns
@@ -1147,6 +1159,16 @@ impl AdlsParquetReader {
         } else {
             (0..metadata.metadata().num_row_groups()).collect()
         };
+        // Estimate the projected bytes before applying this fragment's
+        // row-group partition. A small Parquet object can still have a wide
+        // schema: preloading all 60 MiB to read two narrow columns wastes far
+        // more network I/O than fetching their selected column chunks.
+        let preload_row_groups = row_groups.len();
+        let preload_projected_bytes = selected_compressed_bytes(
+            metadata.metadata().as_ref(),
+            &row_groups,
+            projection.as_deref(),
+        );
         if let Some(assigned) = &self.row_groups {
             row_groups.retain(|ordinal| assigned.contains(ordinal));
         }
@@ -1161,7 +1183,7 @@ impl AdlsParquetReader {
                 AdlsObjectReader::new(
                     store.clone(),
                     object_metadata.clone(),
-                    object_cache_key.clone(),
+                    None,
                     ScanMetrics::default(),
                 ),
                 metadata.clone(),
@@ -1169,6 +1191,18 @@ impl AdlsParquetReader {
             row_groups =
                 bloom_prune_async(&mut probe, &schema, predicate, row_groups, &metrics).await?;
         }
+        let preload = should_preload_object(
+            object_metadata.size,
+            preload_projected_bytes,
+            preload_row_groups,
+        );
+        // Keep decoded-batch caching independent of the full-object preload
+        // decision. A selective scan can cache only the row groups it read
+        // without fetching every byte of the source object.
+        let cache_decoded =
+            should_cache_decoded_object(object_metadata.size, metadata.metadata().num_row_groups());
+        let object_cache_key = preload.then(|| format!("{cache_key}:{identity}"));
+        let batch_size = effective_batch_size(self.batch_size, preload);
         record_selection_metrics(
             metadata.metadata().as_ref(),
             &row_groups,
@@ -1243,7 +1277,7 @@ impl AdlsParquetReader {
         // The decoded batches depend on the predicate (a row filter or a
         // lane predicate drops rows), so it is part of the key: a later
         // scan with another predicate never sees these batches.
-        let decoded_cache_key = preload.then(|| {
+        let decoded_cache_key = cache_decoded.then(|| {
             format!(
                 "{cache_key}:{identity}:batch={}:projection={projection:?}:predicate={:?}:row_groups={row_groups:?}",
                 batch_size, self.predicate
@@ -1653,8 +1687,53 @@ pub(crate) fn adls_store(
     Ok(store)
 }
 
-fn should_preload_object(size: usize, row_groups: usize) -> bool {
-    size <= FULL_OBJECT_CACHE_LIMIT && row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
+/// Resolve the default-credential ADLS client used by URI-based Engine scans.
+/// Keeping this client stable is required for process-local Delta snapshot
+/// caching: each split reader is constructed from the same catalog URI, and
+/// must share the same ObjectStore identity for that account/container.
+pub(crate) fn uri_adls_store(account: &str, container: &str) -> Result<Arc<dyn ObjectStore>> {
+    let store_key = format!("{account}/{container}/UriDefaultChain");
+    cached_object_store_or_try_insert(store_key, || {
+        Ok(Arc::new(
+            read_store_builder(account, container, None)?
+                .build()
+                .map_err(object_store_error)?,
+        ))
+    })
+}
+
+fn selected_compressed_bytes(
+    metadata: &ParquetMetaData,
+    groups: &[usize],
+    projection: Option<&[usize]>,
+) -> usize {
+    groups.iter().fold(0usize, |total, index| {
+        metadata
+            .row_group(*index)
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(column_index, _)| {
+                projection.is_none_or(|indices| indices.contains(column_index))
+            })
+            .fold(total, |total, (_, column)| {
+                total.saturating_add(column.compressed_size().max(0) as usize)
+            })
+    })
+}
+
+fn should_preload_object(
+    size: usize,
+    selected_compressed_bytes: usize,
+    selected_row_groups: usize,
+) -> bool {
+    size <= FULL_OBJECT_CACHE_LIMIT
+        && selected_compressed_bytes >= size.div_ceil(2)
+        && selected_row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
+}
+
+fn should_cache_decoded_object(size: usize, total_row_groups: usize) -> bool {
+    size <= FULL_OBJECT_CACHE_LIMIT && total_row_groups >= FULL_OBJECT_CACHE_MIN_ROW_GROUPS
 }
 
 fn effective_batch_size(configured: usize, preloaded: bool) -> usize {
@@ -1663,6 +1742,26 @@ fn effective_batch_size(configured: usize, preloaded: bool) -> usize {
     } else {
         configured
     }
+}
+
+/// Default scan batches can be tuned on an isolated Engine deployment to
+/// measure per-batch scheduling, reservation, and operator overhead. Keep
+/// the supported values bounded and power-of-two so the setting cannot turn
+/// a malformed environment value into unbounded per-task memory.
+fn configured_scan_batch_size() -> usize {
+    scan_batch_size_from_env(std::env::var("KAVEON_SCAN_BATCH_SIZE").ok().as_deref())
+}
+
+fn scan_batch_size_from_env(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| match value {
+            "8192" => Some(8_192),
+            "16384" => Some(16_384),
+            "32768" => Some(32_768),
+            "65536" => Some(65_536),
+            _ => None,
+        })
+        .unwrap_or(DEFAULT_BATCH_SIZE)
 }
 
 fn storage_error(message: impl Into<String>) -> KaveonError {
@@ -1854,6 +1953,33 @@ mod tests {
         assert!(cached_object_metadata(&key).is_none());
     }
 
+    #[tokio::test]
+    async fn repeated_parquet_open_reuses_identity_pinned_footer_metadata() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let account = format!("metadata-open-{}-{nonce}", std::process::id());
+        let reader = lanes_fixture(&account).await;
+        let store = reader.store(&ScanMetrics::default()).unwrap();
+
+        let first_metrics = ScanMetrics::default();
+        let first = reader
+            .open(Arc::clone(&store), &first_metrics)
+            .await
+            .unwrap_or_else(|_| panic!("first Parquet metadata open failed"));
+        assert_eq!(first.row_count().unwrap(), 600);
+        assert_eq!(first_metrics.snapshot().object_metadata_cache_hits, 0);
+
+        let second_metrics = ScanMetrics::default();
+        let second = reader
+            .open(store, &second_metrics)
+            .await
+            .unwrap_or_else(|_| panic!("cached Parquet metadata open failed"));
+        assert_eq!(second.row_count().unwrap(), 600);
+        assert_eq!(second_metrics.snapshot().object_metadata_cache_hits, 1);
+    }
+
     #[test]
     fn object_store_clients_are_reused_by_exact_connection_key() {
         let key = format!("store-cache-test-{}", std::process::id());
@@ -1867,6 +1993,35 @@ mod tests {
         let metrics = ScanMetrics::default();
         metrics.object_store_cache_hit();
         assert_eq!(metrics.snapshot().object_store_cache_hits, 1);
+    }
+
+    #[test]
+    fn uri_store_builder_singleflights_concurrent_client_creation() {
+        let key = format!("uri-store-cache-test-{}", std::process::id());
+        let start = Arc::new(std::sync::Barrier::new(8));
+        let builds = Arc::new(AtomicUsize::new(0));
+        let stores = (0..8)
+            .map(|_| {
+                let key = key.clone();
+                let start = Arc::clone(&start);
+                let builds = Arc::clone(&builds);
+                std::thread::spawn(move || {
+                    start.wait();
+                    cached_object_store_or_try_insert(key, || {
+                        builds.fetch_add(1, Ordering::AcqRel);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        Ok(Arc::new(InMemory::new()))
+                    })
+                    .unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(builds.load(Ordering::Acquire), 1);
+        assert!(stores.iter().all(|store| Arc::ptr_eq(&stores[0], store)));
     }
 
     #[test]
@@ -2417,9 +2572,15 @@ mod tests {
 
     #[test]
     fn preload_is_limited_to_small_many_group_objects() {
-        assert!(should_preload_object(60 * 1024 * 1024, 306));
-        assert!(!should_preload_object(65 * 1024 * 1024, 306));
-        assert!(!should_preload_object(60 * 1024 * 1024, 31));
+        let object_bytes = 60 * 1024 * 1024;
+        assert!(should_preload_object(object_bytes, object_bytes, 306));
+        assert!(should_preload_object(object_bytes, object_bytes / 2, 200));
+        assert!(!should_preload_object(object_bytes, 3_900_000, 306));
+        assert!(!should_preload_object(65 * 1024 * 1024, object_bytes, 306));
+        assert!(!should_preload_object(object_bytes, object_bytes, 31));
+        assert!(should_cache_decoded_object(60 * 1024 * 1024, 306));
+        assert!(!should_cache_decoded_object(65 * 1024 * 1024, 306));
+        assert!(!should_cache_decoded_object(60 * 1024 * 1024, 31));
     }
 
     #[test]
@@ -2433,5 +2594,18 @@ mod tests {
             DEFAULT_BATCH_SIZE
         );
         assert_eq!(effective_batch_size(1_024, true), 1_024);
+    }
+
+    #[test]
+    fn scan_batch_size_override_is_bounded_and_defaults_safely() {
+        assert_eq!(scan_batch_size_from_env(None), DEFAULT_BATCH_SIZE);
+        assert_eq!(scan_batch_size_from_env(Some("8192")), 8_192);
+        assert_eq!(scan_batch_size_from_env(Some("16384")), 16_384);
+        assert_eq!(scan_batch_size_from_env(Some("32768")), 32_768);
+        assert_eq!(scan_batch_size_from_env(Some("65536")), 65_536);
+        assert_eq!(scan_batch_size_from_env(Some("0")), DEFAULT_BATCH_SIZE);
+        assert_eq!(scan_batch_size_from_env(Some("2048")), DEFAULT_BATCH_SIZE);
+        assert_eq!(scan_batch_size_from_env(Some("131072")), DEFAULT_BATCH_SIZE);
+        assert_eq!(scan_batch_size_from_env(Some("large")), DEFAULT_BATCH_SIZE);
     }
 }

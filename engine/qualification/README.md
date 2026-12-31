@@ -58,7 +58,7 @@ below. See the
 
 ## Trino client result contract
 
-With a running, ready Kaveon coordinator and Trino 483, compare the forty
+With a running, ready Kaveon coordinator and Trino 483, compare the fifty-eight
 read-only statements in [the client corpus](fixtures/trino-client-contract.json).
 They use inline values. Kaveon needs an accessible default catalog and schema.
 For a local Kaveon coordinator on port 8081 and the reference Compose service,
@@ -68,12 +68,19 @@ run this command with the qualification Python environment active.
 python engine/qualification/trino_client_contract.py --kaveon http://127.0.0.1:8081 --trino http://127.0.0.1:18080
 ```
 
+The loopback command is local API/client testing only. For this qualification
+goal, runtime comparisons must run in Work AKS; local Docker or host runs can
+validate code and harness behavior but are not runtime evidence. Use the
+[distributed AKS evidence workflow](#distributed-execution-evidence) for the
+runtime comparison.
+
 For a host process, add `--kaveon-binary <path-to-the-serving-kaveon-server>` so
 the report records the executable SHA-256. The runner also records the fixture
 digest, the Engine health/readiness response, harness revision and dirty-worktree
-state. For a live AKS endpoint, the Work AKS client-contract workflow records the
-Engine pod's immutable image digest and attaches it to the report. A mutable tag
-is not sufficient build identity.
+state. If the endpoint is served from a container, record that image's immutable
+digest with `--kaveon-image-id sha256:<64 lowercase hex digits>`; the runner
+validates and stores it in the report. A mutable tag is not sufficient build
+identity.
 
 Trino 483 is the default reference. To qualify a newer local image without
 changing that baseline, pass `--expected-reference-version 484`; the runner
@@ -88,8 +95,8 @@ overridden.
 
 The runner fetches every result page and compares ordered rows, column names,
 type names and structured signatures. It preserves IEEE NaN equality for
-comparison and emits stable JSON encodings for non-finite floats and binary
-values in reports. For the missing-column case it checks the error name,
+comparison and emits stable JSON encodings for non-finite floats, binary
+values, and maps with non-string keys in reports (as typed `map_entries`). For the missing-column case it checks the error name,
 number and category. A mismatch produces a failing exit code. Pass
 `--output <path>` to save both observations locally. This remains a focused
 client contract corpus, not broad Trino SQL compatibility qualification.
@@ -153,6 +160,33 @@ reconcile the inventory against each passing corpus revision.
 This remains a focused differential, not full SQL/function compatibility. Keep
 the fixture and report versioned with each run; add cases from identified gaps
 rather than treating the count as coverage.
+
+## TPC-H exact result differential
+
+The TPC-H Tiny comparison exports one immutable Parquet fixture from Trino 483,
+then points both engines at the same bytes. The result/schema gate compares all
+22 canonical read queries; it is separate from the ClickBench and 504M
+performance runners. Trino's parallel `SUM(DOUBLE)` can vary at the last bit
+with task scheduling, so the compatibility runner pins the reference
+`task_concurrency` to 1 by default. The report records that session property.
+This makes the exact reference reproducible; it does not make a mismatch
+acceptable or establish equivalence under Trino's default parallel setting.
+
+```powershell
+python engine/qualification/tpch_local_differential.py `
+  --engine-image kaveon-engine:<qualified-tag> `
+  --query Q3 --query Q9 `
+  --reuse-fixture tmp/<fixture-run> `
+  --work-dir tmp/tpch-exact-parity-run
+```
+
+Omit `--query` to run the complete Q1–Q22 corpus. The fixture reuse command
+verifies the recorded Parquet hashes before launching disposable containers;
+the new run's report and Engine log stay below ignored `tmp/`. Override
+`--trino-task-concurrency` only when deliberately qualifying another reference
+execution policy, and retain the policy with the report. Do not add a numeric
+tolerance to the exact result gate to hide floating-point reduction-order
+mismatches.
 
 ## Result-cache SLO
 
@@ -265,14 +299,13 @@ zero, regardless of its stored fairness or publication flags.
 ### Local Parquet read-buffer experiment
 
 `scale_504m.py` accepts a bounded `--local-parquet-buffer-capacity` setting:
-8192 bytes (the unchanged default), 16384 bytes, 32768 bytes, or 65536 bytes
-(all larger sizes are opt-in experiments). It controls the `BufReader` capacity
-for each active local Parquet reader; it does not change Delta batch size or
-reader parallelism.
+8192, 16384, 24576, 32768, or 65536 bytes. The runtime default is 32768 bytes;
+the other four capacities are opt-in experiments. This controls the `BufReader`
+capacity for each active local Parquet reader; it does not change Delta batch
+size or reader parallelism.
 Because `BufReader` reads ahead, this capacity can make local bytes read exceed
-the logical Parquet ranges consumed. The 16 KiB trial doubles the per-reader
-read-ahead bound over default; 32 KiB is four times and 64 KiB is eight times
-the default. No capacity is selected automatically. Compare capacities
+the logical Parquet ranges consumed. Relative to the default, 8 KiB, 16 KiB,
+and 24 KiB bound less read-ahead, while 64 KiB doubles it. Compare capacities
 on the same image and 504M Delta snapshot with:
 
 ```powershell
@@ -282,7 +315,7 @@ on the same image and 504M Delta snapshot with:
   --output tmp/qualification-matched/local-parquet-buffer
 ```
 
-The runner rotates all four capacities and fixes the query to `sum_by_country`,
+The runner rotates all five capacities and fixes the query to `sum_by_country`,
 batch size to 8192 rows, reader cap to 2, local parallelism to 4, parallel
 aggregation off, and both engines to 4 CPUs/8 GiB. It rotates the starting
 capacity, checks the active-file
@@ -332,6 +365,104 @@ This is an experiment, not a production default. Retain exact result/schema
 checks, observed reader overlap, CPU and memory samples, bytes/read timing, and
 the immutable image and input manifest for both caps. Keep the current default
 at one unless repeated comparable evidence supports a change.
+
+The distributed runner applies the same bounded read-ahead inside each worker
+task; it does not replace worker-level partitioning. On the local 504M-row,
+126-file Delta snapshot, four workers, 4 CPU/8 GiB per engine, and Trino 483,
+two cap-1 and two cap-2 `sum_by_pair` runs all returned exact schema and rows.
+Cap 2 observed two overlapping readers on every scan task and reduced Kaveon’s
+pooled median from 11.10 s to 9.44 s. Its pooled Trino median was 9.49 s, with
+the two run-group comparisons crossing in opposite directions; host page-cache
+state is uncontrolled, so this is near-parity evidence, not a speedup claim.
+For `sum_by_country`, cap 2 measured 7.18 s versus Trino at 2.58 s, so the
+workload remains materially slower. Cap 4 was slower than cap 2 on both
+shapes: `sum_by_pair` measured 10.43 s vs Trino at 9.53 s, and
+`sum_by_country` measured 7.60 s vs 2.21 s. Cap 2 is the best tested setting
+for these two shapes, but remains opt-in; keep the runtime default at one
+pending controlled cache-state qualification across more query shapes. The
+distributed runner fails a cap-greater-than-one run if telemetry does not
+confirm observed reader overlap:
+
+A four-worker cap-2 sweep on image
+`sha256:b499cba7c26600d7cc201d99dc33fac96461757b10183d82353cdb0060c0f595`
+compared Delta batches of 8K, 16K, 32K, and 64K for `sum_by_country`. All runs
+matched Trino 483 exactly. A follow-up alternating 8K/64K comparison produced
+pooled Kaveon medians of 7.31 s and 7.38 s, respectively, across nine measured
+samples per setting. The difference is within observed run variation; keep the
+default batch size unchanged.
+
+`distributed_504m.py --local-delta-parallel-aggregation` records and enables
+the optional per-worker partial-aggregate path. With four workers and cap-2
+readers, it was slower on `sum_by_country` (8.03 s vs the serial path's recent
+7.18–7.38 s range). For `sum_by_pair`, an alternating two-run-per-setting
+comparison varied in both directions: serial medians were 8.90 s and 9.33 s;
+parallel medians were 9.16 s and 8.56 s. All outputs matched exactly, but the
+sample count and order sensitivity do not establish a win. Keep partial
+aggregation opt-in and the distributed runner default serial.
+
+With cap 2 on `sum_by_country`, changing the local Parquet read buffer from
+32 KiB to 16 KiB reduced bytes fetched from 1.689 GB to 1.161 GB, but raised
+read calls from 51,492 to 70,734. Summed worker read time was essentially
+unchanged, while Kaveon latency regressed from 7.18 s to 7.87 s. An instrumented
+cap-2 run attributed about 0.92 s CPU to local reads and 6.37 s CPU to Parquet
+`next_batch` across the eight scan tasks; cumulative wall counters overlap and
+must not be added. This points the next investigation toward decode and scan
+CPU, not toward treating fewer fetched bytes as a latency win. The instrumented
+run is diagnostic and excluded from performance samples.
+
+`distributed_504m.py --adaptive-local-parquet-buffer` is an opt-in experiment:
+filtered scans with a projection narrower than half the physical columns use
+an 8 KiB reader buffer; other scans keep 32 KiB. Current-image F03 and C04
+comparisons favor 8 KiB by a small amount, but F03 still loses its cold median
+to Trino and the C04 cold comparison has one sample. The policy is not a
+default recommendation. The runner refuses to combine this flag with the fixed
+`--local-parquet-buffer-capacity` override. Its receipt records a null fixed
+capacity and `adaptive_local_parquet_buffer: true` when the heuristic is used,
+so it cannot be mistaken for a fixed 32 KiB run.
+
+Utf8View remains a separate opt-in representation experiment. Two exact
+distributed country-query runs at cap 2 measured 6.45 s and 6.95 s, against a
+single non-Utf8View cap-2 run at 7.18 s; the pair query with Utf8View measured
+11.10 s versus Trino at 9.32 s. Cache and run-order variation prevent a
+repeatable cross-shape gain claim, so do not enable it as a default based on
+these observations.
+
+```powershell
+& engine/qualification/venv/Scripts/python.exe engine/qualification/distributed_504m.py `
+  --docker-image kaveon-engine:delta-reader-telemetry-20261129 `
+  --query-id sum_by_pair --worker-count 4 `
+  --coordinator-cpu 1 --coordinator-memory-gib 2 `
+  --local-parallelism 1 --local-delta-parallel-readers 2 `
+  --output tmp/qualification-trino-sql-parity/504m-distributed-read-ahead
+```
+
+The image tag above identifies a local dirty-tree candidate, not a release.
+Use a new immutable image tag and output directory for each qualification run.
+
+The distributed runner also includes `count_distinct_user_id` as a built-in
+query shape. This ensures the large DISTINCT path is exercised across workers
+without adding a benchmark-only statement to the checked-in SQL fixture:
+
+```powershell
+& engine/qualification/venv/Scripts/python.exe engine/qualification/distributed_504m.py `
+  --docker-image kaveon-engine:qualification-candidate `
+  --query-id count_distinct_user_id --worker-count 4 `
+  --coordinator-cpu 0.25 --coordinator-memory-gib 2 `
+  --delta-batch-size 16384 --local-parquet-buffer-capacity 8192 `
+  --warmups 1 --repetitions 3 --cold-repetitions 3 `
+  --engine-data-docker-volume --trino-data-docker-volume `
+  --output tmp/qualification-matched/504m-count-distinct
+```
+
+To collect additional guest page-cache-evicted samples, use both isolated
+named-volume flags and `--cold-repetitions 3`. Before each engine sample, a
+helper mounted read-only on that run's temporary volume issues
+`POSIX_FADV_DONTNEED` for its files and measures residency with `mincore`. The
+run fails closed if more than 1% of the page-rounded file bytes remain resident. This
+avoids flushing the Docker VM's global page cache. These are local Linux guest
+page-cache measurements; Docker Desktop host, filesystem, and storage-device
+caches are outside `mincore` visibility and may remain warm. They do not model
+ADLS or cloud-storage cold starts.
 
 ### Local Delta build-key filter comparison
 
@@ -450,11 +581,44 @@ general superiority over any other engine. KaveonDB's product transaction
 surface is the authority; this gate measures only the declared operations and
 does not imply PostgreSQL compatibility.
 
+### Native multi-catalog federation (local)
+
+`native_multicatalog.py` compares five cross-catalog join/query shapes against
+Trino 483 using the same TPC-H Tiny Parquet files and two independently
+registered native catalogs. `--order-file-copies 64` scales the orders side to
+960,000 rows so the query matrix must execute on both workers. Add
+`--delta-table customer` to wrap the customer Parquet file in a minimal Delta
+v1 transaction log for Kaveon while Trino Hive reads the same active Parquet
+file. The report records data-file hashes, the Delta-log hash, worker task
+evidence, and exact result/schema comparisons. For example:
+
+```powershell
+python engine/qualification/native_multicatalog.py `
+  --engine-image sha256:<immutable-engine-image-id> `
+  --trino-image trinodb/trino:483 `
+  --workers 2 `
+  --order-file-copies 64 `
+  --delta-table customer `
+  --output tmp/native-multicatalog/report.json
+```
+
+This is local Docker evidence for native local-storage catalogs. It does not
+qualify SQL-source passthrough federation, remote object storage, AKS, or cloud
+resource behavior.
+
 ### Distributed execution evidence
 
 `aks_distributed_compare.py` is the reproducible multi-worker publication
-harness. Each successful query retains p50/median, p95 and p99 latency, and
-the report includes aggregate throughput plus Kaveon task evidence by stage.
+harness. It targets a separate `kaveon-benchmark` Engine release and refuses
+the production `kaveon-coordinator` / `kaveon-worker` StatefulSets. It verifies
+the production release is Ready before the run, captures its object identity,
+replica counts and pod-template hashes, and checks that they remain unchanged
+afterward. The benchmark coordinator and workers must use benchmark-only AKS
+node pools; any unrelated workload on measured worker nodes invalidates the
+run. Do not point this harness at production compute or treat a run that
+overlaps Studio/504M production traffic as valid comparison evidence. Each
+successful query retains p50/median, p95 and p99 latency, and the report
+includes aggregate throughput plus Kaveon task evidence by stage.
 Latency ends when the client has received every result page. Kaveon query-history
 lookups and record deletion are harness bookkeeping and are excluded from that
 latency; history is collected after the timed result delivery, and throughput
@@ -467,13 +631,45 @@ spill memory, exchange input/output bytes, payload counts, Arrow decode/encode
 time, hash/copy time, copy allocations/bytes, and spill bytes/runs/compactions.
 Missing task metrics remain visible through `tasks_with_metrics` and
 `tasks_with_cpu`; they are not inferred.
+Per-query `resource_use` summaries normalize Kaveon task CPU to milliseconds
+per measured statement and retain Trino REST CPU, peak-memory, spill, and input
+distributions alongside their native boundaries. Kaveon peak memory is labeled
+as the largest single task peak; it is not added across tasks and presented as
+a query-wide peak. These runtime counters are not billed Azure currency cost.
 
-The co-tenant lease check records stable controller identities
-(`namespace/kind/name`) instead of node-prefixed, restart-specific pod names.
-Node placements are retained separately in each observation for audit. This
-means an unrelated pod recreation or worker rescheduling cannot invalidate a
-long comparison while a real workload appearing or disappearing still fails
-closed.
+#### 504M-row Delta profile
+
+The existing 504M-row Delta snapshot uses the same isolated AKS runner, with a
+manifest generated from its verified local mirror by
+`aks_504m_manifest.py`. Manifest generation computes expected DuckDB result
+hashes and object identities; it does not execute either comparison engine or
+upload the source data. The AKS runner verifies the declared ADLS objects with
+the configured workload identity before measurement. Follow the deployment,
+preflight, Job, and cleanup procedure in
+[`infra/helm/kaveon-trino-benchmark/README.md`](../../infra/helm/kaveon-trino-benchmark/README.md).
+
+The frozen profile uses two workers and five alternating engine rounds. For
+each query and engine it records five activation-first observations and twenty
+steady-state latency observations, plus five full-corpus throughput rounds at
+concurrency four. The activation-first observations are not proof of cold
+storage-cache state; the report labels that limitation. Every latency and
+throughput result must match the manifest's exact ordered rows and result hash.
+The runner reports the 504M performance target as met only when every declared
+query beats Trino on both median and p95 latency and exact-result corpus
+throughput is strictly higher; a ratio equal to `target_ratio: 1.0` is parity,
+not a win. This is a deliberately strict result for the full declared query
+set. The final label also requires a ready preflight, exact ADLS-object
+verification, the complete stock Trino client contract, both unauthenticated
+request refusals, unchanged production Kaveon state, and successful benchmark
+restoration. A performance claim still requires the reference version,
+immutable image IDs, task resources, and a completed fault/recovery
+qualification report.
+
+The placement check records stable controller identities
+(`namespace/kind/name`) and node placements. Production coordinator and worker
+queries are not visible as Kubernetes co-tenants, which is why the benchmark
+uses a separate Engine release and dedicated nodes instead of assuming a clean
+pod list proves the live Engine is idle.
 
 This harness does not itself kill a worker. Before publishing a distributed
 result, attach the report from `scripts/qualify-aks-fault-pressure.py` to prove
@@ -625,63 +821,42 @@ restart-to-miss all pass on the deployed image. Shared cross-coordinator
 invalidation, TTL-expiry evidence, and cache-backed transactional reads remain
 outside that qualification and must not be claimed from it.
 
-### Fabric Warehouse transaction workflow
+`transaction_compare.py` now produces the transaction input for the product SQL
+facade. It executes point read, insert, update, delete, conflicting update, and a
+three-record commit against identical logical records. PostgreSQL stores the
+fixture in a fresh disposable table; Kaveon uses a random ID prefix. Every timed
+operation is followed by a canonical `(id, revision, document_sha256)` state
+comparison. Runs alternate engine order and record individual latency samples.
 
-`fabric_transaction_workflow.py` probes a disposable Fabric Warehouse schema
-for rollback visibility, committed-state visibility, competing revision-guarded
-updates, statement-error cleanup, and run-scoped cleanup. It writes a sanitized
-receipt. It qualifies only the named Fabric endpoint, database, driver, and run;
-it does not establish Kaveon parity or comparative performance. The runner is
-fail-closed: the ODBC server must match the explicitly supplied Fabric endpoint,
-the connected database is checked before writes, and cleanup failure fails the
-receipt.
+Both services must run in containers with identical CPU, memory, swap, affinity,
+and quota settings. Credentials are read from environment variables and are not
+written to the report:
 
-`kaveon_transaction_workflow.py` now produces the Kaveon side of the receipt.
-It uses a disposable local Kaveon coordinator with product transactions
-enabled, an admin bearer token, and a Docker container name. It creates random
-dataset IDs, checks rollback visibility, two-record commit visibility, and a
-simultaneous revision-CAS race, then deletes and verifies removal of every test
-record. `--allow-product-writes` is mandatory. Never point it at production or
-at product storage whose cleanup is not safe.
-
-```powershell
-$env:KAVEON_QUALIFICATION_TOKEN = "<disposable local admin token>"
-python engine/qualification/kaveon_transaction_workflow.py `
-  --endpoint http://127.0.0.1:18081 `
-  --container kaveon-transaction-qualification `
-  --output tmp/fabric-qualification/kaveon-receipt.json `
-  --allow-product-writes
-```
-
-The paired gate `fabric_transaction_pair.py` compares a passed Fabric receipt
-with this passed Kaveon product-record workflow receipt. It checks only shared
-workflow invariants: rollback visibility, atomic commit visibility, one-winner
-concurrent updates, and cleanup. It rejects mock or unidentified Fabric runs and
-does not claim general SQL or isolation-level parity, performance, capacity, or
-cost.
+Build the image from the exact commit under test. Start it with
+`KAVEON_PRODUCT_TRANSACTIONS_ENABLED=true`, the three
+`KAVEON_PRODUCT_ADLS_{ACCOUNT,CONTAINER,PREFIX}` values, its normal authenticated
+security configuration, and a read/write ADLS identity. Start PostgreSQL with
+the same Docker CPU and memory flags as the Kaveon container. Confirm both names
+are running with `docker inspect` before invoking the runner.
 
 ```powershell
-python engine/qualification/fabric_transaction_pair.py `
-  --fabric tmp/fabric-qualification/fabric-receipt.json `
-  --kaveon tmp/fabric-qualification/kaveon-receipt.json `
-  --output tmp/fabric-qualification/paired-report.json
+$env:KAVEON_QUALIFICATION_TOKEN = "<disposable qualification token>"
+$env:KAVEON_QUALIFICATION_POSTGRES_DSN = "host=127.0.0.1 port=15432 dbname=qualification user=qualification password=<local fixture password>"
+& engine/qualification/venv/Scripts/python.exe engine/qualification/transaction_compare.py `
+  --kaveon-url https://127.0.0.1:18443 --ca-cert tmp/kaveon-ca.crt `
+  --kaveon-container kaveon-transaction-benchmark `
+  --postgres-container kaveon-postgres-benchmark `
+  --warmups 5 --repetitions 30 `
+  --output tmp/qualification-transactions/report.json
 ```
 
-The pair command is a receipt comparator, not a live runner. A live Fabric ODBC
-credential and successful runs of both workflows are still required before it
-can issue a meaningful paired verdict. No Fabric/Kaveon transaction comparison
-is qualified until those receipts exist. Keep receipts local and sanitized; do
-not put credentials or connection strings in reports.
-
-Run the fail-closed receipt and workflow tests locally with:
-
-```powershell
-python -m unittest discover -s engine/qualification -p 'test_*transaction*.py'
-```
-
-The earlier standalone transaction comparison script is not the qualification
-path for this goal. Use the Fabric workflow and paired receipt gate above; the
-live transaction performance and recovery comparison remains open.
+Point reads use only authenticated `GET /v1/product/{kind}/{id}`; the timed path
+never opens a transaction or filters the complete `BEGIN` snapshot. A missing,
+unauthorized, disabled, or malformed endpoint sets `bounded_point_read: false`,
+clears its samples, and returns exit code 2. `comparison_gate.py` independently
+requires that flag. A complete correctness and publication-scale run returns
+zero, but only the combined gate may decide whether the measured PostgreSQL
+throughput and p95 targets were met.
 ## Offline immutable table-publication rehearsal
 
 `table_publication_rehearsal.py` verifies a captured table-publication report

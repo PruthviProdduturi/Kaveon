@@ -272,6 +272,60 @@ pub struct ColumnDefinition {
     name: String,
     data_type: DataType,
     nullable: bool,
+    /// Logical SQL string declaration carried alongside Arrow's physical
+    /// Utf8 type. Parquet/Arrow schemas do not encode VARCHAR/CHAR widths.
+    /// Older catalog records omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    string_type: Option<DeclaredStringType>,
+}
+
+/// SQL string type information that cannot be represented by Arrow's Utf8.
+/// The width is in declared characters. `None` means an unbounded declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeclaredStringType {
+    Varchar { width: Option<u32> },
+    Char { width: Option<u32> },
+}
+
+impl DeclaredStringType {
+    /// Arrow `Field` metadata key used when a catalog snapshot carries this
+    /// SQL declaration beside its physical Utf8 type.
+    pub const ARROW_METADATA_KEY: &'static str = "kaveon.logical_string_type";
+
+    pub const fn width(self) -> Option<u32> {
+        match self {
+            Self::Varchar { width } | Self::Char { width } => width,
+        }
+    }
+
+    pub fn arrow_metadata_value(self) -> String {
+        match self {
+            Self::Varchar { width: Some(width) } => format!("varchar:{width}"),
+            Self::Varchar { width: None } => "varchar".into(),
+            Self::Char { width: Some(width) } => format!("char:{width}"),
+            Self::Char { width: None } => "char".into(),
+        }
+    }
+
+    pub fn from_arrow_metadata(value: &str) -> Option<Self> {
+        let (kind, width) = value
+            .split_once(':')
+            .map_or((value, None), |(kind, width)| (kind, Some(width)));
+        let width = match width {
+            Some(width) => Some(
+                width
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|w| *w > 0 && *w < i32::MAX as u32)?,
+            ),
+            None => None,
+        };
+        match kind {
+            "varchar" => Some(Self::Varchar { width }),
+            "char" => Some(Self::Char { width }),
+            _ => None,
+        }
+    }
 }
 
 impl ColumnDefinition {
@@ -282,7 +336,31 @@ impl ColumnDefinition {
             name,
             data_type,
             nullable,
+            string_type: None,
         })
+    }
+
+    /// Preserve the declared SQL string kind and optional maximum character
+    /// width. Widths are metadata only: Arrow arrays remain Utf8 and no width
+    /// is inferred from row values.
+    pub fn with_string_type(mut self, string_type: DeclaredStringType) -> Result<Self> {
+        if !matches!(self.data_type, DataType::Utf8 | DataType::LargeUtf8) {
+            return Err(crate::KaveonError::Execution(format!(
+                "column '{}' declares a string type over non-string physical type {}",
+                self.name, self.data_type
+            )));
+        }
+        if string_type
+            .width()
+            .is_some_and(|width| width == 0 || width >= i32::MAX as u32)
+        {
+            return Err(crate::KaveonError::Execution(format!(
+                "column '{}' string width must be between 1 and 2147483646",
+                self.name
+            )));
+        }
+        self.string_type = Some(string_type);
+        Ok(self)
     }
 
     pub fn name(&self) -> &str {
@@ -293,6 +371,9 @@ impl ColumnDefinition {
     }
     pub const fn nullable(&self) -> bool {
         self.nullable
+    }
+    pub const fn string_type(&self) -> Option<DeclaredStringType> {
+        self.string_type
     }
 }
 
@@ -1514,6 +1595,49 @@ mod tests {
         let json = serde_json::to_string(&column).unwrap();
         let decoded: ColumnDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, column);
+    }
+
+    #[test]
+    fn declared_string_metadata_is_optional_and_backward_compatible() {
+        let declared = ColumnDefinition::new("flag", DataType::Utf8, true)
+            .unwrap()
+            .with_string_type(DeclaredStringType::Varchar { width: Some(1) })
+            .unwrap();
+        let encoded = serde_json::to_value(&declared).unwrap();
+        assert_eq!(encoded["string_type"]["Varchar"]["width"], 1);
+        assert_eq!(
+            serde_json::from_value::<ColumnDefinition>(encoded).unwrap(),
+            declared
+        );
+        for string_type in [
+            DeclaredStringType::Varchar { width: Some(1) },
+            DeclaredStringType::Char { width: Some(12) },
+            DeclaredStringType::Varchar { width: None },
+        ] {
+            assert_eq!(
+                DeclaredStringType::from_arrow_metadata(&string_type.arrow_metadata_value()),
+                Some(string_type)
+            );
+        }
+
+        // Records written before this metadata existed still load unchanged.
+        let mut legacy =
+            serde_json::to_value(ColumnDefinition::new("name", DataType::Utf8, true).unwrap())
+                .unwrap();
+        legacy.as_object_mut().unwrap().remove("string_type");
+        let decoded: ColumnDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.string_type(), None);
+        assert!(
+            decoded
+                .with_string_type(DeclaredStringType::Char { width: Some(0) })
+                .is_err()
+        );
+        assert!(
+            ColumnDefinition::new("n", DataType::Int64, true)
+                .unwrap()
+                .with_string_type(DeclaredStringType::Varchar { width: Some(8) })
+                .is_err()
+        );
     }
 
     #[test]

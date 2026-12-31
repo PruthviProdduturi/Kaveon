@@ -85,6 +85,7 @@ function readDismissed(): boolean {
 
 export function ContextBanner() {
   const [items, setItems] = useState<CoverageItem[] | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   /** Set only when the read itself did not answer; never when it answered with nothing. */
   const [unread, setUnread] = useState<Unread | null>(null);
   const [dismissed, setDismissed] = useState(readDismissed);
@@ -111,9 +112,11 @@ export function ContextBanner() {
 
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
     (async () => {
       try {
-        const res = await msalFetch("/api/v1/dlm/coverage");
+        const res = await msalFetch("/api/v1/dlm/coverage", { signal: controller.signal });
         const body: unknown = await res.json().catch(() => null);
         if (!alive) return;
         if (!res.ok) {
@@ -133,11 +136,16 @@ export function ContextBanner() {
         if (Array.isArray(datasets)) setItems(datasets as CoverageItem[]);
         else setUnread({ reason: "invalid_listing", detail: "" });
       } catch {
-        if (alive) setUnread({ reason: null, detail: "The Kaveon API could not be reached from this browser." });
+        if (alive) setUnread({
+          reason: null,
+          detail: controller.signal.aborted
+            ? "The Kaveon API did not respond within 15 seconds. Retry the status check; this does not mean compiled context was deleted."
+            : "The Kaveon API could not be reached. Retry the status check; this does not mean compiled context was deleted.",
+        });
       }
     })();
-    return () => { alive = false; };
-  }, []);
+    return () => { alive = false; clearTimeout(timeout); controller.abort(); };
+  }, [retryKey]);
 
   const dismiss = () => {
     setDismissed(true);
@@ -195,6 +203,11 @@ export function ContextBanner() {
           reason={unread.reason}
           detail={unread.detail || null}
         />
+        <button
+          type="button"
+          onClick={() => { setUnread(null); setItems(null); setRetryKey((value) => value + 1); }}
+          style={{ border: "1px solid var(--border)", borderRadius: 7, padding: "4px 10px", background: "var(--bg-surface)", color: "var(--text-primary)", cursor: "pointer", fontSize: 12 }}
+        >Retry</button>
         <button type="button" style={closeBtn} title="Hide this strip" aria-label="Hide the context strip" onClick={dismiss}>
           <i className="fas fa-times" aria-hidden="true" />
         </button>

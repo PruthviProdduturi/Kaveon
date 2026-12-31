@@ -119,6 +119,10 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       nodeSelector:
         {{- toYaml $settings.nodeSelector | nindent 8 }}
+      {{- with $settings.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if not $isCoordinator }}
       affinity:
         podAntiAffinity:
@@ -169,7 +173,7 @@ spec:
               query.max-memory={{ $.Values.trino.memory.queryTotal }}
               query.max-total-memory={{ $.Values.trino.memory.queryTotal }}
               query.max-memory-per-node={{ ternary $.Values.trino.memory.coordinatorQueryPerNode $.Values.trino.memory.queryPerNode $isCoordinator }}
-              memory.heap-headroom-per-node=1GB
+              memory.heap-headroom-per-node={{ $.Values.trino.memory.heapHeadroomPerNode | default "1GB" }}
               EOF
               {{- if $isCoordinator }}
               cat >> /generated/config.properties <<EOF
@@ -196,6 +200,13 @@ spec:
         - name: trino
           image: {{ printf "%s@%s" $.Values.trino.image.repository $digest | quote }}
           imagePullPolicy: IfNotPresent
+          {{- if or $.Values.trino.storage.workloadIdentityClientId $.Values.trino.storage.workloadIdentityTenantId }}
+          env:
+            - name: AZURE_CLIENT_ID
+              value: {{ required "trino.storage.workloadIdentityClientId is required with workloadIdentityTenantId" $.Values.trino.storage.workloadIdentityClientId | quote }}
+            - name: AZURE_TENANT_ID
+              value: {{ required "trino.storage.workloadIdentityTenantId is required with workloadIdentityClientId" $.Values.trino.storage.workloadIdentityTenantId | quote }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -204,6 +215,15 @@ spec:
             - {name: https, containerPort: 8443}
           resources:
             {{- toYaml $settings.resources | nindent 12 }}
+          # Trino's JVM and catalog discovery can take over a minute on a
+          # fresh pod. Suppress readiness/liveness checks until the HTTPS
+          # server is listening so slow startup is not mistaken for a dead
+          # process and repeatedly restarted.
+          startupProbe:
+            tcpSocket: {port: https}
+            periodSeconds: 5
+            timeoutSeconds: 1
+            failureThreshold: 120
           readinessProbe:
             tcpSocket: {port: https}
             periodSeconds: 5

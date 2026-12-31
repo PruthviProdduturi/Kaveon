@@ -386,7 +386,7 @@ impl ProductCatalogCommit {
     /// revision on an update or delete, the absence of a key on a create — is
     /// re-checked by `CatalogSnapshot::prepare` against whatever head the retry
     /// lands on. A write set that is still valid commits; one that another writer
-    /// has invalidated is rejected on its own merits and never retried.
+    /// has invalidated returns a conflict and is never retried.
     ///
     /// The rebase is safe to do here because `request_digest` covers the actor and
     /// the changes only — not `base` — so the operation keeps its identity across
@@ -497,7 +497,8 @@ cannot be told from a new operation"
         // head instead of trusting the base. A write set another writer has
         // invalidated is then rejected there, on its own merits.
         let mut request = request;
-        if request.base != head.verified.snapshot.reference() {
+        let rebasing_after_concurrent_commit = request.base != head.verified.snapshot.reference();
+        if rebasing_after_concurrent_commit {
             if !is_rebasable(&request) {
                 attempt.finish(TransactionOutcome::Conflict);
                 return (CommitOutcome::Conflict, false);
@@ -526,6 +527,10 @@ cannot be told from a new operation"
                     "[product-commit] rejected by prepare: {error}; operation {}",
                     request.operation_id
                 );
+                if rebasing_after_concurrent_commit {
+                    attempt.finish(TransactionOutcome::Conflict);
+                    return (CommitOutcome::Conflict, false);
+                }
                 attempt.finish(TransactionOutcome::Rejected);
                 return (CommitOutcome::Rejected, false);
             }
@@ -2871,7 +2876,7 @@ real blob storage. What matters is how the time moves with the shard count."
     async fn a_stale_record_revision_is_a_conflict_and_never_retried() {
         // The retry must not paper over a real conflict: once another writer has
         // advanced the row, a write set carrying the old expected revision has
-        // to fail, however many times it is rebased.
+        // to return a conflict, however many times it is rebased.
         let storage = AdlsConditionalCommit::new(Arc::new(InMemory::new()));
         let catalog = catalog_with(storage.clone());
         let genesis = CatalogSnapshot::empty("snapshot-genesis").unwrap();

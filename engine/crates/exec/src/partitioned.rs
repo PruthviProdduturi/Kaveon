@@ -318,6 +318,38 @@ fn adaptive_limit(memory: &OperatorMemoryAccount) -> Result<u64> {
     Ok(environment_integer("KAVEON_HASH_ADAPTIVE_BYTES", default)?.min(pool / 4))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpillMode {
+    Disk,
+    Memory,
+}
+
+/// Parse the process spill mode once at the configuration boundary.
+///
+/// An unknown value must fail closed. Previously a typo such as `memroy`
+/// silently fell through to the disk branch and, when no root was mounted,
+/// became memory-only execution. That can turn a bounded-memory deployment
+/// into an unbounded one without an operator noticing.
+fn spill_mode(value: Option<&str>) -> Result<SpillMode> {
+    match value {
+        None => Ok(SpillMode::Disk),
+        Some(value)
+            if value.eq_ignore_ascii_case("disk") || value.eq_ignore_ascii_case("disk-only") =>
+        {
+            Ok(SpillMode::Disk)
+        }
+        Some(value)
+            if value.eq_ignore_ascii_case("memory")
+                || value.eq_ignore_ascii_case("memory-only") =>
+        {
+            Ok(SpillMode::Memory)
+        }
+        Some(value) => Err(KaveonError::Execution(format!(
+            "KAVEON_HASH_SPILL_MODE must be disk or memory, got '{value}'"
+        ))),
+    }
+}
+
 /// Optional query-shared spill settings. All operators using the same pool use
 /// one disk budget. This is not a process-wide or cluster-wide disk quota.
 /// Absence of the root preserves memory-only execution.
@@ -334,8 +366,8 @@ pub fn spill_from_environment(memory: &QueryMemoryPool) -> Result<Option<(SpillM
     // through near-unique input without writing a binary state for every row.
     // Keep disk spill as the safe default for constrained production nodes.
     if matches!(
-        std::env::var("KAVEON_HASH_SPILL_MODE").as_deref(),
-        Ok("memory") | Ok("memory-only")
+        spill_mode(std::env::var("KAVEON_HASH_SPILL_MODE").ok().as_deref())?,
+        SpillMode::Memory
     ) {
         return Ok(None);
     }
@@ -484,6 +516,31 @@ pub fn hash_join_with_residual(
     residual: Option<kaveon_core::Expr>,
     memory: Option<OperatorMemoryAccount>,
 ) -> Result<Box<dyn BatchOperator>> {
+    hash_join_with_residual_and_assert_single_match(
+        left,
+        right,
+        join_type,
+        keys,
+        left_qualifier,
+        right_qualifier,
+        residual,
+        memory,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn hash_join_with_residual_and_assert_single_match(
+    left: Box<dyn BatchOperator>,
+    right: Box<dyn BatchOperator>,
+    join_type: JoinType,
+    keys: Vec<(String, String)>,
+    left_qualifier: Option<&str>,
+    right_qualifier: Option<&str>,
+    residual: Option<kaveon_core::Expr>,
+    memory: Option<OperatorMemoryAccount>,
+    assert_single_match: bool,
+) -> Result<Box<dyn BatchOperator>> {
     if let Some(memory) = memory {
         let broadcast_residual = keys.is_empty() && residual.is_some();
         if !broadcast_residual && let Some((spill, count)) = spill_from_environment(memory.query())?
@@ -500,7 +557,8 @@ pub fn hash_join_with_residual(
                     spill,
                     count,
                 )?
-                .with_residual(residual),
+                .with_residual(residual)
+                .with_single_match_assertion(assert_single_match),
             ));
         }
         Ok(Box::new(
@@ -513,18 +571,22 @@ pub fn hash_join_with_residual(
                 right_qualifier,
                 memory,
                 residual,
-            )?,
+            )?
+            .with_single_match_assertion(assert_single_match),
         ))
     } else {
-        Ok(Box::new(HashJoin::try_new_qualified_with_residual(
-            left,
-            right,
-            join_type,
-            keys,
-            left_qualifier,
-            right_qualifier,
-            residual,
-        )?))
+        Ok(Box::new(
+            HashJoin::try_new_qualified_with_residual(
+                left,
+                right,
+                join_type,
+                keys,
+                left_qualifier,
+                right_qualifier,
+                residual,
+            )?
+            .with_single_match_assertion(assert_single_match),
+        ))
     }
 }
 
@@ -1903,6 +1965,7 @@ pub struct PartitionedHashJoin {
     active: Option<HashJoin>,
     metrics: Arc<JoinSpillMetrics>,
     residual: Option<kaveon_core::Expr>,
+    assert_single_match: bool,
 }
 
 impl PartitionedHashJoin {
@@ -1964,11 +2027,17 @@ impl PartitionedHashJoin {
             active: None,
             metrics,
             residual: None,
+            assert_single_match: false,
         })
     }
 
     pub fn with_residual(mut self, residual: Option<kaveon_core::Expr>) -> Self {
         self.residual = residual;
+        self
+    }
+
+    pub fn with_single_match_assertion(mut self, enabled: bool) -> Self {
+        self.assert_single_match = enabled;
         self
     }
 
@@ -2020,6 +2089,7 @@ impl PartitionedHashJoin {
             self.residual.clone(),
             built,
         )
+        .map(|join| join.with_single_match_assertion(self.assert_single_match))
     }
 
     /// Both inputs to disk, partitioned by the keys under `depth`'s salt.
@@ -2261,19 +2331,40 @@ pub fn semi_join(
     residual: Option<Expr>,
     memory: Option<OperatorMemoryAccount>,
 ) -> Result<Box<dyn BatchOperator>> {
+    semi_join_with_null_aware(
+        left, right, left_key, right_key, anti, true, residual, memory,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn semi_join_with_null_aware(
+    left: Box<dyn BatchOperator>,
+    right: Box<dyn BatchOperator>,
+    left_key: Expr,
+    right_key: Expr,
+    anti: bool,
+    null_aware: bool,
+    residual: Option<Expr>,
+    memory: Option<OperatorMemoryAccount>,
+) -> Result<Box<dyn BatchOperator>> {
     if let Some(memory) = memory {
         if let Some((spill, count)) = spill_from_environment(memory.query())? {
-            return Ok(Box::new(PartitionedSemiJoin::new(
-                left, right, left_key, right_key, anti, residual, memory, spill, count,
-            )?));
+            return Ok(Box::new(
+                PartitionedSemiJoin::new(
+                    left, right, left_key, right_key, anti, residual, memory, spill, count,
+                )?
+                .with_null_aware(null_aware),
+            ));
         }
-        let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?;
+        let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?
+            .with_null_aware(null_aware);
         if let Some(residual) = residual {
             operator = operator.with_residual(residual)?;
         }
         return Ok(Box::new(operator.with_memory(memory)));
     }
-    let mut operator = SemiJoinOperator::new(left, right, left_key, right_key, anti)?;
+    let mut operator =
+        SemiJoinOperator::new(left, right, left_key, right_key, anti)?.with_null_aware(null_aware);
     if let Some(residual) = residual {
         operator = operator.with_residual(residual)?;
     }
@@ -2299,6 +2390,7 @@ pub struct PartitionedSemiJoin {
     left_key: Expr,
     right_key: Expr,
     anti: bool,
+    null_aware: bool,
     residual: Option<Expr>,
     memory: OperatorMemoryAccount,
     spill: SpillManager,
@@ -2349,6 +2441,7 @@ impl PartitionedSemiJoin {
             left_key,
             right_key,
             anti,
+            null_aware: true,
             residual,
             memory,
             spill,
@@ -2359,6 +2452,11 @@ impl PartitionedSemiJoin {
             active: None,
             metrics,
         })
+    }
+
+    pub fn with_null_aware(mut self, enabled: bool) -> Self {
+        self.null_aware = enabled;
+        self
     }
 
     fn operator(
@@ -2373,7 +2471,8 @@ impl PartitionedSemiJoin {
             self.left_key.clone(),
             self.right_key.clone(),
             self.anti,
-        )?;
+        )?
+        .with_null_aware(self.null_aware);
         if let Some(residual) = &self.residual {
             operator = operator.with_residual(residual.clone())?;
         }
@@ -2648,6 +2747,18 @@ mod tests {
     };
     use kaveon_core::{MemoryAdmissionController, QueryMemoryPool};
     use std::collections::HashMap;
+
+    #[test]
+    fn spill_mode_defaults_to_disk_and_rejects_unknown_values() {
+        assert_eq!(spill_mode(None).unwrap(), SpillMode::Disk);
+        assert_eq!(spill_mode(Some("disk")).unwrap(), SpillMode::Disk);
+        assert_eq!(spill_mode(Some("DISK-ONLY")).unwrap(), SpillMode::Disk);
+        assert_eq!(spill_mode(Some("memory")).unwrap(), SpillMode::Memory);
+        assert_eq!(spill_mode(Some("Memory-Only")).unwrap(), SpillMode::Memory);
+        let error = spill_mode(Some("memroy")).unwrap_err().to_string();
+        assert!(error.contains("KAVEON_HASH_SPILL_MODE"), "{error}");
+        assert!(error.contains("memroy"), "{error}");
+    }
 
     #[test]
     fn projected_repeat_uses_string_schema_and_query_expansion_budget() {
@@ -3315,6 +3426,79 @@ mod tests {
             1_700_000
         );
         assert_eq!(disk.snapshot().peak_bytes, 0);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn array_agg_survives_spill_repartition_and_reload() {
+        let row_count = 1_024_i64;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("group_id", DataType::Int64, false),
+            Field::new("value", DataType::Int64, false),
+            Field::new("sort_key", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from_iter_values(
+                    (0..row_count).map(|row| row % 16),
+                )),
+                Arc::new(Int64Array::from_iter_values(0..row_count)),
+                Arc::new(Int64Array::from_iter_values(
+                    (0..row_count).map(|row| row_count - row),
+                )),
+            ],
+        )
+        .unwrap();
+        let pool = QueryMemoryPool::new("array-agg-spill-reload", 2 * 1024 * 1024).unwrap();
+        let disk = spill();
+        let mut array_agg = AggExpr::new(AggFunc::ArrayAgg, "value");
+        array_agg.array_agg_order_by = Some(vec![("sort_key".into(), true, false)]);
+        let mut aggregate = PartitionedHashAggregate::new(
+            Box::new(Input {
+                schema,
+                batches: vec![batch].into(),
+            }),
+            vec!["group_id".into()],
+            vec![array_agg],
+            pool.operator("partitioned-array-aggregate").unwrap(),
+            disk.clone(),
+            16,
+        )
+        .unwrap();
+        // Force the bounded-prefix path to repartition this otherwise small
+        // batch; aggregation then reloads each spilled input run.
+        aggregate.adaptive_bytes = Some(8 * 1024);
+
+        let mut results = std::collections::BTreeMap::new();
+        while let Some(batch) = aggregate.next_batch().unwrap() {
+            let groups = batch
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>();
+            let arrays = batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<arrow::array::ListArray>()
+                .unwrap();
+            for row in 0..batch.num_rows() {
+                let values = arrays
+                    .value(row)
+                    .as_primitive::<arrow::datatypes::Int64Type>()
+                    .values()
+                    .to_vec();
+                results.insert(groups.value(row), values);
+            }
+        }
+
+        assert!(disk.snapshot().runs_written > 0, "input must be spilled");
+        assert_eq!(disk.snapshot().current_bytes, 0, "spill files are cleaned");
+        assert_eq!(results.len(), 16);
+        for group in 0..16_i64 {
+            let mut expected = (group..row_count).step_by(16).collect::<Vec<_>>();
+            expected.reverse(); // sort_key is row_count - row, ascending.
+            assert_eq!(results[&group], expected);
+        }
+        assert!(pool.snapshot().peak_bytes <= pool.snapshot().limit_bytes);
         assert_eq!(pool.snapshot().current_bytes, 0);
     }
 
@@ -4923,6 +5107,41 @@ mod tests {
         };
         assert_eq!(collect_keys(&mut partitioned), collect_keys(&mut reference));
         assert!(spill.snapshot().peak_bytes > 0, "did not spill");
+        assert_eq!(pool.snapshot().current_bytes, 0);
+        assert_eq!(spill.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn scalar_cardinality_assertion_survives_partitioned_spill() {
+        let pool = QueryMemoryPool::new("scalar-spill", 512 * 1024).unwrap();
+        let spill = spill();
+        let mut right = (0..10_000).map(Some).collect::<Vec<_>>();
+        right[1] = Some(0);
+        let mut join = PartitionedHashJoin::new(
+            input(vec![Some(0)], 1),
+            input(right, 500),
+            JoinType::Left,
+            vec![("id".into(), "id".into())],
+            None,
+            None,
+            pool.operator("scalar-join").unwrap(),
+            spill.clone(),
+            16,
+        )
+        .unwrap()
+        .with_single_match_assertion(true);
+
+        let error = join
+            .next_batch()
+            .expect_err("two matches violate scalar cardinality");
+        assert!(
+            matches!(error, KaveonError::ScalarSubqueryMultipleRows),
+            "expected the stable Trino scalar cardinality error, got {error}"
+        );
+        assert!(
+            spill.snapshot().runs_written > 0,
+            "test did not exercise spill"
+        );
         assert_eq!(pool.snapshot().current_bytes, 0);
         assert_eq!(spill.snapshot().current_bytes, 0);
     }

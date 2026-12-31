@@ -53,8 +53,31 @@ NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "n
 _QUERY_CACHE: dict[str, dict] = {}
 _QUERY_CACHE_LOCK = threading.Lock()
 
-def _cache_key(database: str, sql_text: str) -> str:
-    return hashlib.sha256(f"{database}\x00{sql_text}".encode()).hexdigest()
+def _cache_key(database: str, sql_text: str, *, actor: str = "", role: str = "",
+               source_fingerprint: str = "", row_limit: int | None = None) -> str:
+    """Key a result by its caller-visible execution scope and output bound."""
+    scope = json.dumps(
+        [database, sql_text, actor, role, source_fingerprint, row_limit],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+
+def _registered_source_cache_digest(database: str, actor: str, role: str) -> str:
+    """Revalidate a registered source before serving its cached query result.
+
+    The full resolved source includes credentials. It is hashed immediately and
+    only the digest enters the cache key; neither the credential nor the source
+    endpoint is retained in the result-cache entry.
+    """
+    source_definition = pool._resolve_data_source(database, actor, role)
+    if source_definition is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No active data source named '{database}'. Register it under Sources, or name an Engine catalog.",
+        )
+    canonical = json.dumps(source_definition, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 def _cache_get(key: str, ttl: int) -> dict | None:
     with _QUERY_CACHE_LOCK:
@@ -77,11 +100,14 @@ def _cache_set(key: str, result: dict) -> None:
 _ASYNC_JOBS: dict[str, dict] = {}
 _ASYNC_JOBS_LOCK = threading.Lock()
 
-def _async_job_run(job_id: str, data: SqlExecuteBody, user_id: str) -> None:
+def _async_job_run(
+    job_id: str, data: SqlExecuteBody, user_id: str, role: str = "Analyst"
+) -> None:
     with _ASYNC_JOBS_LOCK:
         job = _ASYNC_JOBS.get(job_id)
         if not user_id or not job or job.get("owner") != user_id or job.get("status") != "running":
             return
+        cancel_event = job.setdefault("cancel_event", threading.Event())
 
     def finish(outcome: dict) -> None:
         with _ASYNC_JOBS_LOCK:
@@ -92,7 +118,23 @@ def _async_job_run(job_id: str, data: SqlExecuteBody, user_id: str) -> None:
 
     start_time = int(time.time() * 1000)
     try:
-        result = pool.execute_query(data.sql_text, data.database)
+        # Keep detached SQL on the same registered-source boundary and result
+        # contract as synchronous execution. The actor is required to resolve
+        # a KaveonDB source after the legacy metadata store is retired.
+        hard_limit = (
+            min(max(1, int(data.row_limit)), MAX_RESULT_ROWS)
+            if data.row_limit else MAX_RESULT_ROWS
+        )
+        if (data.chart_type or "").lower() in GEOGRAPHIC_CHART_TYPES:
+            hard_limit = min(hard_limit, MAX_GEOGRAPHIC_ROWS)
+        result = execute_registered_source(
+            data.sql_text,
+            data.database,
+            max_rows=hard_limit,
+            cancel_event=cancel_event,
+            actor=user_id,
+            role=role,
+        )
         duration_ms = int(time.time() * 1000) - start_time
         resolved_tables = data.tables_used or json.dumps(
             extract_tables_from_sql(data.sql_text)
@@ -113,6 +155,7 @@ def _async_job_run(job_id: str, data: SqlExecuteBody, user_id: str) -> None:
             "columns": result.get("columns") or [],
             "rows": result.get("rows") or [],
             "duration_ms": duration_ms,
+            "truncated": bool(result.get("truncated")),
         })
     except Exception as e:
         duration_ms = int(time.time() * 1000) - start_time
@@ -680,8 +723,24 @@ def execute_sql(data: SqlExecuteBody, response: Response, ctx: UserContext = Dep
         **({} if dataset_id is None else {"datasetId": int(dataset_id)}),
     })
 
-    # Return cached result immediately when available (dashboard-chart queries)
-    ck = _cache_key(database, sql_text)
+    # Bound the source result before looking in the cache. The limit is part of
+    # the key so a result fetched under a larger limit cannot escape a smaller
+    # caller's requested bound.
+    hard_limit = min(max(1, int(row_limit)), MAX_RESULT_ROWS) if row_limit else MAX_RESULT_ROWS
+    if (chart_type or "").lower() in GEOGRAPHIC_CHART_TYPES:
+        hard_limit = min(hard_limit, MAX_GEOGRAPHIC_ROWS)
+
+    # A cached result must not bypass source deactivation, source changes, or
+    # caller scoping. Resolve the registered source before every external cache
+    # lookup; the secret itself contributes only through a one-way digest.
+    source_fingerprint = (
+        _registered_source_cache_digest(database, ctx.email, ctx.role)
+        if use_cache else ""
+    )
+    ck = _cache_key(
+        database, sql_text, actor=ctx.email, role=ctx.role,
+        source_fingerprint=source_fingerprint, row_limit=hard_limit,
+    )
     if use_cache:
         cached = _cache_get(ck, cache_ttl)
         if cached is not None:
@@ -703,15 +762,6 @@ def execute_sql(data: SqlExecuteBody, response: Response, ctx: UserContext = Dep
             }
 
     start_time = int(time.time() * 1000)
-    # The result is bounded at the source: 5,000 rows is the most any Studio
-    # surface renders, and an unbounded SELECT over a large table must never
-    # be materialised in the API.
-    hard_limit = min(max(1, int(row_limit)), MAX_RESULT_ROWS) if row_limit else MAX_RESULT_ROWS
-    # A map is bounded by its own features, not by what a table can scroll. An
-    # explicit row_limit from the chart still wins when it is lower -- this
-    # only lowers the ceiling, it never raises one the caller asked for.
-    if (chart_type or "").lower() in GEOGRAPHIC_CHART_TYPES:
-        hard_limit = min(hard_limit, MAX_GEOGRAPHIC_ROWS)
     try:
         result = execute_registered_source(
             sql_text,
@@ -792,14 +842,16 @@ def execute_sql_async(
     sql_execute_limiter.check(user)
     job_id = str(uuid.uuid4())
     with _ASYNC_JOBS_LOCK:
-        _ASYNC_JOBS[job_id] = {"status": "running", "owner": user}
+        _ASYNC_JOBS[job_id] = {
+            "status": "running", "owner": user, "cancel_event": threading.Event(),
+        }
         # Evict completed jobs older than 10 minutes
         now = time.time()
         stale = [k for k, v in list(_ASYNC_JOBS.items())
                  if v.get("status") != "running" and v.get("finished_at", now) < now - 600]
         for k in stale[:100]:
             _ASYNC_JOBS.pop(k, None)
-    background_tasks.add_task(_async_job_run, job_id, data, user)
+    background_tasks.add_task(_async_job_run, job_id, data, user, ctx.role)
     return {"job_id": job_id}
 
 
@@ -810,17 +862,23 @@ def get_async_job(job_id: str, ctx: UserContext = Depends(require_user_context))
         job = _ASYNC_JOBS.get(job_id)
         if not ctx.email or not job or job.get("owner") != ctx.email:
             raise HTTPException(status_code=404, detail="Job not found")
-        return {key: value for key, value in job.items() if key != "owner"}
+        return {
+            key: value for key, value in job.items()
+            if key not in {"owner", "cancel_event"}
+        }
 
 
 @router.delete("/sql/async/{job_id}")
 @allowed_in_demo
 def cancel_async_job(job_id: str, ctx: UserContext = Depends(require_user_context)):
-    """Discard the owner's job/result; an in-flight database call may still finish."""
+    """Signal driver cancellation when supported and discard the owner's job/result."""
     with _ASYNC_JOBS_LOCK:
         job = _ASYNC_JOBS.get(job_id)
         if not ctx.email or not job or job.get("owner") != ctx.email:
             raise HTTPException(status_code=404, detail="Job not found")
+        cancel_event = job.get("cancel_event")
+        if cancel_event is not None:
+            cancel_event.set()
         del _ASYNC_JOBS[job_id]
     return {"ok": True}
 
@@ -878,10 +936,23 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
     schema = dataset.get("schema_name") or None
     if not schema:
         raise HTTPException(status_code=400, detail="Engine dataset is missing schema_name")
-    # Dashboard charts opt into the bounded API result cache.  The Engine
-    # execution path must honor the same contract as the legacy SQL path;
-    # otherwise every dashboard refresh reruns identical distributed work.
-    cache_key = _cache_key(source["engine_catalog"], data.sql_text)
+    # Keep the same output ceiling in the key as execution. A result cached for
+    # one dataset/schema, principal, role, or row bound must not be replayed in
+    # another caller's context.
+    hard_limit = (min(max(1, int(data.row_limit)), MAX_RESULT_ROWS)
+                  if data.row_limit else MAX_RESULT_ROWS)
+    if (data.chart_type or "").lower() in GEOGRAPHIC_CHART_TYPES:
+        hard_limit = min(hard_limit, MAX_GEOGRAPHIC_ROWS)
+    engine_scope = json.dumps(
+        [source.get("id"), source["engine_catalog"], data.dataset_id, schema],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    engine_fingerprint = hashlib.sha256(engine_scope.encode("utf-8")).hexdigest()
+    cache_key = _cache_key(
+        source["engine_catalog"], data.sql_text,
+        actor=ctx.email, role=ctx.role,
+        source_fingerprint=engine_fingerprint, row_limit=hard_limit,
+    )
     cache_ttl = data.cache_ttl or 300
     if data.use_cache and not settings.KAVEON_ENTRA_APP_ROLES:
         cached = _cache_get(cache_key, cache_ttl)
@@ -929,19 +1000,8 @@ def execute_engine_sql(data: SqlExecuteBody, response: Response, ctx: UserContex
     columns, rows = _engine_result_rows(result)
     if finished is not None:
         columns, rows = finished
-    # The same ceiling the legacy path applies at the source: 5,000 rows is the
-    # most any Studio surface renders, and an unbounded SELECT over a large
-    # table must never be materialised in the API. This path had no ceiling at
-    # all unless the caller sent one, so the two execution routes disagreed
-    # about the size of a result for the same chart — and a statement over a
-    # 500M-row table could return every row it matched through the API process
-    # and the response cache behind it.
-    hard_limit = (min(max(1, int(data.row_limit)), MAX_RESULT_ROWS)
-                  if data.row_limit else MAX_RESULT_ROWS)
-    # And the same map-sized ceiling, for the same reason: the two execution
-    # routes must not disagree about how large a map result is.
-    if (data.chart_type or "").lower() in GEOGRAPHIC_CHART_TYPES:
-        hard_limit = min(hard_limit, MAX_GEOGRAPHIC_ROWS)
+    # The result already came from Engine; bound only what Studio retains and
+    # sends to its client, and keep that same bound in the cache key above.
     truncated = len(rows) > hard_limit
     rows = rows[:hard_limit]
     approximate = _engine_approximate(result)

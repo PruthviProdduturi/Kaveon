@@ -41,6 +41,10 @@ class GeographicExecutionBoundTests(unittest.TestCase):
         # the path these ceilings apply to. There is no retirement flag now.
         with patch.object(sql, "_engine_source_for_catalog", return_value=None), \
              patch.object(sql, "assert_no_platform_tables"), \
+             patch.object(sql.pool, "_resolve_data_source", return_value={
+                 "id": "source-warehouse", "type": "fabric_sql",
+                 "database_name": "warehouse", "connection_string": "Server=warehouse",
+             }), \
              patch.object(sql.sql_execute_limiter, "check"), \
              patch.object(sql.history_svc, "create_history"), \
              patch.object(sql.pool, "execute_query", return_value=result) as execute:

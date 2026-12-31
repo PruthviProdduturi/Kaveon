@@ -569,8 +569,24 @@ pub async fn upload_chunks(
 fn retryable_exchange_request_error(error: &ExchangeError) -> bool {
     matches!(
         error,
-        ExchangeError::Transport(_) | ExchangeError::HttpStatus(500..=599)
+        ExchangeError::Transport(_)
+            | ExchangeError::HttpStatus(500..=599)
+            | ExchangeError::HttpStatusWithBody {
+                status: 500..=599,
+                ..
+            }
     )
+}
+
+const MAX_EXCHANGE_ERROR_BODY_CHARS: usize = 512;
+
+fn exchange_http_error(status: u16, body: &str) -> ExchangeError {
+    let body = body
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+        .take(MAX_EXCHANGE_ERROR_BODY_CHARS)
+        .collect::<String>();
+    ExchangeError::HttpStatusWithBody { status, body }
 }
 
 async fn upload_exchange_body_with_retry(
@@ -582,21 +598,23 @@ async fn upload_exchange_body_with_retry(
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let result = client
+        let response = client
             .post(url)
             .bearer_auth(token)
             .header(header::CONTENT_TYPE.as_str(), EXCHANGE_MEDIA_TYPE)
             .body(body.clone())
             .send()
             .await
-            .map_err(|error| ExchangeError::Transport(error.to_string()))
-            .and_then(|response| {
-                if response.status().is_success() {
-                    Ok(())
-                } else {
-                    Err(ExchangeError::HttpStatus(response.status().as_u16()))
-                }
-            });
+            .map_err(|error| ExchangeError::Transport(error.to_string()));
+        let result = match response {
+            Ok(response) if response.status().is_success() => Ok(()),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
+                Err(exchange_http_error(status, &body))
+            }
+            Err(error) => Err(error),
+        };
         match result {
             Ok(()) => return Ok(()),
             Err(error)
@@ -621,19 +639,21 @@ pub async fn fetch_payload(
     let mut attempt = 0;
     let response = loop {
         attempt += 1;
-        let result = client
+        let response = client
             .get(&url)
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|error| ExchangeError::Transport(error.to_string()))
-            .and_then(|response| {
-                if response.status().is_success() {
-                    Ok(response)
-                } else {
-                    Err(ExchangeError::HttpStatus(response.status().as_u16()))
-                }
-            });
+            .map_err(|error| ExchangeError::Transport(error.to_string()));
+        let result = match response {
+            Ok(response) if response.status().is_success() => Ok(response),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
+                Err(exchange_http_error(status, &body))
+            }
+            Err(error) => Err(error),
+        };
         match result {
             Ok(response) => break response,
             Err(error)
@@ -665,7 +685,9 @@ pub async fn release_exchange(
         .await
         .map_err(|error| ExchangeError::Transport(error.to_string()))?;
     if !response.status().is_success() {
-        return Err(ExchangeError::HttpStatus(response.status().as_u16()));
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        return Err(exchange_http_error(status, &body));
     }
     Ok(())
 }
@@ -1316,6 +1338,7 @@ pub enum ExchangeError {
     QueryFinished,
     Transport(String),
     HttpStatus(u16),
+    HttpStatusWithBody { status: u16, body: String },
 }
 
 impl Display for ExchangeError {
@@ -1368,6 +1391,15 @@ impl Display for ExchangeError {
             Self::Transport(reason) => write!(formatter, "exchange transport error: {reason}"),
             Self::HttpStatus(status) => {
                 write!(formatter, "exchange endpoint returned HTTP {status}")
+            }
+            Self::HttpStatusWithBody { status, body } if body.is_empty() => {
+                write!(formatter, "exchange endpoint returned HTTP {status}")
+            }
+            Self::HttpStatusWithBody { status, body } => {
+                write!(
+                    formatter,
+                    "exchange endpoint returned HTTP {status}: {body}"
+                )
             }
         }
     }
@@ -1830,6 +1862,12 @@ mod tests {
         assert!(retryable_exchange_request_error(
             &ExchangeError::HttpStatus(599)
         ));
+        assert!(retryable_exchange_request_error(
+            &ExchangeError::HttpStatusWithBody {
+                status: 507,
+                body: "exchange buffer exceeded".into(),
+            }
+        ));
         assert!(!retryable_exchange_request_error(
             &ExchangeError::HttpStatus(404)
         ));
@@ -1883,6 +1921,111 @@ mod tests {
         .await;
         assert!(result.is_ok());
         assert_eq!(attempts.load(Ordering::Acquire), 3);
+        let _ = shutdown.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_preserves_bounded_worker_error_body() {
+        let app = Router::new().route(
+            "/v1/internal/exchange",
+            post(|| async {
+                (
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "exchange buffer exceeded: 4 bytes",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, shutdown_signal) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_signal.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let error = upload_exchange_body_with_retry(
+            &reqwest::Client::new(),
+            &format!("http://{address}/v1/internal/exchange"),
+            "token",
+            Bytes::from_static(b"chunk"),
+        )
+        .await
+        .expect_err("a 507 response is surfaced after bounded retries");
+        assert_eq!(
+            error.to_string(),
+            "exchange endpoint returned HTTP 507: exchange buffer exceeded: 4 bytes"
+        );
+
+        let _ = shutdown.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_retry_after_lost_ack_does_not_duplicate_exchange_bytes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Model the ambiguous case where the receiver committed a chunk but
+        // its acknowledgement was lost. The sender must retry the same chunk;
+        // receiver idempotence must keep both the logical payload and its
+        // bounded-byte accounting exact.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(ExchangeStore::default());
+        let app = Router::new()
+            .route(
+                "/v1/internal/exchange",
+                post(
+                    |State((attempts, store)): State<(Arc<AtomicUsize>, Arc<ExchangeStore>)>,
+                     body: Bytes| async move {
+                        let decoded = match ExchangeChunk::decode(&body, limits()) {
+                            Ok(chunk) => chunk,
+                            Err(_) => return StatusCode::BAD_REQUEST,
+                        };
+                        if store.insert(decoded).is_err() {
+                            return StatusCode::CONFLICT;
+                        }
+                        let attempt = attempts.fetch_add(1, Ordering::AcqRel);
+                        if attempt == 0 {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::ACCEPTED
+                        }
+                    },
+                ),
+            )
+            .with_state((Arc::clone(&attempts), Arc::clone(&store)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, shutdown_signal) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_signal.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let chunk = chunk_for(identity());
+        let expected_bytes = chunk.payload.len();
+        upload_chunks(
+            &reqwest::Client::new(),
+            &format!("http://{address}"),
+            "token",
+            std::slice::from_ref(&chunk),
+            limits(),
+        )
+        .await
+        .expect("the retry after the lost acknowledgement succeeds");
+
+        assert_eq!(attempts.load(Ordering::Acquire), 2);
+        assert_eq!(store.get(&identity()).unwrap(), vec![chunk]);
+        assert_eq!(store.buffered_bytes().unwrap(), expected_bytes);
+
         let _ = shutdown.send(());
         server.await.unwrap();
     }

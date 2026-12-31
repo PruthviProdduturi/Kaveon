@@ -2,27 +2,32 @@ trino:
   image:
     repository: trinodb/trino
     digest: sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534
-  workers: 3
+  workers: 2
   serviceAccountName: kaveon-engine
   coordinator:
     # Park the reference engine by default. Qualification workflows explicitly
     # set replicas while a leased run is active and restore this value after.
     replicas: 0
     nodeSelector:
-      kubernetes.azure.com/agentpool: system
+      workload: kaveon-benchmark-coordinator
     resources:
       requests: {cpu: "500m", memory: 1Gi, ephemeral-storage: 2Gi}
       limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 8Gi}
   worker:
     replicas: 0
     nodeSelector:
-      workload: kaveon-worker
+      workload: kaveon-benchmark-worker
     resources:
       requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 4Gi}
       limits: {cpu: "3", memory: 6Gi, ephemeral-storage: 20Gi}
   storage:
     account: ""
     container: silver
+    # Optional cross-tenant workload identity target. The AKS webhook still
+    # supplies the projected service-account token; these values select the
+    # Entra app and tenant that federate with it for the external lake.
+    workloadIdentityClientId: ""
+    workloadIdentityTenantId: ""
   # A read-only Hive catalog over the same Parquet objects the OpenSource
   # Kaveon catalog reads, so the product corpus's live SQL can be timed on
   # Trino during a leased window. External tables are declared from
@@ -43,6 +48,7 @@ trino:
   memory:
     workerHeap: 5G
     queryPerNode: 3GB
+    heapHeadroomPerNode: 1GB
     # The coordinator runs no tasks; its 3G heap only has to satisfy Trino's
     # per-node + headroom check.
     coordinatorQueryPerNode: 1GB
@@ -59,18 +65,28 @@ runner:
   runId: ""
   manifestConfigMap: kaveon-trino-benchmark-manifest
   resultsClaim: kaveon-trino-benchmark-results
-  credentialsSecret: kaveon-engine-auth
-  tlsSecret: kaveon-engine-tls
+  credentialsSecret: kaveon-benchmark-engine-engine-auth
+  tlsSecret: kaveon-benchmark-engine-engine-tls
   trinoTlsSecret: kaveon-trino-benchmark-tls
   trinoAuthSecret: kaveon-trino-benchmark-auth
+  trinoReferenceVersion: "483"
+  production:
+    url: https://kaveon-coordinator.kaveon.svc.cluster.local:8080
+    credentialsSecret: kaveon-engine-auth
+    tlsSecret: kaveon-engine-tls
   kaveon:
-    coordinatorStatefulSet: kaveon-coordinator
-    workerStatefulSet: kaveon-worker
-    service: kaveon-coordinator
+    coordinatorStatefulSet: kaveon-benchmark-engine-coordinator
+    workerStatefulSet: kaveon-benchmark-engine-worker
+    service: kaveon-benchmark-engine-coordinator
     expectedImageDigest: ""
     workloadIdentityReference: kaveon-test-reader
+    # When Kaveon reads a lake in another Entra tenant, the runner must
+    # exchange the same projected service-account assertion for this identity
+    # before verifying the exact ADLS objects used by the benchmark.
+    externalLakeClientId: ""
+    externalLakeTenantId: ""
   policy:
-    workerCount: 3
+    workerCount: 2
     warmups: 5
     repetitionsPerRound: 5
     rounds: 6

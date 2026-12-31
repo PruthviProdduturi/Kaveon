@@ -3,16 +3,16 @@ import { Callout, PageHeader, Pager } from "../../../../components/docs/prose";
 export const metadata = { title: "Distributed Runtime" };
 
 export default function DistributedRuntimeDocs() { return <div className="docs-prose">
-  <PageHeader eyebrow="Engine" title="Distributed runtime" lead="Kaveon Engine divides supported queries into stages, executes fragments on workers, and moves bounded Arrow partitions between them." />
+  <PageHeader eyebrow="Kaveon Engine" title="Distributed runtime" lead="Kaveon Engine divides supported queries into stages, executes fragments on workers, and moves bounded Arrow partitions between them." />
 
   <h2>Available execution shapes</h2>
-  <table><thead><tr><th>Shape</th><th>Current behavior</th><th>Boundary</th></tr></thead><tbody>
+  <div className="engine-table-scroll"><table><thead><tr><th>Shape</th><th>Current behavior</th><th>Boundary</th></tr></thead><tbody>
     <tr><td>Scan, filter, project</td><td>Parallel scans with projection, predicate pushdown, deterministic splits, and row-group/file pruning where metadata permits.</td><td>Pruning depends on predicate form and file metadata; storage-provider faults and large-cluster behavior require separate qualification.</td></tr>
     <tr><td>Aggregates and distinct</td><td>Workers build partial states; final stages merge exact supported states. High-cardinality paths can partition or spill within configured limits.</td><td>Skew, disk exhaustion, and prolonged resource pressure are outside the documented guarantee.</td></tr>
     <tr><td>Joins</td><td>Supported joins use hash repartition or bounded broadcast plans. Join type and predicates determine which plans are valid.</td><td>Join distribution is shape- and statistics-dependent; skew and sustained mixed load require separate qualification.</td></tr>
     <tr><td>Sort and TopN</td><td>Partial and final operators reduce data before global ordering; bounded external runs are available when spill is configured.</td><td>Spill depends on available disk and configured quotas; disk faults and exhaustion need separate qualification.</td></tr>
     <tr><td>Windows and set operations</td><td>Supported partitions and set shapes are planned across stages where the planner can preserve their semantics.</td><td>Only documented combinations are available; mixed-key and fully parallel window shapes remain bounded.</td></tr>
-  </tbody></table>
+  </tbody></table></div>
 
   <h2>Query flow</h2>
   <p>The coordinator resolves a pinned catalog snapshot and builds a validated stage graph. Workers execute fragments against those immutable inputs. Exchanges partition Arrow batches by join or grouping keys; a final stage merges results when global ordering or aggregation requires it. A bounded broadcast plan is used only when the build side fits its memory contract.</p>
@@ -34,5 +34,5 @@ export default function DistributedRuntimeDocs() { return <div className="docs-p
   </ul>
 
   <Callout type="warn">A distributed operator is not automatically a production-scale capability. Scale and reliability claims must name the workload shape, resource envelope, storage path, and failure conditions that were qualified.</Callout>
-  <Pager prev={{ href: "/docs/engine/sql", title: "Engine SQL" }} next={{ href: "/docs/engine/storage", title: "Storage & Catalogs" }} />
+  <Pager prev={{ href: "/docs/engine/optimizer", title: "Query optimization" }} next={{ href: "/docs/engine/caching", title: "Result caching" }} />
 </div>; }

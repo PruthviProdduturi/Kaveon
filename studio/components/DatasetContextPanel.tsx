@@ -110,7 +110,10 @@ export function DatasetContextPanel({ datasetId, dlm, className }: {
   const cols = artifact?.manifest?.columns ?? [];
   const dims = cols.filter((c) => c.is_dimension).map((c) => c.name).filter(Boolean) as string[];
   const metrics = (artifact?.manifest?.metrics ?? []).map((m) => m.name).filter(Boolean) as string[];
-  const hasContext = (state === "ready" || state === "generating") && !!artifact;
+  // Keep the last successfully read artifact visible during a refresh or
+  // transient API failure. A loading state is not evidence that context was
+  // deleted from durable storage.
+  const hasContext = !!artifact && state !== "none";
 
   const rowCounts = artifact?.stats_rollup?.row_counts || {};
   const maxRows = Math.max(0, ...Object.values(rowCounts));
@@ -118,6 +121,10 @@ export function DatasetContextPanel({ datasetId, dlm, className }: {
   const estimatedAnswers = metrics.length * (1 + dims.length + comboCount(dims.length));
 
   const handleRegenClick = () => {
+    if (state === "unavailable") {
+      void dlm.reload();
+      return;
+    }
     if (hasContext) {
       setShowConfirm(true);
     } else {
@@ -153,8 +160,10 @@ export function DatasetContextPanel({ datasetId, dlm, className }: {
           {state !== "loading" && (
             <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, color: "var(--text-muted)" }}>
               {hasContext
-                ? `Built ${fmtBuilt(gen?.built_at || artifact?.built_at)} · ${compact(gen?.values_indexed ?? artifact?.values_indexed)} values · ${compact(gen?.answers_precomputed)} precomputed answers`
-                : "Not built. Generate to answer questions from precomputed results, with no live database query."}
+                ? `Built ${fmtBuilt(gen?.built_at || artifact?.built_at)} · ${compact(gen?.values_indexed ?? artifact?.values_indexed)} values · ${compact(gen?.answers_precomputed)} precomputed answers${state === "unavailable" ? " · Last status read failed; showing the last loaded context." : ""}`
+                : state === "unavailable"
+                  ? dlm.error || "Compiled context could not be read. Retry the status check."
+                  : "Not built. Generate to answer questions from precomputed results, with no live database query."}
             </span>
           )}
           <button
@@ -164,7 +173,7 @@ export function DatasetContextPanel({ datasetId, dlm, className }: {
             style={{ marginLeft: "auto", flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6, height: 26, padding: "0 12px", background: "var(--accent)", color: "#fff", border: "none", borderRadius: 7, cursor: state === "generating" || state === "loading" ? "default" : "pointer", fontSize: 12, fontWeight: 600, opacity: state === "generating" || state === "loading" ? 0.6 : 1 }}
           >
             <i className={`fas ${state === "generating" ? "fa-spinner fa-spin" : "fa-bolt"}`} aria-hidden="true" style={{ fontSize: 10 }} />
-            {state === "generating" ? "Generating" : hasContext ? "Regenerate" : "Generate"}
+            {state === "generating" ? "Generating" : state === "unavailable" ? "Retry" : hasContext ? "Regenerate" : "Generate"}
           </button>
         </div>
 

@@ -1,6 +1,16 @@
 target
 **/target
+target-*
+**/target-*
 .git
 **/*.log
+# Local runtime state must not enter the build context or builder cache.
+kaveon-catalog.db*
+query-history.jsonl*
+audit
+.pytest_cache
+qualification
 qualification/venv
 qualification/**/__pycache__
+tmp
+**/tmp

@@ -145,6 +145,26 @@ impl ScalarValue {
             (ScalarValue::Int64(value), DataType::Float32 | DataType::Float64) => {
                 ScalarValue::Float64(*value as f64)
             }
+            (ScalarValue::Int64(value), DataType::Decimal128(precision, scale)) => {
+                let unscaled = if *scale >= 0 {
+                    10_i128
+                        .checked_pow(u32::from(*scale as u8))
+                        .and_then(|factor| i128::from(*value).checked_mul(factor))
+                } else {
+                    10_i128
+                        .checked_pow(u32::from(scale.unsigned_abs()))
+                        .filter(|factor| i128::from(*value) % factor == 0)
+                        .map(|factor| i128::from(*value) / factor)
+                };
+                unscaled.map_or_else(
+                    || self.clone(),
+                    |value| ScalarValue::Decimal128 {
+                        value,
+                        precision: *precision,
+                        scale: *scale,
+                    },
+                )
+            }
             (
                 ScalarValue::Decimal128 { value, scale, .. },
                 DataType::Float32 | DataType::Float64,
@@ -285,6 +305,28 @@ mod coercion_tests {
         assert_eq!(
             ScalarValue::Int64(24).coerced_for(&DataType::Float32),
             ScalarValue::Float64(24.0)
+        );
+        assert_eq!(
+            ScalarValue::Int64(24).coerced_for(&DataType::Decimal128(15, 2)),
+            ScalarValue::Decimal128 {
+                value: 2_400,
+                precision: 15,
+                scale: 2,
+            }
+        );
+        assert_eq!(
+            ScalarValue::Int64(1_200).coerced_for(&DataType::Decimal128(5, -2)),
+            ScalarValue::Decimal128 {
+                value: 12,
+                precision: 5,
+                scale: -2,
+            }
+        );
+        // Do not change the literal when the negative target scale would
+        // require rounding; the storage validator will reject that shape.
+        assert_eq!(
+            ScalarValue::Int64(1_201).coerced_for(&DataType::Decimal128(5, -2)),
+            ScalarValue::Int64(1_201)
         );
         assert_eq!(
             ScalarValue::Decimal128 {

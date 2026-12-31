@@ -255,12 +255,13 @@ def _run(origin, sql, *, kaveon, token=None, auth=None, verify=True):
                 rows = cursor.fetchall()
             except TrinoQueryError as exc:
                 error = {"name": exc.error_name, "code": exc.error_code, "type": exc.error_type}
-                if exc.error_name == "DIVISION_BY_ZERO":
-                    # Engines phrase this consistently classified failure
-                    # differently (e.g. "Division by zero" vs Arrow's
-                    # "arrow: Divide by zero error"). Keep the contract
-                    # exact while normalizing only that known wording.
-                    error["message_normalized"] = normalize_error_message(exc.message)
+                if exc.error_name in {"DIVISION_BY_ZERO", "NUMERIC_VALUE_OUT_OF_RANGE"}:
+                    # Engines phrase these consistently classified errors
+                    # differently. Normalize only the stable public messages
+                    # the fixture explicitly qualifies, not arbitrary details.
+                    normalized = normalize_error_message(exc.message)
+                    if exc.error_name == "DIVISION_BY_ZERO" or normalized == "decimal overflow":
+                        error["message_normalized"] = normalized
                 return {"error": error}
             except TrinoDataError as exc:
                 # Keep protocol-value decoding failures in the report instead
@@ -331,7 +332,15 @@ def json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return encode(value)
     if isinstance(value, dict):
-        return {key: json_safe(item) for key, item in value.items()}
+        # JSON object keys are strings, but Trino MAP keys may be any scalar
+        # type (including DECIMAL). Keeping such a map as a Python dict makes
+        # report serialization fail for Decimal keys and silently stringifies
+        # integer keys. Use an ordered entry representation whenever a key is
+        # not already a string so both the value and the key's type survive.
+        if all(isinstance(key, str) for key in value):
+            return {key: json_safe(item) for key, item in value.items()}
+        return {"map_entries": [[json_safe(key), json_safe(item)]
+                                 for key, item in value.items()]}
     if isinstance(value, (list, tuple)):
         return [json_safe(item) for item in value]
     return value
@@ -370,7 +379,7 @@ def equivalent(left, right):
 
 
 def normalize_error_message(message):
-    """Normalize known division-by-zero wording without hiding other detail."""
+    """Normalize qualified arithmetic diagnostics without hiding other detail."""
     normalized = " ".join(str(message).strip().casefold().split())
     normalized = re.sub(r"^arrow:\s*", "", normalized)
     normalized = re.sub(r"\s+error[.!]?$", "", normalized)

@@ -144,6 +144,11 @@ CLAUDE.md
 
 # Native Engine local catalog and SQLite sidecars
 engine/kaveon-catalog.db*
+# Root-level local Engine state (catalog, SQLite sidecars, histories, and cursors)
+/kaveon-catalog.db*
+**/query-history.jsonl*
+/audit/catalog.cursor
+/engine/audit/catalog.cursor
 
 .vercel
 .env*
@@ -179,3 +184,6 @@ infra/oci/*.tfstate*
 # Local operator notes and generated qualification reports
 /.local/tracking/
 /docs/qualification/
+
+# Generated local 504M-row qualification fixture (keep out of Git)
+/qualification-lake/

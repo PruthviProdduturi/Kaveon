@@ -65,7 +65,11 @@ coordinator:
   # Engine's headroom (max(256 MiB, 15 %)); the Engine reads the cgroup limit
   # itself, so KAVEON_PROCESS_MEMORY_LIMIT_BYTES is deliberately not set.
   memory:
-    # KAVEON_QUERY_MEMORY_LIMIT_BYTES: 4 GiB per admitted query.
+    # Typical statement reservation. With 1 GiB by default, four ordinary
+    # statements fit in the 8 GiB admission pool without discarding the larger
+    # ceiling for explicit heavy-query requests.
+    defaultQueryLimitBytes: "1073741824"
+    # KAVEON_QUERY_MEMORY_LIMIT_BYTES is the hard per-statement ceiling.
     queryLimitBytes: "4294967296"
     # KAVEON_MEMORY_ADMISSION_LIMIT_BYTES: 8 GiB across admitted queries,
     # inside the 11 GiB container limit less the Engine's headroom of
@@ -85,7 +89,13 @@ coordinator:
     diskLimitBytes: "25769803776"
     # KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES: 16 GiB, one query's share.
     queryDiskLimitBytes: "17179869184"
+    # KAVEON_EXCHANGE_MAX_ENTRIES: maximum concurrently retained exchange identities.
+    maxEntries: 16384
 workers:
+  # Object-store Delta read-ahead is bounded to exact partial-aggregate
+  # consumers and query-memory reservations. Keep the conservative serial
+  # default until cloud workload qualification selects a better value.
+  objectDeltaParallelReaders: 1
   # One worker per node, and the pool is four. Supported range is 1-4: workers
   # self-register with the coordinator through KAVEON_DISCOVERY_URI, so there
   # is no static peer list and no count baked in anywhere. More than four would
@@ -119,6 +129,9 @@ workers:
   # Engine's headroom. KAVEON_PROCESS_MEMORY_LIMIT_BYTES is not set: the
   # Engine reads its cgroup limit.
   memory:
+    # Default task budget; explicit heavy queries may request more, up to the
+    # per-worker ceiling, subject to the shared admission pool.
+    defaultQueryLimitBytes: "1073741824"
     # KAVEON_QUERY_MEMORY_LIMIT_BYTES: 6 GiB per query per worker.
     queryLimitBytes: "6442450944"
     # KAVEON_MEMORY_ADMISSION_LIMIT_BYTES: 8 GiB across admitted fragments,
@@ -146,6 +159,8 @@ workers:
     diskLimitBytes: "8589934592"
     # KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES: 6 GiB, one query's share.
     queryDiskLimitBytes: "6442450944"
+    # KAVEON_EXCHANGE_MAX_ENTRIES: maximum concurrently retained exchange identities.
+    maxEntries: 16384
   # sizeLimit of the /state emptyDir: catalog, exchange spool and received
   # payload spool. Counts toward the container's ephemeral-storage limit,
   # which is sized so a full /state plus a full /tmp (6Gi) still fits.

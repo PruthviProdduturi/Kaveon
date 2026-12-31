@@ -1987,13 +1987,18 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "arrow",
+ "base64",
+ "chrono",
+ "chrono-tz",
  "criterion",
  "hashbrown 0.15.5",
  "kaveon-core",
  "kaveon-storage",
+ "parquet",
  "regex",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2067,6 +2072,7 @@ dependencies = [
  "serde_json",
  "sqlparser",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -2075,10 +2081,12 @@ version = "0.1.0"
 dependencies = [
  "apache-avro",
  "arrow",
+ "async-trait",
  "bytes",
  "criterion",
  "futures",
  "kaveon-core",
+ "libc",
  "object_store",
  "parquet",
  "serde",
@@ -4750,9 +4758,9 @@ dependencies = [
 
 [[package]]
 name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
+version = "2.2.0+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",

@@ -83,6 +83,9 @@ pub struct SemiJoinOperator {
     left_key: Expr,
     right_key: Expr,
     anti: bool,
+    /// `NOT IN` propagates NULLs from the build set and rejects a NULL
+    /// probe for a non-empty set. `NOT EXISTS` uses ordinary anti semantics.
+    null_aware: bool,
     residual: Option<Residual>,
     build: Option<Build>,
     right_has_null: bool,
@@ -155,6 +158,7 @@ impl SemiJoinOperator {
             left_key,
             right_key,
             anti,
+            null_aware: true,
             residual: None,
             build: None,
             right_has_null: false,
@@ -166,6 +170,11 @@ impl SemiJoinOperator {
 
     pub fn with_memory(mut self, memory: OperatorMemoryAccount) -> Self {
         self.memory = Some(memory);
+        self
+    }
+
+    pub fn with_null_aware(mut self, enabled: bool) -> Self {
+        self.null_aware = enabled;
         self
     }
 
@@ -415,7 +424,7 @@ impl BatchOperator for SemiJoinOperator {
                             Some(facts) => (facts.has_null, !facts.nonempty),
                             None => (self.right_has_null, keys.is_empty()),
                         };
-                        probe_keys(keys, has_null, empty, self.anti, col)?
+                        probe_keys(keys, has_null, empty, self.anti, self.null_aware, col)?
                     }
                     (
                         Build::Rows {
@@ -469,6 +478,7 @@ fn probe_keys(
     right_has_null: bool,
     right_empty: bool,
     anti: bool,
+    null_aware: bool,
     col: ArrayRef,
 ) -> Result<Vec<u32>> {
     // A dictionary column is probed once per distinct value, then every
@@ -505,7 +515,7 @@ fn probe_keys(
             None => col.is_null(row),
         };
         if is_null {
-            if anti && right_empty && !right_has_null {
+            if anti && (!null_aware || (right_empty && !right_has_null)) {
                 indices.push(row as u32);
             }
             continue;
@@ -516,7 +526,7 @@ fn probe_keys(
             }
             _ => keys.contains(&extract_value(col.as_ref(), row)?),
         };
-        if (found && !anti) || (!found && anti && !right_has_null) {
+        if (found && !anti) || (!found && anti && (!null_aware || !right_has_null)) {
             indices.push(row as u32);
         }
     }

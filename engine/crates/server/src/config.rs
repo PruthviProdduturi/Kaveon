@@ -49,6 +49,8 @@ pub struct ServerConfig {
     pub exchange_disk_limit_bytes: u64,
     /// One query's share of the exchange spool.
     pub exchange_query_disk_limit_bytes: u64,
+    /// Maximum number of distinct live disk-exchange identities on this node.
+    pub exchange_max_entries: usize,
     pub node_id: String,
     pub environment: String,
     pub coordinator: bool,
@@ -61,7 +63,13 @@ pub struct ServerConfig {
     pub catalog_database_path: PathBuf,
     pub catalog_admin_token: Option<String>,
     pub exchange_token: Option<String>,
+    /// Maximum query memory a statement may request. The statement default
+    /// can be lower so a large ceiling does not reserve that full amount for
+    /// every active statement during admission.
     pub query_memory_limit_bytes: u64,
+    /// Memory budget admitted for statements that do not set an explicit
+    /// `query_memory_limit_bytes` value.
+    pub default_query_memory_limit_bytes: u64,
     pub memory_admission_limit_bytes: u64,
     /// How many arrivals may wait for admission at once; zero refuses
     /// whatever does not fit on arrival.
@@ -172,6 +180,7 @@ impl Default for ServerConfig {
             exchange_spool_root: std::env::temp_dir(),
             exchange_disk_limit_bytes: 10 * 1024 * 1024 * 1024,
             exchange_query_disk_limit_bytes: 8 * 1024 * 1024 * 1024,
+            exchange_max_entries: 16_384,
             node_id: uuid::Uuid::new_v4().to_string(),
             environment: "production".into(),
             coordinator: true,
@@ -185,6 +194,7 @@ impl Default for ServerConfig {
             catalog_admin_token: None,
             exchange_token: None,
             query_memory_limit_bytes: DEFAULT_QUERY_MEMORY_LIMIT_BYTES,
+            default_query_memory_limit_bytes: DEFAULT_QUERY_MEMORY_LIMIT_BYTES,
             memory_admission_limit_bytes: DEFAULT_MEMORY_ADMISSION_LIMIT_BYTES,
             memory_admission_queue: DEFAULT_MEMORY_ADMISSION_QUEUE,
             memory_admission_wait_seconds: DEFAULT_MEMORY_ADMISSION_WAIT_SECONDS,
@@ -277,6 +287,7 @@ struct ExchangeConfig {
 #[derive(Deserialize)]
 struct MemoryConfig {
     query_limit_bytes: Option<u64>,
+    default_query_limit_bytes: Option<u64>,
     admission_limit_bytes: Option<u64>,
     admission_queue: Option<usize>,
     admission_wait_seconds: Option<u64>,
@@ -372,6 +383,7 @@ fn parse_security_config(
 pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
     let mut config = ServerConfig::default();
     let mut config_sets_admission = false;
+    let mut default_query_limit_from_config = false;
     let mut state_dir_from_config = None;
     let mut audit_dir_from_config = None;
 
@@ -425,6 +437,15 @@ pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
         if let Some(memory) = raw.memory {
             if let Some(limit) = memory.query_limit_bytes {
                 config.query_memory_limit_bytes = limit;
+                // Preserve the old one-limit behavior unless the config
+                // explicitly separates a statement default from its ceiling.
+                if memory.default_query_limit_bytes.is_none() {
+                    config.default_query_memory_limit_bytes = limit;
+                }
+            }
+            if let Some(limit) = memory.default_query_limit_bytes {
+                config.default_query_memory_limit_bytes = limit;
+                default_query_limit_from_config = true;
             }
             if let Some(limit) = memory.admission_limit_bytes {
                 config.memory_admission_limit_bytes = limit;
@@ -543,6 +564,18 @@ pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
         config.query_memory_limit_bytes = v.parse().map_err(|_| {
             anyhow::anyhow!("KAVEON_QUERY_MEMORY_LIMIT_BYTES must be an unsigned integer")
         })?;
+        if !default_query_limit_from_config
+            && std::env::var("KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES").is_err()
+        {
+            // Existing deployments set one variable for both the default and
+            // ceiling. Keep that behavior until they opt into the new default.
+            config.default_query_memory_limit_bytes = config.query_memory_limit_bytes;
+        }
+    }
+    if let Ok(v) = std::env::var("KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES") {
+        config.default_query_memory_limit_bytes = v.parse().map_err(|_| {
+            anyhow::anyhow!("KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES must be an unsigned integer")
+        })?;
     }
     if let Ok(v) = std::env::var("KAVEON_MEMORY_ADMISSION_LIMIT_BYTES") {
         config.memory_admission_limit_bytes = v.parse().map_err(|_| {
@@ -557,9 +590,19 @@ pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
         config.query_memory_limit_bytes = config
             .query_memory_limit_bytes
             .min(config.memory_admission_limit_bytes);
+        config.default_query_memory_limit_bytes = config
+            .default_query_memory_limit_bytes
+            .min(config.query_memory_limit_bytes);
     }
     if config.query_memory_limit_bytes == 0 {
         anyhow::bail!("query memory limit must be greater than zero");
+    }
+    if config.default_query_memory_limit_bytes == 0
+        || config.default_query_memory_limit_bytes > config.query_memory_limit_bytes
+    {
+        anyhow::bail!(
+            "default query memory limit must be greater than zero and no greater than the configured query memory ceiling"
+        );
     }
     if config.memory_admission_limit_bytes < config.query_memory_limit_bytes {
         anyhow::bail!("memory admission limit must be at least the per-query limit");
@@ -721,9 +764,16 @@ pub fn load_server_config(path: &Path) -> anyhow::Result<ServerConfig> {
     if let Ok(value) = std::env::var("KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES") {
         config.exchange_query_disk_limit_bytes = value.parse()?;
     }
+    if let Ok(value) = std::env::var("KAVEON_EXCHANGE_MAX_ENTRIES") {
+        config.exchange_max_entries = value.parse().map_err(|_| {
+            anyhow::anyhow!("KAVEON_EXCHANGE_MAX_ENTRIES must be a positive integer")
+        })?;
+    }
     anyhow::ensure!(
-        config.exchange_disk_limit_bytes > 0 && config.exchange_query_disk_limit_bytes > 0,
-        "exchange disk limits must be positive"
+        config.exchange_disk_limit_bytes > 0
+            && config.exchange_query_disk_limit_bytes > 0
+            && config.exchange_max_entries > 0,
+        "exchange disk limits and entry limit must be positive"
     );
     if let Ok(value) = std::env::var("KAVEON_RESULT_QUERY_DISK_LIMIT_BYTES") {
         config.result_query_disk_limit_bytes = value.parse().map_err(|_| {
@@ -1021,11 +1071,23 @@ pub fn catalog_manager_snapshot(store: &CatalogStore) -> anyhow::Result<CatalogM
                     .columns()
                     .iter()
                     .map(|column| {
-                        Ok(arrow::datatypes::Field::new(
+                        let field = arrow::datatypes::Field::new(
                             column.name(),
                             column.data_type().clone(),
                             column.nullable(),
-                        ))
+                        );
+                        // Keep the catalog's SQL string declaration attached
+                        // to the runtime Arrow field. Arrow Utf8 itself has no
+                        // CHAR/VARCHAR width; this metadata is schema-only.
+                        Ok(match column.string_type() {
+                            Some(string_type) => {
+                                field.with_metadata(std::collections::HashMap::from([(
+                                    kaveon_core::DeclaredStringType::ARROW_METADATA_KEY.to_owned(),
+                                    string_type.arrow_metadata_value(),
+                                )]))
+                            }
+                            None => field,
+                        })
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 catalog.register_table(
@@ -1393,6 +1455,48 @@ mod tests {
             std::path::PathBuf::from("state/catalog.db")
         );
         assert_eq!(config.catalog_admin_token.as_deref(), Some("test-token"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn memory_configuration_separates_statement_default_from_its_ceiling() {
+        let directory = temporary_directory();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[memory]\nquery_limit_bytes = 4294967296\ndefault_query_limit_bytes = 1073741824\nadmission_limit_bytes = 8589934592\n",
+        )
+        .unwrap();
+
+        let config = load_server_config(&config_path).unwrap();
+        assert_eq!(config.query_memory_limit_bytes, 4 * 1024 * 1024 * 1024);
+        assert_eq!(config.default_query_memory_limit_bytes, 1024 * 1024 * 1024);
+
+        std::fs::write(
+            &config_path,
+            "[memory]\nquery_limit_bytes = 1073741824\ndefault_query_limit_bytes = 2147483648\nadmission_limit_bytes = 4294967296\n",
+        )
+        .unwrap();
+        assert!(load_server_config(&config_path).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_memory_configuration_keeps_its_single_limit_semantics() {
+        let directory = temporary_directory();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            "[memory]\nquery_limit_bytes = 1073741824\nadmission_limit_bytes = 2147483648\n",
+        )
+        .unwrap();
+
+        let config = load_server_config(&config_path).unwrap();
+        assert_eq!(config.query_memory_limit_bytes, 1024 * 1024 * 1024);
+        assert_eq!(
+            config.default_query_memory_limit_bytes,
+            config.query_memory_limit_bytes
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 
