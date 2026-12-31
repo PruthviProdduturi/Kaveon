@@ -1,3 +1,6 @@
+mod calendar;
+mod date_patterns;
+mod duration;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
     Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, DurationMicrosecondArray,
@@ -15827,6 +15830,24 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             let ts = &args[1];
             eval_date_trunc(unit_arr, ts, num_rows)
         }
+        "DATE" | "FROM_ISO8601_DATE" => calendar::evaluate_calendar(&upper, args, num_rows),
+        "HUMAN_READABLE_SECONDS" | "PARSE_DURATION" => {
+            duration::evaluate_duration(&upper, args, num_rows)
+        }
+        "DATE_PARSE" | "TO_DATE" | "TO_TIMESTAMP" | "FORMAT_DATETIME" => {
+            date_patterns::evaluate(&upper, args, num_rows)
+        }
+        "TIMEZONE" => {
+            check_arity(name, args, 1)?;
+            let DataType::Timestamp(_, Some(zone)) = args[0].data_type() else {
+                return Err(KaveonError::FunctionNotFound(
+                    "timezone requires a zoned timestamp".into(),
+                ));
+            };
+            Ok(Arc::new(StringArray::from_iter((0..num_rows).map(|row| {
+                args[0].is_valid(row).then_some(zone.as_ref())
+            }))))
+        }
         "LAST_DAY_OF_MONTH" => {
             check_arity(name, args, 1)?;
             eval_last_day_of_month(&args[0], num_rows)
@@ -16167,6 +16188,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "TO_CHAR" | "DATE_FORMAT" => {
             check_arity(name, args, 2)?;
             let source = &args[0];
+            if upper == "TO_CHAR" {
+                let normalized = (0..num_rows)
+                    .map(|i| text_value(&args[1], i).map(|p| p.map(date_patterns::normalize_sql)))
+                    .collect::<Result<Vec<_>>>()?;
+                return eval_to_char(
+                    source,
+                    &(Arc::new(StringArray::from(normalized)) as ArrayRef),
+                    num_rows,
+                );
+            }
             eval_to_char(source, &args[1], num_rows)
         }
         "FROM_UNIXTIME" => {
@@ -19071,7 +19102,8 @@ fn parse_fixed_timezone(zone: &str) -> Option<(String, i64)> {
         return Some(("UTC".to_owned(), 0));
     }
     let bytes = zone.as_bytes();
-    if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
+    if bytes.len() != 6 || !bytes.is_ascii() || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':'
+    {
         return None;
     }
     let hour = zone[1..3].parse::<i64>().ok()?;
@@ -19490,22 +19522,10 @@ fn eval_last_day_of_month(source: &ArrayRef, num_rows: usize) -> Result<ArrayRef
         })
     };
     let timestamp_days = |value: i64, unit_micros: i64, timezone: Option<&str>| -> Result<i32> {
-        let offset_micros = match timezone {
-            None => 0,
-            Some(zone) => parse_fixed_timezone(zone)
-                .map(|(_, offset)| offset)
-                .ok_or_else(|| {
-                    KaveonError::Execution(format!(
-                        "LAST_DAY_OF_MONTH does not support timestamp time zone '{zone}'"
-                    ))
-                })?,
-        };
-        let micros = value
-            .checked_mul(unit_micros)
-            .and_then(|micros| micros.checked_add(offset_micros))
-            .ok_or_else(|| {
-                KaveonError::Execution("LAST_DAY_OF_MONTH timestamp overflows".into())
-            })?;
+        let micros = value.checked_mul(unit_micros).ok_or_else(|| {
+            KaveonError::Execution("LAST_DAY_OF_MONTH timestamp overflows".into())
+        })?;
+        let micros = wall_clock_micros(micros, timezone)?;
         date_days(micros.div_euclid(86_400_000_000))
     };
 
@@ -20681,7 +20701,8 @@ fn parse_fixed_timezone_offset_minutes(timezone: &str) -> Result<i64> {
         return Ok(0);
     }
     let bytes = timezone.as_bytes();
-    if bytes.len() != 6 || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':' {
+    if bytes.len() != 6 || !bytes.is_ascii() || !matches!(bytes[0], b'+' | b'-') || bytes[3] != b':'
+    {
         return Err(KaveonError::Execution(format!(
             "DATEPART(tzoffset, ...) requires a fixed offset timezone, got '{timezone}'"
         )));
@@ -21005,10 +21026,26 @@ fn calendar_month_difference(start: (i32, u32, u32, i128), end: (i32, u32, u32, 
     }
 }
 
+fn wall_clock_micros(value: i64, zone: Option<&str>) -> Result<i64> {
+    let Some(zone) = zone else { return Ok(value) };
+    let (_, region, fixed) = timezone_identity(zone)?;
+    let offset = if let Some(region) = region {
+        let utc = chrono::DateTime::from_timestamp_micros(value)
+            .ok_or_else(|| KaveonError::Execution("timestamp outside timezone range".into()))?;
+        i64::from(utc.with_timezone(&region).offset().fix().local_minus_utc()) * 1_000_000
+    } else {
+        fixed
+    };
+    value
+        .checked_add(offset)
+        .ok_or_else(|| KaveonError::Execution("local timestamp overflow".into()))
+}
 fn eval_to_char(source: &ArrayRef, fmt: &ArrayRef, num_rows: usize) -> Result<ArrayRef> {
     let render =
         |row: usize, y: i32, m: u32, d: u32, h: u32, minute: u32, second: u32, micros: u32| {
-            let pattern = text_value(fmt, row)?.unwrap_or("%Y-%m-%d %H:%i:%s");
+            let Some(pattern) = text_value(fmt, row)? else {
+                return Ok::<Option<String>, KaveonError>(None);
+            };
             Ok::<Option<String>, KaveonError>(Some(render_date_format(
                 pattern,
                 TemporalParts {
@@ -21030,9 +21067,9 @@ fn eval_to_char(source: &ArrayRef, fmt: &ArrayRef, num_rows: usize) -> Result<Ar
                     if ts.is_null(i) {
                         Ok(None)
                     } else {
-                        let us = ts.value(i);
-                        let secs = us / 1_000_000;
-                        let days = secs / 86400;
+                        let us = wall_clock_micros(ts.value(i), ts.timezone())?;
+                        let secs = us.div_euclid(1_000_000);
+                        let days = secs.div_euclid(86400);
                         let tod = ((secs % 86400) + 86400) % 86400;
                         let (y, m, d) = days_to_ymd(days);
                         let micros = ((us % 1_000_000) + 1_000_000) % 1_000_000;

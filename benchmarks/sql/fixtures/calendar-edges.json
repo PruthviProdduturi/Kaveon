@@ -1,0 +1,270 @@
+[
+  {
+    "name": "calendar edge 0 date(TIMESTAMP '1969-12-31 23:59:59.999')",
+    "sql": "SELECT date(TIMESTAMP '1969-12-31 23:59:59.999') AS probe"
+  },
+  {
+    "name": "calendar edge 1 last_day_of_month(TIMESTAMP '1969-12-31 23:59:59.999')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '1969-12-31 23:59:59.999') AS probe"
+  },
+  {
+    "name": "calendar edge 2 date_format(TIMESTAMP '1969-12-31 23:59:59.999','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '1969-12-31 23:59:59.999','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 3 format_datetime(TIMESTAMP '1969-12-31 23:59:59.999','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '1969-12-31 23:59:59.999','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 4 date(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles')",
+    "sql": "SELECT date(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "calendar edge 5 last_day_of_month(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "calendar edge 6 date_format(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 7 format_datetime(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 8 timezone(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles')",
+    "sql": "SELECT timezone(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "calendar edge 9 at_timezone(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','UTC')",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles','UTC') AS probe"
+  },
+  {
+    "name": "calendar edge 10 to_unixtime(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles')",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-02-29 23:45:00.123 America/Los_Angeles') AS probe"
+  },
+  {
+    "name": "calendar edge 11 date(TIMESTAMP '2024-03-01 00:01:59.985 +05:30')",
+    "sql": "SELECT date(TIMESTAMP '2024-03-01 00:01:59.985 +05:30') AS probe"
+  },
+  {
+    "name": "calendar edge 12 last_day_of_month(TIMESTAMP '2024-03-01 00:01:59.985 +05:30')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-03-01 00:01:59.985 +05:30') AS probe"
+  },
+  {
+    "name": "calendar edge 13 date_format(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 14 format_datetime(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 15 timezone(TIMESTAMP '2024-03-01 00:01:59.985 +05:30')",
+    "sql": "SELECT timezone(TIMESTAMP '2024-03-01 00:01:59.985 +05:30') AS probe"
+  },
+  {
+    "name": "calendar edge 16 at_timezone(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','UTC')",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-03-01 00:01:59.985 +05:30','UTC') AS probe"
+  },
+  {
+    "name": "calendar edge 17 to_unixtime(TIMESTAMP '2024-03-01 00:01:59.985 +05:30')",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-03-01 00:01:59.985 +05:30') AS probe"
+  },
+  {
+    "name": "calendar edge 18 date(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York')",
+    "sql": "SELECT date(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 19 last_day_of_month(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 20 date_format(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 21 format_datetime(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 22 timezone(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York')",
+    "sql": "SELECT timezone(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 23 at_timezone(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','UTC')",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York','UTC') AS probe"
+  },
+  {
+    "name": "calendar edge 24 to_unixtime(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York')",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-03-10 03:01:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 25 date(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York')",
+    "sql": "SELECT date(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 26 last_day_of_month(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 27 date_format(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 28 format_datetime(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 29 timezone(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York')",
+    "sql": "SELECT timezone(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 30 at_timezone(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','UTC')",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York','UTC') AS probe"
+  },
+  {
+    "name": "calendar edge 31 to_unixtime(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York')",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-11-03 01:30:00.000 America/New_York') AS probe"
+  },
+  {
+    "name": "calendar edge 32 date(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland')",
+    "sql": "SELECT date(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland') AS probe"
+  },
+  {
+    "name": "calendar edge 33 last_day_of_month(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland')",
+    "sql": "SELECT last_day_of_month(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland') AS probe"
+  },
+  {
+    "name": "calendar edge 34 date_format(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_format(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 35 format_datetime(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','yyyy-MM-dd HH:mm:ss.SSS')",
+    "sql": "SELECT format_datetime(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','yyyy-MM-dd HH:mm:ss.SSS') AS probe"
+  },
+  {
+    "name": "calendar edge 36 timezone(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland')",
+    "sql": "SELECT timezone(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland') AS probe"
+  },
+  {
+    "name": "calendar edge 37 at_timezone(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','UTC')",
+    "sql": "SELECT at_timezone(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland','UTC') AS probe"
+  },
+  {
+    "name": "calendar edge 38 to_unixtime(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland')",
+    "sql": "SELECT to_unixtime(TIMESTAMP '2024-04-01 00:15:00.000 Pacific/Auckland') AS probe"
+  },
+  {
+    "name": "calendar edge 39 from_iso8601_date('2020-W53-7')",
+    "sql": "SELECT from_iso8601_date('2020-W53-7') AS probe"
+  },
+  {
+    "name": "calendar edge 40 from_iso8601_date('2024-060')",
+    "sql": "SELECT from_iso8601_date('2024-060') AS probe"
+  },
+  {
+    "name": "calendar edge 41 from_iso8601_date('2021-366')",
+    "sql": "SELECT from_iso8601_date('2021-366') AS probe"
+  },
+  {
+    "name": "calendar edge 42 from_iso8601_date('2024-02-29')",
+    "sql": "SELECT from_iso8601_date('2024-02-29') AS probe"
+  },
+  {
+    "name": "calendar edge 43 from_iso8601_date('2023-02-29')",
+    "sql": "SELECT from_iso8601_date('2023-02-29') AS probe"
+  },
+  {
+    "name": "calendar edge 44 from_iso8601_date(NULL)",
+    "sql": "SELECT from_iso8601_date(NULL) AS probe"
+  },
+  {
+    "name": "calendar edge 45 date('2023-02-29')",
+    "sql": "SELECT date('2023-02-29') AS probe"
+  },
+  {
+    "name": "calendar edge 46 date('2024-2-9')",
+    "sql": "SELECT date('2024-2-9') AS probe"
+  },
+  {
+    "name": "calendar edge 47 date(' 2024-01-01 ')",
+    "sql": "SELECT date(' 2024-01-01 ') AS probe"
+  },
+  {
+    "name": "calendar edge 48 parse_duration('3.5h')",
+    "sql": "SELECT parse_duration('3.5h') AS probe"
+  },
+  {
+    "name": "calendar edge 49 parse_duration('3.3ms')",
+    "sql": "SELECT parse_duration('3.3ms') AS probe"
+  },
+  {
+    "name": "calendar edge 50 parse_duration('10d')",
+    "sql": "SELECT parse_duration('10d') AS probe"
+  },
+  {
+    "name": "calendar edge 51 parse_duration('42.8ms')",
+    "sql": "SELECT parse_duration('42.8ms') AS probe"
+  },
+  {
+    "name": "calendar edge 52 parse_duration('2m')",
+    "sql": "SELECT parse_duration('2m') AS probe"
+  },
+  {
+    "name": "calendar edge 53 parse_duration('1ns')",
+    "sql": "SELECT parse_duration('1ns') AS probe"
+  },
+  {
+    "name": "calendar edge 54 parse_duration(' 12 s ')",
+    "sql": "SELECT parse_duration(' 12 s ') AS probe"
+  },
+  {
+    "name": "calendar edge 55 parse_duration('broken')",
+    "sql": "SELECT parse_duration('broken') AS probe"
+  },
+  {
+    "name": "calendar edge 56 parse_duration(NULL)",
+    "sql": "SELECT parse_duration(NULL) AS probe"
+  },
+  {
+    "name": "calendar edge 57 human_readable_seconds(0)",
+    "sql": "SELECT human_readable_seconds(0) AS probe"
+  },
+  {
+    "name": "calendar edge 58 human_readable_seconds(0.8)",
+    "sql": "SELECT human_readable_seconds(0.8) AS probe"
+  },
+  {
+    "name": "calendar edge 59 human_readable_seconds(-75)",
+    "sql": "SELECT human_readable_seconds(-75) AS probe"
+  },
+  {
+    "name": "calendar edge 60 human_readable_seconds(86401)",
+    "sql": "SELECT human_readable_seconds(86401) AS probe"
+  },
+  {
+    "name": "calendar edge 61 human_readable_seconds(NULL)",
+    "sql": "SELECT human_readable_seconds(NULL) AS probe"
+  },
+  {
+    "name": "calendar edge 62 human_readable_seconds(604800)",
+    "sql": "SELECT human_readable_seconds(604800) AS probe"
+  },
+  {
+    "name": "calendar edge 63 date_parse('1969-12-31 23:59:59.123456','%Y-%m-%d %H:%i:%s.%f')",
+    "sql": "SELECT date_parse('1969-12-31 23:59:59.123456','%Y-%m-%d %H:%i:%s.%f') AS probe"
+  },
+  {
+    "name": "calendar edge 64 date_parse('2024-060','%Y-%j')",
+    "sql": "SELECT date_parse('2024-060','%Y-%j') AS probe"
+  },
+  {
+    "name": "calendar edge 65 date_parse('2024-02-30','%Y-%m-%d')",
+    "sql": "SELECT date_parse('2024-02-30','%Y-%m-%d') AS probe"
+  },
+  {
+    "name": "calendar edge 66 date_parse(NULL,'%Y-%m-%d')",
+    "sql": "SELECT date_parse(NULL,'%Y-%m-%d') AS probe"
+  }
+]
