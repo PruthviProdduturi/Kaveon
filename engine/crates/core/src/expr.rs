@@ -393,6 +393,8 @@ pub const AGGREGATE_FUNCTION_NAMES: &[&str] = &[
     "BITWISE_AND_AGG",
     "BITWISE_OR_AGG",
     "BITWISE_XOR_AGG",
+    "REGR_SLOPE",
+    "REGR_INTERCEPT",
     "BOOL_AND",
     "BOOL_OR",
     "EVERY",

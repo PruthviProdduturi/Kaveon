@@ -1,16 +1,13 @@
 """Focused tests for the local TPC-H result/schema differential harness."""
 from pathlib import Path
 import json
-import sys
 import tempfile
 import unittest
 import argparse
 from trino.exceptions import HttpError
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-import tpch_trino_parity as parity
-import tpch_local_differential as local
+from benchmarks.tpch import compare as parity
+from benchmarks.tpch import run_local as local
 
 
 class TpchTrinoParityTests(unittest.TestCase):
@@ -66,7 +63,7 @@ class TpchTrinoParityTests(unittest.TestCase):
             parity.local_endpoint("https://kaveon.example")
 
     def test_export_aliases_preserve_the_canonical_tpch_table_contract(self):
-        fixture = Path(__file__).parent / "fixtures" / "tpch" / "tables.json"
+        fixture = Path(__file__).resolve().parents[2] / "engine" / "qualification" / "fixtures" / "tpch" / "tables.json"
         contract = json.loads(fixture.read_text(encoding="utf-8"))
         expected = {table["name"]: [column[0] for column in table["columns"]]
                     for table in contract["tables"]}

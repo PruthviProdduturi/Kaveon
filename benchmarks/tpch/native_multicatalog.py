@@ -8,6 +8,7 @@ qualify registered SQL passthrough connectors or cloud object stores.
 from __future__ import annotations
 
 import argparse
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -20,7 +21,10 @@ import uuid
 import requests
 from trino.dbapi import connect
 
-import tpch_local_differential as tpch
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from benchmarks.tpch import run_local as tpch
 
 
 ROOT = Path(__file__).resolve().parents[2]

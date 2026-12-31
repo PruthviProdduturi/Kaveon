@@ -1,11 +1,8 @@
 """Tests for the TPC-H Q1 exact DECIMAL fixture contract."""
 from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-import tpch_local_differential as local
+from benchmarks.tpch import run_local as local
 
 
 class TpchDecimalQ1Tests(unittest.TestCase):

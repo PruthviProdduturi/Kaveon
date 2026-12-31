@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import native_multicatalog as federation
+from benchmarks.tpch import native_multicatalog as federation
 
 
 class NativeMulticatalogFixtureTests(unittest.TestCase):

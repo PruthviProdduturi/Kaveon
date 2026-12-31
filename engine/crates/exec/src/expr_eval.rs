@@ -10049,6 +10049,51 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
+        "__KAVEON_REGRESSION_PAIR" => {
+            if !(2..=3).contains(&args.len())
+                || !args[..2]
+                    .iter()
+                    .all(|a| a.data_type().is_numeric() || a.data_type() == &DataType::Null)
+            {
+                return Err(KaveonError::Execution(
+                    "regression requires two numeric expressions".into(),
+                ));
+            }
+            let dtype = if args[..2]
+                .iter()
+                .any(|a| a.data_type() == &DataType::Float64)
+            {
+                DataType::Float64
+            } else {
+                DataType::Float32
+            };
+            let fields = vec![
+                Arc::new(Field::new("y", dtype.clone(), true)),
+                Arc::new(Field::new("x", dtype.clone(), true)),
+            ];
+            let values = args[..2]
+                .iter()
+                .map(|a| compute::cast(a, &dtype))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mask = args
+                .get(2)
+                .map(|a| {
+                    let flags = compute::cast(a, &DataType::Boolean)?;
+                    Ok::<_, KaveonError>(arrow::buffer::NullBuffer::from(
+                        flags
+                            .as_boolean()
+                            .iter()
+                            .map(|v| v.unwrap_or(false))
+                            .collect::<Vec<_>>(),
+                    ))
+                })
+                .transpose()?;
+            Ok(Arc::new(arrow::array::StructArray::try_new(
+                fields.into(),
+                values,
+                mask,
+            )?))
+        }
         "TO_BIG_ENDIAN_32" | "TO_BIG_ENDIAN_64" | "TO_IEEE754_32" | "TO_IEEE754_64" => {
             check_arity(name, args, 1)?;
             let mut result = BinaryBuilder::with_capacity(num_rows, 0);

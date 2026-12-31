@@ -35,7 +35,7 @@ from benchmarks.sql.compare import canonical_json, normalize_columns, normalize_
 
 
 ROOT = Path(__file__).resolve().parents[2]
-QUERY_FILE = Path(__file__).parent / "fixtures" / "tpch" / "trino-queries.sql"
+QUERY_FILE = Path(__file__).resolve().parents[2] / "engine" / "qualification" / "fixtures" / "tpch" / "trino-queries.sql"
 MAX_HTTP_ERROR_BODY_CHARS = 2048
 _SENSITIVE_KEY = re.compile(r"(?:auth|token|secret|password|credential|cookie|api.?key)", re.I)
 _BEARER_VALUE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")

@@ -239,6 +239,8 @@ pub enum AggregateFunction {
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
+    RegrSlope,
+    RegrIntercept,
     BoolAnd,
     BoolOr,
     Avg,

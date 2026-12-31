@@ -1714,6 +1714,12 @@ impl Binder<'_> {
             AggregateExpr::BitwiseXor(expr) => {
                 AggregateExpr::BitwiseXor(self.bind_expr(expr, scope, None)?)
             }
+            AggregateExpr::RegrSlope(expr) => {
+                AggregateExpr::RegrSlope(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::RegrIntercept(expr) => {
+                AggregateExpr::RegrIntercept(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::BoolAnd(expr) => {
                 AggregateExpr::BoolAnd(self.bind_expr(expr, scope, None)?)
             }

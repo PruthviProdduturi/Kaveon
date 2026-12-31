@@ -19014,6 +19014,8 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::BitwiseAnd(_)
             | AggregateExpr::BitwiseOr(_)
             | AggregateExpr::BitwiseXor(_)
+            | AggregateExpr::RegrSlope(_)
+            | AggregateExpr::RegrIntercept(_)
             | AggregateExpr::BoolAnd(_)
             | AggregateExpr::BoolOr(_)
             | AggregateExpr::Every(_)

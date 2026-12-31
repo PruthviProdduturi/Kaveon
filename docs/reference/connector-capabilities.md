@@ -61,7 +61,7 @@ same TPC-H Parquet files registered under separate catalog roots. Its 960,000
 row `orders` input joined to `customer` across those catalogs; the five output
 rows and schema matched exactly, and partial-aggregate/project tasks ran on
 both workers. The reproducible runner is
-`engine/qualification/native_multicatalog.py`. This does not
+`benchmarks/tpch/native_multicatalog.py`. This does not
 qualify other storage pairings. It also does not establish federation with
 registered SQL systems: those still use the platform API's passthrough drivers
 and cannot participate in an Engine join.

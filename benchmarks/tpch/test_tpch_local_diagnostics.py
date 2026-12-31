@@ -1,15 +1,12 @@
 """Tests for local Engine planning-diagnostic capture."""
 from pathlib import Path
-import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-import tpch_local_differential as local
-import tpch_trino_parity as parity
+from benchmarks.tpch import run_local as local
+from benchmarks.tpch import compare as parity
 
 
 class TpchLocalDiagnosticsTests(unittest.TestCase):
