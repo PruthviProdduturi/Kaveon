@@ -1,0 +1,134 @@
+[
+  {
+    "name": "url components 1 HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d",
+    "sql": "SELECT url_extract_protocol('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_protocol, url_extract_host('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_host, url_extract_port('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_port, url_extract_path('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_path, url_extract_query('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_query, url_extract_fragment('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d') AS part_fragment, url_extract_parameter('HTTP://Me@EXAMPLE.com:81/foo%2Fbar?q=a%20b&q=c#f%20d','q') AS part_parameter"
+  },
+  {
+    "name": "url components 2 a/b?q=x+y",
+    "sql": "SELECT url_extract_protocol('a/b?q=x+y') AS part_protocol, url_extract_host('a/b?q=x+y') AS part_host, url_extract_port('a/b?q=x+y') AS part_port, url_extract_path('a/b?q=x+y') AS part_path, url_extract_query('a/b?q=x+y') AS part_query, url_extract_fragment('a/b?q=x+y') AS part_fragment, url_extract_parameter('a/b?q=x+y','q') AS part_parameter"
+  },
+  {
+    "name": "url components 3 https://a",
+    "sql": "SELECT url_extract_protocol('https://a') AS part_protocol, url_extract_host('https://a') AS part_host, url_extract_port('https://a') AS part_port, url_extract_path('https://a') AS part_path, url_extract_query('https://a') AS part_query, url_extract_fragment('https://a') AS part_fragment, url_extract_parameter('https://a','q') AS part_parameter"
+  },
+  {
+    "name": "url components 4 mailto:user@example.org",
+    "sql": "SELECT url_extract_protocol('mailto:user@example.org') AS part_protocol, url_extract_host('mailto:user@example.org') AS part_host, url_extract_port('mailto:user@example.org') AS part_port, url_extract_path('mailto:user@example.org') AS part_path, url_extract_query('mailto:user@example.org') AS part_query, url_extract_fragment('mailto:user@example.org') AS part_fragment, url_extract_parameter('mailto:user@example.org','q') AS part_parameter"
+  },
+  {
+    "name": "url components 5 bad url",
+    "sql": "SELECT url_extract_protocol('bad url') AS part_protocol, url_extract_host('bad url') AS part_host, url_extract_port('bad url') AS part_port, url_extract_path('bad url') AS part_path, url_extract_query('bad url') AS part_query, url_extract_fragment('bad url') AS part_fragment, url_extract_parameter('bad url','q') AS part_parameter"
+  },
+  {
+    "name": "url components 6 http://[::1]:80/path",
+    "sql": "SELECT url_extract_protocol('http://[::1]:80/path') AS part_protocol, url_extract_host('http://[::1]:80/path') AS part_host, url_extract_port('http://[::1]:80/path') AS part_port, url_extract_path('http://[::1]:80/path') AS part_path, url_extract_query('http://[::1]:80/path') AS part_query, url_extract_fragment('http://[::1]:80/path') AS part_fragment, url_extract_parameter('http://[::1]:80/path','q') AS part_parameter"
+  },
+  {
+    "name": "url components 7 //user@host/a?foo&q",
+    "sql": "SELECT url_extract_protocol('//user@host/a?foo&q') AS part_protocol, url_extract_host('//user@host/a?foo&q') AS part_host, url_extract_port('//user@host/a?foo&q') AS part_port, url_extract_path('//user@host/a?foo&q') AS part_path, url_extract_query('//user@host/a?foo&q') AS part_query, url_extract_fragment('//user@host/a?foo&q') AS part_fragment, url_extract_parameter('//user@host/a?foo&q','q') AS part_parameter"
+  },
+  {
+    "name": "url components 8 https://a/a/../b",
+    "sql": "SELECT url_extract_protocol('https://a/a/../b') AS part_protocol, url_extract_host('https://a/a/../b') AS part_host, url_extract_port('https://a/a/../b') AS part_port, url_extract_path('https://a/a/../b') AS part_path, url_extract_query('https://a/a/../b') AS part_query, url_extract_fragment('https://a/a/../b') AS part_fragment, url_extract_parameter('https://a/a/../b','q') AS part_parameter"
+  },
+  {
+    "name": "url components 9 https://x/?q=abc=def",
+    "sql": "SELECT url_extract_protocol('https://x/?q=abc=def') AS part_protocol, url_extract_host('https://x/?q=abc=def') AS part_host, url_extract_port('https://x/?q=abc=def') AS part_port, url_extract_path('https://x/?q=abc=def') AS part_path, url_extract_query('https://x/?q=abc=def') AS part_query, url_extract_fragment('https://x/?q=abc=def') AS part_fragment, url_extract_parameter('https://x/?q=abc=def','q') AS part_parameter"
+  },
+  {
+    "name": "url components 10 http://bad_host/test",
+    "sql": "SELECT url_extract_protocol('http://bad_host/test') AS part_protocol, url_extract_host('http://bad_host/test') AS part_host, url_extract_port('http://bad_host/test') AS part_port, url_extract_path('http://bad_host/test') AS part_path, url_extract_query('http://bad_host/test') AS part_query, url_extract_fragment('http://bad_host/test') AS part_fragment, url_extract_parameter('http://bad_host/test','q') AS part_parameter"
+  },
+  {
+    "name": "url components 11 http://x:abc/path",
+    "sql": "SELECT url_extract_protocol('http://x:abc/path') AS part_protocol, url_extract_host('http://x:abc/path') AS part_host, url_extract_port('http://x:abc/path') AS part_port, url_extract_path('http://x:abc/path') AS part_path, url_extract_query('http://x:abc/path') AS part_query, url_extract_fragment('http://x:abc/path') AS part_fragment, url_extract_parameter('http://x:abc/path','q') AS part_parameter"
+  },
+  {
+    "name": "url components 12 http://x:99999",
+    "sql": "SELECT url_extract_protocol('http://x:99999') AS part_protocol, url_extract_host('http://x:99999') AS part_host, url_extract_port('http://x:99999') AS part_port, url_extract_path('http://x:99999') AS part_path, url_extract_query('http://x:99999') AS part_query, url_extract_fragment('http://x:99999') AS part_fragment, url_extract_parameter('http://x:99999','q') AS part_parameter"
+  },
+  {
+    "name": "url components 13 ",
+    "sql": "SELECT url_extract_protocol('') AS part_protocol, url_extract_host('') AS part_host, url_extract_port('') AS part_port, url_extract_path('') AS part_path, url_extract_query('') AS part_query, url_extract_fragment('') AS part_fragment, url_extract_parameter('','q') AS part_parameter"
+  },
+  {
+    "name": "url components 14 ?%71=x%26y",
+    "sql": "SELECT url_extract_protocol('?%71=x%26y') AS part_protocol, url_extract_host('?%71=x%26y') AS part_host, url_extract_port('?%71=x%26y') AS part_port, url_extract_path('?%71=x%26y') AS part_path, url_extract_query('?%71=x%26y') AS part_query, url_extract_fragment('?%71=x%26y') AS part_fragment, url_extract_parameter('?%71=x%26y','q') AS part_parameter"
+  },
+  {
+    "name": "url components 15 ?q=b%2Bc",
+    "sql": "SELECT url_extract_protocol('?q=b%2Bc') AS part_protocol, url_extract_host('?q=b%2Bc') AS part_host, url_extract_port('?q=b%2Bc') AS part_port, url_extract_path('?q=b%2Bc') AS part_path, url_extract_query('?q=b%2Bc') AS part_query, url_extract_fragment('?q=b%2Bc') AS part_fragment, url_extract_parameter('?q=b%2Bc','q') AS part_parameter"
+  },
+  {
+    "name": "url components 16 ?q=%ff",
+    "sql": "SELECT url_extract_protocol('?q=%ff') AS part_protocol, url_extract_host('?q=%ff') AS part_host, url_extract_port('?q=%ff') AS part_port, url_extract_path('?q=%ff') AS part_path, url_extract_query('?q=%ff') AS part_query, url_extract_fragment('?q=%ff') AS part_fragment, url_extract_parameter('?q=%ff','q') AS part_parameter"
+  },
+  {
+    "name": "url components 17 ?Q=b",
+    "sql": "SELECT url_extract_protocol('?Q=b') AS part_protocol, url_extract_host('?Q=b') AS part_host, url_extract_port('?Q=b') AS part_port, url_extract_path('?Q=b') AS part_path, url_extract_query('?Q=b') AS part_query, url_extract_fragment('?Q=b') AS part_fragment, url_extract_parameter('?Q=b','q') AS part_parameter"
+  },
+  {
+    "name": "url components 18 ?q=a%26b",
+    "sql": "SELECT url_extract_protocol('?q=a%26b') AS part_protocol, url_extract_host('?q=a%26b') AS part_host, url_extract_port('?q=a%26b') AS part_port, url_extract_path('?q=a%26b') AS part_path, url_extract_query('?q=a%26b') AS part_query, url_extract_fragment('?q=a%26b') AS part_fragment, url_extract_parameter('?q=a%26b','q') AS part_parameter"
+  },
+  {
+    "name": "url components 19 ?q=1;q=2",
+    "sql": "SELECT url_extract_protocol('?q=1;q=2') AS part_protocol, url_extract_host('?q=1;q=2') AS part_host, url_extract_port('?q=1;q=2') AS part_port, url_extract_path('?q=1;q=2') AS part_path, url_extract_query('?q=1;q=2') AS part_query, url_extract_fragment('?q=1;q=2') AS part_fragment, url_extract_parameter('?q=1;q=2','q') AS part_parameter"
+  },
+  {
+    "name": "url components 20 ?q=%zz",
+    "sql": "SELECT url_extract_protocol('?q=%zz') AS part_protocol, url_extract_host('?q=%zz') AS part_host, url_extract_port('?q=%zz') AS part_port, url_extract_path('?q=%zz') AS part_path, url_extract_query('?q=%zz') AS part_query, url_extract_fragment('?q=%zz') AS part_fragment, url_extract_parameter('?q=%zz','q') AS part_parameter"
+  },
+  {
+    "name": "url components 21 ?q=é",
+    "sql": "SELECT url_extract_protocol('?q=é') AS part_protocol, url_extract_host('?q=é') AS part_host, url_extract_port('?q=é') AS part_port, url_extract_path('?q=é') AS part_path, url_extract_query('?q=é') AS part_query, url_extract_fragment('?q=é') AS part_fragment, url_extract_parameter('?q=é','q') AS part_parameter"
+  },
+  {
+    "name": "url components 22 https://x/a%20+b?q=1%202+3#foo+bar",
+    "sql": "SELECT url_extract_protocol('https://x/a%20+b?q=1%202+3#foo+bar') AS part_protocol, url_extract_host('https://x/a%20+b?q=1%202+3#foo+bar') AS part_host, url_extract_port('https://x/a%20+b?q=1%202+3#foo+bar') AS part_port, url_extract_path('https://x/a%20+b?q=1%202+3#foo+bar') AS part_path, url_extract_query('https://x/a%20+b?q=1%202+3#foo+bar') AS part_query, url_extract_fragment('https://x/a%20+b?q=1%202+3#foo+bar') AS part_fragment, url_extract_parameter('https://x/a%20+b?q=1%202+3#foo+bar','q') AS part_parameter"
+  },
+  {
+    "name": "url components 23 https://a:443",
+    "sql": "SELECT url_extract_protocol('https://a:443') AS part_protocol, url_extract_host('https://a:443') AS part_host, url_extract_port('https://a:443') AS part_port, url_extract_path('https://a:443') AS part_path, url_extract_query('https://a:443') AS part_query, url_extract_fragment('https://a:443') AS part_fragment, url_extract_parameter('https://a:443','q') AS part_parameter"
+  },
+  {
+    "name": "url components 24 http://[broken",
+    "sql": "SELECT url_extract_protocol('http://[broken') AS part_protocol, url_extract_host('http://[broken') AS part_host, url_extract_port('http://[broken') AS part_port, url_extract_path('http://[broken') AS part_path, url_extract_query('http://[broken') AS part_query, url_extract_fragment('http://[broken') AS part_fragment, url_extract_parameter('http://[broken','q') AS part_parameter"
+  },
+  {
+    "name": "url components 25 https://a/?q=&q=x",
+    "sql": "SELECT url_extract_protocol('https://a/?q=&q=x') AS part_protocol, url_extract_host('https://a/?q=&q=x') AS part_host, url_extract_port('https://a/?q=&q=x') AS part_port, url_extract_path('https://a/?q=&q=x') AS part_path, url_extract_query('https://a/?q=&q=x') AS part_query, url_extract_fragment('https://a/?q=&q=x') AS part_fragment, url_extract_parameter('https://a/?q=&q=x','q') AS part_parameter"
+  },
+  {
+    "name": "url components 26 file:///home/x",
+    "sql": "SELECT url_extract_protocol('file:///home/x') AS part_protocol, url_extract_host('file:///home/x') AS part_host, url_extract_port('file:///home/x') AS part_port, url_extract_path('file:///home/x') AS part_path, url_extract_query('file:///home/x') AS part_query, url_extract_fragment('file:///home/x') AS part_fragment, url_extract_parameter('file:///home/x','q') AS part_parameter"
+  },
+  {
+    "name": "url components 27 http://127.0.0.1:80/a",
+    "sql": "SELECT url_extract_protocol('http://127.0.0.1:80/a') AS part_protocol, url_extract_host('http://127.0.0.1:80/a') AS part_host, url_extract_port('http://127.0.0.1:80/a') AS part_port, url_extract_path('http://127.0.0.1:80/a') AS part_path, url_extract_query('http://127.0.0.1:80/a') AS part_query, url_extract_fragment('http://127.0.0.1:80/a') AS part_fragment, url_extract_parameter('http://127.0.0.1:80/a','q') AS part_parameter"
+  },
+  {
+    "name": "url components 28 https://x/😀",
+    "sql": "SELECT url_extract_protocol('https://x/😀') AS part_protocol, url_extract_host('https://x/😀') AS part_host, url_extract_port('https://x/😀') AS part_port, url_extract_path('https://x/😀') AS part_path, url_extract_query('https://x/😀') AS part_query, url_extract_fragment('https://x/😀') AS part_fragment, url_extract_parameter('https://x/😀','q') AS part_parameter"
+  },
+  {
+    "name": "url components 29 https://x/#a#b",
+    "sql": "SELECT url_extract_protocol('https://x/#a#b') AS part_protocol, url_extract_host('https://x/#a#b') AS part_host, url_extract_port('https://x/#a#b') AS part_port, url_extract_path('https://x/#a#b') AS part_path, url_extract_query('https://x/#a#b') AS part_query, url_extract_fragment('https://x/#a#b') AS part_fragment, url_extract_parameter('https://x/#a#b','q') AS part_parameter"
+  },
+  {
+    "name": "url components 30 http://",
+    "sql": "SELECT url_extract_protocol('http://') AS part_protocol, url_extract_host('http://') AS part_host, url_extract_port('http://') AS part_port, url_extract_path('http://') AS part_path, url_extract_query('http://') AS part_query, url_extract_fragment('http://') AS part_fragment, url_extract_parameter('http://','q') AS part_parameter"
+  },
+  {
+    "name": "url components 31 http://x:",
+    "sql": "SELECT url_extract_protocol('http://x:') AS part_protocol, url_extract_host('http://x:') AS part_host, url_extract_port('http://x:') AS part_port, url_extract_path('http://x:') AS part_path, url_extract_query('http://x:') AS part_query, url_extract_fragment('http://x:') AS part_fragment, url_extract_parameter('http://x:','q') AS part_parameter"
+  },
+  {
+    "name": "url components 32 http://host:2147483648",
+    "sql": "SELECT url_extract_protocol('http://host:2147483648') AS part_protocol, url_extract_host('http://host:2147483648') AS part_host, url_extract_port('http://host:2147483648') AS part_port, url_extract_path('http://host:2147483648') AS part_path, url_extract_query('http://host:2147483648') AS part_query, url_extract_fragment('http://host:2147483648') AS part_fragment, url_extract_parameter('http://host:2147483648','q') AS part_parameter"
+  },
+  {
+    "name": "url components 33 None",
+    "sql": "SELECT url_extract_protocol(cast(null as varchar)) AS part_protocol, url_extract_host(cast(null as varchar)) AS part_host, url_extract_port(cast(null as varchar)) AS part_port, url_extract_path(cast(null as varchar)) AS part_path, url_extract_query(cast(null as varchar)) AS part_query, url_extract_fragment(cast(null as varchar)) AS part_fragment, url_extract_parameter(cast(null as varchar),'q') AS part_parameter"
+  }
+]

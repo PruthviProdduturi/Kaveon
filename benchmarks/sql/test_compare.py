@@ -5,6 +5,7 @@ from decimal import Decimal
 import argparse
 import sys
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -20,15 +21,23 @@ from benchmarks.sql import compare as parity
 
 
 class TrinoSqlParityTests(unittest.TestCase):
+    def test_progress_survives_legacy_windows_stdout(self):
+        with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stream:
+            with mock.patch.object(sys, "stdout", stream):
+                parity.print_case(False, "path 😀")
+            stream.flush()
+            self.assertEqual(stream.buffer.getvalue().strip(), br"FAIL  path \U0001f600")
+
     def test_extended_corpus_is_read_only_and_unambiguous(self):
         fixtures = parity.FIXTURE.parent
         cases, _ = parity.load_fixture_set([
             *parity.DEFAULT_FIXTURES, fixtures / "sql-equations.json", *sorted(fixtures.glob("*-signatures.json")),
             fixtures / "statistical-edges.json", fixtures / "padding-edges.json", fixtures / "text-edges.json",
+            fixtures / "url-edges.json",
             fixtures / "keyed-extrema.json", fixtures / "histogram.json",
             fixtures / "numeric-edges.json", fixtures / "bitwise-aggregates.json", fixtures / "regression.json",
         ])
-        self.assertGreaterEqual(len(cases), 791)
+        self.assertGreaterEqual(len(cases), 824)
         for case in cases:
             self.assertTrue(case["sql"].strip().upper().startswith(("SELECT ", "WITH ", "VALUES ", "(")),
                             case["name"])

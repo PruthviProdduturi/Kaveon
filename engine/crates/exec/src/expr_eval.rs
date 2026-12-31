@@ -2216,6 +2216,8 @@ fn map_text_array(
 /// Trino's URL encoder follows `application/x-www-form-urlencoded`: spaces
 /// become `+`, the small query-safe ASCII set remains literal, and every
 /// other UTF-8 byte is escaped with uppercase hexadecimal digits.
+mod url_components;
+
 fn url_encode_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());
@@ -10307,6 +10309,13 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
+        "URL_EXTRACT_PROTOCOL"
+        | "URL_EXTRACT_HOST"
+        | "URL_EXTRACT_PORT"
+        | "URL_EXTRACT_PATH"
+        | "URL_EXTRACT_QUERY"
+        | "URL_EXTRACT_FRAGMENT"
+        | "URL_EXTRACT_PARAMETER" => url_components::extract(name, args, num_rows),
         "URL_ENCODE" => {
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, url_encode_value)
