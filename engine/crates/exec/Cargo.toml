@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bigdecimal = "0.4.10"
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 ahash = { workspace = true }

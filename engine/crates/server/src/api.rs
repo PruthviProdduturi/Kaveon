@@ -7623,6 +7623,7 @@ fn shape_trino_scalar_column(column: &mut serde_json::Value) {
         return;
     }
     let raw = match native {
+        "number" => "number",
         "Int8" => "tinyint",
         "Int16" | "UInt8" => "smallint",
         "Int32" | "UInt16" => "integer",
@@ -19322,6 +19323,7 @@ fn compare_json_scalars(
 /// The type a client sees: a dictionary-encoded column is its value type.
 fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
     match data_type {
+        ty if kaveon_exec::number::is_number(ty) => "number".into(),
         arrow::datatypes::DataType::Binary
         | arrow::datatypes::DataType::LargeBinary
         | arrow::datatypes::DataType::BinaryView
@@ -19499,6 +19501,9 @@ pub(crate) fn batches_to_json(
                     DataType::FixedSizeList(_, _) => {
                         array_elements_to_json(arr.as_fixed_size_list().value(row))
                     }
+                    ty if kaveon_exec::number::is_number(ty) => serde_json::Value::String(
+                        kaveon_exec::number::strings(arr).value(row).to_owned(),
+                    ),
                     DataType::Struct(fields) => {
                         let value = arr
                             .as_any()
@@ -19818,6 +19823,9 @@ fn array_value_to_json(array: arrow::array::ArrayRef) -> serde_json::Value {
                 _ => array.as_fixed_size_list().value(0),
             };
             array_elements_to_json(values)
+        }
+        ty if kaveon_exec::number::is_number(ty) => {
+            serde_json::Value::String(kaveon_exec::number::strings(&array).value(0).to_owned())
         }
         DataType::Struct(fields) => {
             let value = array

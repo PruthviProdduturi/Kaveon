@@ -177,6 +177,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                     out.push(u8::from(*value));
                 }
             }
+            AggregateState::Number(t) => {
+                out.push(STATE_NUMBER);
+                payload(out, &t.encode())?;
+            }
             AggregateState::Interval(t) => {
                 out.push(t.tag());
                 payload(out, &t.encode())?;
@@ -461,6 +465,9 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
             }
             STATE_HISTOGRAM => AggregateState::Histogram(Histogram::decode(input.payload()?)?),
             STATE_MAP_AGG => AggregateState::MapAgg(MapAgg::decode(input.payload()?)?),
+            STATE_NUMBER => {
+                AggregateState::Number(Box::new(NumberTotal::decode(input.payload()?)?))
+            }
             tag @ STATE_INTERVAL..=STATE_INTERVAL_LAST => {
                 AggregateState::Interval(IntervalTotal::decode(tag, input.payload()?)?)
             }

@@ -1,3 +1,4 @@
+use crate::number::{NumberTotal, is_number};
 use ahash::{AHashMap, AHashSet};
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryArray, BinaryBuilder, BooleanArray, Float64Array, Int32Array,
@@ -431,6 +432,7 @@ pub enum AggregateState {
     Histogram(Histogram),
     MapAgg(MapAgg),
     Interval(IntervalTotal),
+    Number(Box<NumberTotal>),
     Keyed(KeyedExtreme),
     Distribution(DistributionState),
     Regression(RegressionState),
@@ -537,10 +539,12 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
         .map(|agg| {
             if matches!(agg.func, AggFunc::Sum | AggFunc::Avg)
                 && let Ok(field) = input.field_with_name(&agg.column)
-                && interval_type(field.data_type())
+                && (interval_type(field.data_type()) || is_number(field.data_type()))
             {
                 if agg.distinct {
-                    return Err(exec_err("DISTINCT interval aggregates are unsupported"));
+                    return Err(exec_err(
+                        "DISTINCT interval and NUMBER aggregates are unsupported",
+                    ));
                 }
                 return Ok(field.data_type().clone());
             }
@@ -732,6 +736,7 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinalAggregateValue {
+    Number(Option<String>),
     Interval(IntervalTotal),
     Null,
     Histogram(Vec<(AggregateValue, i64)>),
@@ -833,6 +838,9 @@ pub struct FinalizedAggregateGroup {
 
 impl AggregateState {
     pub fn new_typed(expression: &AggExpr, output_type: &DataType) -> Self {
+        if is_number(output_type) && matches!(expression.func, AggFunc::Sum | AggFunc::Avg) {
+            return Self::Number(Box::new(NumberTotal::new(expression.func == AggFunc::Avg)));
+        }
         if interval_type(output_type) && matches!(expression.func, AggFunc::Sum | AggFunc::Avg) {
             return Self::Interval(IntervalTotal {
                 months: matches!(output_type, DataType::Interval(_)),
@@ -1786,6 +1794,7 @@ impl AggregateState {
             }
             (Self::MapAgg(left), Self::MapAgg(right)) => left.merge(right),
             (Self::Interval(left), Self::Interval(right)) => left.merge(right)?,
+            (Self::Number(left), Self::Number(right)) => left.merge(right)?,
             (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
             (Self::Keyed(left), Self::Keyed(right)) => left.merge(right)?,
             (Self::Distribution(a), Self::Distribution(b)) => a.merge(b)?,
@@ -2512,6 +2521,7 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 {
                     data_type.clone()
                 }
+                AggregateState::Number(_) if is_number(data_type) => data_type.clone(),
                 AggregateState::Interval(total) if total.data_type() == *data_type => {
                     data_type.clone()
                 }
@@ -3056,6 +3066,7 @@ pub fn histogram_column(
 const STATE_MAP_AGG: u8 = 46;
 const STATE_INTERVAL: u8 = 47;
 const STATE_INTERVAL_LAST: u8 = 50;
+const STATE_NUMBER: u8 = 51;
 
 pub fn interval_type(ty: &DataType) -> bool {
     matches!(
@@ -3939,6 +3950,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::Histogram(_) => STATE_HISTOGRAM,
                     AggregateState::MapAgg(_) => STATE_MAP_AGG,
                     AggregateState::Interval(t) => t.tag(),
+                    AggregateState::Number(_) => STATE_NUMBER,
                     AggregateState::Keyed(state) => state.tag(),
                     AggregateState::Distribution(state) => state.tag(),
                     AggregateState::Regression(state) => {
@@ -4044,6 +4056,7 @@ pub fn finalize_grouped_aggregate_states(
                     AggregateState::Histogram(h) => Ok(FinalAggregateValue::Histogram(h.pairs())),
                     AggregateState::MapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.pairs())),
                     AggregateState::Interval(t) => Ok(FinalAggregateValue::Interval(*t)),
+                    AggregateState::Number(t) => Ok(FinalAggregateValue::Number(t.result())),
                     AggregateState::Keyed(k) => k.result(),
                     AggregateState::ArrayAgg { .. } => {
                         state.array_agg_result().map(FinalAggregateValue::ArrayList)
@@ -4371,6 +4384,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 distinct_payloads.push(Some(encode_aggregate_value(&AggregateValue::Decimal128(
                     *sum, 0,
                 ))?));
+            }
+            AggregateState::Number(t) => {
+                kinds.push(STATE_NUMBER);
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(t.encode()));
             }
             AggregateState::Interval(t) => {
                 kinds.push(t.tag());
@@ -4738,6 +4758,12 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     sum: required_f64(sums, row, "sum")?,
                     count: required_u64(counts, row, "sum count")?,
                 },
+                STATE_NUMBER => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing NUMBER payload"));
+                    }
+                    AggregateState::Number(Box::new(NumberTotal::decode(distinct.value(row))?))
+                }
                 tag @ STATE_INTERVAL..=STATE_INTERVAL_LAST => {
                     if distinct.is_null(row) {
                         return Err(exec_err("missing interval payload"));
@@ -5483,7 +5509,7 @@ impl HashAggregate {
                     )
                     && !is_numeric_type(data_type)
                     && !(matches!(agg.func, AggFunc::Sum | AggFunc::Avg)
-                        && interval_type(data_type))
+                        && (interval_type(data_type) || is_number(data_type)))
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
                             data_type,
@@ -6127,6 +6153,8 @@ impl HashAggregate {
                                     .distinct_values_admitted
                                     .fetch_add(1, Ordering::Relaxed);
                             }
+                        } else if let AggregateState::Number(t) = &mut *state {
+                            t.add_row(array, row)?;
                         } else if let AggregateState::Interval(t) = &mut *state {
                             t.add_row(array, row)?;
                         } else if let AggregateState::MapAgg(m) = &mut *state {
@@ -6688,6 +6716,8 @@ impl HashAggregate {
                             )?;
                         } else if matches!(accumulators[index], AggregateState::Exact { .. }) {
                             accumulators[index].update_exact(extract_key(array, row).into())?;
+                        } else if let AggregateState::Number(t) = &mut accumulators[index] {
+                            t.add_row(array, row)?;
                         } else if let AggregateState::Interval(t) = &mut accumulators[index] {
                             t.add_row(array, row)?;
                         } else if let AggregateState::MapAgg(m) = &mut accumulators[index] {
@@ -7682,6 +7712,16 @@ impl BatchOperator for HashAggregate {
                 .field(self.group_by.len() + ai)
                 .data_type()
             {
+                ty if is_number(ty) => {
+                    let values = entries
+                        .iter()
+                        .map(|(_, states)| match &states[ai] {
+                            AggregateState::Number(t) => Ok(t.result()),
+                            _ => Err(exec_err("invalid NUMBER aggregate")),
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    columns.push(crate::number::column(values)?);
+                }
                 ty if interval_type(ty) => {
                     let totals = entries
                         .iter()
