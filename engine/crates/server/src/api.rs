@@ -5007,6 +5007,7 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
         }
         let raw = match value {
             "boolean"
+            | "number"
             | "tinyint"
             | "smallint"
             | "integer"
@@ -5049,6 +5050,51 @@ fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
                 .split_once(',')?;
             Some((p.trim().parse().ok()?, s.trim().parse().ok()?))
         }
+    }
+}
+
+fn trino_numeric_function_type(name: &str, args: &[Expr]) -> String {
+    let Some(first) = args.first() else {
+        return "unknown".into();
+    };
+    let input = trino_expr_type(first);
+    if input == "number" {
+        return input;
+    }
+    if name == "MOD" {
+        let Some(second) = args.get(1) else {
+            return "unknown".into();
+        };
+        let rhs = trino_expr_type(second);
+        if rhs == "number" {
+            return rhs;
+        }
+        if (input.starts_with("decimal(") || rhs.starts_with("decimal("))
+            && let (Some((lp, ls)), Some((rp, rs))) =
+                (trino_decimal_operand(&input), trino_decimal_operand(&rhs))
+        {
+            let scale = ls.max(rs);
+            let digits = lp.saturating_sub(ls as u8).min(rp.saturating_sub(rs as u8));
+            return format!("decimal({},{scale})", digits + scale as u8);
+        }
+        return "unknown".into();
+    }
+    if !input.starts_with("decimal(") {
+        return "unknown".into();
+    }
+    let Some((precision, scale)) = trino_decimal_operand(&input) else {
+        return "unknown".into();
+    };
+    let integer_digits = precision.saturating_sub(scale as u8);
+    match (name, args.len()) {
+        ("ABS", 1) | ("TRUNCATE", 2) => input,
+        ("SIGN", 1) => "decimal(1,0)".into(),
+        ("TRUNCATE", 1) => format!("decimal({},0)", integer_digits.max(1)),
+        ("ROUND", 2) => format!("decimal({},{scale})", (precision + 1).min(38)),
+        ("ROUND" | "CEIL" | "CEILING" | "FLOOR", 1) => {
+            format!("decimal({},0)", integer_digits + u8::from(scale > 0))
+        }
+        _ => "unknown".into(),
     }
 }
 
@@ -5272,6 +5318,20 @@ fn trino_concat_type(types: &[String]) -> String {
 
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
+        Expr::Function { name, .. }
+            if matches!(name.as_str(), "CAST_NUMBER" | "TRY_CAST_NUMBER") =>
+        {
+            "number".into()
+        }
+        Expr::Function { name, .. } if name == "FORMAT_NUMBER" => "varchar".into(),
+        Expr::Function { name, args }
+            if matches!(
+                name.as_str(),
+                "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "SIGN" | "TRUNCATE" | "MOD"
+            ) =>
+        {
+            trino_numeric_function_type(name, args)
+        }
         Expr::Function { name, args }
             if name.starts_with("__KAVEON_FORMAT_ISO_") || name == "TO_ISO8601" =>
         {
@@ -7517,6 +7577,7 @@ fn trino_type_signature(data_type: &str) -> Option<serde_json::Value> {
         (data_type, Vec::new())
     };
     let raw = match (base, with_timezone) {
+        ("number", false) => "number",
         ("time", true) => "time with time zone",
         ("timestamp", true) => "timestamp with time zone",
         ("time" | "timestamp", false) => base,
@@ -32643,6 +32704,52 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_decimal_math_reports_result_precision_and_scale() {
+        for (call, expected) in [
+            ("abs(src)", "decimal(7, 3)"),
+            ("ceil(src)", "decimal(5, 0)"),
+            ("ceiling(src)", "decimal(5, 0)"),
+            ("floor(src)", "decimal(5, 0)"),
+            ("round(src)", "decimal(5, 0)"),
+            ("round(src, 1)", "decimal(8, 3)"),
+            ("sign(src)", "decimal(1, 0)"),
+            ("truncate(src)", "decimal(4, 0)"),
+            ("truncate(src, 1)", "decimal(7, 3)"),
+            ("mod(src, CAST(1 AS decimal(5,4)))", "decimal(5, 4)"),
+            ("mod(2, src)", "decimal(7, 3)"),
+            ("round(CAST(1 AS decimal(8,0)))", "decimal(8, 0)"),
+            ("round(CAST(1 AS decimal(38,2)), 0)", "decimal(38, 2)"),
+            ("truncate(CAST(0 AS decimal(38,38)))", "decimal(1, 0)"),
+            ("format_number(src)", "varchar"),
+        ] {
+            let call = call.replace("src", "CAST(1.234 AS decimal(7,3))");
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+    }
+
+    #[test]
+    fn trino_number_math_preserves_number_signature() {
+        for call in [
+            "abs(src)",
+            "ceil(src)",
+            "ceiling(src)",
+            "floor(src)",
+            "round(src)",
+            "round(src, 1)",
+            "sign(src)",
+            "truncate(src)",
+            "mod(src, src)",
+        ] {
+            let call = call.replace("src", "CAST('1.234' AS NUMBER)");
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, "number", "{call}");
+            let signature = super::trino_type_signature(&metadata[0].1).unwrap();
+            assert_eq!(signature["rawType"], "number");
+        }
     }
 
     #[test]

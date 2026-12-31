@@ -90,6 +90,119 @@ impl Value {
         }
     }
 }
+impl Value {
+    fn math(self, name: &str, places: i64) -> Self {
+        use bigdecimal::RoundingMode;
+        let mode = match name {
+            "ABS" => {
+                return match self {
+                    Self::Finite(x) => Self::Finite(x.abs()),
+                    Self::Infinity(_) => Self::Infinity(false),
+                    Self::Nan => Self::Nan,
+                };
+            }
+            "SIGN" => {
+                return match self {
+                    Self::Finite(x) if x.is_zero() => Self::Finite(BigDecimal::zero()),
+                    Self::Finite(x) => {
+                        Self::Finite(BigDecimal::from(if x.is_negative() { -1 } else { 1 }))
+                    }
+                    Self::Infinity(negative) => {
+                        Self::Finite(BigDecimal::from(if negative { -1 } else { 1 }))
+                    }
+                    Self::Nan => Self::Nan,
+                };
+            }
+            "CEIL" | "CEILING" => RoundingMode::Ceiling,
+            "FLOOR" => RoundingMode::Floor,
+            "ROUND" => RoundingMode::HalfUp,
+            "TRUNCATE" => RoundingMode::Down,
+            _ => unreachable!("validated NUMBER math operation"),
+        };
+        let Self::Finite(value) = self else {
+            return self;
+        };
+        let scale = value.fractional_digit_count();
+        // Avoid constructing powers of ten outside the input's digit span.
+        if places >= scale || value.is_zero() {
+            Self::Finite(value)
+        } else if matches!(mode, RoundingMode::HalfUp | RoundingMode::Down)
+            && places < scale - value.digits() as i64
+        {
+            Self::Finite(BigDecimal::zero())
+        } else {
+            Self::Finite(value.with_scale_round(places, mode))
+        }
+    }
+
+    fn modulo(self, rhs: Self) -> Result<Self> {
+        match (self, rhs) {
+            (Self::Finite(_), Self::Finite(b)) if b.is_zero() => {
+                Err(arrow::error::ArrowError::DivideByZero.into())
+            }
+            (Self::Finite(a), Self::Finite(b)) => Ok(Self::Finite(a % b)),
+            (v @ Self::Finite(_), Self::Infinity(_)) => Ok(v),
+            _ => Ok(Self::Nan),
+        }
+    }
+}
+
+pub(crate) fn math(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayRef> {
+    let modulo = name == "MOD";
+    if !matches!(
+        (name, args.len()),
+        ("ROUND", 1 | 2)
+            | ("MOD", 2)
+            | (
+                "ABS" | "SIGN" | "FLOOR" | "CEIL" | "CEILING" | "TRUNCATE",
+                1
+            )
+    ) {
+        return Err(KaveonError::FunctionNotFound(format!(
+            "Invalid NUMBER arguments for {name}"
+        )));
+    }
+    let input = cast(&args[0], false)?;
+    let divisor = modulo.then(|| cast(&args[1], false)).transpose()?;
+    let precision = if name == "ROUND" && args.len() == 2 {
+        if !args[1].data_type().is_signed_integer()
+            && !matches!(args[1].data_type(), DataType::Null)
+        {
+            return Err(KaveonError::FunctionNotFound(
+                "ROUND requires an integer precision".into(),
+            ));
+        }
+        Some(arrow::compute::cast(&args[1], &DataType::Int64)?)
+    } else {
+        None
+    };
+    let precision = precision
+        .as_ref()
+        .map(|arr| arr.as_primitive::<arrow::datatypes::Int64Type>());
+    let read = |a: &ArrayRef, row| {
+        Value::parse(strings(a).value(row))
+            .ok_or_else(|| KaveonError::Execution("invalid NUMBER representation".into()))
+    };
+    let mut output = Vec::with_capacity(n);
+    for row in 0..n {
+        if input.is_null(row)
+            || divisor.as_ref().is_some_and(|a| a.is_null(row))
+            || precision.is_some_and(|a| a.is_null(row))
+        {
+            output.push(None);
+            continue;
+        }
+        let value = read(&input, row)?;
+        let result = if let Some(other) = &divisor {
+            value.modulo(read(other, row)?)?
+        } else {
+            value.math(name, precision.map_or(0, |a| a.value(row)))
+        };
+        output.push(Some(result.wire()));
+    }
+    column(output)
+}
+
 pub fn cast(array: &ArrayRef, trying: bool) -> Result<ArrayRef> {
     if is_number(array.data_type()) {
         return Ok(array.clone());
@@ -210,6 +323,36 @@ impl NumberTotal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_number_rounding_handles_sign_ties_and_extreme_precision() {
+        for (text, name, places, expected) in [
+            ("-25", "ROUND", -1, "-30"),
+            ("1.25", "ROUND", 1, "1.3"),
+            ("-0.1", "FLOOR", 0, "-1"),
+            ("-0.0001", "FLOOR", 0, "-1"),
+            ("0.0001", "CEILING", 0, "1"),
+            ("0.01", "CEIL", 0, "1"),
+            ("1.1", "ROUND", i32::MIN as i64, "0"),
+            ("-2.9", "ROUND", i32::MAX as i64, "-2.9"),
+            ("NaN", "SIGN", 0, "NaN"),
+            ("-Infinity", "SIGN", 0, "-1"),
+        ] {
+            assert_eq!(
+                Value::parse(text).unwrap().math(name, places),
+                Value::parse(expected).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn exact_number_remainder_retains_low_digits() {
+        let a = Value::parse("-123456789012345678901234567890.125").unwrap();
+        assert_eq!(
+            a.modulo(Value::parse("2").unwrap()).unwrap(),
+            Value::parse("-0.125").unwrap()
+        );
+    }
+
     #[test]
     fn partial_handles_extreme_alignment_and_rejects_bad_state() {
         let a = column(vec![
