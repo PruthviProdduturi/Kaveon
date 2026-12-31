@@ -6510,7 +6510,21 @@ fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
                 matching.next().is_none() && opaque_expression(input, expr, kind)
             })
         }
-        LogicalPlan::Aggregate { aggregates, .. } => {
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggregates,
+        } => {
+            // A grouping key retains its logical type even when the physical
+            // representation is shared with ordinary binary or text columns.
+            let mut keys = group_by.iter().filter(
+                |expr| matches!(expr, Expr::Column(name)|Expr::Alias{name,..} if bare(name)),
+            );
+            if let Some(key) = keys.next() {
+                return keys.next().is_none()
+                    && !aggregates.iter().any(|a| bare(&a.output_name()))
+                    && opaque_expression(input, key, kind);
+            }
             kind == OpaqueType::Sketch
                 && aggregates.iter().any(|a| {
                     matches!(a, AggregateExpr::ApproxSet(_) | AggregateExpr::MergeHll(_))
