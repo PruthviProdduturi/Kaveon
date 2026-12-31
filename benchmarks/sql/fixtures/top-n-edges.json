@@ -1,0 +1,74 @@
+[
+  {
+    "name": "top N min(v,2)",
+    "sql": "SELECT min(v,2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max(v,3)",
+    "sql": "SELECT max(v,3) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min_by(v,k,2)",
+    "sql": "SELECT min_by(v,k,2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max_by(v,k,2)",
+    "sql": "SELECT max_by(v,k,2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max(v,10000)",
+    "sql": "SELECT max(v,10000) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min(v,0)",
+    "sql": "SELECT min(v,0) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min_by(v,k,-1)",
+    "sql": "SELECT min_by(v,k,-1) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max_by(v,k,10001)",
+    "sql": "SELECT max_by(v,k,10001) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max(v,NULL)",
+    "sql": "SELECT max(v,NULL) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min(v,2) FILTER (WHERE g=2)",
+    "sql": "SELECT min(v,2) FILTER (WHERE g=2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N max_by(v,k,2) FILTER (WHERE g=2)",
+    "sql": "SELECT max_by(v,k,2) FILTER (WHERE g=2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min(v,2) FILTER (WHERE g=3)",
+    "sql": "SELECT min(v,2) FILTER (WHERE g=3) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min(DISTINCT v,2)",
+    "sql": "SELECT min(DISTINCT v,2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min(v,1),max(v,2)",
+    "sql": "SELECT min(v,1),max(v,2) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "top N min_by(v,k,2),max_by(v,k,3)",
+    "sql": "SELECT min_by(v,k,2),max_by(v,k,3) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g)"
+  },
+  {
+    "name": "grouped top N",
+    "sql": "SELECT g, max_by(v,k,3) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "empty top N",
+    "sql": "SELECT min(v,3) AS probe FROM (VALUES (1,3,1),(2,1,1),(3,1,1),(NULL,6,2),(5,NULL,2)) t(k,v,g) WHERE false"
+  },
+  {
+    "name": "text top N",
+    "sql": "SELECT max(v,2) AS probe FROM (VALUES ('b'),('z'),(NULL),('a')) t(v)"
+  }
+]

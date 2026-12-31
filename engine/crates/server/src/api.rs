@@ -4699,13 +4699,10 @@ fn trino_output_metadata_with_catalog(
         .collect::<HashMap<_, _>>();
     let plan = kaveon_sql::logical_plan::trino_logical_plan(query, &positional, &named, false)
         .map_err(|error| error.to_string())?;
-    let varchar_bounds = catalog.map_or_else(
-        || kaveon_sql::trino_varchar::output_bounds(&plan),
-        |catalog| {
-            let source_widths = trino_source_varchar_widths(&plan, catalog);
-            kaveon_sql::trino_varchar::output_bounds_with_source_widths(&plan, &source_widths)
-        },
-    );
+    let source_widths = catalog
+        .map(|catalog| trino_source_varchar_widths(&plan, catalog))
+        .unwrap_or_default();
+    let varchar_bounds = kaveon_sql::trino_varchar::bounded_text_types(&plan, &source_widths);
     let mut projected = &plan;
     while let Some(input) = match projected {
         LogicalPlan::Limit { input, .. }
@@ -4761,9 +4758,9 @@ fn trino_output_metadata_with_catalog(
             let data_type = trino_union_column_type(projected, index).unwrap_or_else(|| {
                 varchar_bounds
                     .get(index)
-                    .copied()
+                    .cloned()
                     .flatten()
-                    .map_or_else(|| trino_expr_type(expression), |n| format!("varchar({n})"))
+                    .unwrap_or_else(|| trino_expr_type(expression))
             });
             (name, trino_format_type(&data_type), aliased)
         })
