@@ -1,0 +1,290 @@
+[
+  {
+    "name": "text overload stem en",
+    "sql": "SELECT word_stem('skies','en') AS probe"
+  },
+  {
+    "name": "text overload stem ca",
+    "sql": "SELECT word_stem('cases','ca') AS probe"
+  },
+  {
+    "name": "text overload stem da",
+    "sql": "SELECT word_stem('hundene','da') AS probe"
+  },
+  {
+    "name": "text overload stem de",
+    "sql": "SELECT word_stem('häuser','de') AS probe"
+  },
+  {
+    "name": "text overload stem es",
+    "sql": "SELECT word_stem('hablando','es') AS probe"
+  },
+  {
+    "name": "text overload stem eu",
+    "sql": "SELECT word_stem('etxeak','eu') AS probe"
+  },
+  {
+    "name": "text overload stem fi",
+    "sql": "SELECT word_stem('talossa','fi') AS probe"
+  },
+  {
+    "name": "text overload stem fr",
+    "sql": "SELECT word_stem('maisons','fr') AS probe"
+  },
+  {
+    "name": "text overload stem hu",
+    "sql": "SELECT word_stem('házak','hu') AS probe"
+  },
+  {
+    "name": "text overload stem hy",
+    "sql": "SELECT word_stem('երեխաներ','hy') AS probe"
+  },
+  {
+    "name": "text overload stem it",
+    "sql": "SELECT word_stem('parlando','it') AS probe"
+  },
+  {
+    "name": "text overload stem lt",
+    "sql": "SELECT word_stem('namuose','lt') AS probe"
+  },
+  {
+    "name": "text overload stem nl",
+    "sql": "SELECT word_stem('fietsen','nl') AS probe"
+  },
+  {
+    "name": "text overload stem no",
+    "sql": "SELECT word_stem('hundene','no') AS probe"
+  },
+  {
+    "name": "text overload stem pt",
+    "sql": "SELECT word_stem('falando','pt') AS probe"
+  },
+  {
+    "name": "text overload stem ro",
+    "sql": "SELECT word_stem('caselor','ro') AS probe"
+  },
+  {
+    "name": "text overload stem ru",
+    "sql": "SELECT word_stem('машины','ru') AS probe"
+  },
+  {
+    "name": "text overload stem sv",
+    "sql": "SELECT word_stem('husen','sv') AS probe"
+  },
+  {
+    "name": "text overload word_stem 0",
+    "sql": "SELECT word_stem('Running') AS probe"
+  },
+  {
+    "name": "text overload word_stem 1",
+    "sql": "SELECT word_stem('RUNNING') AS probe"
+  },
+  {
+    "name": "text overload word_stem 2",
+    "sql": "SELECT word_stem('generously') AS probe"
+  },
+  {
+    "name": "text overload word_stem 3",
+    "sql": "SELECT word_stem('','en') AS probe"
+  },
+  {
+    "name": "text overload word_stem 4",
+    "sql": "SELECT word_stem(NULL) AS probe"
+  },
+  {
+    "name": "text overload word_stem 5",
+    "sql": "SELECT word_stem('a','xx') AS probe"
+  },
+  {
+    "name": "text overload word_stem 6",
+    "sql": "SELECT word_stem('a',CAST(NULL AS varchar(2))) AS probe"
+  },
+  {
+    "name": "text overload title_case 0",
+    "sql": "SELECT title_case('aBC-déF_ghi o''neIL 123a ǆß') AS probe"
+  },
+  {
+    "name": "text overload title_case 1",
+    "sql": "SELECT title_case('ßTRAßE ﬃrst İΣΟΣ') AS probe"
+  },
+  {
+    "name": "text overload title_case 2",
+    "sql": "SELECT title_case('ΑΒΓΟΣ') AS probe"
+  },
+  {
+    "name": "text overload title_case 3",
+    "sql": "SELECT title_case('😀heLLO 5yes') AS probe"
+  },
+  {
+    "name": "text overload title_case 4",
+    "sql": "SELECT title_case('a\tb\nc d e') AS probe"
+  },
+  {
+    "name": "text overload title_case 5",
+    "sql": "SELECT title_case('') AS probe"
+  },
+  {
+    "name": "text overload title_case 6",
+    "sql": "SELECT title_case(NULL) AS probe"
+  },
+  {
+    "name": "text overload to_utf8 0",
+    "sql": "SELECT to_utf8('abc😀é') AS probe"
+  },
+  {
+    "name": "text overload to_utf8 1",
+    "sql": "SELECT to_utf8('') AS probe"
+  },
+  {
+    "name": "text overload to_utf8 2",
+    "sql": "SELECT to_utf8(NULL) AS probe"
+  },
+  {
+    "name": "text overload normalize 0",
+    "sql": "SELECT normalize('é') AS probe"
+  },
+  {
+    "name": "text overload normalize 1",
+    "sql": "SELECT normalize('é',NFD) AS probe"
+  },
+  {
+    "name": "text overload normalize 2",
+    "sql": "SELECT normalize('ﬁ１',NFKD) AS probe"
+  },
+  {
+    "name": "text overload normalize 3",
+    "sql": "SELECT normalize('ﬁ１',NFKC) AS probe"
+  },
+  {
+    "name": "text overload normalize 4",
+    "sql": "SELECT normalize('é',NFC) AS probe"
+  },
+  {
+    "name": "text overload normalize 5",
+    "sql": "SELECT normalize(NULL) AS probe"
+  },
+  {
+    "name": "text overload normalize 6",
+    "sql": "SELECT normalize('x',nfc) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 0",
+    "sql": "SELECT regexp_extract_all('id=12 id=34','id=([0-9]+)') AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 1",
+    "sql": "SELECT regexp_extract_all('id=12 id=34','id=([0-9]+)',1) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 2",
+    "sql": "SELECT regexp_extract_all('xy','(x)(y)',2) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 3",
+    "sql": "SELECT regexp_extract_all('b','(a)?b',1) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 4",
+    "sql": "SELECT regexp_extract_all('abc','z',0) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 5",
+    "sql": "SELECT regexp_extract_all('abc','(z)',2) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 6",
+    "sql": "SELECT regexp_extract_all('a','a',-1) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 7",
+    "sql": "SELECT regexp_extract_all('a','a',CAST(NULL AS bigint)) AS probe"
+  },
+  {
+    "name": "text overload regexp_extract_all 8",
+    "sql": "SELECT regexp_extract_all(NULL,'a') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 0",
+    "sql": "SELECT regexp_replace('a1b2','[0-9]') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 1",
+    "sql": "SELECT regexp_replace('abc','b','xxx') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 2",
+    "sql": "SELECT regexp_replace('12345','4','zz') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 3",
+    "sql": "SELECT regexp_replace('a','a','xyz') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 4",
+    "sql": "SELECT regexp_replace('','x','foo') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 5",
+    "sql": "SELECT regexp_replace(NULL,'a','z') AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 6",
+    "sql": "SELECT regexp_replace('a','x',NULL) AS probe"
+  },
+  {
+    "name": "text overload regexp_replace 7",
+    "sql": "SELECT regexp_replace('a1b2','([0-9])','<$1>') AS probe"
+  },
+  {
+    "name": "text overload concat_ws 0",
+    "sql": "SELECT concat_ws('|',ARRAY['a',NULL,'é']) AS probe"
+  },
+  {
+    "name": "text overload concat_ws 1",
+    "sql": "SELECT concat_ws('|',CAST(ARRAY[] AS array(varchar))) AS probe"
+  },
+  {
+    "name": "text overload concat_ws 2",
+    "sql": "SELECT concat_ws('|',CAST(NULL AS array(varchar))) AS probe"
+  },
+  {
+    "name": "text overload concat_ws 3",
+    "sql": "SELECT concat_ws(CAST(NULL AS varchar),ARRAY['a']) AS probe"
+  },
+  {
+    "name": "text overload concat_ws 4",
+    "sql": "SELECT concat_ws('|',ARRAY['',NULL,'b']) AS probe"
+  },
+  {
+    "name": "text overload trim 0",
+    "sql": "SELECT trim('xxéyx','xy') AS probe"
+  },
+  {
+    "name": "text overload trim 1",
+    "sql": "SELECT trim('x' FROM 'xxéxx') AS probe"
+  },
+  {
+    "name": "text overload trim 2",
+    "sql": "SELECT trim('ab','') AS probe"
+  },
+  {
+    "name": "text overload trim 3",
+    "sql": "SELECT trim(CAST(NULL AS varchar),'x') AS probe"
+  },
+  {
+    "name": "text overload ltrim 0",
+    "sql": "SELECT ltrim('xyéyx','xy') AS probe"
+  },
+  {
+    "name": "text overload ltrim 1",
+    "sql": "SELECT ltrim('aa','') AS probe"
+  },
+  {
+    "name": "text overload rtrim 0",
+    "sql": "SELECT rtrim('xyéyx','xy') AS probe"
+  },
+  {
+    "name": "text overload rtrim 1",
+    "sql": "SELECT rtrim('aa','') AS probe"
+  }
+]

@@ -103,6 +103,52 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     }
     match Parser::parse_sql(&dialect, &normalized) {
         Ok(statements) => Ok(statements),
+        // A typed NULL or a nonempty list can also use ARRAY(T) in CAST.
+        Err(_)
+            if upper.contains("ARRAY")
+                && let Ok(statements) = Parser::parse_sql(&ClickHouseDialect {}, &normalized)
+                && sqlparser::ast::visit_expressions(&statements, |expr| {
+                    if matches!(
+                        expr,
+                        Expr::Cast {
+                            data_type: sqlparser::ast::DataType::Array(
+                                sqlparser::ast::ArrayElemTypeDef::Parenthesis(_)
+                            ),
+                            ..
+                        }
+                    ) {
+                        std::ops::ControlFlow::Break(())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    }
+                })
+                .is_break() =>
+        {
+            Ok(statements)
+        }
+        // DuckDB's grammar accepts TRIM(chars FROM value) but not the
+        // equivalent TRIM(value, chars). Require the actual AST node on
+        // retry so a comment or string containing "trim" cannot switch dialects.
+        Err(_)
+            if upper.contains("TRIM")
+                && let Ok(statements) = Parser::parse_sql(&GenericDialect {}, &normalized)
+                && sqlparser::ast::visit_expressions(&statements, |expr| {
+                    if matches!(
+                        expr,
+                        Expr::Trim {
+                            trim_characters: Some(_),
+                            ..
+                        }
+                    ) {
+                        std::ops::ControlFlow::Break(())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    }
+                })
+                .is_break() =>
+        {
+            Ok(statements)
+        }
         Err(_)
             if normalized.to_ascii_uppercase().contains("VALUES")
                 && let Some(statements) = parse_scalar_values_query(&normalized) =>

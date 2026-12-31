@@ -2218,6 +2218,35 @@ fn map_text_array(
 /// other UTF-8 byte is escaped with uppercase hexadecimal digits.
 mod url_components;
 
+// SQL title case uses simple (one scalar) mappings and whitespace boundaries.
+fn title_case(value: &str) -> String {
+    let mut initial = true;
+    value
+        .chars()
+        .map(|ch| {
+            let mapped = if initial {
+                match ch {
+                    'Ǆ'..='ǆ' => 'ǅ',
+                    'Ǉ'..='ǉ' => 'ǈ',
+                    'Ǌ'..='ǌ' => 'ǋ',
+                    'Ǳ'..='ǳ' => 'ǲ',
+                    _ => {
+                        let mut upper = ch.to_uppercase();
+                        let first = upper.next().unwrap_or(ch);
+                        if upper.next().is_none() { first } else { ch }
+                    }
+                }
+            } else {
+                ch.to_lowercase().next().unwrap_or(ch)
+            };
+            initial = matches!(ch, '\u{1c}'..='\u{1f}')
+                || (ch.is_whitespace()
+                    && !matches!(ch, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'));
+            mapped
+        })
+        .collect()
+}
+
 fn url_encode_value(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());
@@ -10316,6 +10345,132 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         | "URL_EXTRACT_QUERY"
         | "URL_EXTRACT_FRAGMENT"
         | "URL_EXTRACT_PARAMETER" => url_components::extract(name, args, num_rows),
+        "WORD_STEM" => {
+            use rust_stemmers::{Algorithm, Stemmer};
+            if !(1..=2).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "WORD_STEM requires one or two arguments".into(),
+                ));
+            }
+            let mut out = StringBuilder::new();
+            let mut cached: Option<(&str, Stemmer)> = None;
+            for row in 0..num_rows {
+                if args
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Null || a.is_null(row))
+                {
+                    out.append_null();
+                    continue;
+                }
+                let Some(word) = text_value(&args[0], row)? else {
+                    out.append_null();
+                    continue;
+                };
+                let lang = match args.get(1) {
+                    None => "en",
+                    Some(arg) => match text_value(arg, row)? {
+                        Some(code) => code,
+                        None => {
+                            out.append_null();
+                            continue;
+                        }
+                    },
+                };
+                if cached.as_ref().is_none_or(|(prev, _)| *prev != lang) {
+                    let algorithm = match lang {
+                        "en" => Algorithm::English,
+                        "ca" => Algorithm::Catalan,
+                        "da" => Algorithm::Danish,
+                        "de" => Algorithm::German,
+                        "es" => Algorithm::Spanish,
+                        "eu" => Algorithm::Basque,
+                        "fi" => Algorithm::Finnish,
+                        "fr" => Algorithm::French,
+                        "hu" => Algorithm::Hungarian,
+                        "hy" => Algorithm::Armenian,
+                        "it" => Algorithm::Italian,
+                        "lt" => Algorithm::Lithuanian,
+                        "nl" => Algorithm::DutchPorter,
+                        "no" => Algorithm::Norwegian,
+                        "pt" => Algorithm::Portuguese,
+                        "ro" => Algorithm::Romanian,
+                        "ru" => Algorithm::Russian,
+                        "sv" => Algorithm::Swedish,
+                        _ => {
+                            return Err(KaveonError::InvalidFunctionArgument(format!(
+                                "Unknown stemmer language: {lang}"
+                            )));
+                        }
+                    };
+                    cached = Some((lang, Stemmer::create(algorithm)));
+                }
+                if let Some((_, stemmer)) = &cached {
+                    out.append_value(stemmer.stem(word));
+                }
+            }
+            Ok(Arc::new(out.finish()))
+        }
+        "NORMALIZE" => {
+            use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
+            if !(1..=2).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "NORMALIZE requires one or two arguments".into(),
+                ));
+            }
+            let mut out = StringBuilder::new();
+            for row in 0..num_rows {
+                if args
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Null || a.is_null(row))
+                {
+                    out.append_null();
+                    continue;
+                }
+                let Some(value) = text_value(&args[0], row)? else {
+                    out.append_null();
+                    continue;
+                };
+                let form = match args.get(1) {
+                    None => Some("NFC"),
+                    Some(a) => text_value(a, row)?,
+                };
+                let normalized = match form {
+                    Some("NFC") => ComposingNormalizer::new_nfc().normalize(value),
+                    Some("NFKC") => ComposingNormalizer::new_nfkc().normalize(value),
+                    Some("NFD") => DecomposingNormalizer::new_nfd().normalize(value),
+                    Some("NFKD") => DecomposingNormalizer::new_nfkd().normalize(value),
+                    None => {
+                        out.append_null();
+                        continue;
+                    }
+                    _ => {
+                        return Err(KaveonError::InvalidFunctionArgument(
+                            "Normalization form must be one of NFC, NFD, NFKC, NFKD".into(),
+                        ));
+                    }
+                };
+                out.append_value(normalized);
+            }
+            Ok(Arc::new(out.finish()))
+        }
+        "TITLE_CASE" => {
+            check_arity(name, args, 1)?;
+            if args[0].data_type() == &DataType::Null {
+                return Ok(Arc::new(StringArray::new_null(num_rows)));
+            }
+            map_text_array(&args[0], num_rows, title_case)
+        }
+        "TO_UTF8" => {
+            check_arity(name, args, 1)?;
+            if args[0].data_type() == &DataType::Null {
+                return Ok(arrow::array::new_null_array(&DataType::Binary, num_rows));
+            }
+            let mut out = BinaryBuilder::new();
+            for i in 0..num_rows {
+                out.append_option(text_value(&args[0], i)?.map(str::as_bytes));
+            }
+            Ok(Arc::new(out.finish()))
+        }
         "URL_ENCODE" => {
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, url_encode_value)
@@ -11488,6 +11643,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 Ok(Arc::new(result.finish()))
             }
         }
+        "CONCAT_WS"
+            if args.len() == 2
+                && matches!(
+                    args[1].data_type(),
+                    DataType::List(_) | DataType::LargeList(_)
+                ) =>
+        {
+            let separator = compute::cast(&args[0], &DataType::Utf8)?;
+            eval_scalar_function("ARRAY_JOIN", &[args[1].clone(), separator], num_rows)
+        }
         "CONCAT_WS" => {
             if args.len() < 2 {
                 return Err(KaveonError::Execution(
@@ -11552,7 +11717,25 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
         }
         "REGEXP_REPLACE" => {
-            check_arity(name, args, 3)?;
+            if !(2..=3).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "REGEXP_REPLACE requires 2 or 3 arguments".into(),
+                ));
+            }
+            if args.iter().any(|a| a.data_type() == &DataType::Null) {
+                return Ok(arrow::array::new_null_array(
+                    if args[0].data_type() == &DataType::LargeUtf8 {
+                        &DataType::LargeUtf8
+                    } else {
+                        &DataType::Utf8
+                    },
+                    num_rows,
+                ));
+            }
+            let replacement_at = |i| match args.get(2) {
+                Some(arg) => text_value(arg, i),
+                None => Ok(Some("")),
+            };
             // Bounded by the input: a replacement can only grow a row by the
             // replacement text per match, and the budget is charged for the
             // input again plus that growth once the rows are written.
@@ -11573,7 +11756,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                     let (Some(source), Some(pattern), Some(replacement)) = (
                         text_value(&args[0], i)?,
                         text_value(&args[1], i)?,
-                        text_value(&args[2], i)?,
+                        replacement_at(i)?,
                     ) else {
                         builder.append_null();
                         continue;
@@ -11608,7 +11791,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 let (Some(source), Some(pattern), Some(replacement)) = (
                     text_value(&args[0], i)?,
                     text_value(&args[1], i)?,
-                    text_value(&args[2], i)?,
+                    replacement_at(i)?,
                 ) else {
                     builder.append_null();
                     continue;
@@ -11712,23 +11895,53 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             Ok(Arc::new(result))
         }
         "REGEXP_EXTRACT_ALL" => {
-            check_arity(name, args, 2)?;
+            if !(2..=3).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "REGEXP_EXTRACT_ALL requires 2 or 3 arguments".into(),
+                ));
+            }
+            let groups = args
+                .get(2)
+                .map(|arg| compute::cast(arg, &DataType::Int64))
+                .transpose()?;
             let mut builder = ListBuilder::new(StringBuilder::new());
             for row in 0..num_rows {
-                let value = text_value(&args[0], row)?;
-                let pattern = text_value(&args[1], row)?;
-                let (Some(value), Some(pattern)) = (value, pattern) else {
+                if args
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Null || a.is_null(row))
+                    || groups.as_ref().is_some_and(|a| a.is_null(row))
+                {
+                    builder.append(false);
+                    continue;
+                }
+                let (Some(value), Some(pattern)) =
+                    (text_value(&args[0], row)?, text_value(&args[1], row)?)
+                else {
                     builder.append(false);
                     continue;
                 };
                 let regex = compiled_regex_for("REGEXP_EXTRACT_ALL", pattern)?;
-                let has_capture = regex.captures_len() > 1;
-                for captures in regex.captures_iter(value) {
-                    let matched = captures
-                        .get(if has_capture { 1 } else { 0 })
-                        .map(|match_| match_.as_str())
-                        .unwrap_or("");
-                    builder.values().append_value(matched);
+                let group = groups
+                    .as_ref()
+                    .map_or(0, |a| a.as_primitive::<Int64Type>().value(row));
+                let index = usize::try_from(group)
+                    .ok()
+                    .filter(|&n| n < regex.captures_len())
+                    .ok_or_else(|| {
+                        KaveonError::InvalidFunctionArgument(format!(
+                            "Invalid capture group {group}"
+                        ))
+                    })?;
+                if index == 0 {
+                    for m in regex.find_iter(value) {
+                        builder.values().append_value(m.as_str());
+                    }
+                } else {
+                    for captures in regex.captures_iter(value) {
+                        builder
+                            .values()
+                            .append_option(captures.get(index).map(|m| m.as_str()));
+                    }
                 }
                 builder.append(true);
             }
@@ -35638,7 +35851,7 @@ mod tests {
         let first = first_value.as_any().downcast_ref::<StringArray>().unwrap();
         assert_eq!(
             first.iter().collect::<Vec<_>>(),
-            vec![Some("12"), Some("34")]
+            vec![Some("id=12"), Some("id=34")]
         );
         let second_value = values.value(1);
         let second = second_value.as_any().downcast_ref::<StringArray>().unwrap();
@@ -35705,7 +35918,7 @@ mod tests {
         let second = second_value.as_any().downcast_ref::<StringArray>().unwrap();
         assert_eq!(
             second.iter().collect::<Vec<_>>(),
-            vec![Some("12"), Some("34")]
+            vec![Some("id=12"), Some("id=34")]
         );
         assert!(values.is_null(2));
     }

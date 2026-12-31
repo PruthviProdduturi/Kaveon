@@ -1992,10 +1992,12 @@ dependencies = [
  "chrono-tz",
  "criterion",
  "hashbrown 0.15.5",
+ "icu_normalizer",
  "kaveon-core",
  "kaveon-storage",
  "parquet",
  "regex",
+ "rust-stemmers",
  "serde_json",
  "thiserror",
  "uuid",
@@ -3230,6 +3232,16 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
+]
+
+[[package]]
+name = "rust-stemmers"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2d16936dc8f41e2a0790d07ee4fb88f08c0204e0071d56e728eed93afcd4d3f"
+dependencies = [
+ "serde",
+ "serde_derive",
 ]
 
 [[package]]

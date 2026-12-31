@@ -139,6 +139,7 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/keyed-extrema.json `
   --fixture benchmarks/sql/fixtures/histogram.json `
   --fixture benchmarks/sql/fixtures/url-edges.json `
+  --fixture benchmarks/sql/fixtures/text-overloads.json `
   --fixture benchmarks/sql/fixtures/text-edges.json `
   --fixture benchmarks/sql/fixtures/padding-edges.json `
   --fixture benchmarks/sql/fixtures/statistical-edges.json `

@@ -5358,6 +5358,13 @@ fn trino_expr_type(expression: &Expr) -> String {
         {
             "varbinary".to_owned()
         }
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("TITLE_CASE") => {
+            match args.first() {
+                Some(Expr::Literal(ScalarValue::Null)) => "char(0)".to_owned(),
+                Some(arg) => trino_expr_type(arg),
+                None => "unknown".to_owned(),
+            }
+        }
         // These functions preserve the bounded string type of their source.
         // Arrow's Utf8 type does not carry Trino's VARCHAR width, so infer it
         // from the bound SQL expression before falling back to the runtime
@@ -5379,7 +5386,14 @@ fn trino_expr_type(expression: &Expr) -> String {
         {
             let element_type = args
                 .first()
-                .map(trino_expr_type)
+                .map(|arg| match arg {
+                    Expr::Literal(ScalarValue::Null)
+                        if name.eq_ignore_ascii_case("REGEXP_EXTRACT_ALL") =>
+                    {
+                        "varchar(0)".to_owned()
+                    }
+                    _ => trino_expr_type(arg),
+                })
                 .filter(|data_type| data_type.starts_with("varchar"))
                 .unwrap_or_else(|| "varchar".to_owned());
             format!("array({element_type})")

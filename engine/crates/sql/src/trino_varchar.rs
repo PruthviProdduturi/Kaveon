@@ -159,6 +159,15 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 };
             }
             match (name.as_str(), args.as_slice()) {
+                ("TITLE_CASE", [Expr::Literal(ScalarValue::Null)]) => OutputType::Char(0),
+                ("WORD_STEM", [value, ..]) => match expression(value, input) {
+                    OutputType::Null => OutputType::Varchar(Some(0)),
+                    OutputType::Char(n) => OutputType::Varchar(Some(n)),
+                    ty => ty,
+                },
+                ("REGEXP_EXTRACT_ALL", [Expr::Literal(ScalarValue::Null), ..]) => {
+                    OutputType::Array(Box::new(OutputType::Varchar(Some(0))))
+                }
                 ("ARRAY", values) => OutputType::Array(Box::new(
                     values.iter().fold(OutputType::Null, |ty, value| {
                         ty.common(expression(value, input))
@@ -184,6 +193,10 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                     | "LTRIM"
                     | "RTRIM"
                     | "TRIM"
+                    | "TRIM_CHARS"
+                    | "TRIM_LEADING_CHARS"
+                    | "TRIM_TRAILING_CHARS"
+                    | "TITLE_CASE"
                     | "SPLIT_PART"
                     | "URL_EXTRACT_HOST"
                     | "URL_EXTRACT_PROTOCOL"
@@ -200,6 +213,24 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 ("SOUNDEX", [_]) => OutputType::Varchar(Some(4)),
                 ("SPLIT" | "REGEXP_SPLIT", [source, ..]) => {
                     OutputType::Array(Box::new(expression(source, input)))
+                }
+                ("REGEXP_REPLACE", [s, _, ..]) => {
+                    let width = |arg| match expression(arg, input) {
+                        OutputType::Char(n) | OutputType::Varchar(Some(n)) => Some(u128::from(n)),
+                        OutputType::Null => Some(0),
+                        _ => None,
+                    };
+                    let bound = width(s).and_then(|x| {
+                        let y = match args.get(2) {
+                            Some(arg) => width(arg)?,
+                            None => 0,
+                        };
+                        // A replacement can repeat captured input via $n, and
+                        // a zero-width match can occur at all x+1 boundaries.
+                        let n = x + (x + 1) * y.max(x * y / 2);
+                        (n < i32::MAX as u128).then_some(n as u32)
+                    });
+                    OutputType::Varchar(bound)
                 }
                 ("REPLACE", [s, _]) => expression(s, input),
                 ("REPLACE", [s, _, replacement]) => {
