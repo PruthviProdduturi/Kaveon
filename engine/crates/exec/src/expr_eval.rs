@@ -17,6 +17,7 @@ mod radix;
 mod random;
 mod regexp_lambda;
 mod sizes;
+mod spooky;
 mod utf8;
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
@@ -10796,6 +10797,43 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 out.append_option(
                     binary_value(&args[0], row)?.map(|bytes| i64::from(crc32fast::hash(bytes))),
                 );
+            }
+            Ok(Arc::new(out.finish()))
+        }
+        "MURMUR3" | "SPOOKY_HASH_V2_32" | "SPOOKY_HASH_V2_64" => {
+            let [input] = args else {
+                return Err(KaveonError::FunctionNotFound(format!(
+                    "{name} requires one varbinary argument"
+                )));
+            };
+            if !matches!(
+                input.data_type(),
+                DataType::Null
+                    | DataType::Binary
+                    | DataType::BinaryView
+                    | DataType::LargeBinary
+                    | DataType::FixedSizeBinary(_)
+            ) {
+                return Err(KaveonError::FunctionNotFound(format!(
+                    "{name} requires varbinary"
+                )));
+            }
+            let width = match upper.as_str() {
+                "MURMUR3" => 16,
+                "SPOOKY_HASH_V2_32" => 4,
+                _ => 8,
+            };
+            let mut out = BinaryBuilder::with_capacity(num_rows, num_rows.saturating_mul(width));
+            for row in 0..num_rows {
+                let Some(bytes) = binary_value(input, row)? else {
+                    out.append_null();
+                    continue;
+                };
+                match width {
+                    16 => out.append_value(kaveon_core::trino_hll::murmur3_128(bytes)),
+                    4 => out.append_value((spooky::hash64(bytes) as u32).to_be_bytes()),
+                    _ => out.append_value(spooky::hash64(bytes).to_be_bytes()),
+                }
             }
             Ok(Arc::new(out.finish()))
         }
@@ -31129,6 +31167,23 @@ mod tests {
             crc.as_primitive::<arrow::datatypes::Int64Type>(),
             &Int64Array::from(vec![Some(3421780262), Some(0), None])
         );
+        for (name, expected) in [
+            (
+                "MURMUR3",
+                0xa4cc66db5e64843c05a11e3ac7faf899u128
+                    .to_be_bytes()
+                    .to_vec(),
+            ),
+            (
+                "SPOOKY_HASH_V2_64",
+                0xb52b501c98b9cd87u64.to_be_bytes().to_vec(),
+            ),
+            ("SPOOKY_HASH_V2_32", 0x98b9cd87u32.to_be_bytes().to_vec()),
+        ] {
+            let hash = eval_scalar_function(name, std::slice::from_ref(&input), 3).unwrap();
+            assert_eq!(binary_value(&hash, 0).unwrap().unwrap(), expected);
+            assert!(hash.is_null(2));
+        }
         let hash = eval_scalar_function("XXHASH64", &[input], 3).unwrap();
         assert_eq!(
             binary_value(&hash, 0).unwrap().unwrap(),
