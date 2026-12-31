@@ -1,5 +1,33 @@
 [
   {
+    "name": "scalar values wildcard column names",
+    "sql": "SELECT * FROM (VALUES 1, 2, 3) t(x) ORDER BY x"
+  },
+  {
+    "name": "derived wildcard retains projected alias",
+    "sql": "SELECT * FROM (SELECT 1 AS x) t"
+  },
+  {
+    "name": "scalar values with expressions and nulls",
+    "sql": "SELECT x FROM (VALUES 1, (2), 3 + 4, NULL) t(x) ORDER BY x"
+  },
+  {
+    "name": "scalar values floating aggregate",
+    "sql": "SELECT SUM(x), AVG(x), MIN(x), MAX(x) FROM (VALUES REAL '1.2', REAL '3.4') t(x)"
+  },
+  {
+    "name": "scalar values decimal aggregate",
+    "sql": "SELECT SUM(x), AVG(x), MIN(x), MAX(x) FROM (VALUES DECIMAL '1.2', DECIMAL '3.4') t(x)"
+  },
+  {
+    "name": "scalar values in CTE",
+    "sql": "WITH a(x) AS (VALUES 1, 2, 3) SELECT sum(x) FROM a"
+  },
+  {
+    "name": "scalar values multiple relations",
+    "sql": "SELECT a.x, b.y FROM (VALUES 1, 2) a(x) JOIN (VALUES 2, 3) b(y) ON a.x = b.y"
+  },
+  {
     "name": "decimal rounding rescale exceeds precision",
     "sql": "SELECT round(CAST(-1 AS DECIMAL(18,2)), -37)",
     "expected_error": {
