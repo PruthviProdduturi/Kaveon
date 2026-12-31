@@ -1,0 +1,42 @@
+[
+  {
+    "name": "length(varbinary) -> bigint",
+    "sql": "SELECT length(X'0080ff61') AS probe"
+  },
+  {
+    "name": "reverse(varbinary) -> varbinary",
+    "sql": "SELECT reverse(X'0080ff61') AS probe"
+  },
+  {
+    "name": "crc32(varbinary) -> bigint",
+    "sql": "SELECT crc32(X'0080ff61') AS probe"
+  },
+  {
+    "name": "xxhash64(varbinary) -> varbinary",
+    "sql": "SELECT xxhash64(X'0080ff61') AS probe"
+  },
+  {
+    "name": "to_base32(varbinary) -> varchar",
+    "sql": "SELECT to_base32(X'0080ff61') AS probe"
+  },
+  {
+    "name": "lpad(varbinary, bigint, varbinary) -> varbinary",
+    "sql": "SELECT lpad(X'00ff', BIGINT '7', X'81ee') AS probe"
+  },
+  {
+    "name": "rpad(varbinary, bigint, varbinary) -> varbinary",
+    "sql": "SELECT rpad(X'00ff', BIGINT '7', X'81ee') AS probe"
+  },
+  {
+    "name": "concat(varbinary) -> varbinary",
+    "sql": "SELECT concat(X'0001',X'ee',X'ffee') AS probe"
+  },
+  {
+    "name": "from_base32(varchar(x)) -> varbinary",
+    "sql": "SELECT from_base32('7P7Q====') AS probe"
+  },
+  {
+    "name": "from_base32(varbinary) -> varbinary",
+    "sql": "SELECT from_base32(X'375037513d3d3d3d') AS probe"
+  }
+]

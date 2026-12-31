@@ -1,3 +1,5 @@
+mod base32;
+mod binops;
 mod calendar;
 mod date_patterns;
 mod duration;
@@ -1262,6 +1264,17 @@ fn eval_binary_op(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<Arr
 }
 
 fn eval_string_concat(left: &ArrayRef, right: &ArrayRef) -> Result<ArrayRef> {
+    if [left, right].iter().any(|v| {
+        matches!(
+            v.data_type(),
+            DataType::Binary
+                | DataType::BinaryView
+                | DataType::FixedSizeBinary(_)
+                | DataType::LargeBinary
+        )
+    }) {
+        return binops::evaluate("CONCAT", &[left.clone(), right.clone()], left.len());
+    }
     let large = matches!(left.data_type(), DataType::LargeUtf8)
         || matches!(right.data_type(), DataType::LargeUtf8);
     let target = if large {
@@ -8897,6 +8910,20 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 }
                 Ok(Arc::new(builder.finish()) as ArrayRef)
             }
+            DataType::Binary
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::FixedSizeBinary(_) => {
+                // VALUES also materializes each column through this constructor.
+                let mut builder = ListBuilder::new(BinaryBuilder::new());
+                for row in 0..num_rows {
+                    for arg in args {
+                        builder.values().append_option(binary_value(arg, row)?);
+                    }
+                    builder.append(true);
+                }
+                Ok(Arc::new(builder.finish()) as ArrayRef)
+            }
             DataType::Decimal128(precision, scale) => {
                 let mut builder = ListBuilder::new(
                     Decimal128Builder::new()
@@ -10638,6 +10665,41 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "LOWER" => {
             check_arity(name, args, 1)?;
             map_text_array(&args[0], num_rows, str::to_lowercase)
+        }
+        "TO_BASE32" | "FROM_BASE32" => base32::evaluate(&upper, args, num_rows),
+        "LENGTH" | "REVERSE" | "LPAD" | "RPAD" | "CONCAT"
+            if args.first().is_some_and(|arg| {
+                matches!(
+                    arg.data_type(),
+                    DataType::Binary
+                        | DataType::BinaryView
+                        | DataType::LargeBinary
+                        | DataType::FixedSizeBinary(_)
+                )
+            }) =>
+        {
+            binops::evaluate(&upper, args, num_rows)
+        }
+        "CRC32" => {
+            check_arity(name, args, 1)?;
+            let mut out = Int64Builder::with_capacity(num_rows);
+            for row in 0..num_rows {
+                out.append_option(
+                    binary_value(&args[0], row)?.map(|bytes| i64::from(crc32fast::hash(bytes))),
+                );
+            }
+            Ok(Arc::new(out.finish()))
+        }
+        "XXHASH64" => {
+            check_arity(name, args, 1)?;
+            let mut out = BinaryBuilder::with_capacity(num_rows, num_rows.saturating_mul(8));
+            for row in 0..num_rows {
+                out.append_option(
+                    binary_value(&args[0], row)?
+                        .map(|bytes| twox_hash::XxHash64::oneshot(0, bytes).to_be_bytes()),
+                );
+            }
+            Ok(Arc::new(out.finish()))
         }
         "KAVEON_CAST_VARBINARY" => {
             check_arity(name, args, 1)?;
@@ -30779,6 +30841,30 @@ mod tests {
                 "unexpected FROM_BASE64 error for {input:?}: {error:?}"
             );
         }
+    }
+
+    #[test]
+    fn binary_checksums_preserve_unsigned_crc_network_order_and_nulls() {
+        let input: ArrayRef = Arc::new(arrow::array::BinaryViewArray::from(vec![
+            Some(&b"123456789"[..]),
+            Some(&b""[..]),
+            None,
+        ]));
+        let crc = eval_scalar_function("CRC32", std::slice::from_ref(&input), 3).unwrap();
+        assert_eq!(
+            crc.as_primitive::<arrow::datatypes::Int64Type>(),
+            &Int64Array::from(vec![Some(3421780262), Some(0), None])
+        );
+        let hash = eval_scalar_function("XXHASH64", &[input], 3).unwrap();
+        assert_eq!(
+            binary_value(&hash, 0).unwrap().unwrap(),
+            &0x8cb841db40e6ae83u64.to_be_bytes()
+        );
+        assert_eq!(
+            binary_value(&hash, 1).unwrap().unwrap(),
+            &0xef46db3751d8e999u64.to_be_bytes()
+        );
+        assert!(hash.is_null(2));
     }
 
     #[test]
