@@ -54,7 +54,7 @@ Engine's microsecond execution precision and is not a claim of 100-nanosecond
 | Array and map functions/subscripts | Available · bounded | Numeric, text, and boolean `ARRAY[...]` literals preserve typed elements, including signed and unsigned 8/16/32/64-bit integers, `Float32`, and microsecond/nanosecond `TIME`; `SEQUENCE` builds bounded BIGINT ranges with inferred or explicit direction; `ZIP` builds typed row arrays and pads shorter inputs with NULL; `ARRAY_FIRST` and `ARRAY_LAST` return typed elements or NULL for empty/NULL arrays; `FLATTEN` concatenates nested typed arrays and preserves outer NULLs; `TRIM_ARRAY` removes a validated non-negative suffix count; `ARRAY_REPEAT` repeats typed numeric, text, boolean, date, and time scalars with a bounded non-negative count and preserves NULL elements; `ARRAY_UNION`, `ARRAY_INTERSECT`, and `ARRAY_EXCEPT` deduplicate typed values with SQL NULL equality and preserve list offsets; `ARRAY_CONCAT` accepts two or more matching typed lists; `CARDINALITY` over arrays and maps, `CONTAINS`, `ARRAYS_OVERLAP`, `ARRAY_POSITION`, `ARRAY_JOIN`, `ARRAY_APPEND`, `ARRAY_PREPEND`, `ARRAY_REMOVE`, `ARRAY_DISTINCT`, `ARRAY_SORT`, `ARRAY_REVERSE`, positive and negative-stride array slices, and one-based/negative `ELEMENT_AT` over numeric, text, and boolean lists/maps; `ARRAY_HISTOGRAM` preserves integer, floating-point, decimal, date, timezone-less timestamp, boolean, and UTF-8 key types with deterministic ordering and null-element omission; 64-bit-offset lists are normalized for the supported scalar functions when their offsets fit the 32-bit execution representation; date, decimal, and second/millisecond/microsecond/nanosecond timestamp arrays preserve their element types with qualified `CARDINALITY`/`ARRAY_POSITION` coverage; broader element types and function combinations remain open |
 | Literals against columns | Available · bounded | Integer literals push down to narrow integer and Date32 columns; integer and decimal literals meet double columns; text literals against Date32 columns are coerced on every reader |
 | `SUM(DISTINCT)`, `AVG(DISTINCT)` | Available · bounded | Exact mergeable distinct state |
-| `APPROX_COUNT_DISTINCT` (`APPROX_DISTINCT`), `APPROX_PERCENTILE` | Available · bounded | Sketch-answered estimates with the error stated on the query record; from the table's statistics without a scan when they carry sketches at the pinned version, else computed over the rows. See [Approximate aggregates](#approximate-aggregates) |
+| `APPROX_COUNT_DISTINCT`, `APPROX_DISTINCT`, `APPROX_PERCENTILE` | Available · bounded | Estimates with error information on the query record. Only compatible sketches can answer from current statistics. See [Approximate aggregates](#approximate-aggregates) |
 
 General lake-table index and constraint DDL is intentionally fail-closed:
 `CREATE INDEX`, `CREATE UNIQUE INDEX`, `DROP INDEX`, and
@@ -134,7 +134,8 @@ unchanged; nothing is approximated unless the statement writes an
 
 | Function | Result | Sketch | Error stated |
 |---|---|---|---|
-| `APPROX_COUNT_DISTINCT(col)` — `APPROX_DISTINCT(col)` is an alias for the same function | `BIGINT` (`UInt64`): the estimated number of distinct non-null values | HyperLogLog, p = 12 (4 096 six-bit registers; the DLM's register layout and Kaveon's self-contained stable extended byte-hash implementation over canonical text, so sketches built on the same values can be merged without a runtime dependency) | `error_kind: relative_standard_error`, 1.04 / √4096 = 1.6 % of the true count (one standard error) |
+| `APPROX_COUNT_DISTINCT(col)` | `BIGINT` estimate of distinct non-null values | HyperLogLog with 4,096 registers and canonical text hashes. Can use current table statistics. | Relative standard error of about 1.6% |
+| `APPROX_DISTINCT(col [, e])` | `BIGINT` estimate of distinct non-null values | HyperLogLog with typed hashes. Scans input rows even when statistics are current. | Target relative standard error `e` defaults to 0.023. Precision ranges from 4 to 16 bits. |
 | `APPROX_PERCENTILE(col, p)` | `DOUBLE`: the value at fraction `p` of the column's distribution | KLL, k = 200 | `error_kind: rank_error`, 2.446 / k^0.9433 = 1.65 %: the value returned has a true rank within this of `p`, with about 99 % confidence |
 | `APPROX_PERCENTILE(col, ARRAY[p, …])` | `List(Float64)`: one value per fraction, in the order written (a JSON array inline; an Arrow list on a page) | KLL, k = 200 | As above, per value |
 | `APPROX_COUNT_DISTINCT_STATE(col)` | `VARCHAR`: the HyperLogLog sketch itself — its compact bytes, base64, the encoding the statistics document stores — so a client merges it with others (register-wise maximum; merges are exact, whatever the partitioning) | HyperLogLog, p = 12 | None: the state is exact; its estimate carries the error above |
@@ -150,7 +151,14 @@ unchanged; nothing is approximated unless the statement writes an
   fractions are numeric constants in `[0, 1]`; `DISTINCT` inside an
   `APPROX_*` call is refused. Over no non-null values the count is `0` and
   a percentile is null.
-- **From statistics.** An ungrouped statement over one table with no
+- **Choosing precision.** Use a numeric constant between 0.0040625 and 0.26
+  for `e`. Smaller errors require more memory per group. For example,
+  `SELECT APPROX_DISTINCT(user_id, 0.01) FROM events` requests a 1% standard
+  error. A single estimate can differ from the true count by more than 1%.
+  The two distinct-count functions can return different estimates for the
+  same input. Use `COUNT(DISTINCT user_id)` when the result must be exact.
+- **From statistics.** For `APPROX_COUNT_DISTINCT(col)` and `APPROX_PERCENTILE`,
+  an ungrouped statement over one table with no
   predicate whose statistics are current for the statement's pinned
   source version and carry the column's sketch (`ANALYZE … WITH (sketches
   = true)`) answers with no scan: `execution.mode = "context"`,

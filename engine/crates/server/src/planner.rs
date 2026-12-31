@@ -3994,6 +3994,7 @@ fn logical_agg_to_exec(
         ..
     } = agg
     {
+        expression.sql_hll = true;
         expression.hll_precision = kaveon_core::HllSketch::precision_for_error(*error);
     }
     // Every planner names the output by the same rule the projection binds

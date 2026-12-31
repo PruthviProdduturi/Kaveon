@@ -7658,7 +7658,16 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         });
     }
 
-    let mut args = if name == "APPROX_COUNT_DISTINCT" && args.len() == 2 {
+    let mut args = if args.len() == 1
+        && func
+            .name
+            .to_string()
+            .eq_ignore_ascii_case("APPROX_DISTINCT")
+    {
+        let mut args = args;
+        args.push(Expr::Literal(ScalarValue::Float64(DEFAULT_DISTINCT_ERROR)));
+        args
+    } else if name == "APPROX_COUNT_DISTINCT" && args.len() == 2 {
         let mut args = args;
         if matches!(args[1], Expr::Literal(ScalarValue::Null)) {
             args = vec![Expr::Literal(ScalarValue::Null)];
@@ -8916,12 +8925,19 @@ fn canonical_function_name(func: &ast::Function) -> String {
     }
 }
 
+const DEFAULT_DISTINCT_ERROR: f64 = 0.023;
 fn distinct_argument(func: &ast::Function, arg: Expr) -> Result<(Expr, Option<f64>)> {
     let ast::FunctionArguments::List(args) = &func.args else {
         return Err(sql_err("APPROX_DISTINCT requires a value"));
     };
     if args.args.len() == 1 {
-        return Ok((arg, None));
+        return Ok((
+            arg,
+            func.name
+                .to_string()
+                .eq_ignore_ascii_case("APPROX_DISTINCT")
+                .then_some(DEFAULT_DISTINCT_ERROR),
+        ));
     }
     let [
         _,
@@ -14510,7 +14526,7 @@ mod tests {
                 AggregateExpr::ApproxDistinct {
                     expr: Expr::Column("country".into()),
                     as_count: false,
-                    max_error: None,
+                    max_error: Some(DEFAULT_DISTINCT_ERROR),
                 },
                 AggregateExpr::ApproxPercentile {
                     expr: Expr::Column("latency".into()),
@@ -14540,7 +14556,7 @@ mod tests {
             names,
             [
                 "approx_count_distinct_user_id",
-                "approx_count_distinct_country",
+                "approx_count_distinct_country, 0.023",
                 "approx_percentile_latency, 0.5",
                 "approx_percentile_latency, array[0.9, 0.99]",
             ]

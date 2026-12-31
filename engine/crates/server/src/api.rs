@@ -360,7 +360,7 @@ impl ApproximateNote {
         Some(match aggregate {
             AggregateExpr::ApproxDistinct { max_error, .. } => {
                 let sketch = match max_error {
-                    Some(error) => kaveon_core::HllSketch::new(
+                    Some(error) => kaveon_core::HllSketch::sql_distinct(
                         kaveon_core::HllSketch::precision_for_error(*error)?,
                     )
                     .ok()?,
@@ -27160,7 +27160,7 @@ mod tests {
                 hll_error,
             ),
             (
-                "SELECT APPROX_DISTINCT(name) AS names, COUNT(*) FROM events",
+                "SELECT APPROX_COUNT_DISTINCT(name) AS names, COUNT(*) FROM events",
                 "APPROX_COUNT_DISTINCT",
                 hll_error,
             ),
@@ -27283,6 +27283,30 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let stored = stored_events_statistics(&state).unwrap();
+        // Statistics use canonical text hashes. The typed SQL aggregate
+        // must still scan after ANALYZE, even at the statistics precision.
+        for (sql, p) in [
+            (
+                "SELECT APPROX_DISTINCT(name) AS names, COUNT(*) FROM events",
+                11,
+            ),
+            (
+                "SELECT APPROX_DISTINCT(name, 0.01625) AS names, COUNT(*) FROM events",
+                12,
+            ),
+        ] {
+            let (body, record) = submit_and_record(&state, sql).await;
+            assert_ne!(record["execution"]["mode"], "context", "{sql}");
+            assert_eq!(body["data"][0][0], 97);
+            assert_eq!(body["data"][0][1], 300);
+            note_of(
+                &record,
+                "APPROX_COUNT_DISTINCT",
+                kaveon_core::HllSketch::sql_distinct(p)
+                    .unwrap()
+                    .standard_error(),
+            );
+        }
         for ((sql, function, error), (columns, data)) in statements.iter().zip(&computed) {
             let (body, record) = submit_and_record(&state, sql).await;
             assert_eq!(

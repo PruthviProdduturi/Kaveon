@@ -1,0 +1,834 @@
+[
+  {
+    "name": "distinct cardinality signed BIGINT 0",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed BIGINT 1",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed BIGINT 2",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed BIGINT 3",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed INTEGER 0",
+    "sql": "SELECT approx_distinct(CAST(x AS INTEGER)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed INTEGER 1",
+    "sql": "SELECT approx_distinct(CAST(x AS INTEGER),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed INTEGER 2",
+    "sql": "SELECT approx_distinct(CAST(x AS INTEGER),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed INTEGER 3",
+    "sql": "SELECT approx_distinct(CAST(x AS INTEGER),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed SMALLINT 0",
+    "sql": "SELECT approx_distinct(CAST(x AS SMALLINT)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed SMALLINT 1",
+    "sql": "SELECT approx_distinct(CAST(x AS SMALLINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed SMALLINT 2",
+    "sql": "SELECT approx_distinct(CAST(x AS SMALLINT),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed SMALLINT 3",
+    "sql": "SELECT approx_distinct(CAST(x AS SMALLINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed REAL 0",
+    "sql": "SELECT approx_distinct(CAST(x AS REAL)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed REAL 1",
+    "sql": "SELECT approx_distinct(CAST(x AS REAL),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed REAL 2",
+    "sql": "SELECT approx_distinct(CAST(x AS REAL),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed REAL 3",
+    "sql": "SELECT approx_distinct(CAST(x AS REAL),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DOUBLE 0",
+    "sql": "SELECT approx_distinct(CAST(x AS DOUBLE)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DOUBLE 1",
+    "sql": "SELECT approx_distinct(CAST(x AS DOUBLE),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DOUBLE 2",
+    "sql": "SELECT approx_distinct(CAST(x AS DOUBLE),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DOUBLE 3",
+    "sql": "SELECT approx_distinct(CAST(x AS DOUBLE),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(12,2) 0",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(12,2))) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(12,2) 1",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(12,2)),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(12,2) 2",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(12,2)),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(12,2) 3",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(12,2)),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(25,2) 0",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(25,2))) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(25,2) 1",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(25,2)),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(25,2) 2",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(25,2)),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed DECIMAL(25,2) 3",
+    "sql": "SELECT approx_distinct(CAST(x AS DECIMAL(25,2)),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed VARCHAR 0",
+    "sql": "SELECT approx_distinct(CAST(x AS VARCHAR)) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed VARCHAR 1",
+    "sql": "SELECT approx_distinct(CAST(x AS VARCHAR),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed VARCHAR 2",
+    "sql": "SELECT approx_distinct(CAST(x AS VARCHAR),0.01) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality signed VARCHAR 3",
+    "sql": "SELECT approx_distinct(CAST(x AS VARCHAR),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.20",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.15",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.10",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.07",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.05",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.04",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.023",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.017",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.012",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.009",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.006",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct cardinality precision 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q"
+  },
+  {
+    "name": "distinct transition 4 1",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4999"
+  },
+  {
+    "name": "distinct transition 4 2",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4998"
+  },
+  {
+    "name": "distinct transition 4 3",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4997"
+  },
+  {
+    "name": "distinct transition 4 4",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4996"
+  },
+  {
+    "name": "distinct transition 4 5",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4995"
+  },
+  {
+    "name": "distinct transition 4 7",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4993"
+  },
+  {
+    "name": "distinct transition 4 10",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4990"
+  },
+  {
+    "name": "distinct transition 4 12",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4988"
+  },
+  {
+    "name": "distinct transition 4 13",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4987"
+  },
+  {
+    "name": "distinct transition 5 1",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4999"
+  },
+  {
+    "name": "distinct transition 5 2",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4998"
+  },
+  {
+    "name": "distinct transition 5 3",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4997"
+  },
+  {
+    "name": "distinct transition 5 4",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4996"
+  },
+  {
+    "name": "distinct transition 5 5",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4995"
+  },
+  {
+    "name": "distinct transition 5 6",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4994"
+  },
+  {
+    "name": "distinct transition 5 7",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4993"
+  },
+  {
+    "name": "distinct transition 5 9",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4991"
+  },
+  {
+    "name": "distinct transition 5 12",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4988"
+  },
+  {
+    "name": "distinct transition 5 14",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4986"
+  },
+  {
+    "name": "distinct transition 5 15",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.20) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4985"
+  },
+  {
+    "name": "distinct transition 6 1",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4999"
+  },
+  {
+    "name": "distinct transition 6 3",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4997"
+  },
+  {
+    "name": "distinct transition 6 5",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4995"
+  },
+  {
+    "name": "distinct transition 6 6",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4994"
+  },
+  {
+    "name": "distinct transition 6 7",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4993"
+  },
+  {
+    "name": "distinct transition 6 8",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4992"
+  },
+  {
+    "name": "distinct transition 6 9",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4991"
+  },
+  {
+    "name": "distinct transition 6 10",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4990"
+  },
+  {
+    "name": "distinct transition 6 11",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4989"
+  },
+  {
+    "name": "distinct transition 6 13",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4987"
+  },
+  {
+    "name": "distinct transition 6 16",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4984"
+  },
+  {
+    "name": "distinct transition 6 18",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4982"
+  },
+  {
+    "name": "distinct transition 6 19",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.15) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4981"
+  },
+  {
+    "name": "distinct transition 7 8",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4992"
+  },
+  {
+    "name": "distinct transition 7 11",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4989"
+  },
+  {
+    "name": "distinct transition 7 13",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4987"
+  },
+  {
+    "name": "distinct transition 7 14",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4986"
+  },
+  {
+    "name": "distinct transition 7 15",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4985"
+  },
+  {
+    "name": "distinct transition 7 16",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4984"
+  },
+  {
+    "name": "distinct transition 7 17",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4983"
+  },
+  {
+    "name": "distinct transition 7 18",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4982"
+  },
+  {
+    "name": "distinct transition 7 19",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4981"
+  },
+  {
+    "name": "distinct transition 7 21",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4979"
+  },
+  {
+    "name": "distinct transition 7 24",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4976"
+  },
+  {
+    "name": "distinct transition 7 26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4974"
+  },
+  {
+    "name": "distinct transition 7 27",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.10) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4973"
+  },
+  {
+    "name": "distinct transition 8 24",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4976"
+  },
+  {
+    "name": "distinct transition 8 27",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4973"
+  },
+  {
+    "name": "distinct transition 8 29",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4971"
+  },
+  {
+    "name": "distinct transition 8 30",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4970"
+  },
+  {
+    "name": "distinct transition 8 31",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4969"
+  },
+  {
+    "name": "distinct transition 8 32",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4968"
+  },
+  {
+    "name": "distinct transition 8 33",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4967"
+  },
+  {
+    "name": "distinct transition 8 34",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4966"
+  },
+  {
+    "name": "distinct transition 8 35",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4965"
+  },
+  {
+    "name": "distinct transition 8 37",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4963"
+  },
+  {
+    "name": "distinct transition 8 40",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4960"
+  },
+  {
+    "name": "distinct transition 8 42",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4958"
+  },
+  {
+    "name": "distinct transition 8 43",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.07) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4957"
+  },
+  {
+    "name": "distinct transition 9 56",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4944"
+  },
+  {
+    "name": "distinct transition 9 59",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4941"
+  },
+  {
+    "name": "distinct transition 9 61",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4939"
+  },
+  {
+    "name": "distinct transition 9 62",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4938"
+  },
+  {
+    "name": "distinct transition 9 63",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4937"
+  },
+  {
+    "name": "distinct transition 9 64",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4936"
+  },
+  {
+    "name": "distinct transition 9 65",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4935"
+  },
+  {
+    "name": "distinct transition 9 66",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4934"
+  },
+  {
+    "name": "distinct transition 9 67",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4933"
+  },
+  {
+    "name": "distinct transition 9 69",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4931"
+  },
+  {
+    "name": "distinct transition 9 72",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4928"
+  },
+  {
+    "name": "distinct transition 9 74",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4926"
+  },
+  {
+    "name": "distinct transition 9 75",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.05) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4925"
+  },
+  {
+    "name": "distinct transition 10 120",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4880"
+  },
+  {
+    "name": "distinct transition 10 123",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4877"
+  },
+  {
+    "name": "distinct transition 10 125",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4875"
+  },
+  {
+    "name": "distinct transition 10 126",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4874"
+  },
+  {
+    "name": "distinct transition 10 127",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4873"
+  },
+  {
+    "name": "distinct transition 10 128",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4872"
+  },
+  {
+    "name": "distinct transition 10 129",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4871"
+  },
+  {
+    "name": "distinct transition 10 130",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4870"
+  },
+  {
+    "name": "distinct transition 10 131",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4869"
+  },
+  {
+    "name": "distinct transition 10 133",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4867"
+  },
+  {
+    "name": "distinct transition 10 136",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4864"
+  },
+  {
+    "name": "distinct transition 10 138",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4862"
+  },
+  {
+    "name": "distinct transition 10 139",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.04) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4861"
+  },
+  {
+    "name": "distinct transition 11 248",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4752"
+  },
+  {
+    "name": "distinct transition 11 251",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4749"
+  },
+  {
+    "name": "distinct transition 11 253",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4747"
+  },
+  {
+    "name": "distinct transition 11 254",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4746"
+  },
+  {
+    "name": "distinct transition 11 255",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4745"
+  },
+  {
+    "name": "distinct transition 11 256",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4744"
+  },
+  {
+    "name": "distinct transition 11 257",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4743"
+  },
+  {
+    "name": "distinct transition 11 258",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4742"
+  },
+  {
+    "name": "distinct transition 11 259",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4741"
+  },
+  {
+    "name": "distinct transition 11 261",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4739"
+  },
+  {
+    "name": "distinct transition 11 264",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4736"
+  },
+  {
+    "name": "distinct transition 11 266",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4734"
+  },
+  {
+    "name": "distinct transition 11 267",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.023) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4733"
+  },
+  {
+    "name": "distinct transition 12 504",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4496"
+  },
+  {
+    "name": "distinct transition 12 507",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4493"
+  },
+  {
+    "name": "distinct transition 12 509",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4491"
+  },
+  {
+    "name": "distinct transition 12 510",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4490"
+  },
+  {
+    "name": "distinct transition 12 511",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4489"
+  },
+  {
+    "name": "distinct transition 12 512",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4488"
+  },
+  {
+    "name": "distinct transition 12 513",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4487"
+  },
+  {
+    "name": "distinct transition 12 514",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4486"
+  },
+  {
+    "name": "distinct transition 12 515",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4485"
+  },
+  {
+    "name": "distinct transition 12 517",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4483"
+  },
+  {
+    "name": "distinct transition 12 520",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4480"
+  },
+  {
+    "name": "distinct transition 12 522",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4478"
+  },
+  {
+    "name": "distinct transition 12 523",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.017) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -4477"
+  },
+  {
+    "name": "distinct transition 13 1016",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3984"
+  },
+  {
+    "name": "distinct transition 13 1019",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3981"
+  },
+  {
+    "name": "distinct transition 13 1021",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3979"
+  },
+  {
+    "name": "distinct transition 13 1022",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3978"
+  },
+  {
+    "name": "distinct transition 13 1023",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3977"
+  },
+  {
+    "name": "distinct transition 13 1024",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3976"
+  },
+  {
+    "name": "distinct transition 13 1025",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3975"
+  },
+  {
+    "name": "distinct transition 13 1026",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3974"
+  },
+  {
+    "name": "distinct transition 13 1027",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3973"
+  },
+  {
+    "name": "distinct transition 13 1029",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3971"
+  },
+  {
+    "name": "distinct transition 13 1032",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3968"
+  },
+  {
+    "name": "distinct transition 13 1034",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3966"
+  },
+  {
+    "name": "distinct transition 13 1035",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.012) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -3965"
+  },
+  {
+    "name": "distinct transition 14 2040",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2960"
+  },
+  {
+    "name": "distinct transition 14 2043",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2957"
+  },
+  {
+    "name": "distinct transition 14 2045",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2955"
+  },
+  {
+    "name": "distinct transition 14 2046",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2954"
+  },
+  {
+    "name": "distinct transition 14 2047",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2953"
+  },
+  {
+    "name": "distinct transition 14 2048",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2952"
+  },
+  {
+    "name": "distinct transition 14 2049",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2951"
+  },
+  {
+    "name": "distinct transition 14 2050",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2950"
+  },
+  {
+    "name": "distinct transition 14 2051",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2949"
+  },
+  {
+    "name": "distinct transition 14 2053",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2947"
+  },
+  {
+    "name": "distinct transition 14 2056",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2944"
+  },
+  {
+    "name": "distinct transition 14 2058",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2942"
+  },
+  {
+    "name": "distinct transition 14 2059",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.009) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -2941"
+  },
+  {
+    "name": "distinct transition 15 4088",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -912"
+  },
+  {
+    "name": "distinct transition 15 4091",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -909"
+  },
+  {
+    "name": "distinct transition 15 4093",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -907"
+  },
+  {
+    "name": "distinct transition 15 4094",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -906"
+  },
+  {
+    "name": "distinct transition 15 4095",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -905"
+  },
+  {
+    "name": "distinct transition 15 4096",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -904"
+  },
+  {
+    "name": "distinct transition 15 4097",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -903"
+  },
+  {
+    "name": "distinct transition 15 4098",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -902"
+  },
+  {
+    "name": "distinct transition 15 4099",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -901"
+  },
+  {
+    "name": "distinct transition 15 4101",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -899"
+  },
+  {
+    "name": "distinct transition 15 4104",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -896"
+  },
+  {
+    "name": "distinct transition 15 4106",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -894"
+  },
+  {
+    "name": "distinct transition 15 4107",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.006) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < -893"
+  },
+  {
+    "name": "distinct transition 16 8184",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3184"
+  },
+  {
+    "name": "distinct transition 16 8187",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3187"
+  },
+  {
+    "name": "distinct transition 16 8189",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3189"
+  },
+  {
+    "name": "distinct transition 16 8190",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3190"
+  },
+  {
+    "name": "distinct transition 16 8191",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3191"
+  },
+  {
+    "name": "distinct transition 16 8192",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3192"
+  },
+  {
+    "name": "distinct transition 16 8193",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3193"
+  },
+  {
+    "name": "distinct transition 16 8194",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3194"
+  },
+  {
+    "name": "distinct transition 16 8195",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3195"
+  },
+  {
+    "name": "distinct transition 16 8197",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3197"
+  },
+  {
+    "name": "distinct transition 16 8200",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3200"
+  },
+  {
+    "name": "distinct transition 16 8202",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3202"
+  },
+  {
+    "name": "distinct transition 16 8203",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate FROM (SELECT a+10*b+100*c+1000*d-5000 AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x < 3203"
+  }
+]

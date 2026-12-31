@@ -541,7 +541,7 @@ identifiers use double quotes (string literals use single quotes).
 | Expressions | `CASE`, `WHEN`, `THEN`, `ELSE`, `END`, `CAST`, `COALESCE`, arithmetic, concatenation `||` | `SELECT CASE WHEN amount >= 100 THEN 'large' ELSE 'small' END AS band FROM orders;` |
 | Date and time | `DATE`, `TIMESTAMP`, `INTERVAL`, `EXTRACT`, `DATE_TRUNC`, `DATE_PART`, `TO_CHAR`, `NOW`, `CURRENT_DATE`, `CURRENT_TIMESTAMP` | `SELECT DATE_TRUNC('month', event_time) AS month, COUNT(*) FROM events GROUP BY 1;` |
 | Strings | `UPPER`, `LOWER`, `LENGTH`, `TRIM`, `SUBSTR`, `REPEAT`, `REPLACE`, `LPAD`, `RPAD`, `REGEXP_REPLACE` | `SELECT LOWER(TRIM(email)) AS email FROM users;` |
-| Approximation | `APPROX_COUNT_DISTINCT`/`APPROX_DISTINCT`, `APPROX_PERCENTILE`, `APPROX_COUNT_DISTINCT_STATE`, `COLUMN_STATISTICS` | `SELECT APPROX_COUNT_DISTINCT(user_id) FROM events;` |
+| Approximation | `APPROX_COUNT_DISTINCT`, `APPROX_DISTINCT(col [, e])`, `APPROX_PERCENTILE`, `APPROX_COUNT_DISTINCT_STATE`, `COLUMN_STATISTICS` | `SELECT APPROX_COUNT_DISTINCT(user_id) FROM events;` |
 
 Use `EXPLAIN` or `EXPLAIN ANALYZE` before a large statement to see whether
 projection, row-group pruning, distributed aggregation, broadcast/repartition

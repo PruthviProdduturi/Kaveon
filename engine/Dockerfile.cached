@@ -27,6 +27,7 @@ LABEL io.kaveon.cargo-recipe-input-sha256=${RECIPE_INPUT_SHA256} \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+COPY crates/core/src/sketch/LICENSE-airlift.txt /usr/share/licenses/kaveon/airlift-stats.txt
 COPY --from=builder /build/target/release/kaveon-server /usr/local/bin/kaveon-server
 COPY --from=builder /build/target/release/kaveon /usr/local/bin/kaveon
 RUN mkdir -p /etc/kaveon /etc/kaveon/catalogs /data
