@@ -3701,6 +3701,13 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::InvalidParameterUsage(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE")
         }
+        kaveon_core::KaveonError::MissingArgument(_) => {
+            (StatusCode::BAD_REQUEST, "MISSING_ARGUMENT")
+        }
+        kaveon_core::KaveonError::InvalidArguments(_) => {
+            (StatusCode::BAD_REQUEST, "INVALID_ARGUMENTS")
+        }
+        kaveon_core::KaveonError::TypeMismatch(_) => (StatusCode::BAD_REQUEST, "TYPE_MISMATCH"),
         kaveon_core::KaveonError::InvalidFunctionArgument(_) => {
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT")
         }
@@ -3734,6 +3741,9 @@ fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
         kaveon_core::KaveonError::FunctionNotFound(_)
         | kaveon_core::KaveonError::InvalidLiteral(_)
         | kaveon_core::KaveonError::InvalidParameterUsage(_)
+        | kaveon_core::KaveonError::MissingArgument(_)
+        | kaveon_core::KaveonError::InvalidArguments(_)
+        | kaveon_core::KaveonError::TypeMismatch(_)
         | kaveon_core::KaveonError::InvalidFunctionArgument(_)
         | kaveon_core::KaveonError::NestedAggregation => local_execution_error_code(error),
         kaveon_core::KaveonError::Execution(message)
@@ -9098,6 +9108,12 @@ async fn shape_trino_response_with_metadata(
             (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_USAGE") => {
                 Some((80, "INVALID_PARAMETER_USAGE", "USER_ERROR"))
             }
+            (StatusCode::BAD_REQUEST, "MISSING_ARGUMENT") => {
+                Some((111, "MISSING_ARGUMENT", "USER_ERROR"))
+            }
+            (StatusCode::BAD_REQUEST, "INVALID_ARGUMENTS") => {
+                Some((76, "INVALID_ARGUMENTS", "USER_ERROR"))
+            }
             (StatusCode::BAD_REQUEST, "INVALID_FUNCTION_ARGUMENT") => {
                 Some((7, "INVALID_FUNCTION_ARGUMENT", "USER_ERROR"))
             }
@@ -10382,6 +10398,9 @@ async fn run_statement_dialect(
                 kaveon_core::KaveonError::FunctionNotFound(_)
                     | kaveon_core::KaveonError::InvalidLiteral(_)
                     | kaveon_core::KaveonError::InvalidParameterUsage(_)
+                    | kaveon_core::KaveonError::MissingArgument(_)
+                    | kaveon_core::KaveonError::InvalidArguments(_)
+                    | kaveon_core::KaveonError::TypeMismatch(_)
                     | kaveon_core::KaveonError::InvalidFunctionArgument(_)
                     | kaveon_core::KaveonError::AmbiguousFunctionCall(_)
                     | kaveon_core::KaveonError::NestedAggregation

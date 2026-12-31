@@ -1868,12 +1868,114 @@ fn normalize_unnest_expression_inner(expression: Expr) -> Expr {
     }
 }
 
+fn sequence_table(
+    call: &ast::Function,
+    alias: Option<&ast::TableAlias>,
+    joining: bool,
+) -> Result<LogicalPlan> {
+    use ast::{FunctionArg, FunctionArgExpr};
+    let ast::FunctionArguments::List(list) = &call.args else {
+        return Err(sql_err("expected sequence arguments"));
+    };
+    if !list.clauses.is_empty()
+        || list.duplicate_treatment.is_some()
+        || call.filter.is_some()
+        || call.over.is_some()
+        || !call.within_group.is_empty()
+        || call.null_treatment.is_some()
+        || !matches!(call.parameters, ast::FunctionArguments::None)
+    {
+        return Err(sql_err("unsupported sequence modifier"));
+    }
+    if list.args.len() > 3 {
+        return Err(KaveonError::InvalidArguments(
+            "sequence accepts at most three arguments".into(),
+        ));
+    }
+    let mut values = [None, None, None];
+    let named = matches!(list.args.first(), Some(FunctionArg::Named { .. }));
+    for (i, arg) in list.args.iter().enumerate() {
+        let (index, value) = match arg {
+            FunctionArg::Unnamed(value) if !named => (i, value),
+            FunctionArg::Named { name, arg, .. } if named => {
+                let index = ["start", "stop", "step"]
+                    .iter()
+                    .position(|key| name.value.eq_ignore_ascii_case(key))
+                    .ok_or_else(|| {
+                        KaveonError::InvalidFunctionArgument(format!(
+                            "unknown sequence argument {name}"
+                        ))
+                    })?;
+                (index, arg)
+            }
+            _ => {
+                return Err(KaveonError::InvalidArguments(
+                    "use either named or positional sequence arguments".into(),
+                ));
+            }
+        };
+        if values[index].is_some() {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "duplicate sequence argument".into(),
+            ));
+        }
+        let FunctionArgExpr::Expr(expr) = value else {
+            return Err(sql_err("expected a scalar sequence bound"));
+        };
+        let bound = ast_expr_to_expr(expr)?;
+        if expression_contains_column(&bound) {
+            return Err(sql_err("sequence bounds must be constant"));
+        }
+        values[index] = Some(bound);
+    }
+    let [start, stop, step] = values;
+    let args = vec![
+        start.unwrap_or(Expr::Literal(ScalarValue::Int64(0))),
+        stop.ok_or_else(|| KaveonError::MissingArgument("sequence requires stop".into()))?,
+        step.unwrap_or(Expr::Literal(ScalarValue::Int64(1))),
+    ];
+    if alias.is_some_and(|a| a.columns.len() > 1) {
+        return Err(sql_err("sequence exposes one column"));
+    }
+    let column = alias
+        .and_then(|a| a.columns.first())
+        .map(|c| c.name.value.clone())
+        .unwrap_or_else(|| "sequential_number".into());
+    let source = LogicalPlan::Unnest {
+        expressions: vec![Expr::Function {
+            name: "$SEQUENCE_TABLE".into(),
+            args,
+        }],
+        columns: vec![column.clone()],
+        with_ordinality: false,
+        ordinality_column: "ordinality".into(),
+        ordinality_start: 1,
+    };
+    // The binder resolves relation qualifiers on projected aliases.
+    if joining && let Some(a) = alias {
+        return Ok(LogicalPlan::Project {
+            input: Box::new(source),
+            columns: vec![Expr::Alias {
+                name: format!("{}.{column}", a.name.value),
+                expr: Box::new(Expr::Column(column)),
+            }],
+        });
+    }
+    Ok(source)
+}
+
 fn table_factor_to_plan(
     factor: &ast::TableFactor,
     ctes: &Lowering,
     joining: bool,
 ) -> Result<LogicalPlan> {
     match factor {
+        ast::TableFactor::TableFunction {
+            expr: ast::Expr::Function(call),
+            alias,
+        } if call.name.to_string().eq_ignore_ascii_case("sequence") => {
+            sequence_table(call, alias.as_ref(), joining)
+        }
         ast::TableFactor::Table {
             name,
             alias,
