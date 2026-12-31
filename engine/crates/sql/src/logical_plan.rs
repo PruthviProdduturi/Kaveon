@@ -151,6 +151,7 @@ pub enum AggregateExpr {
     ApproxDistinctState(Expr),
     /// Trino `APPROX_SET(expr)`: an Airlift-compatible HyperLogLog value.
     ApproxSet(Expr),
+    MergeHll(Expr),
     /// `COLUMN_STATISTICS(expr)`: the column's read profile over the rows
     /// aggregated — null count, exact bounds, the distinct-count and
     /// quantile sketches — as the JSON `ANALYZE` stores per column.
@@ -196,6 +197,7 @@ impl AggregateExpr {
             Self::ApproxPercentile { .. } => "APPROX_PERCENTILE",
             Self::ApproxDistinctState(_) => "APPROX_COUNT_DISTINCT_STATE",
             Self::ApproxSet(_) => "APPROX_SET",
+            Self::MergeHll(_) => "MERGE",
             Self::ColumnStatistics(_) => "COLUMN_STATISTICS",
         }
     }
@@ -238,6 +240,7 @@ impl AggregateExpr {
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ApproxSet(expr)
+            | Self::MergeHll(expr)
             | Self::ColumnStatistics(expr) => expr,
         }
     }
@@ -279,6 +282,7 @@ impl AggregateExpr {
             | Self::ApproxPercentile { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ApproxSet(expr)
+            | Self::MergeHll(expr)
             | Self::ColumnStatistics(expr) => expr,
         }
     }
@@ -3445,6 +3449,15 @@ fn build_aggregate(
             }
         }
     }
+    for aggregate in &aggregates {
+        if let AggregateExpr::MergeHll(arg) = aggregate
+            && !sketch_expression(&plan, arg)
+        {
+            return Err(KaveonError::FunctionNotFound(
+                "MERGE requires a HyperLogLog".into(),
+            ));
+        }
+    }
     if approximate {
         aggregates = aggregates
             .into_iter()
@@ -4205,6 +4218,9 @@ fn build_projection(
         }
     }
 
+    for column in &mut columns {
+        bind_sketch_operations(&plan, column);
+    }
     if is_star
         && !has_qualified_star
         && columns.len() == 1
@@ -6407,7 +6423,85 @@ fn epoch_offset(hours: &Expr, minutes: &Expr) -> Result<String> {
 // Keep opaque sketch operations distinct from VARCHAR and array operations
 // before aggregate expressions are replaced by physical column references.
 fn is_sketch_result(expr: &Expr) -> bool {
-    matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"APPROX_SET"|"EMPTY_APPROX_SET"))
+    matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"APPROX_SET"|"EMPTY_APPROX_SET"|"MERGE"))
+}
+
+// Resolve a logical sketch through aliases without inspecting encoded values.
+// A VARCHAR with the same bytes must never gain sketch semantics.
+pub fn sketch_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    match expr {
+        Expr::Alias { expr, .. } => sketch_expression(input, expr),
+        Expr::Column(name) => sketch_column(input, name),
+        Expr::Case {
+            when_then,
+            else_expr,
+            ..
+        } if matches!(else_expr.as_deref(), Some(Expr::Literal(ScalarValue::Null)))
+            && !when_then.is_empty() =>
+        {
+            when_then.iter().all(|(_, v)| sketch_expression(input, v))
+        }
+        _ => is_sketch_result(expr),
+    }
+}
+
+fn sketch_column(plan: &LogicalPlan, column: &str) -> bool {
+    let bare = |name: &str| {
+        name.rsplit('.')
+            .next()
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(column.rsplit('.').next().unwrap_or(column))
+    };
+    match plan {
+        LogicalPlan::Project { input, columns } => {
+            let mut matching = columns.iter().filter(|expr| match expr {
+                Expr::Column(name) | Expr::Alias { name, .. } => bare(name),
+                _ => false,
+            });
+            matching
+                .next()
+                .is_some_and(|expr| matching.next().is_none() && sketch_expression(input, expr))
+        }
+        LogicalPlan::Aggregate { aggregates, .. } => aggregates.iter().any(|a| {
+            matches!(a, AggregateExpr::ApproxSet(_) | AggregateExpr::MergeHll(_))
+                && bare(&a.output_name())
+        }),
+        LogicalPlan::Filter { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Limit { input, .. }
+        | LogicalPlan::Offset { input, .. }
+        | LogicalPlan::Distinct { input } => sketch_column(input, column),
+        _ => false,
+    }
+}
+
+fn bind_sketch_operations(input: &LogicalPlan, expr: &mut Expr) {
+    match expr {
+        Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_sketch_operations(input, expr),
+        Expr::BinaryOp { left, right, .. } => {
+            bind_sketch_operations(input, left);
+            bind_sketch_operations(input, right);
+        }
+        Expr::Function { name, args } => {
+            if matches!(name.as_str(), "CARDINALITY" | "KAVEON_CAST_VARBINARY")
+                && let [arg] = args.as_slice()
+                && sketch_expression(input, arg)
+            {
+                *name = if name == "CARDINALITY" {
+                    "KAVEON_HLL_CARDINALITY"
+                } else {
+                    "KAVEON_HLL_BYTES"
+                }
+                .into();
+            }
+            if name != "__KAVEON_LAMBDA" {
+                for arg in args {
+                    bind_sketch_operations(input, arg);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
@@ -8810,6 +8904,14 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     ast::FunctionArguments::List(args)
                         if args.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct)
                 );
+                if name == "MERGE"
+                    && (matches!(arg, Expr::Star)
+                        || !matches!(&func.args,ast::FunctionArguments::List(list) if list.args.len()==1 && list.clauses.is_empty()))
+                {
+                    return Err(KaveonError::FunctionNotFound(
+                        "MERGE requires one HyperLogLog".into(),
+                    ));
+                }
                 if distinct && matches!(arg, Expr::Star) {
                     return Err(sql_err(format!("{name}(DISTINCT *) is not supported")));
                 }
@@ -9063,6 +9165,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "APPROX_PERCENTILE" => approx_percentile_call(func, arg)?,
                     "APPROX_COUNT_DISTINCT_STATE" => AggregateExpr::ApproxDistinctState(arg),
                     "APPROX_SET" => AggregateExpr::ApproxSet(arg),
+                    "MERGE" => AggregateExpr::MergeHll(arg),
                     "COLUMN_STATISTICS" => AggregateExpr::ColumnStatistics(arg),
                     _ => unreachable!(),
                 };

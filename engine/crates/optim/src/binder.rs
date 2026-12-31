@@ -1778,6 +1778,9 @@ impl Binder<'_> {
             AggregateExpr::ApproxSet(expr) => {
                 AggregateExpr::ApproxSet(self.bind_expr(expr, scope, None)?)
             }
+            AggregateExpr::MergeHll(expr) => {
+                AggregateExpr::MergeHll(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::ColumnStatistics(expr) => {
                 AggregateExpr::ColumnStatistics(self.bind_expr(expr, scope, None)?)
             }

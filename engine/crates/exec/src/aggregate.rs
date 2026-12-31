@@ -152,6 +152,7 @@ const STATE_APPROX_PERCENTILE: u8 = 18;
 const STATE_DISTINCT_SKETCH: u8 = 19;
 const STATE_COLUMN_PROFILE: u8 = 20;
 const STATE_TRINO_HLL: u8 = 31;
+const STATE_MERGE_HLL: u8 = compact_state::TAG_MERGE_HLL;
 const STATE_STRING_AGG: u8 = 21;
 const STATE_STRING_AGG_ORDERED: u8 = 22;
 pub(crate) const VALUE_BOOL: u8 = 1;
@@ -206,6 +207,7 @@ pub enum AggFunc {
     ApproxDistinct,
     /// `APPROX_SET`: Trino's serialized HyperLogLog result, base64 encoded.
     ApproxSet,
+    MergeHll,
     /// `APPROX_PERCENTILE`: a KLL sketch over the column at the statistics
     /// `k`; the result is the value at each asked fraction, whose true rank
     /// is within [`KllSketch::rank_error`] of it.
@@ -234,6 +236,7 @@ impl AggFunc {
             self,
             Self::ApproxDistinct
                 | Self::ApproxSet
+                | Self::MergeHll
                 | Self::ApproxPercentile
                 | Self::ApproxDistinctState
                 | Self::ColumnStatistics
@@ -345,6 +348,7 @@ impl AggExpr {
             AggFunc::ArrayAgg => "array_agg",
             AggFunc::ApproxDistinct => "approx_count_distinct",
             AggFunc::ApproxSet => "approx_set",
+            AggFunc::MergeHll => "merge",
             AggFunc::ApproxPercentile => "approx_percentile",
             AggFunc::ApproxDistinctState => "approx_count_distinct_state",
             AggFunc::ColumnStatistics => "column_statistics",
@@ -370,9 +374,10 @@ impl AggExpr {
             // `aggregate_output_types` replaces this schema-free placeholder
             // with List<the input argument type> before constructing output.
             AggFunc::ArrayAgg => DataType::List(Arc::new(Field::new("item", DataType::Null, true))),
-            AggFunc::ApproxDistinctState | AggFunc::ApproxSet | AggFunc::ColumnStatistics => {
-                DataType::Utf8
-            }
+            AggFunc::ApproxDistinctState
+            | AggFunc::ApproxSet
+            | AggFunc::MergeHll
+            | AggFunc::ColumnStatistics => DataType::Utf8,
             AggFunc::ApproxPercentile if self.percentiles.as_ref().is_some_and(|p| p.list) => {
                 percentile_list_type()
             }
@@ -492,6 +497,8 @@ pub enum AggregateState {
     ApproxDistinct(HllSketch),
     /// `APPROX_SET`: Trino/Airlift HyperLogLog, returned as opaque base64.
     TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog),
+    /// None means no non-null input. A present sketch can have cardinality zero.
+    MergeHll(Option<kaveon_core::trino_hll::TrinoHyperLogLog>),
     /// `APPROX_PERCENTILE`: the KLL sketch of the values seen and what it
     /// answers, carried with the state so a merged group finalises on its
     /// own.
@@ -1211,6 +1218,7 @@ impl AggregateState {
                     })
                     .unwrap_or_else(HllSketch::default_precision),
             ),
+            (AggFunc::MergeHll, _) => Self::MergeHll(None),
             (AggFunc::ApproxSet, _) => {
                 Self::TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog::default())
             }
@@ -1238,6 +1246,7 @@ impl AggregateState {
             self,
             Self::ApproxDistinct(_)
                 | Self::TrinoHyperLogLog(_)
+                | Self::MergeHll(_)
                 | Self::ApproxPercentile { .. }
                 | Self::DistinctSketch(_)
                 | Self::ColumnReadProfile(_)
@@ -1251,6 +1260,7 @@ impl AggregateState {
                 sketch.memory_bytes() as u64
             }
             Self::TrinoHyperLogLog(sketch) => sketch.memory_bytes() as u64,
+            Self::MergeHll(h) => h.as_ref().map_or(0, |h| h.memory_bytes() as u64),
             Self::ApproxPercentile { sketch, .. } => sketch.memory_bytes() as u64,
             Self::ColumnReadProfile(profile) => profile.memory_bytes() as u64,
             _ => 0,
@@ -1263,6 +1273,13 @@ impl AggregateState {
         match self {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct(array, sketch)
+            }
+            Self::MergeHll(_) => {
+                let mut scratch = String::new();
+                for row in 0..array.len() {
+                    self.fold_sketch_row(array, row, &mut scratch)?;
+                }
+                Ok(())
             }
             Self::TrinoHyperLogLog(sketch) => {
                 for row in 0..array.len() {
@@ -1303,6 +1320,24 @@ impl AggregateState {
         match self {
             Self::ApproxDistinct(sketch) | Self::DistinctSketch(sketch) => {
                 kaveon_core::sketch::fold_distinct_row(array, row, sketch, text)
+            }
+            Self::MergeHll(state) => {
+                if array.is_null(row) {
+                    return Ok(());
+                }
+                let array = array
+                    .as_any()
+                    .downcast_ref::<arrow::array::StringArray>()
+                    .ok_or_else(|| exec_err("MERGE requires a sketch"))?;
+                let bytes = kaveon_core::sketch::base64_decode(array.value(row))
+                    .ok_or_else(|| exec_err("invalid sketch encoding"))?;
+                let value = kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(&bytes)?;
+                if let Some(sketch) = state {
+                    sketch.merge(&value);
+                } else {
+                    *state = Some(value);
+                }
+                Ok(())
             }
             Self::TrinoHyperLogLog(sketch) => sketch.fold_row(array, row),
             Self::ApproxPercentile { sketch, .. } => {
@@ -2192,6 +2227,11 @@ impl AggregateState {
             (Self::ApproxDistinct(sketch), Self::ApproxDistinct(other)) => {
                 sketch.merge(other)?;
             }
+            (Self::MergeHll(state), Self::MergeHll(other)) => {
+                if let Some(value) = other {
+                    state.get_or_insert_default().merge(value);
+                }
+            }
             (Self::TrinoHyperLogLog(sketch), Self::TrinoHyperLogLog(other)) => sketch.merge(other),
             (
                 Self::ApproxPercentile {
@@ -2323,6 +2363,9 @@ impl AggregateState {
             Self::DistinctSketch(sketch) => {
                 Ok(Some(kaveon_core::sketch::base64_encode(&sketch.to_bytes())))
             }
+            Self::MergeHll(h) => Ok(h
+                .as_ref()
+                .map(|v| kaveon_core::sketch::base64_encode(&v.serialize()))),
             Self::TrinoHyperLogLog(sketch) if sketch.is_empty() => Ok(None),
             Self::TrinoHyperLogLog(sketch) => Ok(Some(kaveon_core::sketch::base64_encode(
                 &sketch.serialize(),
@@ -2584,6 +2627,7 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 }
                 AggregateState::DistinctSketch(_)
                 | AggregateState::TrinoHyperLogLog(_)
+                | AggregateState::MergeHll(_)
                 | AggregateState::ColumnReadProfile(_) => DataType::Utf8,
                 AggregateState::DecimalSum { scale, .. } => DataType::Decimal128(38, *scale),
                 AggregateState::DecimalAvg { scale, .. } if matches!(data_type, DataType::Decimal128(_, actual) if actual == scale) => {
@@ -4190,6 +4234,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::AvgDistinct(_) => STATE_AVG_DISTINCT,
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
                     AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HLL,
+                    AggregateState::MergeHll(_) => STATE_MERGE_HLL,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
                     AggregateState::ColumnReadProfile(_) => STATE_COLUMN_PROFILE,
@@ -4268,6 +4313,7 @@ pub fn finalize_grouped_aggregate_states(
                     | AggregateState::Utf8Max(_)
                     | AggregateState::StringAgg { .. }
                     | AggregateState::TrinoHyperLogLog(_)
+                    | AggregateState::MergeHll(_)
                     | AggregateState::DistinctSketch(_)
                     | AggregateState::ColumnReadProfile(_) => {
                         state.utf8_result().map(FinalAggregateValue::Utf8)
@@ -4850,12 +4896,14 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
             }
             AggregateState::ApproxDistinct(_)
             | AggregateState::TrinoHyperLogLog(_)
+            | AggregateState::MergeHll(_)
             | AggregateState::ApproxPercentile { .. }
             | AggregateState::DistinctSketch(_)
             | AggregateState::ColumnReadProfile(_) => {
                 kinds.push(match state {
                     AggregateState::ApproxDistinct(_) => STATE_APPROX_DISTINCT,
                     AggregateState::TrinoHyperLogLog(_) => STATE_TRINO_HLL,
+                    AggregateState::MergeHll(_) => STATE_MERGE_HLL,
                     AggregateState::ApproxPercentile { .. } => STATE_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => STATE_DISTINCT_SKETCH,
                     _ => STATE_COLUMN_PROFILE,
@@ -5267,11 +5315,11 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     }
                     compact_state::sketch_state(kind, distinct.value(row))?
                 }
-                STATE_TRINO_HLL => {
+                kind @ (STATE_TRINO_HLL | STATE_MERGE_HLL) => {
                     if distinct.is_null(row) {
                         return Err(exec_err("sketch state payload cannot be null"));
                     }
-                    compact_state::sketch_state(STATE_TRINO_HLL, distinct.value(row))?
+                    compact_state::sketch_state(kind, distinct.value(row))?
                 }
                 kind => return Err(exec_err(format!("unknown aggregate state kind {kind}"))),
             };
@@ -7546,6 +7594,13 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
                     "{} cannot sketch a column of type {data_type}",
                     agg.output_name()
                 )));
+            }
+        }
+        AggFunc::MergeHll => {
+            if data_type != &DataType::Utf8 {
+                return Err(kaveon_core::KaveonError::FunctionNotFound(
+                    "MERGE requires a HyperLogLog".into(),
+                ));
             }
         }
         AggFunc::ApproxSet => {
@@ -12842,6 +12897,59 @@ mod tests {
             grouped_result.column(1).as_string::<i32>().value(matching),
             expected
         );
+    }
+
+    #[test]
+    fn merge_sketch_partial_exchange_preserves_null_empty_and_overlap() {
+        let sketch = |values: &[i64]| {
+            let mut h = kaveon_core::trino_hll::TrinoHyperLogLog::default();
+            for &v in values {
+                h.add_i64(v);
+            }
+            kaveon_core::sketch::base64_encode(&h.serialize())
+        };
+        let mut partials = Vec::new();
+        for values in [[1, 2], [2, 3]] {
+            let batch = RecordBatch::try_from_iter([
+                ("g", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
+                (
+                    "v",
+                    Arc::new(arrow::array::StringArray::from(vec![
+                        Some(sketch(&values)),
+                        Some(sketch(&[])),
+                        None,
+                    ])) as ArrayRef,
+                ),
+            ])
+            .unwrap();
+            let states = HashAggregate::new(
+                Box::new(Input::new(batch)),
+                vec!["g".into()],
+                vec![AggExpr::new(AggFunc::MergeHll, "v")],
+            )
+            .unwrap()
+            .into_grouped_states()
+            .unwrap();
+            partials.push(
+                grouped_aggregate_states_to_schema_batch(
+                    &states,
+                    &[DataType::Int64],
+                    &[DataType::Utf8],
+                )
+                .unwrap(),
+            );
+        }
+        let decoded = grouped_aggregate_states_from_batches(&partials).unwrap();
+        let merged = merge_grouped_aggregate_states(decoded).unwrap();
+        let finalized = finalize_grouped_aggregate_states(&merged).unwrap();
+        assert_eq!(finalized.len(), 3);
+        for expected in [Some(sketch(&[1, 2, 3])), Some(sketch(&[])), None] {
+            assert!(
+                finalized
+                    .iter()
+                    .any(|g| g.values == [FinalAggregateValue::Utf8(expected.clone())])
+            );
+        }
     }
 
     #[test]

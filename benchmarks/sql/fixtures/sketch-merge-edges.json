@@ -1,0 +1,82 @@
+[
+  {
+    "name": "derived sketch identity",
+    "sql": "SELECT h AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  },
+  {
+    "name": "derived sketch estimate",
+    "sql": "SELECT cardinality(h) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  },
+  {
+    "name": "derived sketch bytes",
+    "sql": "SELECT CAST(h AS VARBINARY) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  },
+  {
+    "name": "derived sketch estimate merge",
+    "sql": "SELECT cardinality(merge(h)) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  },
+  {
+    "name": "derived sketch merge bytes",
+    "sql": "SELECT CAST(merge(h) AS VARBINARY) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2),(2)) t(x)) q"
+  },
+  {
+    "name": "aggregate sketch merge groups",
+    "sql": "SELECT cardinality(merge(h)) AS probe FROM (SELECT k,approx_set(x) AS h FROM (VALUES (1,1),(1,2),(2,2),(2,3)) t(k,x) GROUP BY k) q"
+  },
+  {
+    "name": "merge sketch empty",
+    "sql": "SELECT merge(empty_approx_set()) AS probe"
+  },
+  {
+    "name": "merge sketch no rows",
+    "sql": "SELECT merge(h) AS probe FROM (SELECT empty_approx_set() AS h) q WHERE false"
+  },
+  {
+    "name": "merge sketch null group",
+    "sql": "SELECT merge(h) AS probe FROM (SELECT approx_set(x) AS h FROM (VALUES (CAST(NULL AS BIGINT))) t(x)) q"
+  },
+  {
+    "name": "merge sketch base64 text",
+    "sql": "SELECT merge('AgwAAA==') AS probe"
+  },
+  {
+    "name": "merge sketch integer",
+    "sql": "SELECT merge(1) AS probe"
+  },
+  {
+    "name": "merge sketch ordinary bytes",
+    "sql": "SELECT CAST(h AS VARBINARY) AS probe FROM (SELECT 'AgwAAA==' AS h) q"
+  },
+  {
+    "name": "merge sketch cte",
+    "sql": "WITH q AS (SELECT approx_set(x) AS h FROM (VALUES (1),(2)) t(x)) SELECT cardinality(h) AS probe FROM q"
+  },
+  {
+    "name": "merge sketch multiple aliases",
+    "sql": "SELECT cardinality(q.alias2) AS probe FROM (SELECT h AS alias2 FROM (SELECT approx_set(x) AS h FROM (VALUES (1),(2)) t(x)) s) q"
+  },
+  {
+    "name": "merge sketch disjoint dense",
+    "sql": "SELECT cardinality(merge(h)) AS probe FROM (SELECT x%4 AS k,approx_set(x) AS h FROM UNNEST(sequence(1,10000)) t(x) GROUP BY x%4) q"
+  },
+  {
+    "name": "merge sketch overlap",
+    "sql": "SELECT cardinality(merge(h)) AS probe FROM (SELECT k,approx_set(x) AS h FROM (VALUES (1,1),(1,2),(2,2),(2,1),(3,NULL)) t(k,x) GROUP BY k) q"
+  },
+  {
+    "name": "merge sketch filter",
+    "sql": "SELECT cardinality(merge(h) FILTER (WHERE k=1)) AS probe FROM (SELECT k,approx_set(x) AS h FROM (VALUES (1,1),(1,2),(2,3)) t(k,x) GROUP BY k) q"
+  },
+  {
+    "name": "merge sketch per group",
+    "sql": "SELECT k,cardinality(merge(h)) AS probe FROM (SELECT k,j,approx_set(x) AS h FROM (VALUES (1,1,1),(1,2,2),(2,1,2),(2,2,2),(3,1,NULL)) t(k,j,x) GROUP BY k,j) q GROUP BY k ORDER BY k"
+  },
+  {
+    "name": "merge sketch arity",
+    "sql": "SELECT merge(empty_approx_set(), empty_approx_set()) AS probe"
+  },
+  {
+    "name": "merge null partial and populated group",
+    "sql": "SELECT cardinality(merge(h)) AS probe FROM (SELECT k, approx_set(x) AS h FROM (VALUES (1,NULL),(2,1),(2,2)) t(k,x) GROUP BY k) q"
+  }
+]

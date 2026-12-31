@@ -45,6 +45,7 @@ const TAG_ARRAY_AGG_DISTINCT: u8 = 28;
 const TAG_MOMENTS_DISTINCT: u8 = 29;
 const TAG_DECIMAL_AVG: u8 = 30;
 const TAG_TRINO_HLL: u8 = 31;
+pub(crate) const TAG_MERGE_HLL: u8 = 53;
 
 /// The payload of a sketch state, the same under both state encodings.
 pub(crate) fn sketch_payload(state: &AggregateState) -> Result<Vec<u8>> {
@@ -52,6 +53,11 @@ pub(crate) fn sketch_payload(state: &AggregateState) -> Result<Vec<u8>> {
     match state {
         AggregateState::ApproxDistinct(sketch) | AggregateState::DistinctSketch(sketch) => {
             out.extend(sketch.to_bytes())
+        }
+        AggregateState::MergeHll(h) => {
+            if let Some(v) = h {
+                out.extend(v.serialize());
+            }
         }
         AggregateState::TrinoHyperLogLog(sketch) => out.extend(sketch.serialize()),
         AggregateState::ColumnReadProfile(profile) => out.extend(profile.to_json_bytes()?),
@@ -83,6 +89,11 @@ pub(crate) fn sketch_state(tag: u8, bytes: &[u8]) -> Result<AggregateState> {
         TAG_COLUMN_PROFILE => Ok(AggregateState::ColumnReadProfile(Box::new(
             kaveon_storage::ColumnReadProfile::from_json_bytes(bytes)?,
         ))),
+        TAG_MERGE_HLL => Ok(AggregateState::MergeHll(if bytes.is_empty() {
+            None
+        } else {
+            Some(kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(bytes)?)
+        })),
         TAG_TRINO_HLL => Ok(AggregateState::TrinoHyperLogLog(
             kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(bytes)?,
         )),
@@ -365,12 +376,14 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
             }
             AggregateState::ApproxDistinct(_)
             | AggregateState::TrinoHyperLogLog(_)
+            | AggregateState::MergeHll(_)
             | AggregateState::ApproxPercentile { .. }
             | AggregateState::DistinctSketch(_)
             | AggregateState::ColumnReadProfile(_) => {
                 out.push(match state {
                     AggregateState::ApproxDistinct(_) => TAG_APPROX_DISTINCT,
                     AggregateState::TrinoHyperLogLog(_) => TAG_TRINO_HLL,
+                    AggregateState::MergeHll(_) => TAG_MERGE_HLL,
                     AggregateState::ApproxPercentile { .. } => TAG_APPROX_PERCENTILE,
                     AggregateState::DistinctSketch(_) => TAG_DISTINCT_SKETCH,
                     _ => TAG_COLUMN_PROFILE,
@@ -694,7 +707,7 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
             | TAG_APPROX_PERCENTILE
             | TAG_DISTINCT_SKETCH
             | TAG_COLUMN_PROFILE => sketch_state(tag, input.payload()?)?,
-            TAG_TRINO_HLL => sketch_state(tag, input.payload()?)?,
+            TAG_TRINO_HLL | TAG_MERGE_HLL => sketch_state(tag, input.payload()?)?,
             TAG_EXACT => {
                 let function = match input.byte()? {
                     0 => AggFunc::Sum,
@@ -927,6 +940,8 @@ mod tests {
                 }
                 sketch
             }),
+            AggregateState::MergeHll(None),
+            AggregateState::MergeHll(Some(Default::default())),
             AggregateState::TrinoHyperLogLog({
                 let mut sketch = kaveon_core::trino_hll::TrinoHyperLogLog::default();
                 for value in 1..=512 {

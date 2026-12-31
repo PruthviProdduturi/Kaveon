@@ -1742,6 +1742,7 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 AggregateExpr::ApproxPercentile { .. } => AggregateFunction::ApproxPercentile,
                 AggregateExpr::ApproxDistinctState(_) => AggregateFunction::ApproxDistinctState,
                 AggregateExpr::ApproxSet(_) => AggregateFunction::ApproxSet,
+                AggregateExpr::MergeHll(_) => AggregateFunction::MergeHll,
                 AggregateExpr::ColumnStatistics(_) => AggregateFunction::ColumnStatistics,
             };
             let argument = match aggregate.argument() {
@@ -3929,6 +3930,7 @@ fn logical_agg_to_exec(
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
         AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
+        AggregateExpr::MergeHll(e) => (AggFunc::MergeHll, e, false),
         AggregateExpr::ColumnStatistics(e) => (AggFunc::ColumnStatistics, e, false),
     };
 

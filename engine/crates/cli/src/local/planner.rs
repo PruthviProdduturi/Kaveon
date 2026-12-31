@@ -421,6 +421,7 @@ fn logical_agg_to_exec(
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
         AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
+        AggregateExpr::MergeHll(e) => (AggFunc::MergeHll, e, false),
         AggregateExpr::ColumnStatistics(e) => (AggFunc::ColumnStatistics, e, false),
     };
 
