@@ -14540,7 +14540,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "CBRT" => {
             check_arity(name, args, 1)?;
-            unary_float_fn(&args[0], f64::cbrt)
+            unary_float_fn(&args[0], refined_cbrt)
         }
         "SIN" => {
             check_arity(name, args, 1)?;
@@ -20250,6 +20250,22 @@ fn decimal_math(name: &str, input: &ArrayRef, places: Option<&ArrayRef>) -> Resu
     ))
 }
 
+fn refined_cbrt(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    // Keep the residual normal even for subnormal inputs. Scaling by 2^120
+    // changes the root by exactly 2^40.
+    if x.abs() < f64::MIN_POSITIVE * (1_u64 << 56) as f64 {
+        return refined_cbrt(x * 2_f64.powi(120)) * 2_f64.powi(-40);
+    }
+    // One compensated Newton step removes platform cbrt rounding differences.
+    let y = x.cbrt();
+    let square = y * y;
+    let residual = (-y).mul_add(square, x) - y.mul_add(y, -square) * y;
+    y + residual / (3.0 * square)
+}
+
 fn unary_float_fn(arr: &ArrayRef, f: fn(f64) -> f64) -> Result<ArrayRef> {
     let casted = compute::cast(arr, &DataType::Float64)?;
     let vals = casted.as_primitive::<Float64Type>();
@@ -20294,6 +20310,17 @@ fn fold_extreme(rest: &[ArrayRef], first: &ArrayRef, kind: CompareKind) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cube_root_handles_signed_zero_subnormals_and_last_bit_rounding() {
+        assert_eq!(refined_cbrt(-0.0).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(refined_cbrt(0.5), 0.7937005259840998);
+        assert_eq!(refined_cbrt(-0.5), -0.7937005259840998);
+        assert_eq!(refined_cbrt(f64::from_bits(1)), 2_f64.powi(-358));
+        assert!(refined_cbrt(f64::MAX).is_finite());
+        assert_eq!(refined_cbrt(f64::NEG_INFINITY), f64::NEG_INFINITY);
+        assert!(refined_cbrt(f64::NAN).is_nan());
+    }
 
     #[test]
     fn signed_math_shift_width_and_big_endian_bytes() {
