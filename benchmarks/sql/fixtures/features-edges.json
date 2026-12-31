@@ -1,0 +1,50 @@
+[
+  {
+    "name": "features untyped null",
+    "sql": "SELECT features(NULL) AS probe"
+  },
+  {
+    "name": "features null first",
+    "sql": "SELECT features(CAST(NULL AS DOUBLE), DOUBLE '1') AS probe"
+  },
+  {
+    "name": "features null middle",
+    "sql": "SELECT features(DOUBLE '2', CAST(NULL AS DOUBLE), DOUBLE '-2') AS probe"
+  },
+  {
+    "name": "features null last at maximum arity",
+    "sql": "SELECT features(DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "features duplicate and zero values",
+    "sql": "SELECT features(DOUBLE '0', DOUBLE '7', DOUBLE '7', DOUBLE '0', DOUBLE '-7') AS probe"
+  },
+  {
+    "name": "features mixed numeric coercion",
+    "sql": "SELECT features(CAST(1 AS TINYINT), CAST(-2 AS SMALLINT), 3, CAST(4 AS BIGINT), CAST(5.25 AS REAL), CAST(-6.125 AS DECIMAL(8,3))) AS probe"
+  },
+  {
+    "name": "features bigint precision boundary",
+    "sql": "SELECT features(BIGINT '9007199254740993', BIGINT '-9007199254740993') AS probe"
+  },
+  {
+    "name": "features nonfinite doubles",
+    "sql": "SELECT features(nan(), infinity(), -infinity()) AS probe"
+  },
+  {
+    "name": "features alternating null rows",
+    "sql": "SELECT features(CAST(x AS DOUBLE), CAST(y AS DOUBLE)) AS probe FROM (VALUES (1,1,2), (2,NULL,4), (3,-5,0), (4,6,NULL), (5,7,8)) AS t(id,x,y) ORDER BY id"
+  },
+  {
+    "name": "features empty input",
+    "sql": "SELECT features(CAST(x AS DOUBLE)) AS probe FROM (VALUES (1)) AS t(x) WHERE x < 0"
+  },
+  {
+    "name": "features no arguments",
+    "sql": "SELECT features() AS probe"
+  },
+  {
+    "name": "features eleven arguments",
+    "sql": "SELECT features(DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1', DOUBLE '1') AS probe"
+  }
+]

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "features(double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5') AS probe"
+  },
+  {
+    "name": "features(double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "features(double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8', DOUBLE '16') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8', DOUBLE '16', DOUBLE '0.125') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8', DOUBLE '16', DOUBLE '0.125', DOUBLE '-32.5') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8', DOUBLE '16', DOUBLE '0.125', DOUBLE '-32.5', DOUBLE '64') AS probe"
+  },
+  {
+    "name": "features(double, double, double, double, double, double, double, double, double, double) -> map(bigint,double)",
+    "sql": "SELECT features(DOUBLE '-2.5', DOUBLE '0', DOUBLE '1.25', DOUBLE '4', DOUBLE '-8', DOUBLE '16', DOUBLE '0.125', DOUBLE '-32.5', DOUBLE '64', DOUBLE '128') AS probe"
+  }
+]

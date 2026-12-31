@@ -542,7 +542,7 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
                 } = &args[1]
                 && lambda_name == "__KAVEON_LAMBDA"
             {
-                return eval_transform_values(&args[0], lambda_args, batch);
+                return eval_map_transform(&args[0], lambda_args, batch, false);
             }
             if name.eq_ignore_ascii_case("TRANSFORM_KEYS")
                 && args.len() == 2
@@ -552,7 +552,7 @@ pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
                 } = &args[1]
                 && lambda_name == "__KAVEON_LAMBDA"
             {
-                return eval_transform_keys(&args[0], lambda_args, batch);
+                return eval_map_transform(&args[0], lambda_args, batch, true);
             }
             if name.eq_ignore_ascii_case("MAP_ZIP_WITH")
                 && args.len() == 3
@@ -5502,334 +5502,146 @@ fn eval_map_filter(
     )?))
 }
 
-/// Evaluate Trino's bounded `TRANSFORM_VALUES(map, (key, value) -> value)`
-/// form. Keys and row boundaries are preserved while the value expression is
-/// evaluated with typed key/value and captured outer-row columns.
-fn eval_transform_values(
+/// Evaluate one Arrow batch per bounded range of entries. Keep offsets
+/// relative to the selected rows even when the input is a sliced map.
+fn eval_map_transform(
     map_expr: &Expr,
     lambda_args: &[Expr],
-    outer_batch: &RecordBatch,
+    outer: &RecordBatch,
+    change_keys: bool,
 ) -> Result<ArrayRef> {
-    if lambda_args.len() != 3 {
+    let [
+        Expr::Literal(ScalarValue::Utf8(k)),
+        Expr::Literal(ScalarValue::Utf8(v)),
+        body,
+    ] = lambda_args
+    else {
         return Err(KaveonError::Execution(
-            "TRANSFORM_VALUES requires a two-parameter lambda".into(),
+            "Map transformation requires a two-parameter lambda".into(),
         ));
-    }
-    let parameter_names = lambda_args[..2]
-        .iter()
-        .map(|arg| match arg {
-            Expr::Literal(ScalarValue::Utf8(name)) if !name.is_empty() => Ok(name.clone()),
-            _ => Err(KaveonError::Execution(
-                "TRANSFORM_VALUES lambda parameters must be identifiers".into(),
-            )),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if parameter_names[0] == parameter_names[1] {
-        return Err(KaveonError::Execution(
-            "TRANSFORM_VALUES lambda parameters must be distinct".into(),
-        ));
-    }
-    let map = evaluate(map_expr, outer_batch)?;
-    let map = map
-        .as_any()
-        .downcast_ref::<MapArray>()
-        .ok_or_else(|| KaveonError::Execution("TRANSFORM_VALUES requires a MAP value".into()))?;
-    let key_type = map.keys().data_type().clone();
-    let value_type = map.values().data_type().clone();
-    let sorted = matches!(map.data_type(), DataType::Map(_, true));
-    let mut selected = Vec::<u32>::new();
-    let mut offsets = vec![0_i32];
-    let mut valid = Vec::with_capacity(map.len());
-    let mut transformed = Vec::<ArrayRef>::new();
-    for row in 0..map.len() {
-        if map.is_null(row) {
-            valid.push(false);
-            offsets.push(i32::try_from(selected.len()).map_err(|_| {
-                KaveonError::Execution("TRANSFORM_VALUES result offset overflow".into())
-            })?);
-            continue;
-        }
-        valid.push(true);
-        let start = map.value_offsets()[row] as usize;
-        let end = map.value_offsets()[row + 1] as usize;
-        for index in start..end {
-            let key = map.keys().slice(index, 1);
-            let value = map.values().slice(index, 1);
-            let mut fields = vec![
-                Field::new(&parameter_names[0], key_type.clone(), false),
-                Field::new(&parameter_names[1], value_type.clone(), true),
-            ];
-            let mut columns = vec![key, value];
-            for (field, column) in outer_batch
-                .schema()
-                .fields()
-                .iter()
-                .zip(outer_batch.columns())
-            {
-                if parameter_names.iter().any(|name| name == field.name()) {
-                    continue;
-                }
-                fields.push(field.as_ref().clone());
-                columns.push(column.slice(row, 1));
-            }
-            let pair_batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-            let result = decode_dictionary(&evaluate(&lambda_args[2], &pair_batch)?)?;
-            if result.len() != 1 {
-                return Err(KaveonError::Execution(
-                    "TRANSFORM_VALUES lambda must return one value per entry".into(),
-                ));
-            }
-            transformed.push(result);
-            selected.push(u32::try_from(index).map_err(|_| {
-                KaveonError::Execution("TRANSFORM_VALUES has too many entries".into())
-            })?);
-        }
-        offsets.push(i32::try_from(selected.len()).map_err(|_| {
-            KaveonError::Execution("TRANSFORM_VALUES result offset overflow".into())
-        })?);
-    }
-    let keys = compute::take(map.keys().as_ref(), &UInt32Array::from(selected), None)?;
-    let values = if transformed.is_empty() {
-        // Empty and all-NULL maps still need the lambda's result type. Evaluate
-        // the body once against typed NULLs so the output schema reflects the
-        // transform rather than the input value type.
-        let mut fields = vec![
-            Field::new(&parameter_names[0], key_type.clone(), true),
-            Field::new(&parameter_names[1], value_type.clone(), true),
-        ];
-        let mut columns = vec![
-            arrow::array::new_null_array(&key_type, 1),
-            arrow::array::new_null_array(&value_type, 1),
-        ];
-        for (field, column) in outer_batch
-            .schema()
-            .fields()
-            .iter()
-            .zip(outer_batch.columns())
-        {
-            if parameter_names.iter().any(|name| name == field.name()) {
-                continue;
-            }
-            let empty_outer_column = column.is_empty();
-            fields.push(
-                field
-                    .as_ref()
-                    .clone()
-                    .with_nullable(field.is_nullable() || empty_outer_column),
-            );
-            columns.push(if empty_outer_column {
-                arrow::array::new_null_array(field.data_type(), 1)
-            } else {
-                column.slice(0, 1)
-            });
-        }
-        let hint_batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-        let hint = decode_dictionary(&evaluate(&lambda_args[2], &hint_batch)?)?;
-        if hint.len() != 1 {
-            return Err(KaveonError::Execution(
-                "TRANSFORM_VALUES lambda must return one value per entry".into(),
-            ));
-        }
-        arrow::array::new_empty_array(hint.data_type())
-    } else {
-        let chunks = transformed
-            .iter()
-            .map(|value| value.as_ref() as &dyn Array)
-            .collect::<Vec<_>>();
-        compute::concat(&chunks)?
     };
-    let entry_fields: arrow::datatypes::Fields = vec![
-        Arc::new(Field::new("key", key_type, false)),
-        Arc::new(Field::new("value", values.data_type().clone(), true)),
-    ]
-    .into();
-    let entries = StructArray::new(entry_fields.clone(), vec![keys, values], None);
-    let entry_field = Arc::new(Field::new("entries", DataType::Struct(entry_fields), false));
-    Ok(Arc::new(MapArray::try_new(
-        entry_field,
-        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-        entries,
-        Some(arrow::buffer::NullBuffer::from(valid)),
-        sorted,
-    )?))
-}
-
-/// Evaluate Trino's bounded `TRANSFORM_KEYS(map, (key, value) -> new_key)`
-/// form. The transformed keys must remain non-NULL and unique within each
-/// map row, matching MAP construction invariants.
-fn eval_transform_keys(
-    map_expr: &Expr,
-    lambda_args: &[Expr],
-    outer_batch: &RecordBatch,
-) -> Result<ArrayRef> {
-    if lambda_args.len() != 3 {
+    if k.is_empty() || v.is_empty() || k.eq_ignore_ascii_case(v) {
         return Err(KaveonError::Execution(
-            "TRANSFORM_KEYS requires a two-parameter lambda".into(),
+            "Map lambda parameters must be distinct identifiers".into(),
         ));
     }
-    let parameter_names = lambda_args[..2]
-        .iter()
-        .map(|arg| match arg {
-            Expr::Literal(ScalarValue::Utf8(name)) if !name.is_empty() => Ok(name.clone()),
-            _ => Err(KaveonError::Execution(
-                "TRANSFORM_KEYS lambda parameters must be identifiers".into(),
-            )),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if parameter_names[0] == parameter_names[1] {
-        return Err(KaveonError::Execution(
-            "TRANSFORM_KEYS lambda parameters must be distinct".into(),
-        ));
-    }
-    let map = evaluate(map_expr, outer_batch)?;
-    let map = map
+    let source = evaluate(map_expr, outer)?;
+    let map = source
         .as_any()
         .downcast_ref::<MapArray>()
-        .ok_or_else(|| KaveonError::Execution("TRANSFORM_KEYS requires a MAP value".into()))?;
-    let key_type = map.keys().data_type().clone();
-    let value_type = map.values().data_type().clone();
-    let sorted = matches!(map.data_type(), DataType::Map(_, true));
-    let mut source_indices = Vec::<u32>::new();
-    let mut offsets = vec![0_i32];
-    let mut valid = Vec::with_capacity(map.len());
-    let mut transformed = Vec::<ArrayRef>::new();
+        .ok_or_else(|| KaveonError::Execution("Map transformation requires a MAP value".into()))?;
+    let mut offsets = vec![0i32];
+    // Only gather when a null parent hides physical entries.
+    let contiguous = map.null_count() == 0
+        || (0..map.len())
+            .all(|i| map.is_valid(i) || map.value_offsets()[i] == map.value_offsets()[i + 1]);
+    let mut entries = Vec::new();
+    let mut n = 0usize;
+    let mut parents = Vec::new();
+    let schema = outer.schema();
+    let captured: Vec<_> = schema
+        .fields()
+        .iter()
+        .zip(outer.columns())
+        .filter(|(field, _)| {
+            !field.name().eq_ignore_ascii_case(k) && !field.name().eq_ignore_ascii_case(v)
+        })
+        .collect();
     for row in 0..map.len() {
-        if map.is_null(row) {
-            valid.push(false);
-            offsets.push(i32::try_from(source_indices.len()).map_err(|_| {
-                KaveonError::Execution("TRANSFORM_KEYS result offset overflow".into())
-            })?);
-            continue;
-        }
-        valid.push(true);
-        let start = map.value_offsets()[row] as usize;
-        let end = map.value_offsets()[row + 1] as usize;
-        for index in start..end {
-            let key = map.keys().slice(index, 1);
-            let value = map.values().slice(index, 1);
-            let mut fields = vec![
-                Field::new(&parameter_names[0], key_type.clone(), false),
-                Field::new(&parameter_names[1], value_type.clone(), true),
-            ];
-            let mut columns = vec![key, value];
-            for (field, column) in outer_batch
-                .schema()
-                .fields()
-                .iter()
-                .zip(outer_batch.columns())
-            {
-                if parameter_names.iter().any(|name| name == field.name()) {
-                    continue;
-                }
-                fields.push(field.as_ref().clone());
-                columns.push(column.slice(row, 1));
+        if map.is_valid(row) {
+            let start = map.value_offsets()[row] as u32;
+            let stop = map.value_offsets()[row + 1] as u32;
+            if !contiguous {
+                entries.extend(start..stop);
             }
-            let pair_batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-            let result = decode_dictionary(&evaluate(&lambda_args[2], &pair_batch)?)?;
-            if result.len() != 1 {
-                return Err(KaveonError::Execution(
-                    "TRANSFORM_KEYS lambda must return one value per entry".into(),
-                ));
+            n += (stop - start) as usize;
+            if !captured.is_empty() {
+                parents.extend(std::iter::repeat_n(row as u32, (stop - start) as usize));
             }
-            if result.is_null(0) {
-                return Err(KaveonError::Execution(
-                    "TRANSFORM_KEYS lambda cannot return NULL keys".into(),
-                ));
-            }
-            transformed.push(result);
-            source_indices.push(u32::try_from(index).map_err(|_| {
-                KaveonError::Execution("TRANSFORM_KEYS has too many entries".into())
-            })?);
         }
         offsets.push(
-            i32::try_from(source_indices.len()).map_err(|_| {
-                KaveonError::Execution("TRANSFORM_KEYS result offset overflow".into())
-            })?,
+            i32::try_from(n).map_err(|_| KaveonError::Execution("Map offset overflow".into()))?,
         );
     }
-    let key_sources = transformed
-        .iter()
-        .map(|value| value.as_ref() as &dyn Array)
-        .collect::<Vec<_>>();
-    let keys = if key_sources.is_empty() {
-        // Empty and all-NULL maps still need the lambda's key type. Evaluate
-        // the body once against typed NULLs rather than retaining the input
-        // key type, which may differ from the transformed type.
-        let mut fields = vec![
-            Field::new(&parameter_names[0], key_type.clone(), true),
-            Field::new(&parameter_names[1], value_type.clone(), true),
-        ];
-        let mut columns = vec![
-            arrow::array::new_null_array(&key_type, 1),
-            arrow::array::new_null_array(&value_type, 1),
-        ];
-        for (field, column) in outer_batch
-            .schema()
-            .fields()
-            .iter()
-            .zip(outer_batch.columns())
-        {
-            if parameter_names.iter().any(|name| name == field.name()) {
-                continue;
-            }
-            let empty_outer_column = column.is_empty();
-            fields.push(
-                field
-                    .as_ref()
-                    .clone()
-                    .with_nullable(field.is_nullable() || empty_outer_column),
-            );
-            columns.push(if empty_outer_column {
-                arrow::array::new_null_array(field.data_type(), 1)
-            } else {
-                column.slice(0, 1)
-            });
+    let start = map.value_offsets()[0] as usize;
+    let entries = UInt32Array::from(entries);
+    let select = |array: &ArrayRef| -> Result<ArrayRef> {
+        if contiguous {
+            Ok(array.slice(start, n))
+        } else {
+            Ok(compute::take(array.as_ref(), &entries, None)?)
         }
-        let hint_batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
-        let hint = decode_dictionary(&evaluate(&lambda_args[2], &hint_batch)?)?;
-        if hint.len() != 1 {
+    };
+    let mut keys = select(map.keys())?;
+    let mut values = select(map.values())?;
+    let parents = UInt32Array::from(parents);
+    let mut fields = vec![
+        Field::new(k, keys.data_type().clone(), false),
+        Field::new(v, values.data_type().clone(), true),
+    ];
+    fields.extend(captured.iter().map(|(f, _)| f.as_ref().clone()));
+    let schema = Arc::new(Schema::new(fields));
+    let mut chunks = Vec::new();
+    // An empty batch still determines the output type without evaluating a
+    // fabricated row, which might raise an error on a map with no entries.
+    for offset in (0..n.max(1)).step_by(8192) {
+        let len = (n - offset).min(8192);
+        let mut columns = vec![keys.slice(offset, len), values.slice(offset, len)];
+        for (_, column) in &captured {
+            columns.push(compute::take(
+                column.as_ref(),
+                &parents.slice(offset, len),
+                None,
+            )?);
+        }
+        let batch = RecordBatch::try_new(schema.clone(), columns)?;
+        let result = decode_dictionary(&evaluate(body, &batch)?)?;
+        if result.len() != len {
             return Err(KaveonError::Execution(
-                "TRANSFORM_KEYS lambda must return one value per entry".into(),
+                "Map lambda must return one value per entry".into(),
             ));
         }
-        arrow::array::new_empty_array(hint.data_type())
-    } else {
-        compute::concat(&key_sources)?
-    };
-    for row in 0..map.len() {
-        if !valid[row] {
-            continue;
-        }
-        let start = offsets[row] as usize;
-        let end = offsets[row + 1] as usize;
-        for left in start..end {
-            for right in (left + 1)..end {
-                if map_keys_equal(&keys, left, right)? {
-                    return Err(KaveonError::Execution(
-                        "TRANSFORM_KEYS lambda produced duplicate keys".into(),
-                    ));
-                }
-            }
-        }
+        chunks.push(result);
     }
-    let values = compute::take(
-        map.values().as_ref(),
-        &UInt32Array::from(source_indices),
-        None,
-    )?;
-    let entry_fields: arrow::datatypes::Fields = vec![
-        Arc::new(Field::new("key", keys.data_type().clone(), false)),
-        Arc::new(Field::new("value", value_type, true)),
+    let transformed = if chunks.len() == 1 {
+        chunks.remove(0)
+    } else {
+        compute::concat(&chunks.iter().map(|a| a.as_ref()).collect::<Vec<_>>())?
+    };
+    if change_keys {
+        keys = transformed;
+        if keys.null_count() != 0 {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "TRANSFORM_KEYS lambda cannot return NULL keys".into(),
+            ));
+        }
+        validate_map_keys(
+            &keys,
+            &offsets,
+            None,
+            "TRANSFORM_KEYS lambda produced duplicate keys",
+        )?;
+    } else {
+        values = transformed;
+    }
+    let fields: arrow::datatypes::Fields = vec![
+        Field::new("key", keys.data_type().clone(), false),
+        Field::new("value", values.data_type().clone(), true),
     ]
     .into();
-    let entries = StructArray::new(entry_fields.clone(), vec![keys, values], None);
-    let entry_field = Arc::new(Field::new("entries", DataType::Struct(entry_fields), false));
+    // Arrow 54 rejects a validity bitmap on a required field even
+    // when the bitmap is empty or has no unset bits.
+    if keys.null_count() == 0 && keys.nulls().is_some() {
+        keys = arrow::array::make_array(keys.to_data().into_builder().nulls(None).build()?);
+    }
+    let entries = StructArray::try_new(fields.clone(), vec![keys, values], None)?;
+    let field = Arc::new(Field::new("entries", DataType::Struct(fields), false));
     Ok(Arc::new(MapArray::try_new(
-        entry_field,
+        field,
         OffsetBuffer::new(ScalarBuffer::from(offsets)),
         entries,
-        Some(arrow::buffer::NullBuffer::from(valid)),
-        sorted,
+        map.nulls().cloned(),
+        !change_keys && matches!(map.data_type(), DataType::Map(_, true)),
     )?))
 }
 
@@ -8450,6 +8262,129 @@ fn geometry_from_wkt_point(value: &str) -> Result<String> {
     Ok(format!("POINT ({} {})", coordinates[0], coordinates[1]))
 }
 
+/// Each map has its own key space. Compare encoded keys once per entry
+/// instead of scanning all prior entries. SQL groups signed zeros and NaNs.
+fn validate_map_keys(
+    keys: &ArrayRef,
+    offsets: &[i32],
+    nulls: Option<&arrow::buffer::NullBuffer>,
+    message: &str,
+) -> Result<()> {
+    use arrow::row::{RowConverter, SortField};
+    if !offsets.windows(2).any(|p| p[1] - p[0] > 1) {
+        return Ok(());
+    }
+    let check = |row: usize| nulls.is_none_or(|bits| bits.is_valid(row));
+    macro_rules! unique {
+        ($get:expr) => {{
+            let mut seen = std::collections::HashSet::new();
+            for (row, pair) in offsets.windows(2).enumerate() {
+                if pair[1] - pair[0] <= 1 || !check(row) {
+                    continue;
+                }
+                seen.clear();
+                for index in pair[0]..pair[1] {
+                    if !seen.insert(($get)(index as usize)) {
+                        return Err(KaveonError::InvalidFunctionArgument(message.into()));
+                    }
+                }
+            }
+        }};
+    }
+    match keys.data_type() {
+        DataType::Int32 => {
+            let a = keys.as_primitive::<Int32Type>();
+            unique!(|i| a.value(i));
+        }
+        DataType::Int64 => {
+            let a = keys.as_primitive::<Int64Type>();
+            unique!(|i| a.value(i));
+        }
+        DataType::Float32 | DataType::Float64 => {
+            let a = compute::cast(keys, &DataType::Float64)?;
+            let a = a.as_primitive::<Float64Type>();
+            unique!(|i| {
+                let value = a.value(i);
+                if value == 0.0 {
+                    0
+                } else if value.is_nan() {
+                    f64::NAN.to_bits()
+                } else {
+                    value.to_bits()
+                }
+            });
+        }
+        _ => {
+            let converter = RowConverter::new(vec![SortField::new(keys.data_type().clone())])?;
+            let rows = converter.convert_columns(std::slice::from_ref(keys))?;
+            unique!(|i| rows.row(i));
+        }
+    }
+    Ok(())
+}
+
+fn map_from_columns(
+    keys: ArrayRef,
+    values: ArrayRef,
+    offsets: OffsetBuffer<i32>,
+    nulls: Option<arrow::buffer::NullBuffer>,
+) -> Result<ArrayRef> {
+    let fields: arrow::datatypes::Fields = vec![
+        Field::new("key", keys.data_type().clone(), false),
+        Field::new("value", values.data_type().clone(), true),
+    ]
+    .into();
+    let entries = StructArray::try_new(fields.clone(), vec![keys, values], None)?;
+    let field = Arc::new(Field::new("entries", DataType::Struct(fields), false));
+    Ok(Arc::new(MapArray::try_new(
+        field, offsets, entries, nulls, false,
+    )?))
+}
+
+fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
+    if !(1..=10).contains(&args.len()) {
+        return Err(KaveonError::FunctionNotFound(format!(
+            "FEATURES expects 1 to 10 arguments, got {}",
+            args.len()
+        )));
+    }
+    let columns = args
+        .iter()
+        .map(numeric_values_f64)
+        .collect::<Result<Vec<_>>>()?;
+    let columns = columns
+        .iter()
+        .map(|column| column.as_primitive::<Float64Type>())
+        .collect::<Vec<_>>();
+    let mut keys = Int64Builder::new();
+    let mut values = Float64Builder::new();
+    let mut offsets = Vec::with_capacity(rows + 1);
+    let mut valid = Vec::with_capacity(rows);
+    offsets.push(0_i32);
+    let mut offset = 0_i32;
+    for row in 0..rows {
+        let present = columns.iter().all(|column| column.is_valid(row));
+        valid.push(present);
+        if present {
+            offset = offset
+                .checked_add(columns.len() as i32)
+                .ok_or_else(|| KaveonError::Execution("FEATURES result offset overflow".into()))?;
+            // Keys are unique by construction, even for repeated feature values.
+            for (index, column) in columns.iter().enumerate() {
+                keys.append_value(index as i64);
+                values.append_value(column.value(row));
+            }
+        }
+        offsets.push(offset);
+    }
+    map_from_columns(
+        Arc::new(keys.finish()),
+        Arc::new(values.finish()),
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        Some(arrow::buffer::NullBuffer::from(valid)),
+    )
+}
+
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
     if let Some(spec) = upper.strip_prefix("KAVEON_CAST_TEXT_") {
@@ -9539,6 +9474,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             .into();
         return Ok(Arc::new(StructArray::new(fields, args.to_vec(), None)));
     }
+    if upper == "FEATURES" {
+        return eval_features(args, num_rows);
+    }
     if upper == "MAP" {
         if args.is_empty() {
             let empty = Arc::new(ListArray::try_new(
@@ -9584,59 +9522,22 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         if !keys.values().is_empty()
             && (keys.values().data_type() == &DataType::Null || keys.values().null_count() > 0)
         {
-            return Err(KaveonError::Execution(
+            return Err(KaveonError::InvalidFunctionArgument(
                 "MAP keys cannot contain NULL values".into(),
             ));
         }
-        // Trino rejects duplicate keys in a MAP constructor before exposing
-        // the value to clients. Check each row's key range with the same
-        // equality semantics used by map lookup and MAP_FROM_ENTRIES.
-        for row in 0..num_rows {
-            if keys.is_null(row) {
-                continue;
-            }
-            let start = keys.value_offsets()[row] as usize;
-            let end = keys.value_offsets()[row + 1] as usize;
-            for left in start..end {
-                for right in (left + 1)..end {
-                    if map_keys_equal(keys.values(), left, right)? {
-                        return Err(KaveonError::InvalidFunctionArgument(
-                            "MAP constructor does not allow duplicate keys".into(),
-                        ));
-                    }
-                }
-            }
-        }
-        let fields = vec![
-            Arc::new(arrow::datatypes::Field::new(
-                "key",
-                keys.values().data_type().clone(),
-                false,
-            )),
-            Arc::new(arrow::datatypes::Field::new(
-                "value",
-                values.values().data_type().clone(),
-                true,
-            )),
-        ];
-        let entry_fields: arrow::datatypes::Fields = fields.clone().into();
-        let entries = StructArray::new(
-            entry_fields.clone(),
-            vec![keys.values().clone(), values.values().clone()],
-            None,
-        );
-        let entry_field = Arc::new(arrow::datatypes::Field::new(
-            "entries",
-            DataType::Struct(entry_fields),
-            false,
-        ));
-        return Ok(Arc::new(MapArray::try_new(
-            entry_field,
+        validate_map_keys(
+            keys.values(),
+            keys.value_offsets(),
+            keys.nulls(),
+            "MAP constructor does not allow duplicate keys",
+        )?;
+        return map_from_columns(
+            keys.values().clone(),
+            values.values().clone(),
             keys.offsets().clone(),
-            entries,
             keys.nulls().cloned(),
-            false,
-        )?));
+        );
     }
     if upper == "MAP_FROM_ENTRIES" {
         check_arity(name, args, 1)?;
@@ -9717,24 +9618,17 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             valid.push(true);
             let start = entries.value_offsets()[row] as usize;
             let end = entries.value_offsets()[row + 1] as usize;
-            let row_start = selected.len();
-            for entry in start..end {
-                let entry = u32::try_from(entry).map_err(|_| {
-                    KaveonError::Execution("MAP_FROM_ENTRIES has too many entries".into())
-                })?;
-                if selected[row_start..].iter().any(|candidate| {
-                    map_keys_equal(&keys, *candidate as usize, entry as usize).unwrap_or(false)
-                }) {
-                    return Err(KaveonError::Execution(
-                        "MAP_FROM_ENTRIES does not allow duplicate keys".into(),
-                    ));
-                }
-                selected.push(entry);
-            }
+            selected.extend((start as u32)..(end as u32));
             offsets.push(selected.len() as i32);
         }
         let indices = UInt32Array::from(selected);
         let selected_keys = compute::take(keys.as_ref(), &indices, None)?;
+        validate_map_keys(
+            &selected_keys,
+            &offsets,
+            None,
+            "MAP_FROM_ENTRIES does not allow duplicate keys",
+        )?;
         let selected_values = compute::take(values.as_ref(), &indices, None)?;
         let entry_fields: arrow::datatypes::Fields = vec![
             Arc::new(arrow::datatypes::Field::new("key", key_type, false)),
@@ -25395,6 +25289,47 @@ mod tests {
     }
 
     #[test]
+    fn map_transform_handles_sliced_maps_hidden_entries_and_chunk_boundaries() {
+        let map = map_from_columns(
+            Arc::new(Int64Array::from_iter_values(0..8200)),
+            Arc::new(Int64Array::from_iter_values(0..8200)),
+            OffsetBuffer::new(ScalarBuffer::from(vec![0, 1, 8195, 8198, 8200])),
+            Some(arrow::buffer::NullBuffer::from(vec![
+                true, true, false, true,
+            ])),
+        )
+        .unwrap();
+        let batch = RecordBatch::try_from_iter([
+            ("m", map.slice(1, 3)),
+            (
+                "parent",
+                Arc::new(Int64Array::from(vec![10, 20, 30])) as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let mut lambda = [
+            Expr::Literal(ScalarValue::Utf8("k".into())),
+            Expr::Literal(ScalarValue::Utf8("v".into())),
+            Expr::Column("parent".into()),
+        ];
+        let source = Expr::Column("m".into());
+        let output = eval_map_transform(&source, &lambda, &batch, false).unwrap();
+        let output = output.as_any().downcast_ref::<MapArray>().unwrap();
+        assert_eq!(output.value_offsets(), &[0, 8194, 8194, 8196]);
+        assert!(output.is_null(1));
+        assert_eq!(output.keys().as_primitive::<Int64Type>().value(8194), 8198);
+        let values = output.values().as_primitive::<Int64Type>();
+        assert_eq!(values.value(8193), 10);
+        assert_eq!(values.value(8194), 30);
+        assert!(matches!(
+            eval_map_transform(&source, &lambda, &batch, true),
+            Err(KaveonError::InvalidFunctionArgument(_))
+        ));
+        lambda[2] = Expr::Column("k".into());
+        assert!(eval_map_transform(&source, &lambda, &batch, true).is_ok());
+    }
+
+    #[test]
     fn transform_keys_rewrites_keys_and_preserves_values() {
         let batch =
             RecordBatch::try_from_iter([("id", Arc::new(Int64Array::from(vec![1])) as ArrayRef)])
@@ -26917,6 +26852,53 @@ mod tests {
             value.as_boolean().iter().collect::<Vec<_>>(),
             vec![None, None]
         );
+    }
+
+    #[test]
+    fn features_builds_positional_maps_and_nulls_the_entire_row() {
+        let args: [ArrayRef; 3] = [
+            Arc::new(Int32Array::from(vec![0, 1, 2])),
+            Arc::new(
+                Decimal128Array::from(vec![Some(25), None, Some(20)])
+                    .with_precision_and_scale(2, 1)
+                    .unwrap(),
+            ),
+            Arc::new(Float32Array::from(vec![f32::INFINITY, 0.0, f32::NAN])),
+        ];
+        let result = eval_scalar_function("features", &args, 3).unwrap();
+        let map = result.as_any().downcast_ref::<MapArray>().unwrap();
+        assert_eq!(map.value_offsets(), &[0, 3, 3, 6]);
+        assert!(map.is_null(1));
+        assert_eq!(
+            map.keys().as_primitive::<Int64Type>().values().as_ref(),
+            &[0, 1, 2, 0, 1, 2]
+        );
+        let values = map.values().as_primitive::<Float64Type>();
+        assert_eq!(&values.values()[..5], &[0.0, 2.5, f64::INFINITY, 2.0, 2.0]);
+        assert!(values.value(5).is_nan());
+    }
+
+    #[test]
+    fn features_resolves_one_to_ten_numeric_arguments() {
+        let input: ArrayRef = Arc::new(Int64Array::from(vec![7]));
+        for arity in 1..=10 {
+            let out = eval_scalar_function("FEATURES", &vec![input.clone(); arity], 1).unwrap();
+            let map = out.as_any().downcast_ref::<MapArray>().unwrap();
+            assert_eq!(map.value_length(0), arity as i32);
+        }
+        let null: ArrayRef = Arc::new(arrow::array::NullArray::new(1));
+        let out = eval_scalar_function("FEATURES", &[null], 1).unwrap();
+        let map = out.as_any().downcast_ref::<MapArray>().unwrap();
+        assert!(map.is_null(0));
+        assert_eq!(map.keys().data_type(), &DataType::Int64);
+        assert_eq!(map.values().data_type(), &DataType::Float64);
+        let text: ArrayRef = Arc::new(StringArray::from(vec!["1"]));
+        for args in [vec![], vec![input; 11], vec![text]] {
+            assert!(matches!(
+                eval_scalar_function("FEATURES", &args, 1),
+                Err(KaveonError::FunctionNotFound(_))
+            ));
+        }
     }
 
     #[test]
