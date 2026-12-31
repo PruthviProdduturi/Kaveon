@@ -20,6 +20,16 @@ python benchmarks/sql/compare.py @endpoints @fixtures --clients 8 --rounds 3 --s
 
 A matching signature example covers one expression. It does not establish complete SQL semantics, scalability or a latency advantage. Inspect every difference, including internal errors from the reference.
 
+## Compare runs
+
+Keep the earlier JSON file when you expand the fixtures. To check two runs with the same reference version, client version, concurrency and round count, run
+
+```powershell
+python benchmarks/sql/regression.py engine/audit/baseline.json engine/audit/comparison.json
+```
+
+Counts include each round. Missing examples, changed SQL or reference responses, new mismatches and regressions fail this check. Existing differences remain visible. Use the full comparison for exact parity.
+
 ## Random functions
 
 ```powershell
