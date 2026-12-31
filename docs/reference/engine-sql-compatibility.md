@@ -428,12 +428,16 @@ order is unspecified, matching SQL Server's unordered form. The bounded
 retain value strings, merge them under a 1,000,000-value/16 MiB per-group
 bound, and sort once during finalization. Independent or multiple order keys,
 explicit NULL placement, and dynamic separators remain explicitly rejected.
-SQL-standard `LISTAGG(value[, literal_separator]) WITHIN GROUP (ORDER BY
-value [ASC|DESC])` is also qualified when the separator is a literal (or
-omitted, which defaults to the empty string) and there is one value-order key.
-It reuses the same bounded mergeable state. `ON OVERFLOW`, dynamic separators,
-multiple order keys, explicit NULL-placement clauses, and other unbounded
-forms fail closed. `STRING_AGG(DISTINCT value, literal_separator)` uses an exact
+Use `LISTAGG(value, '|' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP
+(ORDER BY priority DESC, value)` to concatenate non-NULL values in order.
+The separator must be a literal and defaults to an empty string. The default
+overflow policy raises an error above 1 MiB. Truncation can include the
+number of omitted values (`WITH COUNT`) or only the marker (`WITHOUT COUNT`).
+The ordered aggregate state has a separate size limit. Windowed LISTAGG
+is unsupported. See the [function reference](https://kaveon.io/docs/engine/functions)
+for runnable examples.
+
+`STRING_AGG(DISTINCT value, literal_separator)` uses an exact
 distinct projection over grouping keys and the value before the existing
 mergeable state; mixed aggregate lists and expression-valued forms remain
 rejected.

@@ -102,6 +102,7 @@ export const DOCS_NAV: readonly DocsGroup[] = [
         label: "SQL and planning",
         items: [
           { title: "SQL and execution", href: "/docs/engine/sql", description: "Read supported SQL shapes, execution behavior, and explicit limits.", keywords: ["sql", "function", "window"], status: "Available", lastVerified: "November 30, 2026" },
+          { title: "SQL function reference", href: "/docs/engine/functions", description: "Search functions by name and explore types and SQL examples.", keywords: ["functions", "signatures", "listagg", "sequence", "timezone", "color"], status: "Available", lastVerified: "December 31, 2026" },
           { title: "SQL compatibility", href: "/docs/engine/sql-compatibility", description: "Review bounded statement, function, type, result, and error compatibility.", keywords: ["SQL", "functions", "T-SQL", "aggregate", "result types"], status: "Available", lastVerified: "November 30, 2026" },
         ],
       },
