@@ -28,7 +28,7 @@ export default function EngineSqlCompatibilityDocs() {
     </tbody></table></div>
 
     <h2 id="tsql">T-SQL read queries</h2>
-    <p>Use <code>TOP</code> with a deterministic <code>ORDER BY</code> to limit rows. <code>WITH TIES</code> requires ordering. Use <code>TRY_CONVERT</code> for supported conversions where invalid input should return NULL.</p>
+    <p>Use <code>TOP</code> to limit rows or <code>TOP PERCENT</code> to take a share of the result. Add a unique tie-breaker to <code>ORDER BY</code> for a repeatable cut. To include every row tied at the boundary, use <code>WITH TIES</code> and order by the values that define a tie. Use <code>TRY_CONVERT</code> for supported conversions where invalid input should return NULL.</p>
     <p>See <a href="/docs/engine/functions#bit-fields">bit operations</a> and <a href="/docs/engine/functions#statement-clock">statement time</a> for examples and differences in result types. General correlated <code>APPLY</code>, <code>PIVOT</code> and <code>UNPIVOT</code> remain outside this scope.</p>
 
     <h2>Compatibility means more than a successful query</h2>
