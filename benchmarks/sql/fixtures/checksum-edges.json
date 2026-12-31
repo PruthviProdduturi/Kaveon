@@ -1,0 +1,210 @@
+[
+  {
+    "name": "checksum NULL",
+    "sql": "SELECT checksum(NULL) AS probe"
+  },
+  {
+    "name": "checksum 1",
+    "sql": "SELECT checksum(1) AS probe"
+  },
+  {
+    "name": "checksum true",
+    "sql": "SELECT checksum(true) AS probe"
+  },
+  {
+    "name": "checksum false",
+    "sql": "SELECT checksum(false) AS probe"
+  },
+  {
+    "name": "checksum -1",
+    "sql": "SELECT checksum(-1) AS probe"
+  },
+  {
+    "name": "checksum TINYINT '-8'",
+    "sql": "SELECT checksum(TINYINT '-8') AS probe"
+  },
+  {
+    "name": "checksum SMALLINT '-42'",
+    "sql": "SELECT checksum(SMALLINT '-42') AS probe"
+  },
+  {
+    "name": "checksum BIGINT '-9223372036854775808'",
+    "sql": "SELECT checksum(BIGINT '-9223372036854775808') AS probe"
+  },
+  {
+    "name": "checksum DOUBLE '-0.0'",
+    "sql": "SELECT checksum(DOUBLE '-0.0') AS probe"
+  },
+  {
+    "name": "checksum DOUBLE 'NaN'",
+    "sql": "SELECT checksum(DOUBLE 'NaN') AS probe"
+  },
+  {
+    "name": "checksum REAL '-3.5'",
+    "sql": "SELECT checksum(REAL '-3.5') AS probe"
+  },
+  {
+    "name": "checksum REAL '1.0'",
+    "sql": "SELECT checksum(REAL '1.0') AS probe"
+  },
+  {
+    "name": "checksum TIMESTAMP '1970-01-01 00:00:00.001'",
+    "sql": "SELECT checksum(TIMESTAMP '1970-01-01 00:00:00.001') AS probe"
+  },
+  {
+    "name": "checksum TIMESTAMP '1968-01-01 12:34:56.123456'",
+    "sql": "SELECT checksum(TIMESTAMP '1968-01-01 12:34:56.123456') AS probe"
+  },
+  {
+    "name": "checksum DATE '1970-01-02'",
+    "sql": "SELECT checksum(DATE '1970-01-02') AS probe"
+  },
+  {
+    "name": "checksum DECIMAL '1.0'",
+    "sql": "SELECT checksum(DECIMAL '1.0') AS probe"
+  },
+  {
+    "name": "checksum CAST(1 AS DECIMAL(38,0))",
+    "sql": "SELECT checksum(CAST(1 AS DECIMAL(38,0))) AS probe"
+  },
+  {
+    "name": "checksum ARRAY[1,2,3]",
+    "sql": "SELECT checksum(ARRAY[1,2,3]) AS probe"
+  },
+  {
+    "name": "checksum ROW(1,2)",
+    "sql": "SELECT checksum(ROW(1,2)) AS probe"
+  },
+  {
+    "name": "checksum MAP(ARRAY[1],ARRAY[2])",
+    "sql": "SELECT checksum(MAP(ARRAY[1],ARRAY[2])) AS probe"
+  },
+  {
+    "name": "checksum ARRAY[1, NULL, 2]",
+    "sql": "SELECT checksum(ARRAY[1, NULL, 2]) AS probe"
+  },
+  {
+    "name": "checksum MAP(ARRAY[1],ARRAY[CAST(NULL AS bigint)])",
+    "sql": "SELECT checksum(MAP(ARRAY[1],ARRAY[CAST(NULL AS bigint)])) AS probe"
+  },
+  {
+    "name": "checksum ROW(true)",
+    "sql": "SELECT checksum(ROW(true)) AS probe"
+  },
+  {
+    "name": "checksum ROW('a')",
+    "sql": "SELECT checksum(ROW('a')) AS probe"
+  },
+  {
+    "name": "checksum ROW(ARRAY[1])",
+    "sql": "SELECT checksum(ROW(ARRAY[1])) AS probe"
+  },
+  {
+    "name": "checksum ROW(1, CAST(NULL AS integer))",
+    "sql": "SELECT checksum(ROW(1, CAST(NULL AS integer))) AS probe"
+  },
+  {
+    "name": "checksum CAST(-42 AS DECIMAL(20,0))",
+    "sql": "SELECT checksum(CAST(-42 AS DECIMAL(20,0))) AS probe"
+  },
+  {
+    "name": "checksum 'München 水'",
+    "sql": "SELECT checksum('München 水') AS probe"
+  },
+  {
+    "name": "checksum CAST('abc' AS CHAR(7))",
+    "sql": "SELECT checksum(CAST('abc' AS CHAR(7))) AS probe"
+  },
+  {
+    "name": "checksum X'000102ff'",
+    "sql": "SELECT checksum(X'000102ff') AS probe"
+  },
+  {
+    "name": "checksum ARRAY[ARRAY[1,2],ARRAY[3,4]]",
+    "sql": "SELECT checksum(ARRAY[ARRAY[1,2],ARRAY[3,4]]) AS probe"
+  },
+  {
+    "name": "checksum ROW(1.5E0, DATE '1970-01-02')",
+    "sql": "SELECT checksum(ROW(1.5E0, DATE '1970-01-02')) AS probe"
+  },
+  {
+    "name": "checksum MAP(ARRAY['b','a'],ARRAY[1,2])",
+    "sql": "SELECT checksum(MAP(ARRAY['b','a'],ARRAY[1,2])) AS probe"
+  },
+  {
+    "name": "checksum MAP(ARRAY['a','b'],ARRAY[2,1])",
+    "sql": "SELECT checksum(MAP(ARRAY['a','b'],ARRAY[2,1])) AS probe"
+  },
+  {
+    "name": "checksum empty",
+    "sql": "SELECT checksum(x) AS probe FROM (VALUES (1)) t(x) WHERE false"
+  },
+  {
+    "name": "checksum groups",
+    "sql": "SELECT g, checksum(x) AS probe FROM (VALUES (1,1),(1,2),(1,NULL),(2,-1),(2,1)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "checksum filtered",
+    "sql": "SELECT checksum(x) FILTER (WHERE x>0) AS probe FROM (VALUES (1),(-1),(NULL)) t(x)"
+  },
+  {
+    "name": "checksum all filtered",
+    "sql": "SELECT checksum(x) FILTER (WHERE false) AS probe FROM (VALUES (1)) t(x)"
+  },
+  {
+    "name": "checksum nulls",
+    "sql": "SELECT checksum(x) AS probe FROM (VALUES (CAST(NULL AS BIGINT)),(NULL)) t(x)"
+  },
+  {
+    "name": "checksum hex",
+    "sql": "SELECT to_hex(checksum(x)) AS probe FROM (VALUES (1),(2),(NULL)) t(x)"
+  },
+  {
+    "name": "checksum CAST('  a ' AS CHAR(8))",
+    "sql": "SELECT checksum(CAST('  a ' AS CHAR(8))) AS probe"
+  },
+  {
+    "name": "checksum CAST('abc  ' AS VARCHAR(7))",
+    "sql": "SELECT checksum(CAST('abc  ' AS VARCHAR(7))) AS probe"
+  },
+  {
+    "name": "checksum CAST('' AS CHAR(5))",
+    "sql": "SELECT checksum(CAST('' AS CHAR(5))) AS probe"
+  },
+  {
+    "name": "checksum CAST(NULL AS CHAR(3))",
+    "sql": "SELECT checksum(CAST(NULL AS CHAR(3))) AS probe"
+  },
+  {
+    "name": "checksum ROW(DECIMAL '1.2', CAST(1 AS DECIMAL(22,0)))",
+    "sql": "SELECT checksum(ROW(DECIMAL '1.2', CAST(1 AS DECIMAL(22,0)))) AS probe"
+  },
+  {
+    "name": "checksum ROW(ARRAY[1,2], MAP(ARRAY[1],ARRAY[2]))",
+    "sql": "SELECT checksum(ROW(ARRAY[1,2], MAP(ARRAY[1],ARRAY[2]))) AS probe"
+  },
+  {
+    "name": "checksum ARRAY[ROW(1,2),ROW(3,4)]",
+    "sql": "SELECT checksum(ARRAY[ROW(1,2),ROW(3,4)]) AS probe"
+  },
+  {
+    "name": "checksum ROW(REAL '-1.5',true,DOUBLE '-2.0')",
+    "sql": "SELECT checksum(ROW(REAL '-1.5',true,DOUBLE '-2.0')) AS probe"
+  },
+  {
+    "name": "checksum ARRAY[true, false, NULL]",
+    "sql": "SELECT checksum(ARRAY[true, false, NULL]) AS probe"
+  },
+  {
+    "name": "checksum TIMESTAMP '1970-01-01 00:00:00.123456'",
+    "sql": "SELECT checksum(TIMESTAMP '1970-01-01 00:00:00.123456') AS probe"
+  },
+  {
+    "name": "checksum CAST(-123.45 AS DECIMAL(19,2))",
+    "sql": "SELECT checksum(CAST(-123.45 AS DECIMAL(19,2))) AS probe"
+  },
+  {
+    "name": "checksum REAL 'NaN'",
+    "sql": "SELECT checksum(REAL 'NaN') AS probe"
+  }
+]

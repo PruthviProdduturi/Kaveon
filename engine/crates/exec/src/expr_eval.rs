@@ -2,6 +2,7 @@ mod base32;
 mod binops;
 mod bit_fields;
 mod calendar;
+mod checksum;
 mod color;
 mod date_patterns;
 mod decops;
@@ -13494,6 +13495,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "EUCLIDEAN_DISTANCE" | "DOT_PRODUCT" | "COSINE_SIMILARITY" | "COSINE_DISTANCE" => {
             array_vector_metric(&upper, args, num_rows)
+        }
+        "__KAVEON_CHECKSUM_INPUT" | "__KAVEON_CHECKSUM_FINISH" => {
+            check_arity(name, args, 1)?;
+            checksum::evaluate(&args[0], upper == "__KAVEON_CHECKSUM_FINISH")
         }
         "__KAVEON_NUMERIC_HISTOGRAM" => numeric_histogram::evaluate(args, num_rows),
         "__KAVEON_LISTAGG" if args.len() == 5 => {
