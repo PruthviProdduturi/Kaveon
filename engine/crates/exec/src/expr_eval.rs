@@ -4,12 +4,15 @@ mod calendar;
 mod date_patterns;
 mod decops;
 mod digests;
+mod distributions;
 mod duration;
 mod endian;
 mod epoch;
 mod format_number;
 mod isofmt;
 mod isoparse;
+mod normal;
+mod probability;
 mod radix;
 mod random;
 mod sizes;
@@ -15673,6 +15676,14 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 1)?;
             unary_float_fn(&args[0], f64::exp)
         }
+        "NORMAL_CDF"
+        | "INVERSE_NORMAL_CDF"
+        | "BETA_CDF"
+        | "INVERSE_BETA_CDF"
+        | "T_CDF"
+        | "T_PDF"
+        | "WILSON_INTERVAL_LOWER"
+        | "WILSON_INTERVAL_UPPER" => probability::evaluate(&upper, args, num_rows),
         "PI" => {
             if !args.is_empty() {
                 return Err(KaveonError::Execution("PI takes no arguments".into()));

@@ -1,0 +1,666 @@
+[
+  {
+    "name": "distribution beta_cdf null argument 1",
+    "sql": "SELECT beta_cdf(CAST(NULL AS DOUBLE), DOUBLE '3.5', DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf null argument 2",
+    "sql": "SELECT beta_cdf(DOUBLE '2.5', CAST(NULL AS DOUBLE), DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf null argument 3",
+    "sql": "SELECT beta_cdf(DOUBLE '2.5', DOUBLE '3.5', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 1e-08",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1e-08') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0.01",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.01') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0.25",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0.5",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0.9",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.9') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 0.99999999",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.99999999') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf input 1",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf shape 0.1 0.2",
+    "sql": "SELECT beta_cdf(DOUBLE '0.1', DOUBLE '0.2', DOUBLE '0.01') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf shape 0.5 0.5",
+    "sql": "SELECT beta_cdf(DOUBLE '0.5', DOUBLE '0.5', DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf shape 1 1",
+    "sql": "SELECT beta_cdf(DOUBLE '1', DOUBLE '1', DOUBLE '0.35') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf shape 20 30",
+    "sql": "SELECT beta_cdf(DOUBLE '20', DOUBLE '30', DOUBLE '0.45') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid shape 0 1",
+    "sql": "SELECT beta_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid shape 1 0",
+    "sql": "SELECT beta_cdf(DOUBLE '1', DOUBLE '0', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid shape -1 2",
+    "sql": "SELECT beta_cdf(DOUBLE '-1', DOUBLE '2', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid shape 2 -1",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '-1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid input -0.01",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '-0.01') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid input 1.01",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1.01') AS probe"
+  },
+  {
+    "name": "distribution beta_cdf invalid input nan()",
+    "sql": "SELECT beta_cdf(DOUBLE '2', DOUBLE '3', nan()) AS probe"
+  },
+  {
+    "name": "distribution beta_cdf null masks invalid shape",
+    "sql": "SELECT beta_cdf(DOUBLE '0', DOUBLE '1', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf null argument 1",
+    "sql": "SELECT inverse_beta_cdf(CAST(NULL AS DOUBLE), DOUBLE '3.5', DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf null argument 2",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2.5', CAST(NULL AS DOUBLE), DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf null argument 3",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2.5', DOUBLE '3.5', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 1e-08",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1e-08') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0.01",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.01') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0.25",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0.5",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0.9",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.9') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 0.99999999",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '0.99999999') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf input 1",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf shape 0.1 0.2",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '0.1', DOUBLE '0.2', DOUBLE '0.01') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf shape 0.5 0.5",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '0.5', DOUBLE '0.5', DOUBLE '0.25') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf shape 1 1",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '1', DOUBLE '1', DOUBLE '0.35') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf shape 20 30",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '20', DOUBLE '30', DOUBLE '0.45') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid shape 0 1",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid shape 1 0",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '1', DOUBLE '0', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid shape -1 2",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '-1', DOUBLE '2', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid shape 2 -1",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '-1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid input -0.01",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '-0.01') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid input 1.01",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', DOUBLE '1.01') AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf invalid input nan()",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2', DOUBLE '3', nan()) AS probe"
+  },
+  {
+    "name": "distribution inverse_beta_cdf null masks invalid shape",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '0', DOUBLE '1', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf null argument 1",
+    "sql": "SELECT inverse_normal_cdf(CAST(NULL AS DOUBLE), DOUBLE '1.75', DOUBLE '0.975') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf null argument 2",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '2.5', CAST(NULL AS DOUBLE), DOUBLE '0.975') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf null argument 3",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '2.5', DOUBLE '1.75', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf zero deviation",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '0', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf negative deviation",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '1', DOUBLE '-1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf NaN deviation",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', nan(), DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf null masks invalid deviation",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '0', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 1e-20",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '1e-20') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 1e-15",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '1e-15') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.001",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.001') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.025",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.025') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.5",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.975",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.975') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.999",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.999') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf standard p 0.999999999999999",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0.999999999999999') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf invalid p -0.1",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '-0.1') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf invalid p 0",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf invalid p 1",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf invalid p 1.1",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '1.1') AS probe"
+  },
+  {
+    "name": "distribution inverse_normal_cdf invalid p nan()",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '0', DOUBLE '1', nan()) AS probe"
+  },
+  {
+    "name": "distribution normal_cdf null argument 1",
+    "sql": "SELECT normal_cdf(CAST(NULL AS DOUBLE), DOUBLE '1.75', DOUBLE '3.25') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf null argument 2",
+    "sql": "SELECT normal_cdf(DOUBLE '2.5', CAST(NULL AS DOUBLE), DOUBLE '3.25') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf null argument 3",
+    "sql": "SELECT normal_cdf(DOUBLE '2.5', DOUBLE '1.75', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution normal_cdf zero deviation",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '0', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf negative deviation",
+    "sql": "SELECT normal_cdf(DOUBLE '1', DOUBLE '-1', DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf NaN deviation",
+    "sql": "SELECT normal_cdf(DOUBLE '0', nan(), DOUBLE '0.5') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf null masks invalid deviation",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '0', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x -10",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '-10') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x -8",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '-8') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x -6",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '-6') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x -1.23",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '-1.23') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x 0",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x 1.23",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '1.23') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x 6",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '6') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x 8",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '8') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x 10",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', DOUBLE '10') AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x nan()",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', nan()) AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x infinity()",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', infinity()) AS probe"
+  },
+  {
+    "name": "distribution normal_cdf standard x -infinity()",
+    "sql": "SELECT normal_cdf(DOUBLE '0', DOUBLE '1', -infinity()) AS probe"
+  },
+  {
+    "name": "distribution t_cdf null argument 1",
+    "sql": "SELECT t_cdf(CAST(NULL AS DOUBLE), DOUBLE '7.5') AS probe"
+  },
+  {
+    "name": "distribution t_cdf null argument 2",
+    "sql": "SELECT t_cdf(DOUBLE '1.25', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 0 df 1",
+    "sql": "SELECT t_cdf(DOUBLE '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 1 df 1",
+    "sql": "SELECT t_cdf(DOUBLE '1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x -1 df 1",
+    "sql": "SELECT t_cdf(DOUBLE '-1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 1 df 1.5",
+    "sql": "SELECT t_cdf(DOUBLE '1', DOUBLE '1.5') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x -2.5 df 5",
+    "sql": "SELECT t_cdf(DOUBLE '-2.5', DOUBLE '5') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 2.5 df 5",
+    "sql": "SELECT t_cdf(DOUBLE '2.5', DOUBLE '5') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x -10 df 30",
+    "sql": "SELECT t_cdf(DOUBLE '-10', DOUBLE '30') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 10 df 30",
+    "sql": "SELECT t_cdf(DOUBLE '10', DOUBLE '30') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 0 df 100",
+    "sql": "SELECT t_cdf(DOUBLE '0', DOUBLE '100') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x infinity() df 3",
+    "sql": "SELECT t_cdf(infinity(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x -infinity() df 3",
+    "sql": "SELECT t_cdf(-infinity(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x nan() df 3",
+    "sql": "SELECT t_cdf(nan(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_cdf x 1 df nan()",
+    "sql": "SELECT t_cdf(DOUBLE '1', nan()) AS probe"
+  },
+  {
+    "name": "distribution t_cdf invalid df -1",
+    "sql": "SELECT t_cdf(DOUBLE '1', DOUBLE '-1') AS probe"
+  },
+  {
+    "name": "distribution t_cdf invalid df 0",
+    "sql": "SELECT t_cdf(DOUBLE '1', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution t_cdf invalid df 0.999",
+    "sql": "SELECT t_cdf(DOUBLE '1', DOUBLE '0.999') AS probe"
+  },
+  {
+    "name": "distribution t_cdf null masks invalid df",
+    "sql": "SELECT t_cdf(CAST(NULL AS DOUBLE), DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution t_pdf null argument 1",
+    "sql": "SELECT t_pdf(CAST(NULL AS DOUBLE), DOUBLE '7.5') AS probe"
+  },
+  {
+    "name": "distribution t_pdf null argument 2",
+    "sql": "SELECT t_pdf(DOUBLE '1.25', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 0 df 1",
+    "sql": "SELECT t_pdf(DOUBLE '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 1 df 1",
+    "sql": "SELECT t_pdf(DOUBLE '1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x -1 df 1",
+    "sql": "SELECT t_pdf(DOUBLE '-1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 1 df 1.5",
+    "sql": "SELECT t_pdf(DOUBLE '1', DOUBLE '1.5') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x -2.5 df 5",
+    "sql": "SELECT t_pdf(DOUBLE '-2.5', DOUBLE '5') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 2.5 df 5",
+    "sql": "SELECT t_pdf(DOUBLE '2.5', DOUBLE '5') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x -10 df 30",
+    "sql": "SELECT t_pdf(DOUBLE '-10', DOUBLE '30') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 10 df 30",
+    "sql": "SELECT t_pdf(DOUBLE '10', DOUBLE '30') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 0 df 100",
+    "sql": "SELECT t_pdf(DOUBLE '0', DOUBLE '100') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x infinity() df 3",
+    "sql": "SELECT t_pdf(infinity(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x -infinity() df 3",
+    "sql": "SELECT t_pdf(-infinity(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x nan() df 3",
+    "sql": "SELECT t_pdf(nan(), DOUBLE '3') AS probe"
+  },
+  {
+    "name": "distribution t_pdf x 1 df nan()",
+    "sql": "SELECT t_pdf(DOUBLE '1', nan()) AS probe"
+  },
+  {
+    "name": "distribution t_pdf invalid df -1",
+    "sql": "SELECT t_pdf(DOUBLE '1', DOUBLE '-1') AS probe"
+  },
+  {
+    "name": "distribution t_pdf invalid df 0",
+    "sql": "SELECT t_pdf(DOUBLE '1', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution t_pdf invalid df 0.999",
+    "sql": "SELECT t_pdf(DOUBLE '1', DOUBLE '0.999') AS probe"
+  },
+  {
+    "name": "distribution t_pdf null masks invalid df",
+    "sql": "SELECT t_pdf(CAST(NULL AS DOUBLE), DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower null argument 1",
+    "sql": "SELECT wilson_interval_lower(CAST(NULL AS BIGINT), BIGINT '10', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower null argument 2",
+    "sql": "SELECT wilson_interval_lower(BIGINT '3', CAST(NULL AS BIGINT), DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower null argument 3",
+    "sql": "SELECT wilson_interval_lower(BIGINT '3', BIGINT '10', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 0 trials 1 z 1.96",
+    "sql": "SELECT wilson_interval_lower(BIGINT '0', BIGINT '1', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 1 trials 1 z 1.96",
+    "sql": "SELECT wilson_interval_lower(BIGINT '1', BIGINT '1', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 0 trials 100 z 1.96",
+    "sql": "SELECT wilson_interval_lower(BIGINT '0', BIGINT '100', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 100 trials 100 z 1.96",
+    "sql": "SELECT wilson_interval_lower(BIGINT '100', BIGINT '100', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 3 trials 10 z 0",
+    "sql": "SELECT wilson_interval_lower(BIGINT '3', BIGINT '10', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 5 trials 10 z 1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '5', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 1234 trials 10000 z 2.576",
+    "sql": "SELECT wilson_interval_lower(BIGINT '1234', BIGINT '10000', DOUBLE '2.576') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower successes 1 trials 1000000000 z 1.96",
+    "sql": "SELECT wilson_interval_lower(BIGINT '1', BIGINT '1000000000', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid -1 10 1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '-1', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid 11 10 1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '11', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid 0 0 1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '0', BIGINT '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid 0 -1 1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '0', BIGINT '-1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid 1 10 -1",
+    "sql": "SELECT wilson_interval_lower(BIGINT '1', BIGINT '10', DOUBLE '-1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower invalid 1 10 nan()",
+    "sql": "SELECT wilson_interval_lower(BIGINT '1', BIGINT '10', nan()) AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_lower null masks zero trials",
+    "sql": "SELECT wilson_interval_lower(CAST(NULL AS BIGINT), BIGINT '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper null argument 1",
+    "sql": "SELECT wilson_interval_upper(CAST(NULL AS BIGINT), BIGINT '10', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper null argument 2",
+    "sql": "SELECT wilson_interval_upper(BIGINT '3', CAST(NULL AS BIGINT), DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper null argument 3",
+    "sql": "SELECT wilson_interval_upper(BIGINT '3', BIGINT '10', CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 0 trials 1 z 1.96",
+    "sql": "SELECT wilson_interval_upper(BIGINT '0', BIGINT '1', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 1 trials 1 z 1.96",
+    "sql": "SELECT wilson_interval_upper(BIGINT '1', BIGINT '1', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 0 trials 100 z 1.96",
+    "sql": "SELECT wilson_interval_upper(BIGINT '0', BIGINT '100', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 100 trials 100 z 1.96",
+    "sql": "SELECT wilson_interval_upper(BIGINT '100', BIGINT '100', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 3 trials 10 z 0",
+    "sql": "SELECT wilson_interval_upper(BIGINT '3', BIGINT '10', DOUBLE '0') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 5 trials 10 z 1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '5', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 1234 trials 10000 z 2.576",
+    "sql": "SELECT wilson_interval_upper(BIGINT '1234', BIGINT '10000', DOUBLE '2.576') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper successes 1 trials 1000000000 z 1.96",
+    "sql": "SELECT wilson_interval_upper(BIGINT '1', BIGINT '1000000000', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid -1 10 1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '-1', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid 11 10 1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '11', BIGINT '10', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid 0 0 1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '0', BIGINT '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid 0 -1 1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '0', BIGINT '-1', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid 1 10 -1",
+    "sql": "SELECT wilson_interval_upper(BIGINT '1', BIGINT '10', DOUBLE '-1') AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper invalid 1 10 nan()",
+    "sql": "SELECT wilson_interval_upper(BIGINT '1', BIGINT '10', nan()) AS probe"
+  },
+  {
+    "name": "distribution wilson_interval_upper null masks zero trials",
+    "sql": "SELECT wilson_interval_upper(CAST(NULL AS BIGINT), BIGINT '0', DOUBLE '1') AS probe"
+  },
+  {
+    "name": "distribution typed columns",
+    "sql": "SELECT id, normal_cdf(mu, sd, x) AS cdf FROM (VALUES (1,0,1,1), (2,3,2,3), (3,1,-1,NULL)) AS t(id,mu,sd,x) ORDER BY id"
+  },
+  {
+    "name": "distribution wilson vector",
+    "sql": "SELECT id, wilson_interval_lower(k,n,1.96) AS lo,wilson_interval_upper(k,n,1.96) AS hi FROM (VALUES (1,0,5),(2,2,5),(3,5,5),(4,NULL,0)) AS t(id,k,n) ORDER BY id"
+  },
+  {
+    "name": "distribution large exact counts",
+    "sql": "SELECT wilson_interval_lower(BIGINT '9223372036854775807', BIGINT '9223372036854775806', 1.96) AS probe"
+  },
+  {
+    "name": "distribution decimal counts",
+    "sql": "SELECT wilson_interval_lower(1.2,3,1.96) AS probe"
+  },
+  {
+    "name": "distribution bad argument",
+    "sql": "SELECT beta_cdf(2,3,'0.5') AS probe"
+  },
+  {
+    "name": "distribution typed nested",
+    "sql": "SELECT typeof(normal_cdf(x,1,0)) AS n, typeof(t_pdf(x,2)) AS t, typeof(wilson_interval_lower(x,3,1.96)) AS w FROM (VALUES (1)) AS t(x)"
+  },
+  {
+    "name": "distribution projection",
+    "sql": "SELECT id, beta_cdf(1,1,p) AS b, inverse_normal_cdf(0,1,p) AS z FROM (VALUES (1,0.25),(2,NULL),(3,0.75)) AS t(id,p) ORDER BY id"
+  }
+]

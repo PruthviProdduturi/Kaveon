@@ -1,0 +1,38 @@
+[
+  {
+    "name": "beta_cdf(double, double, double) -> double",
+    "sql": "SELECT beta_cdf(DOUBLE '2.5', DOUBLE '3.5', DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "inverse_beta_cdf(double, double, double) -> double",
+    "sql": "SELECT inverse_beta_cdf(DOUBLE '2.5', DOUBLE '3.5', DOUBLE '0.4') AS probe"
+  },
+  {
+    "name": "inverse_normal_cdf(double, double, double) -> double",
+    "sql": "SELECT inverse_normal_cdf(DOUBLE '2.5', DOUBLE '1.75', DOUBLE '0.975') AS probe"
+  },
+  {
+    "name": "normal_cdf(double, double, double) -> double",
+    "sql": "SELECT normal_cdf(DOUBLE '2.5', DOUBLE '1.75', DOUBLE '3.25') AS probe"
+  },
+  {
+    "name": "pi() -> double",
+    "sql": "SELECT pi() AS probe"
+  },
+  {
+    "name": "t_cdf(double, double) -> double",
+    "sql": "SELECT t_cdf(DOUBLE '1.25', DOUBLE '7.5') AS probe"
+  },
+  {
+    "name": "t_pdf(double, double) -> double",
+    "sql": "SELECT t_pdf(DOUBLE '1.25', DOUBLE '7.5') AS probe"
+  },
+  {
+    "name": "wilson_interval_lower(bigint, bigint, double) -> double",
+    "sql": "SELECT wilson_interval_lower(BIGINT '3', BIGINT '10', DOUBLE '1.96') AS probe"
+  },
+  {
+    "name": "wilson_interval_upper(bigint, bigint, double) -> double",
+    "sql": "SELECT wilson_interval_upper(BIGINT '3', BIGINT '10', DOUBLE '1.96') AS probe"
+  }
+]

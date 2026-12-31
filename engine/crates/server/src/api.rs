@@ -5321,8 +5321,19 @@ fn trino_concat_type(types: &[String]) -> String {
     "varchar".into()
 }
 
-fn trino_geometry_result(name: &str, arity: usize) -> Option<&'static str> {
+fn trino_fixed_function_result(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
+        (
+            "NORMAL_CDF"
+            | "INVERSE_NORMAL_CDF"
+            | "BETA_CDF"
+            | "INVERSE_BETA_CDF"
+            | "WILSON_INTERVAL_LOWER"
+            | "WILSON_INTERVAL_UPPER",
+            3,
+        )
+        | ("T_CDF" | "T_PDF", 2)
+        | ("PI", 0) => "double",
         ("LINE_INTERPOLATE_POINT", 2) | ("ST_ENVELOPE", 1) => "Geometry",
         ("LINE_INTERPOLATE_POINTS", 2) | ("ST_ENVELOPEASPTS", 1) => "array(Geometry)",
         ("LINE_LOCATE_POINT", 2) => "double",
@@ -5416,7 +5427,7 @@ fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManag
             return Some("unknown".into());
         }
         if let Expr::Function { name, args } = arg
-            && let Some(ty) = trino_geometry_result(name, args.len())
+            && let Some(ty) = trino_fixed_function_result(name, args.len())
         {
             return Some(ty.into());
         }
@@ -5509,7 +5520,7 @@ fn trino_expr_type(expression: &Expr) -> String {
 
 fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> String {
     if let Expr::Function { name, args } = expression
-        && let Some(ty) = trino_geometry_result(name, args.len())
+        && let Some(ty) = trino_fixed_function_result(name, args.len())
     {
         return ty.into();
     }

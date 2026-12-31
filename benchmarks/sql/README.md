@@ -20,6 +20,16 @@ python benchmarks/sql/compare.py @endpoints @fixtures --clients 8 --rounds 3 --s
 
 A matching signature example covers one expression. It does not establish complete SQL semantics, scalability or a latency advantage. Inspect every difference, including internal errors from the reference.
 
+## Compare runs
+
+Keep the earlier JSON file when you expand the fixtures. To check two runs with the same reference version, client version, concurrency and round count, run
+
+```powershell
+python benchmarks/sql/regression.py engine/audit/baseline.json engine/audit/comparison.json
+```
+
+Counts include each round. Missing examples, changed SQL or reference responses, new mismatches and regressions fail this check. Existing differences remain visible. Use the full comparison for exact parity.
+
 ## Random functions
 
 ```powershell
@@ -77,3 +87,25 @@ python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/ge
 The precision fixture includes 384 coordinate pairs in 12 batches. Each pair produces both distances. To regenerate the coordinates, seed Python's `random.Random` with 483 for the first 128 pairs and 987654 for the next 256. For each pair draw two successive latitude and longitude pairs using inclusive integer bounds of ±900000 and ±1800000 respectively, then divide by 10000. A single differing coordinate result fails the entire batch. Inspect the ordered rows in the report to locate the difference. No floating-point tolerance is applied.
 
 This suite does not qualify spherical polygon area or line length. It checks the errors from calling those operations on points.
+
+## Distribution functions
+
+Run the signature examples, scalar edge cases and independent precision batches together.
+
+```powershell
+python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/distribution-signatures.json --fixture benchmarks/sql/fixtures/distribution-edges.json --fixture benchmarks/sql/fixtures/distribution-precision.json --clients 8 --rounds 3 --kaveon-binary engine/target/debug/kaveon-server.exe --output engine/audit/distributions.json
+```
+
+Each precision batch returns 25 ordered rows with six double results per row. One unequal value fails the entire batch. Use the saved rows to check the magnitude and location of any difference. The target is exact equality, including the sign of zero.
+
+To reproduce the inputs, initialize Python's `random.Random(91837)` once. For each of 100 rows, use inclusive `randint` draws in the following order.
+
+| Argument | Integer range | Divisor |
+| --- | --- | --- |
+| Beta shape a | 5 to 500 | 10 |
+| Beta shape b | 5 to 500 | 10 |
+| Standardized value | −900 to 900 | 100 |
+| Probability | 1 to 9999 | 10000 |
+| Degrees of freedom | 10 to 1200 | 10 |
+
+Use fixed-point literals with the number of fractional digits indicated by the divisor. Restart row numbering at zero in each batch.
