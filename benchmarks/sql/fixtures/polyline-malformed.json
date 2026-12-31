@@ -1,0 +1,26 @@
+[
+  {
+    "name": "polyline malformed missing longitude",
+    "sql": "SELECT from_encoded_polyline('?') AS probe"
+  },
+  {
+    "name": "polyline malformed unterminated latitude",
+    "sql": "SELECT from_encoded_polyline('_') AS probe"
+  },
+  {
+    "name": "polyline malformed unterminated longitude",
+    "sql": "SELECT from_encoded_polyline('?_') AS probe"
+  },
+  {
+    "name": "polyline malformed partial second point",
+    "sql": "SELECT from_encoded_polyline('???') AS probe"
+  },
+  {
+    "name": "polyline malformed truncated classic",
+    "sql": "SELECT from_encoded_polyline('_p~iF~ps|U_ulLnnqC_mqNvxq`') AS probe"
+  },
+  {
+    "name": "polyline malformed unterminated text",
+    "sql": "SELECT from_encoded_polyline('abc') AS probe"
+  }
+]

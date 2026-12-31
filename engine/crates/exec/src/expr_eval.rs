@@ -8351,6 +8351,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             "TO_SPHERICAL_GEOGRAPHY"
                 | "TO_GEOMETRY"
                 | "GREAT_CIRCLE_DISTANCE"
+                | "TO_ENCODED_POLYLINE"
+                | "FROM_ENCODED_POLYLINE"
                 | "FROM_GEOJSON_GEOMETRY"
                 | "TO_GEOJSON_GEOMETRY"
         )

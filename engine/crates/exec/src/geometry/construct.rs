@@ -23,6 +23,38 @@ fn list_at(array: &ArrayRef, row: usize) -> ArrayRef {
     }
 }
 
+fn multipoint(input: &ArrayRef) -> Result<Option<Shape>> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let mut srid = 0;
+    let mut points = Vec::with_capacity(input.len());
+    for row in 0..input.len() {
+        let invalid = |reason: &str| {
+            KaveonError::InvalidFunctionArgument(format!(
+                "Invalid input to ST_MultiPoint: {reason} at index {}",
+                row + 1
+            ))
+        };
+        if null_at(input, row) {
+            return Err(invalid("null"));
+        }
+        let p = match read_shape(input, row)? {
+            Shape::Point(p) if !p.empty => p,
+            Shape::Point(_) => return Err(invalid("empty point")),
+            Shape::MultiPoint(..) => return Err(invalid("geometry is not a point: MultiPoint")),
+            Shape::Line(..) => return Err(invalid("geometry is not a point: LineString")),
+            Shape::Polygon(..) => return Err(invalid("geometry is not a point: Polygon")),
+        };
+        merge_srid(&mut srid, p.srid)?;
+        points.push(p);
+    }
+    for point in &mut points {
+        point.srid = srid;
+    }
+    Ok(Some(Shape::MultiPoint(points, srid)))
+}
+
 fn line(input: &ArrayRef, strict: bool) -> Result<Shape> {
     let mut srid = 0;
     let mut points = Vec::<Point>::new();
@@ -71,18 +103,23 @@ fn line(input: &ArrayRef, strict: bool) -> Result<Shape> {
                 }
             }
             other if strict => {
-                let kind = if matches!(other, Shape::Line(..)) {
-                    "LineString"
-                } else {
-                    "Polygon"
+                let kind = match other {
+                    Shape::Line(..) => "LineString",
+                    Shape::MultiPoint(..) => "MultiPoint",
+                    _ => "Polygon",
                 };
                 return Err(KaveonError::InvalidFunctionArgument(format!(
                     "ST_LineString takes only an array of valid points, {kind} was passed"
                 )));
             }
-            _ => {
+            other => {
+                let kind = if matches!(other, Shape::MultiPoint(..)) {
+                    "MULTI_POINT"
+                } else {
+                    "POLYGON"
+                };
                 return Err(KaveonError::InvalidFunctionArgument(format!(
-                    "ST_MakeLine only applies to POINT or LINE_STRING inputs. Input type at index {index} is: POLYGON"
+                    "ST_MakeLine only applies to POINT or LINE_STRING inputs. Input type at index {index} is: {kind}"
                 )));
             }
         }
@@ -98,10 +135,10 @@ fn line(input: &ArrayRef, strict: bool) -> Result<Shape> {
 
 fn ring(shape: Shape, srid: &mut i32, label: &str) -> Result<Vec<Point>> {
     let Shape::Line(vertices, id) = shape else {
-        let kind = if matches!(shape, Shape::Point(_)) {
-            "POINT"
-        } else {
-            "POLYGON"
+        let kind = match shape {
+            Shape::Point(_) => "POINT",
+            Shape::MultiPoint(..) => "MULTI_POINT",
+            _ => "POLYGON",
         };
         return Err(KaveonError::InvalidFunctionArgument(format!(
             "ST_MakePolygon only applies to LINE_STRING. Input type is: {kind}"
@@ -158,7 +195,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         _ => false,
     };
     let valid = match (name, args) {
-        ("ST_LINESTRING" | "ST_MAKELINE", [input]) => list(input),
+        ("ST_LINESTRING" | "ST_MAKELINE" | "ST_MULTIPOINT", [input]) => list(input),
         ("ST_MAKEPOLYGON", [shell]) => geometry(shell.data_type()),
         ("ST_MAKEPOLYGON", [shell, holes]) => geometry(shell.data_type()) && list(holes),
         _ => false,
@@ -170,6 +207,10 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
     for row in 0..n {
         if args.iter().any(|arg| null_at(arg, row)) {
             values.push(None);
+            continue;
+        }
+        if name == "ST_MULTIPOINT" {
+            values.push(multipoint(&list_at(&args[0], row))?);
             continue;
         }
         let shape = if name == "ST_MAKEPOLYGON" {
@@ -188,6 +229,26 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipoint_accepts_duplicates_and_rejects_invalid_members() {
+        let a = Some(shapes::parse_text("POINT (1 2)", false).unwrap());
+        let b = Some(shapes::parse_text("SRID=4326;POINT (3 4)", true).unwrap());
+        let input = shape_column(vec![a.clone(), a.clone(), b]).unwrap();
+        let Some(Shape::MultiPoint(points, 4326)) = multipoint(&input).unwrap() else {
+            panic!("expected multipoint");
+        };
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[0], points[1]);
+        assert!(points.iter().all(|p| p.srid == 4326));
+        assert_eq!(multipoint(&shape_column(vec![]).unwrap()).unwrap(), None);
+        for bad in [
+            None,
+            Some(shapes::parse_text("POINT EMPTY", false).unwrap()),
+        ] {
+            assert!(multipoint(&shape_column(vec![a.clone(), bad]).unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn line_constructors_distinguish_duplicates_and_empty_points() {

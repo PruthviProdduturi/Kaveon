@@ -1,0 +1,446 @@
+[
+  {
+    "name": "multipoint point geometries",
+    "sql": "SELECT ST_Geometries(ST_Point(1, 2)) AS probe"
+  },
+  {
+    "name": "multipoint point geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_Point(1, 2), 1) AS probe"
+  },
+  {
+    "name": "multipoint point geometry index 2",
+    "sql": "SELECT ST_GeometryN(ST_Point(1, 2), 2) AS probe"
+  },
+  {
+    "name": "multipoint line geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "multipoint line geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 1) AS probe"
+  },
+  {
+    "name": "multipoint line geometry index 2",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 2) AS probe"
+  },
+  {
+    "name": "multipoint polygon geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "multipoint polygon geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 1) AS probe"
+  },
+  {
+    "name": "multipoint polygon geometry index 2",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 2) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index -1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), -1) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index 0",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), 0) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), 1) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index 2",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), 2) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index 3",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), 3) AS probe"
+  },
+  {
+    "name": "multipoint duplicates geometry index 4",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), 4) AS probe"
+  },
+  {
+    "name": "multipoint singleton geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('MULTIPOINT ((1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint singleton geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2))'), 1) AS probe"
+  },
+  {
+    "name": "multipoint singleton geometry index 2",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2))'), 2) AS probe"
+  },
+  {
+    "name": "multipoint empty point geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('POINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty point geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('POINT EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "multipoint empty line geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('LINESTRING EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty line geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('LINESTRING EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "multipoint empty polygon geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('POLYGON EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty polygon geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('POLYGON EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "multipoint empty multipoint geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty multipoint geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT EMPTY'), 1) AS probe"
+  },
+  {
+    "name": "multipoint null geometries",
+    "sql": "SELECT ST_Geometries(ST_GeometryFromText(CAST(NULL AS VARCHAR))) AS probe"
+  },
+  {
+    "name": "multipoint null geometry index 1",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText(CAST(NULL AS VARCHAR)), 1) AS probe"
+  },
+  {
+    "name": "multipoint null index",
+    "sql": "SELECT ST_GeometryN(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))'), CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "multipoint line component SRID",
+    "sql": "SELECT ST_AsEWKT(ST_GeometryN(ST_SetSRID(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), 4326), 1)) AS probe"
+  },
+  {
+    "name": "multipoint polygon component SRID",
+    "sql": "SELECT ST_AsEWKT(ST_GeometryN(ST_SetSRID(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), 4326), 1)) AS probe"
+  },
+  {
+    "name": "multipoint 3D component SRID",
+    "sql": "SELECT ST_AsEWKT(ST_GeometryN(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326), 1)) AS probe"
+  },
+  {
+    "name": "multipoint construct null array",
+    "sql": "SELECT ST_MultiPoint(NULL) AS probe"
+  },
+  {
+    "name": "multipoint construct empty array",
+    "sql": "SELECT ST_MultiPoint(ARRAY[]) AS probe"
+  },
+  {
+    "name": "multipoint construct singleton array",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2)]) AS probe"
+  },
+  {
+    "name": "multipoint construct duplicate array",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_Point(1, 2)]) AS probe"
+  },
+  {
+    "name": "multipoint construct zero then SRID",
+    "sql": "SELECT ST_AsEWKT(ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_Point(2, 3, 4326)])) AS probe"
+  },
+  {
+    "name": "multipoint construct SRID then zero",
+    "sql": "SELECT ST_AsEWKT(ST_MultiPoint(ARRAY[ST_Point(1, 2, 4326), ST_Point(2, 3)])) AS probe"
+  },
+  {
+    "name": "multipoint construct matching SRIDs",
+    "sql": "SELECT ST_AsEWKT(ST_MultiPoint(ARRAY[ST_Point(1, 2, 4326), ST_Point(2, 3, 4326)])) AS probe"
+  },
+  {
+    "name": "multipoint construct 3D",
+    "sql": "SELECT ST_AsEWKT(ST_MultiPoint(ARRAY[ST_Point(1, 2, DOUBLE '3'), ST_Point(4, 5, DOUBLE '6')])) AS probe"
+  },
+  {
+    "name": "multipoint construct mixed dimensions",
+    "sql": "SELECT ST_AsEWKT(ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_Point(4, 5, DOUBLE '6')])) AS probe"
+  },
+  {
+    "name": "multipoint reject member null",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), NULL]) AS probe"
+  },
+  {
+    "name": "multipoint reject member empty point",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POINT EMPTY')]) AS probe"
+  },
+  {
+    "name": "multipoint reject member line",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')]) AS probe"
+  },
+  {
+    "name": "multipoint reject member polygon",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))')]) AS probe"
+  },
+  {
+    "name": "multipoint reject member multipoint",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2), ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')]) AS probe"
+  },
+  {
+    "name": "multipoint reject conflicting SRIDs",
+    "sql": "SELECT ST_MultiPoint(ARRAY[ST_Point(1, 2, 4326), ST_Point(2, 3, 3857)]) AS probe"
+  },
+  {
+    "name": "multipoint flat WKT",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('MULTIPOINT (1 2, 3 4)')) AS probe"
+  },
+  {
+    "name": "multipoint EWKT constructor",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromEWKT('SRID=3857;MULTIPOINT ((1 2), (3 4))')) AS probe"
+  },
+  {
+    "name": "multipoint little endian WKB",
+    "sql": "SELECT ST_GeomFromBinary(X'0104000000010000000101000000000000000000F03F0000000000000040') AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint ordinary Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint ordinary EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('MULTIPOINT EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT EMPTY'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint empty Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('MULTIPOINT EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint empty EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT EMPTY'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint 3D ST_AsText",
+    "sql": "SELECT ST_AsText(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))')) AS probe"
+  },
+  {
+    "name": "multipoint 3D ST_AsEWKT",
+    "sql": "SELECT ST_AsEWKT(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint 3D ST_AsBinary",
+    "sql": "SELECT ST_AsBinary(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))')) AS probe"
+  },
+  {
+    "name": "multipoint 3D ST_AsEWKB",
+    "sql": "SELECT ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326)) AS probe"
+  },
+  {
+    "name": "multipoint 3D Binary round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsBinary(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint 3D EWKB round trip",
+    "sql": "SELECT ST_AsEWKT(ST_GeomFromBinary(ST_AsEWKB(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326)))) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_IsEmpty",
+    "sql": "SELECT ST_IsEmpty(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_IsValid",
+    "sql": "SELECT ST_IsValid(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_IsSimple",
+    "sql": "SELECT ST_IsSimple(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_Dimension",
+    "sql": "SELECT ST_Dimension(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_CoordDim",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_GeometryType",
+    "sql": "SELECT ST_GeometryType(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_XMin",
+    "sql": "SELECT ST_XMin(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_YMin",
+    "sql": "SELECT ST_YMin(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_XMax",
+    "sql": "SELECT ST_XMax(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint ordinary ST_YMax",
+    "sql": "SELECT ST_YMax(ST_GeometryFromText('MULTIPOINT ((-1 2), (3 -4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_IsEmpty",
+    "sql": "SELECT ST_IsEmpty(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_IsValid",
+    "sql": "SELECT ST_IsValid(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_IsSimple",
+    "sql": "SELECT ST_IsSimple(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_Dimension",
+    "sql": "SELECT ST_Dimension(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_CoordDim",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_GeometryType",
+    "sql": "SELECT ST_GeometryType(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_Area",
+    "sql": "SELECT ST_Area(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_XMin",
+    "sql": "SELECT ST_XMin(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_YMin",
+    "sql": "SELECT ST_YMin(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_XMax",
+    "sql": "SELECT ST_XMax(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint empty ST_YMax",
+    "sql": "SELECT ST_YMax(ST_GeometryFromText('MULTIPOINT EMPTY')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_IsValid",
+    "sql": "SELECT ST_IsValid(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_IsSimple",
+    "sql": "SELECT ST_IsSimple(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_NumGeometries",
+    "sql": "SELECT ST_NumGeometries(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_NumPoints",
+    "sql": "SELECT ST_NumPoints(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_Points",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint duplicates ST_Centroid",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('MULTIPOINT ((1 2), (3 4), (1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint 3D coordinate dimension",
+    "sql": "SELECT ST_CoordDim(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))')) AS probe"
+  },
+  {
+    "name": "multipoint 3D centroid SRID",
+    "sql": "SELECT ST_AsEWKT(ST_Centroid(ST_SetSRID(ST_GeometryFromText('MULTIPOINT Z ((1 2 3), (4 5 6))'), 4326))) AS probe"
+  },
+  {
+    "name": "multipoint reject ST_X",
+    "sql": "SELECT ST_X(ST_GeometryFromText('MULTIPOINT ((1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint reject ST_Y",
+    "sql": "SELECT ST_Y(ST_GeometryFromText('MULTIPOINT ((1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint reject ST_Z",
+    "sql": "SELECT ST_Z(ST_GeometryFromText('MULTIPOINT ((1 2))')) AS probe"
+  },
+  {
+    "name": "multipoint reject ST_Length",
+    "sql": "SELECT ST_Length(ST_GeometryFromText('MULTIPOINT ((1 2))')) AS probe"
+  }
+]

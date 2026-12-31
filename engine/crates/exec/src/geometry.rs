@@ -4,11 +4,13 @@ mod access;
 mod construct;
 mod operations;
 mod planar;
+mod polyline;
 mod shapes;
 use operations::{read_shape, shape_column};
 use shapes::Shape;
 mod codec;
 mod geojson;
+mod measure;
 mod sphere;
 
 use arrow::{
@@ -33,20 +35,18 @@ struct Point {
 }
 
 static POINT: LazyLock<DataType> = LazyLock::new(|| point_type("geometry.v2"));
-static SPHERE: LazyLock<DataType> = LazyLock::new(|| point_type("geography.point.v1"));
+static SPHERE: LazyLock<DataType> = LazyLock::new(|| point_type("geography.v2"));
 
 fn point_type(tag: &str) -> DataType {
-    let mut fields = vec![
+    let fields = vec![
         Field::new("x", DataType::Float64, false)
             .with_metadata([("kaveon.logical_type".into(), tag.into())].into()),
         Field::new("y", DataType::Float64, false),
         Field::new("z", DataType::Float64, true),
         Field::new("srid", DataType::Int32, false),
         Field::new("empty", DataType::Boolean, false),
+        Field::new("ewkb", DataType::Binary, true),
     ];
-    if tag == "geometry.v2" {
-        fields.push(Field::new("ewkb", DataType::Binary, true));
-    }
     DataType::Struct(fields.into())
 }
 
@@ -62,11 +62,11 @@ fn column(points: Vec<Option<Point>>) -> Result<ArrayRef> {
     column_as(points, false)
 }
 fn column_as(points: Vec<Option<Point>>, spherical: bool) -> Result<ArrayRef> {
-    let payload = (!spherical).then(|| BinaryArray::new_null(points.len()));
-    encode(points, payload)
+    let payload = BinaryArray::new_null(points.len());
+    encode(points, payload, spherical)
 }
-fn encode(points: Vec<Option<Point>>, payload: Option<BinaryArray>) -> Result<ArrayRef> {
-    let ty = if payload.is_none() { &*SPHERE } else { &*POINT };
+fn encode(points: Vec<Option<Point>>, payload: BinaryArray, spherical: bool) -> Result<ArrayRef> {
+    let ty = if spherical { &*SPHERE } else { &*POINT };
     let DataType::Struct(fields) = ty else {
         unreachable!()
     };
@@ -84,16 +84,14 @@ fn encode(points: Vec<Option<Point>>, payload: Option<BinaryArray>) -> Result<Ar
         ids.push(p.srid);
         empty.push(p.empty);
     }
-    let mut arrays: Vec<ArrayRef> = vec![
+    let arrays: Vec<ArrayRef> = vec![
         Arc::new(Float64Array::from(x)),
         Arc::new(Float64Array::from(y)),
         Arc::new(Float64Array::from(z)),
         Arc::new(Int32Array::from(ids)),
         Arc::new(BooleanArray::from(empty)),
+        Arc::new(payload),
     ];
-    if let Some(payload) = payload {
-        arrays.push(Arc::new(payload));
-    }
     Ok(Arc::new(StructArray::try_new(
         fields.clone(),
         arrays,
@@ -116,7 +114,7 @@ fn get(a: &ArrayRef, i: usize) -> Point {
 /// The SQL client's Geometry representation uses planar WKT. ST_AsEWKT
 /// explicitly requests the vertical coordinate and spatial reference.
 pub fn text(array: &ArrayRef, row: usize) -> String {
-    if is_geometry(array.data_type()) && array.as_struct().column(5).is_valid(row) {
+    if array.as_struct().column(5).is_valid(row) {
         let Ok(mut shape) = read_shape(array, row) else {
             return "Invalid geometry".into();
         };
@@ -163,22 +161,21 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         ));
     }
     match name {
-        "ST_LINESTRING" | "ST_MAKELINE" | "ST_MAKEPOLYGON" => {
+        "TO_ENCODED_POLYLINE" | "FROM_ENCODED_POLYLINE" => {
+            return polyline::evaluate(name, args, n);
+        }
+        "ST_MULTIPOINT" | "ST_LINESTRING" | "ST_MAKELINE" | "ST_MAKEPOLYGON" => {
             return construct::evaluate(name, args, n);
         }
-        "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN"
-        | "ST_EXTERIORRING" | "ST_INTERIORRINGN" | "ST_NUMINTERIORRING" | "ST_ISCLOSED"
-        | "ST_ISRING" | "ST_CENTROID" => return access::evaluate(name, args, n),
+        "ST_GEOMETRIES" | "ST_GEOMETRYN" | "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT"
+        | "ST_ENDPOINT" | "ST_POINTN" | "ST_EXTERIORRING" | "ST_INTERIORRINGN"
+        | "ST_NUMINTERIORRING" | "ST_ISCLOSED" | "ST_ISRING" | "ST_CENTROID" => {
+            return access::evaluate(name, args, n);
+        }
         "ST_AREA" | "ST_LENGTH" if args.first().is_some_and(|a| is_geometry(a.data_type())) => {
             return access::evaluate(name, args, n);
         }
         _ => {}
-    }
-    if args
-        .iter()
-        .any(|a| is_geometry(a.data_type()) && a.as_struct().column(5).null_count() != n)
-    {
-        return operations::evaluate(name, args, n);
     }
     if matches!(
         name,
@@ -192,6 +189,12 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
     ) || (name == "ST_DISTANCE" && args.iter().any(|a| is_geography(a.data_type())))
     {
         return sphere::evaluate(name, args, n);
+    }
+    if args
+        .iter()
+        .any(|a| is_geometry(a.data_type()) && a.as_struct().column(5).null_count() != n)
+    {
+        return operations::evaluate(name, args, n);
     }
     let valid = |i| {
         args.iter()

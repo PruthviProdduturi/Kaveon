@@ -1,4 +1,4 @@
-use super::Point;
+use super::{Point, Shape};
 use kaveon_core::{KaveonError, Result};
 use serde_json::Value;
 
@@ -18,7 +18,7 @@ fn srid(root: &Value) -> Result<i32> {
     }
 }
 
-pub(super) fn parse(input: &str) -> Result<Option<Point>> {
+pub(super) fn parse_shape(input: &str) -> Result<Option<Shape>> {
     let root: Value = serde_json::from_str(input).map_err(|err| invalid(&err.to_string()))?;
     if root.is_null() {
         return Err(KaveonError::Execution("GeoJSON geometry is null".into()));
@@ -36,6 +36,54 @@ pub(super) fn parse(input: &str) -> Result<Option<Point>> {
     };
     match geometry.get("type").and_then(Value::as_str) {
         Some("Point") => {}
+        Some("MultiPoint") | Some("LineString") | Some("Polygon") => {
+            let bad = || invalid("Expected coordinate arrays");
+            let coords = match geometry.get("coordinates") {
+                None | Some(Value::Null) => &[][..],
+                Some(Value::Array(values)) => values.as_slice(),
+                _ => return Err(bad()),
+            };
+            let line = |values: &[Value]| -> Result<Vec<Point>> {
+                if values.len() == 1 && geometry["type"] != "MultiPoint" {
+                    return Err(invalid("Line needs two vertices"));
+                }
+                values
+                    .iter()
+                    .map(|v| {
+                        let values = v.as_array().ok_or_else(bad)?;
+                        let coord = |v: &Value| v.as_f64().ok_or_else(bad);
+                        Ok(Point {
+                            x: coord(values.first().ok_or_else(bad)?)?,
+                            y: values.get(1).map(coord).transpose()?.unwrap_or(0.),
+                            z: values.get(2).map(coord).transpose()?,
+                            srid,
+                            empty: false,
+                        })
+                    })
+                    .collect()
+            };
+            if geometry["type"] == "MultiPoint" {
+                return Ok(Some(Shape::MultiPoint(line(coords)?, srid)));
+            }
+            if geometry["type"] == "LineString" {
+                return Ok(Some(Shape::Line(line(coords)?, srid)));
+            }
+            let mut rings = Vec::with_capacity(coords.len());
+            for v in coords {
+                let ring = line(v.as_array().ok_or_else(bad)?)?;
+                if ring.is_empty() && coords.len() == 1 {
+                    break;
+                }
+                if ring.len() < 3
+                    || ring[0].x != ring[ring.len() - 1].x
+                    || ring[0].y != ring[ring.len() - 1].y
+                {
+                    return Err(invalid("Expected closed ring"));
+                }
+                rings.push(ring);
+            }
+            return Ok(Some(Shape::Polygon(rings, srid)));
+        }
         Some(kind) => {
             return Err(invalid(&format!(
                 "Could not parse Geometry from GeoJson string.  Unsupported 'type':{kind}"
@@ -54,22 +102,22 @@ pub(super) fn parse(input: &str) -> Result<Option<Point>> {
         _ => return Err(bad_point()),
     };
     if coordinates.is_empty() {
-        return Ok(Some(Point {
+        return Ok(Some(Shape::Point(Point {
             x: f64::NAN,
             y: f64::NAN,
             z: None,
             srid,
             empty: true,
-        }));
+        })));
     }
     let number = |value: &Value| value.as_f64().ok_or_else(bad_point);
-    Ok(Some(Point {
+    Ok(Some(Shape::Point(Point {
         x: number(&coordinates[0])?,
         y: coordinates.get(1).map(number).transpose()?.unwrap_or(0.0),
         z: coordinates.get(2).map(number).transpose()?,
         srid,
         empty: false,
-    }))
+    })))
 }
 
 fn ordinate(value: f64) -> String {
@@ -115,7 +163,48 @@ fn ordinate(value: f64) -> String {
     rounded.to_string()
 }
 
-pub(super) fn render(p: Point) -> Result<Option<String>> {
+pub(super) fn render_shape(s: &Shape) -> Result<Option<String>> {
+    fn line(points: &[Point]) -> String {
+        let mut out = String::from("[");
+        for (i, p) in points.iter().enumerate() {
+            if i > 0 {
+                out.push(',')
+            }
+            if p.empty {
+                out.push_str("[]");
+                continue;
+            }
+            out.push('[');
+            out.push_str(&ordinate(p.x));
+            out.push(',');
+            out.push_str(&ordinate(p.y));
+            if let Some(z) = p.z.filter(|z| !z.is_nan()) {
+                out.push(',');
+                out.push_str(&ordinate(z))
+            }
+            out.push(']');
+        }
+        out.push(']');
+        out
+    }
+    let (kind, coords) = match s {
+        Shape::Point(p) => return render(*p),
+        Shape::MultiPoint(v, _) => ("MultiPoint", line(v)),
+        Shape::Line(v, _) => ("LineString", line(v)),
+        Shape::Polygon(rings, _) => (
+            "Polygon",
+            format!(
+                "[{}]",
+                rings.iter().map(|r| line(r)).collect::<Vec<_>>().join(",")
+            ),
+        ),
+    };
+    Ok(Some(format!(
+        r#"{{"type":"{kind}","coordinates":{coords}}}"#
+    )))
+}
+
+fn render(p: Point) -> Result<Option<String>> {
     let mut text = String::from(r#"{"type":"Point","coordinates":["#);
     if !p.empty {
         text.push_str(&ordinate(p.x));
@@ -133,6 +222,12 @@ pub(super) fn render(p: Point) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(input: &str) -> Result<Option<Point>> {
+        match parse_shape(input)? {
+            Some(Shape::Point(p)) => Ok(Some(p)),
+            _ => Err(invalid("Expected point")),
+        }
+    }
 
     #[test]
     fn point_coordinates_and_feature_crs_are_preserved() {
