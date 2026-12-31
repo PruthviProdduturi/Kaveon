@@ -1,0 +1,62 @@
+[
+  {
+    "name": "date_add(varchar(x), bigint, date) -> date",
+    "sql": "SELECT date_add('day', BIGINT '2', DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "date_add(varchar(x), bigint, time(p) with time zone) -> time(p) with time zone",
+    "sql": "SELECT date_add('hour', BIGINT '2', TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_add(varchar(x), bigint, time(p)) -> time(p)",
+    "sql": "SELECT date_add('hour', BIGINT '2', TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "date_add(varchar(x), bigint, timestamp(p) with time zone) -> timestamp(p) with time zone",
+    "sql": "SELECT date_add('hour', BIGINT '2', TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_add(varchar(x), bigint, timestamp(p)) -> timestamp(p)",
+    "sql": "SELECT date_add('hour', BIGINT '2', TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  },
+  {
+    "name": "date_diff(varchar(x), date, date) -> bigint",
+    "sql": "SELECT date_diff('day', DATE '2021-01-01', DATE '2021-01-03') AS probe"
+  },
+  {
+    "name": "date_diff(varchar(x), time(p) with time zone, time(p) with time zone) -> bigint",
+    "sql": "SELECT date_diff('hour', TIME '17:42:23.456 +05:30', TIME '19:43:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_diff(varchar(x), time(p), time(p)) -> bigint",
+    "sql": "SELECT date_diff('hour', TIME '17:42:23.456', TIME '19:43:23.456') AS probe"
+  },
+  {
+    "name": "date_diff(varchar(x), timestamp(p) with time zone, timestamp(p) with time zone) -> bigint",
+    "sql": "SELECT date_diff('hour', TIMESTAMP '2021-01-01 17:42:23.456 +05:30', TIMESTAMP '2021-01-03 19:43:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_diff(varchar(x), timestamp(p), timestamp(p)) -> bigint",
+    "sql": "SELECT date_diff('hour', TIMESTAMP '2021-01-01 17:42:23.456', TIMESTAMP '2021-01-03 19:43:23.456') AS probe"
+  },
+  {
+    "name": "date_trunc(varchar(x), date) -> date",
+    "sql": "SELECT date_trunc('day', DATE '2021-01-01') AS probe"
+  },
+  {
+    "name": "date_trunc(varchar(x), time(p) with time zone) -> time(p) with time zone",
+    "sql": "SELECT date_trunc('hour', TIME '17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_trunc(varchar(x), time(p)) -> time(p)",
+    "sql": "SELECT date_trunc('hour', TIME '17:42:23.456') AS probe"
+  },
+  {
+    "name": "date_trunc(varchar(x), timestamp(p) with time zone) -> timestamp(p) with time zone",
+    "sql": "SELECT date_trunc('hour', TIMESTAMP '2021-01-01 17:42:23.456 +05:30') AS probe"
+  },
+  {
+    "name": "date_trunc(varchar(x), timestamp(p)) -> timestamp(p)",
+    "sql": "SELECT date_trunc('hour', TIMESTAMP '2021-01-01 17:42:23.456') AS probe"
+  }
+]

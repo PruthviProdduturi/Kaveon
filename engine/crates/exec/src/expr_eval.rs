@@ -15687,29 +15687,30 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             check_arity(name, args, 5)?;
             eval_time_from_parts(&args[0], &args[1], &args[2], &args[3], &args[4], num_rows)
         }
-        "DATE_ADD_DAYS" => {
+        "DATE_ADD_DAYS"
+        | "DATE_ADD_SECONDS"
+        | "DATE_ADD_MILLISECONDS"
+        | "DATE_ADD_MICROSECONDS"
+        | "DATE_ADD_NANOSECONDS"
+        | "DATE_ADD_MONTHS" => {
             check_arity(name, args, 2)?;
-            eval_date_add_days(&args[0], &args[1], num_rows)
-        }
-        "DATE_ADD_SECONDS" => {
-            check_arity(name, args, 2)?;
-            eval_date_add_seconds(&args[0], &args[1], num_rows)
-        }
-        "DATE_ADD_MILLISECONDS" => {
-            check_arity(name, args, 2)?;
-            eval_date_add_milliseconds(&args[0], &args[1], num_rows)
-        }
-        "DATE_ADD_MICROSECONDS" => {
-            check_arity(name, args, 2)?;
-            eval_date_add_microseconds(&args[0], &args[1], num_rows)
-        }
-        "DATE_ADD_NANOSECONDS" => {
-            check_arity(name, args, 2)?;
-            eval_date_add_nanoseconds(&args[0], &args[1], num_rows)
-        }
-        "DATE_ADD_MONTHS" => {
-            check_arity(name, args, 2)?;
-            eval_date_add_months(&args[0], &args[1], num_rows)
+            let delta =
+                if args[1].data_type().is_integer() || args[1].data_type() == &DataType::Null {
+                    strict_cast(&args[1], &DataType::Int64)?
+                } else {
+                    return Err(KaveonError::Execution(format!(
+                        "{name} requires an integer offset"
+                    )));
+                };
+            let evaluate = match upper.as_str() {
+                "DATE_ADD_DAYS" => eval_date_add_days,
+                "DATE_ADD_SECONDS" => eval_date_add_seconds,
+                "DATE_ADD_MILLISECONDS" => eval_date_add_milliseconds,
+                "DATE_ADD_MICROSECONDS" => eval_date_add_microseconds,
+                "DATE_ADD_NANOSECONDS" => eval_date_add_nanoseconds,
+                _ => eval_date_add_months,
+            };
+            evaluate(&args[0], &delta, num_rows)
         }
         "DATE_FROM_PARTS" => {
             check_arity(name, args, 3)?;
@@ -18990,8 +18991,94 @@ fn eval_at_time_zone(
     ))
 }
 
+const CLOCK_DAY: i64 = 86_400_000_000;
+fn zoned_clock(text: &str) -> Result<(i64, String, i64)> {
+    let invalid = || KaveonError::Execution("expected TIME with a fixed UTC offset".into());
+    let text = parse_time_with_time_zone_literal(text).ok_or_else(invalid)?;
+    let (clock, zone) = text.split_at(text.len() - 6);
+    let (label, offset) = parse_fixed_timezone(zone).ok_or_else(invalid)?;
+    Ok((
+        parse_time_literal(clock).ok_or_else(invalid)?,
+        label,
+        offset,
+    ))
+}
+
+fn map_zoned_clock(
+    source: &ArrayRef,
+    rows: usize,
+    mut transform: impl FnMut(usize, i64) -> Result<Option<i64>>,
+) -> Result<ArrayRef> {
+    let text = source.as_string::<i32>();
+    let values = (0..rows)
+        .map(|row| {
+            if text.is_null(row) {
+                return Ok(None);
+            }
+            let (value, zone, _) = zoned_clock(text.value(row))?;
+            Ok(transform(row, value)?.map(|v| {
+                let v = v.rem_euclid(CLOCK_DAY);
+                format!(
+                    "{:02}:{:02}:{:02}.{:06}{zone}",
+                    v / 3_600_000_000,
+                    v / 60_000_000 % 60,
+                    v / 1_000_000 % 60,
+                    v % 1_000_000
+                )
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(StringArray::from(values)))
+}
+
+fn add_zoned_time(
+    source: &ArrayRef,
+    delta: &Int64Array,
+    rows: usize,
+    scale: i64,
+) -> Result<ArrayRef> {
+    map_zoned_clock(source, rows, |row, clock| {
+        // Drop complete days before multiplication so even BIGINT offsets fit.
+        Ok((!delta.is_null(row)).then(|| clock + delta.value(row) % (CLOCK_DAY / scale) * scale))
+    })
+}
+
+fn truncate_clock(units: &StringArray, row: usize, value: i64) -> Result<Option<i64>> {
+    if units.is_null(row) {
+        return Ok(None);
+    }
+    let unit = units.value(row).to_ascii_uppercase();
+    let scale = match unit.as_str() {
+        "HOUR" => 3_600_000_000,
+        "MINUTE" => 60_000_000,
+        "SECOND" => 1_000_000,
+        "MILLISECOND" => 1000,
+        "MICROSECOND" => 1,
+        _ => {
+            return Err(KaveonError::Execution(format!(
+                "invalid TIME truncation unit: {unit}"
+            )));
+        }
+    };
+    Ok(Some(value.div_euclid(scale) * scale))
+}
+
 fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Result<ArrayRef> {
     match ts.data_type() {
+        DataType::Utf8 => map_zoned_clock(ts, num_rows, |row, v| truncate_clock(unit_arr, row, v)),
+        DataType::Time64(TimeUnit::Microsecond) => {
+            let values = ts.as_primitive::<Time64MicrosecondType>();
+            let result = (0..num_rows)
+                .map(|row| {
+                    if values.is_null(row) {
+                        Ok(None)
+                    } else {
+                        truncate_clock(unit_arr, row, values.value(row))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(Time64MicrosecondArray::from(result)))
+        }
         DataType::Date32 => {
             let values = ts.as_primitive::<Date32Type>();
             let result = (0..num_rows)
@@ -19000,7 +19087,10 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
                         return Ok(None);
                     }
                     let unit = unit_arr.value(i).to_uppercase();
-                    if !matches!(unit.as_str(), "YEAR" | "QUARTER" | "MONTH" | "WEEK" | "DAY") {
+                    if !matches!(
+                        unit.as_str(),
+                        "YEAR" | "QUARTER" | "MONTH" | "WEEK" | "ISO_WEEK" | "DAY"
+                    ) {
                         return Err(KaveonError::Execution(format!(
                             "DATE_TRUNC unit '{unit}' is not valid for DATE values"
                         )));
@@ -19021,7 +19111,8 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
                 |i| values.value(i),
                 |i| values.is_null(i),
                 1_000_000,
-            );
+                tz.as_deref(),
+            )?;
             Ok(Arc::new(
                 TimestampSecondArray::from(result).with_timezone_opt(tz.clone()),
             ))
@@ -19034,7 +19125,8 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
                 |i| values.value(i),
                 |i| values.is_null(i),
                 1_000,
-            );
+                tz.as_deref(),
+            )?;
             Ok(Arc::new(
                 TimestampMillisecondArray::from(result).with_timezone_opt(tz.clone()),
             ))
@@ -19047,7 +19139,8 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
                 |i| values.value(i),
                 |i| values.is_null(i),
                 1,
-            );
+                tz.as_deref(),
+            )?;
             Ok(Arc::new(
                 TimestampMicrosecondArray::from(result).with_timezone_opt(tz.clone()),
             ))
@@ -19060,7 +19153,8 @@ fn eval_date_trunc(unit_arr: &StringArray, ts: &ArrayRef, num_rows: usize) -> Re
                 |i| values.value(i),
                 |i| values.is_null(i),
                 -1_000,
-            );
+                tz.as_deref(),
+            )?;
             Ok(Arc::new(
                 TimestampNanosecondArray::from(result).with_timezone_opt(tz.clone()),
             ))
@@ -19485,6 +19579,7 @@ fn eval_date_add_seconds(source: &ArrayRef, delta: &ArrayRef, num_rows: usize) -
                 tz.clone(),
             )
         }
+        DataType::Utf8 => add_zoned_time(source, delta, num_rows, 1_000_000),
         DataType::Time64(TimeUnit::Microsecond) => {
             add_time_microseconds(source, delta, num_rows, 1_000_000)
         }
@@ -19530,6 +19625,7 @@ fn eval_date_add_milliseconds(
         DataType::Timestamp(TimeUnit::Second, _) => Err(KaveonError::Execution(
             "DATE_ADD_MILLISECONDS requires a timestamp with millisecond precision or finer".into(),
         )),
+        DataType::Utf8 => add_zoned_time(source, delta, num_rows, 1_000),
         DataType::Time64(TimeUnit::Microsecond) => {
             add_time_microseconds(source, delta, num_rows, 1_000)
         }
@@ -19567,6 +19663,7 @@ fn eval_date_add_microseconds(
         | DataType::Timestamp(TimeUnit::Second, _) => Err(KaveonError::Execution(
             "DATE_ADD_MICROSECONDS requires a timestamp with microsecond precision or finer".into(),
         )),
+        DataType::Utf8 => add_zoned_time(source, delta, num_rows, 1),
         DataType::Time64(TimeUnit::Microsecond) => {
             add_time_microseconds(source, delta, num_rows, 1)
         }
@@ -19850,24 +19947,50 @@ fn truncate_timestamp_values(
     value: impl Fn(usize) -> i64,
     is_null: impl Fn(usize) -> bool,
     scale: i64,
-) -> Vec<Option<i64>> {
+    zone: Option<&str>,
+) -> Result<Vec<Option<i64>>> {
+    let (_, region, offset) = timezone_identity(zone.unwrap_or("UTC"))?;
+    let overflow = || KaveonError::Execution("timestamp truncation out of range".into());
     (0..num_rows)
         .map(|i| {
             if unit_arr.is_null(i) || is_null(i) {
-                return None;
+                return Ok(None);
             }
             let raw = value(i);
             let micros = if scale == -1_000 {
-                raw / 1_000
+                raw.div_euclid(1_000)
             } else {
-                raw.saturating_mul(scale)
+                raw.checked_mul(scale).ok_or_else(overflow)?
             };
-            let truncated = truncate_micros(micros, &unit_arr.value(i).to_uppercase());
-            Some(if scale == -1_000 {
+            let unit = unit_arr.value(i).to_uppercase();
+            let offset = if let Some(tz) = region {
+                let instant =
+                    chrono::DateTime::from_timestamp_micros(micros).ok_or_else(overflow)?;
+                i64::from(instant.with_timezone(&tz).offset().fix().local_minus_utc()) * 1_000_000
+            } else {
+                offset
+            };
+            let wall = micros.checked_add(offset).ok_or_else(overflow)?;
+            let local = truncate_micros(wall, &unit);
+            let truncated = if let Some(tz) = region
+                && matches!(
+                    unit.as_str(),
+                    "DAY" | "WEEK" | "ISO_WEEK" | "MONTH" | "QUARTER" | "YEAR"
+                ) {
+                resolve_local_time(
+                    &tz,
+                    chrono::DateTime::from_timestamp_micros(local)
+                        .ok_or_else(overflow)?
+                        .naive_utc(),
+                )?
+            } else {
+                local.checked_sub(offset).ok_or_else(overflow)?
+            };
+            Ok(Some(if scale == -1_000 {
                 truncated.saturating_mul(1_000)
             } else {
                 truncated / scale
-            })
+            }))
         })
         .collect()
 }
@@ -19886,6 +20009,7 @@ fn truncate_micros(us: i64, unit: &str) -> i64 {
             ymd_to_days(year, q * 3 + 1, 1) * 86_400_000_000
         }
         "MONTH" => ymd_to_days(year, month, 1) * 86_400_000_000,
+        "ISO_WEEK" => (days - (days + 3).rem_euclid(7)) * 86_400_000_000,
         "WEEK" => {
             let dow = (days % 7 + 4 + 7) % 7;
             (days - dow) * 86_400_000_000
@@ -19894,6 +20018,7 @@ fn truncate_micros(us: i64, unit: &str) -> i64 {
         "HOUR" => secs.div_euclid(3600) * 3_600_000_000,
         "MINUTE" => secs.div_euclid(60) * 60_000_000,
         "SECOND" => secs * 1_000_000,
+        "MILLISECOND" => us.div_euclid(1000) * 1000,
         _ => us,
     }
 }
@@ -20271,6 +20396,14 @@ fn temporal_nanoseconds(source: &ArrayRef, row: usize) -> Result<Option<i128>> {
     let value = match source.data_type() {
         // DATE literals are represented as epoch-day INT64 values by the SQL
         // planner before a table schema is available.
+        DataType::Utf8 => {
+            if source.is_null(row) {
+                None
+            } else {
+                let (clock, _, offset) = zoned_clock(source.as_string::<i32>().value(row))?;
+                Some(i128::from((clock - offset).rem_euclid(CLOCK_DAY)) * 1000)
+            }
+        }
         DataType::Int64 => {
             let values = source.as_primitive::<Int64Type>();
             if values.is_null(row) {
@@ -22243,6 +22376,32 @@ mod tests {
             error.to_string().contains("fixed timezone offset"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn zoned_clock_arithmetic_wraps_and_preserves_offsets_and_nulls() {
+        let source = Arc::new(StringArray::from(vec![
+            Some("23:59:59.999999-03:30"),
+            Some("00:00:00+05:30"),
+            None,
+            Some("12:00:00+01:00"),
+        ])) as ArrayRef;
+        let offsets = Int64Array::from(vec![Some(1), Some(-1), Some(0), None]);
+        let out = add_zoned_time(&source, &offsets, 4, 1).unwrap();
+        assert_eq!(
+            out.as_string::<i32>().iter().collect::<Vec<_>>(),
+            vec![
+                Some("00:00:00.000000-03:30"),
+                Some("23:59:59.999999+05:30"),
+                None,
+                None
+            ]
+        );
+        let weeks = Arc::new(Date32Array::from(vec![0])) as ArrayRef;
+        for (unit, expected) in [("WEEK", -4), ("ISO_WEEK", -3)] {
+            let out = eval_date_trunc(&StringArray::from(vec![unit]), &weeks, 1).unwrap();
+            assert_eq!(out.as_primitive::<Date32Type>().value(0), expected);
+        }
     }
 
     #[test]

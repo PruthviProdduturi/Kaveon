@@ -1,0 +1,242 @@
+[
+  {
+    "name": "temporal arithmetic date_add TIME hour plain",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME hour plain",
+    "sql": "SELECT date_trunc('hour', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME minute plain",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME minute plain",
+    "sql": "SELECT date_trunc('minute', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME second plain",
+    "sql": "SELECT date_add('second', BIGINT '42', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME second plain",
+    "sql": "SELECT date_trunc('second', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME millisecond plain",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME millisecond plain",
+    "sql": "SELECT date_trunc('millisecond', TIME '23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME hour +05:30",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME hour +05:30",
+    "sql": "SELECT date_trunc('hour', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME minute +05:30",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME minute +05:30",
+    "sql": "SELECT date_trunc('minute', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME second +05:30",
+    "sql": "SELECT date_add('second', BIGINT '42', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME second +05:30",
+    "sql": "SELECT date_trunc('second', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME millisecond +05:30",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME millisecond +05:30",
+    "sql": "SELECT date_trunc('millisecond', TIME '23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME hour -03:30",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME hour -03:30",
+    "sql": "SELECT date_trunc('hour', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME minute -03:30",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME minute -03:30",
+    "sql": "SELECT date_trunc('minute', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME second -03:30",
+    "sql": "SELECT date_add('second', BIGINT '42', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME second -03:30",
+    "sql": "SELECT date_trunc('second', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIME millisecond -03:30",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIME millisecond -03:30",
+    "sql": "SELECT date_trunc('millisecond', TIME '23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP hour plain",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP hour plain",
+    "sql": "SELECT date_trunc('hour', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP minute plain",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP minute plain",
+    "sql": "SELECT date_trunc('minute', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP second plain",
+    "sql": "SELECT date_add('second', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP second plain",
+    "sql": "SELECT date_trunc('second', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP millisecond plain",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP millisecond plain",
+    "sql": "SELECT date_trunc('millisecond', TIMESTAMP '2024-01-01 23:59:59.987654') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP hour +05:30",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP hour +05:30",
+    "sql": "SELECT date_trunc('hour', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP minute +05:30",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP minute +05:30",
+    "sql": "SELECT date_trunc('minute', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP second +05:30",
+    "sql": "SELECT date_add('second', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP second +05:30",
+    "sql": "SELECT date_trunc('second', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP millisecond +05:30",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP millisecond +05:30",
+    "sql": "SELECT date_trunc('millisecond', TIMESTAMP '2024-01-01 23:59:59.987654 +05:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP hour -03:30",
+    "sql": "SELECT date_add('hour', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP hour -03:30",
+    "sql": "SELECT date_trunc('hour', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP minute -03:30",
+    "sql": "SELECT date_add('minute', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP minute -03:30",
+    "sql": "SELECT date_trunc('minute', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP second -03:30",
+    "sql": "SELECT date_add('second', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP second -03:30",
+    "sql": "SELECT date_trunc('second', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_add TIMESTAMP millisecond -03:30",
+    "sql": "SELECT date_add('millisecond', BIGINT '42', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic date_trunc TIMESTAMP millisecond -03:30",
+    "sql": "SELECT date_trunc('millisecond', TIMESTAMP '2024-01-01 23:59:59.987654 -03:30') AS probe"
+  },
+  {
+    "name": "temporal arithmetic offset roll 0",
+    "sql": "SELECT date_diff('minute',TIME '23:30:00 +05:30',TIME '02:30:00 -04:00') AS probe"
+  },
+  {
+    "name": "temporal arithmetic offset roll 1",
+    "sql": "SELECT date_diff('minute',TIME '01:00:00 +05:30',TIME '01:00:00 +00:00') AS probe"
+  },
+  {
+    "name": "temporal arithmetic floor day",
+    "sql": "SELECT date_trunc('day',DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic advance day",
+    "sql": "SELECT date_add('day',1,DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic floor week",
+    "sql": "SELECT date_trunc('week',DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic advance week",
+    "sql": "SELECT date_add('week',1,DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic floor month",
+    "sql": "SELECT date_trunc('month',DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic advance month",
+    "sql": "SELECT date_add('month',1,DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic floor quarter",
+    "sql": "SELECT date_trunc('quarter',DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic advance quarter",
+    "sql": "SELECT date_add('quarter',1,DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic floor year",
+    "sql": "SELECT date_trunc('year',DATE '2024-02-29') AS probe"
+  },
+  {
+    "name": "temporal arithmetic advance year",
+    "sql": "SELECT date_add('year',1,DATE '2024-02-29') AS probe"
+  }
+]

@@ -6273,7 +6273,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 match arg {
                     ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) => {
                         lowered.push(
-                            if name == "DATE_PART_SCALAR"
+                            if matches!(name.as_str(), "DATE_PART_SCALAR" | "DATE_TRUNC")
                                 && matches!(
                                     e,
                                     ast::Expr::TypedString {
@@ -6473,12 +6473,11 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         )));
     }
 
-    if name == "DATE_PART_SCALAR" {
-        if args.len() != 1 {
-            return Err(sql_err(format!(
-                "{written_name} requires exactly one date argument"
-            )));
-        }
+    if matches!(
+        name.as_str(),
+        "DATE_PART_SCALAR" | "DATE_TRUNC" | "DATE_ADD" | "DATE_SUB"
+    ) && let Some(arg) = args.last_mut()
+    {
         // The timestamp cast normalizes instants to UTC. Reattach the
         // literal's offset for local clock and calendar selectors.
         if let Expr::Cast {
@@ -6487,17 +6486,32 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 CastTarget::TimestampMicros {
                     with_timezone: true,
                 },
-        } = &args[0]
+        } = &*arg
             && let Expr::Literal(ScalarValue::Utf8(text)) = expr.as_ref()
             && let Some(pos) = text.rfind(['+', '-']).filter(|pos| *pos > 10)
         {
             let zone = text[pos..].trim();
             if zone.len() == 6 && zone.is_ascii() && zone.as_bytes()[3] == b':' {
-                args[0] = Expr::Function {
+                *arg = Expr::Function {
                     name: format!("AT_TIME_ZONE_{zone}"),
-                    args: vec![args[0].clone()],
+                    args: vec![arg.clone()],
                 };
             }
+        }
+    }
+    // DATE_TRUNC weeks start on Monday. Keep the separate DATETRUNC
+    // spelling on its existing Sunday-first default.
+    if written_name == "DATE_TRUNC"
+        && let Some(Expr::Literal(ScalarValue::Utf8(unit))) = args.first_mut()
+        && unit.eq_ignore_ascii_case("week")
+    {
+        *unit = "ISO_WEEK".into();
+    }
+    if name == "DATE_PART_SCALAR" {
+        if args.len() != 1 {
+            return Err(sql_err(format!(
+                "{written_name} requires exactly one date argument"
+            )));
         }
         args.insert(0, Expr::Literal(ScalarValue::Utf8(written_name.clone())));
     }
@@ -6675,7 +6689,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             Expr::Literal(ScalarValue::Int64(offset)),
         ) = (value, &amount)
         {
-            return Ok(Expr::Literal(ScalarValue::Int64(match operator {
+            let result = Expr::Literal(ScalarValue::Int64(match operator {
                 "DATE_ADD_DAYS" => days.checked_add(*offset).ok_or_else(|| {
                     sql_err(format!("{function_name} day offset overflows INT64"))
                 })?,
@@ -6685,11 +6699,25 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                         "DATE_ADD hour/minute/second requires a timestamp operand",
                     ));
                 }
-            })));
+            }));
+            return Ok(Expr::Cast {
+                expr: Box::new(result),
+                data_type: CastTarget::Date32,
+            });
         }
         return Ok(Expr::Function {
             name: operator.into(),
-            args: vec![value.clone(), amount],
+            args: vec![
+                if matches!(value, Expr::Literal(ScalarValue::Int64(_))) {
+                    Expr::Cast {
+                        expr: Box::new(value.clone()),
+                        data_type: CastTarget::Date32,
+                    }
+                } else {
+                    value.clone()
+                },
+                amount,
+            ],
         });
     }
 
