@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     # quota is configured on the coordinator (resource groups, `demo.enabled`).
     # Off by default: a self-hosted install is unaffected.
     KAVEON_DEMO_MODE: bool = False
+    # Explicitly opt a public demo into internal Library reads and SELECT on
+    # these demo catalogs. The coordinator must independently allow them.
+    KAVEON_DEMO_QUERY_CATALOGS: str = ""
+
+    def demo_query_catalogs(self) -> tuple[str, ...]:
+        if not self.KAVEON_DEMO_MODE or self.KAVEON_ENTRA_APP_ROLES:
+            return ()
+        return tuple(name for part in self.KAVEON_DEMO_QUERY_CATALOGS.split(",")
+                     if (name := part.strip()) and name.casefold() != "kaveondb"
+                     and len(name) <= 64 and name.isascii() and name.replace("_", "").isalnum())
 
     # ── Read warming ──────────────────────────────────────────────────────────
     # Fills the caches behind the hot reads before a reader asks for them, on

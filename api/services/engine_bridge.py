@@ -114,7 +114,13 @@ def _caller_headers(actor, role):
     if caller and caller[0] == actor:
         return {"x-kaveon-principal": caller[1], "x-kaveon-display-identity": actor, "x-kaveon-role": role,
                 "x-kaveon-catalog-claims": ",".join(caller[2])}
-    return {"x-kaveon-principal": actor, "x-kaveon-role": role}
+    headers = {"x-kaveon-principal": actor, "x-kaveon-role": role}
+    if role in {"reader", "analyst"}:
+        from config import settings
+        catalogs = settings.demo_query_catalogs()
+        if catalogs:
+            headers["x-kaveon-catalog-claims"] = ",".join(catalogs)
+    return headers
 
 
 def _send(method, path, token_name, actor, *, payload=None, revision=None, role=None, timeout=60):

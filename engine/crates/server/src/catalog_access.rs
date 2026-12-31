@@ -11,7 +11,8 @@
 //! written to PostgreSQL or to the coordinator's SQLite catalog.
 //!
 //! The policy is default deny: a principal without a grant sees no
-//! catalog. An Admin's access is a property of the role, never of a grant,
+//! catalog unless a trusted demo bridge claim also matches the configured
+//! demo query allowlist. An Admin's access is a property of the role, never of a grant,
 //! so no grant or revoke can reduce it and the last Admin cannot be locked
 //! out. `KaveonDB` is reserved: it is never grantable. Its read-only
 //! `product`, `catalog`, and `system` projections are available to
@@ -404,9 +405,19 @@ pub struct GrantOutcome {
     pub generation: u64,
 }
 
+fn demo_catalogs(value: &str) -> HashSet<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| crate::entra::valid_catalog(name))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The store and evaluator.
 pub struct CatalogAccess {
     pub directory: Option<(String, Vec<String>)>,
+    demo_query_catalogs: HashSet<String>,
     store: Option<ProductCatalogCommit>,
     current: RwLock<Arc<GrantSet>>,
     /// Local mutations one at a time, so two grants from this coordinator
@@ -420,6 +431,7 @@ impl CatalogAccess {
         Self {
             store: None,
             directory: None,
+            demo_query_catalogs: HashSet::new(),
             current: RwLock::new(Arc::new(GrantSet::default())),
             writes: Mutex::new(()),
         }
@@ -430,6 +442,9 @@ impl CatalogAccess {
         let access = Self {
             store: Some(store),
             directory: None,
+            demo_query_catalogs: demo_catalogs(
+                &std::env::var("KAVEON_DEMO_QUERY_CATALOGS").unwrap_or_default(),
+            ),
             current: RwLock::new(Arc::new(GrantSet::default())),
             writes: Mutex::new(()),
         };
@@ -462,6 +477,7 @@ impl CatalogAccess {
         Self {
             store: None,
             directory: None,
+            demo_query_catalogs: HashSet::new(),
             current: RwLock::new(Arc::new(set)),
             writes: Mutex::new(()),
         }
@@ -512,7 +528,23 @@ impl CatalogAccess {
             }
             return scope;
         }
-        Scope::new(identity, &self.current())
+        let mut scope = Scope::new(identity, &self.current());
+        // Only the authenticated bridge supplies claims on non-directory
+        // identities. Direct Entra tokens always use the "entra:" namespace.
+        // An explicit grant, including Browse, wins over the demo default.
+        if let Some(ceiling) = role_ceiling(identity.role)
+            && !identity.principal.starts_with("entra:")
+        {
+            for catalog in &identity.catalog_claims {
+                if self.demo_query_catalogs.contains(catalog) {
+                    scope
+                        .levels
+                        .entry(catalog.clone())
+                        .or_insert(Access::Query.min(ceiling));
+                }
+            }
+        }
+        scope
     }
 
     pub fn can_see(&self, identity: &Identity, catalog: &str) -> bool {
@@ -878,6 +910,40 @@ pub(crate) mod tests {
     use kaveon_catalog::product_metrics::TransactionMetrics;
     use kaveon_storage::AdlsConditionalCommit;
     use object_store::memory::InMemory;
+
+    #[test]
+    fn demo_queries_require_both_the_bridge_claim_and_the_allowlist() {
+        let mut policy = CatalogAccess::preset([("visitor", "Limited", Access::Browse)]);
+        let mut actor = identity("visitor", Role::Analyst);
+        actor.catalog_claims = vec![
+            "OpenSource".into(),
+            "Limited".into(),
+            "Hidden".into(),
+            "KaveonDB".into(),
+        ];
+        let initial = policy.evaluate(&actor);
+        assert!(!initial.can_see("OpenSource"));
+        policy.demo_query_catalogs = demo_catalogs(" OpenSource,Limited,Unclaimed,KaveonDB,*, ");
+        assert_eq!(policy.demo_query_catalogs.len(), 3);
+        let scoped = policy.evaluate(&actor);
+        assert_ne!(initial.cache_key(), scoped.cache_key());
+        assert!(scoped.can_query("OpenSource"));
+        assert!(!scoped.can_manage("OpenSource"));
+        assert!(scoped.can_see("Limited"));
+        assert!(!scoped.can_query("Limited"));
+        for name in ["Hidden", "Unclaimed", "KaveonDB"] {
+            assert!(!scoped.can_see(name));
+        }
+        actor.role = Role::Reader;
+        assert!(policy.can_see(&actor, "OpenSource"));
+        assert!(!policy.can_query(&actor, "OpenSource"));
+        actor.role = Role::Analyst;
+        actor.principal = "entra:tenant:person".into();
+        assert!(!policy.can_see(&actor, "OpenSource"));
+        actor.principal = "visitor".into();
+        policy.directory = Some(("tenant".into(), vec![]));
+        assert!(!policy.can_see(&actor, "OpenSource"));
+    }
 
     #[test]
     fn directory_policy_ignores_individual_grants_and_isolates_catalogs() {
