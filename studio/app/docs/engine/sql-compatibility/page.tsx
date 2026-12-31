@@ -8,7 +8,7 @@ const groups = [
   ["Types and expressions", "Typed numeric, string, boolean, date/time, array, map, row, and JSON values with explicit coercion, NULL, overflow, and result-serialization boundaries."],
   ["Aggregates and statistics", "Exact COUNT/SUM/AVG/MIN/MAX and DISTINCT paths; bounded approximate distinct and percentile functions; ANALYZE and statistics-backed answers when the source identity and stored sketches qualify."],
   ["Planning and metadata", "EXPLAIN plan forms, executing EXPLAIN ANALYZE, ANALYZE, SHOW STATS, catalog DDL, metadata discovery, and prepared statements within the documented permissions and result contracts."],
-  ["Selected T-SQL syntax", "Selected date and time aliases, conversions, DATEFIRST settings and bit operations. See the function reference for supported inputs and return types."],
+  ["Selected T-SQL syntax", "TOP, WITH TIES, selected date and time functions, conversions, DATEFIRST settings and bit operations. See the function reference for supported inputs and return types."],
   ["KaveonDB transactional statements", "A separate, bounded product-record transaction API and SQL surface. Its INSERT/UPDATE/DELETE/MERGE support does not imply lake-table DML in the analytical Engine."],
 ];
 

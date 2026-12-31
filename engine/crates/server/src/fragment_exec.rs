@@ -704,11 +704,12 @@ fn direct_grouping_keys(
     nodes: &HashMap<FragmentNodeId, &FragmentNode>,
 ) -> Vec<String> {
     // A unary filter does not change the grouping key's physical encoding.
-    // Walk through a single-consumer filter chain so a filtered grouped scan
+    // Follow a filter chain and at most one projection so a grouped scan
     // can keep compact Parquet dictionary keys instead of decoding them to
     // per-row UTF-8 strings. Branching or non-unary plans stay on the general
     // path, where dictionary representation is not promised to be useful.
     let mut input = scan;
+    let mut projection = None;
     let (group_by, aggregates) = loop {
         let mut consumers = nodes.values().filter(|node| node.inputs.contains(&input));
         let Some(node) = consumers.next() else {
@@ -718,7 +719,11 @@ fn direct_grouping_keys(
             return Vec::new();
         }
         match &node.operator {
-            FragmentOperator::Filter { .. } => input = node.id,
+            FragmentOperator::Filter { .. } if projection.is_none() => input = node.id,
+            FragmentOperator::Project { expressions } if projection.is_none() => {
+                projection = Some(expressions);
+                input = node.id;
+            }
             FragmentOperator::Aggregate {
                 mode: AggregateMode::Partial,
                 group_by,
@@ -745,6 +750,42 @@ fn direct_grouping_keys(
                 .then(|| name.clone())
         })
         .collect();
+
+    if let Some(expressions) = projection {
+        // Computed aggregate arguments introduce a projection even when
+        // the grouping key passes through unchanged. Keep the dictionary
+        // only if this is the sole use of the source column. Other scalar
+        // expressions may depend on the ordinary decoded representation.
+        if aggregates
+            .iter()
+            .any(|agg| agg.array_agg_filter.is_some() || agg.array_agg_order_by.is_some())
+        {
+            return Vec::new();
+        }
+        let mut other_inputs = std::collections::HashSet::new();
+        let mut direct = std::collections::HashMap::new();
+        for named in expressions {
+            let mut expr = &named.expression;
+            while let Expr::Alias { expr: inner, .. } = expr {
+                expr = inner;
+            }
+            if let Expr::Column(source) = expr
+                && *source == named.name
+                && keys.contains(source)
+            {
+                *direct.entry(source.as_str()).or_insert(0usize) += 1;
+            } else {
+                kaveon_optim::rules::collect_columns(expr, &mut other_inputs);
+            }
+        }
+        keys.retain(|key| {
+            direct.get(key.as_str()) == Some(&1)
+                && !other_inputs
+                    .iter()
+                    .any(|column| column.rsplit('.').next() == key.rsplit('.').next())
+        });
+        return keys;
+    }
 
     // A compact Parquet dictionary can also make a simple text equality
     // predicate cheaper to decode and evaluate. The reader verifies the
@@ -3452,6 +3493,39 @@ mod tests {
             ["country", "region"]
         );
 
+        // The planner materializes expressions such as SUM(price * qty)
+        // in a projection between the scan and the partial aggregate.
+        for (argument, expected) in [("amount", vec!["country"]), ("t.country", vec![])] {
+            let projected = node(
+                5,
+                vec![2],
+                FragmentOperator::Project {
+                    expressions: vec![
+                        kaveon_core::NamedExpr {
+                            name: "country".into(),
+                            expression: Expr::Alias {
+                                expr: Box::new(Expr::Column("country".into())),
+                                name: "country".into(),
+                            },
+                        },
+                        kaveon_core::NamedExpr {
+                            name: "queries_run".into(),
+                            expression: Expr::Function {
+                                name: "ABS".into(),
+                                args: vec![Expr::Column(argument.into())],
+                            },
+                        },
+                    ],
+                },
+            );
+            let mut partial = aggregate.clone();
+            partial.inputs = vec![projected.id];
+            let nodes = [&scan, &filter, &projected, &partial]
+                .into_iter()
+                .map(|n| (n.id, n))
+                .collect();
+            assert_eq!(direct_grouping_keys(scan.id, &nodes), expected);
+        }
         let competing = node(4, vec![1], FragmentOperator::Limit { limit: 10 });
         let branched = [
             owned[&FragmentNodeId(1)].clone(),

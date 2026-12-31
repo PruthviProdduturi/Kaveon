@@ -384,7 +384,8 @@ fn projected_names(plan: &LogicalPlan) -> HashSet<String> {
         .collect()
 }
 
-fn collect_columns(expression: &Expr, columns: &mut HashSet<String>) {
+/// Record relation columns read by an expression, excluding bound lambda parameters.
+pub fn collect_columns(expression: &Expr, columns: &mut HashSet<String>) {
     collect_columns_scoped(expression, columns, &[]);
 }
 
