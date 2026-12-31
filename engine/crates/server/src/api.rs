@@ -5444,7 +5444,18 @@ fn trino_expr_type(expression: &Expr) -> String {
         Expr::Function { name, .. } if name.eq_ignore_ascii_case("ST_GEOMETRYFROMTEXT") => {
             "Geometry".to_owned()
         }
-        Expr::Function { name, .. } if name.eq_ignore_ascii_case("JSON_PARSE") => "json".to_owned(),
+        Expr::Function { name, .. }
+            if [
+                "JSON_PARSE",
+                "JSON_ARRAY_GET",
+                "JSON_EXTRACT",
+                "TRY_JSON_ARRAY_GET",
+            ]
+            .iter()
+            .any(|func| name.eq_ignore_ascii_case(func)) =>
+        {
+            "json".to_owned()
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
             let element_type = trino_container_element_type(args);
             format!("array({element_type})")

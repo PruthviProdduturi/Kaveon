@@ -1,0 +1,194 @@
+[
+  {
+    "name": "JSON boundary json_extract 0",
+    "sql": "SELECT json_extract('null','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 1",
+    "sql": "SELECT json_extract('{}','$.absent') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 2",
+    "sql": "SELECT json_extract('[1,null]','$[1]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 3",
+    "sql": "SELECT json_extract('{\"a\":\"é\"}','$.a') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 4",
+    "sql": "SELECT json_extract('[false]','$[0]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 5",
+    "sql": "SELECT json_extract('bad','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract 6",
+    "sql": "SELECT json_extract('{\"a\":[1,2]}','$.a[1]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 0",
+    "sql": "SELECT json_extract_scalar('null','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 1",
+    "sql": "SELECT json_extract_scalar('{}','$.absent') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 2",
+    "sql": "SELECT json_extract_scalar('{}','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 3",
+    "sql": "SELECT json_extract_scalar('[false]','$[0]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 4",
+    "sql": "SELECT json_extract_scalar('bad','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 5",
+    "sql": "SELECT json_extract_scalar(JSON '{\"x\":1}','$.x') AS probe"
+  },
+  {
+    "name": "JSON boundary json_extract_scalar 6",
+    "sql": "SELECT json_extract_scalar(cast(null as varchar(20)),'$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 0",
+    "sql": "SELECT json_array_get('[1,2]',-3) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 1",
+    "sql": "SELECT json_array_get('[null]',0) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 2",
+    "sql": "SELECT json_array_get('[\"abc\"]',0) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 3",
+    "sql": "SELECT json_array_get('[{\"a\":1}]',0) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 4",
+    "sql": "SELECT json_array_get('{}',0) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 5",
+    "sql": "SELECT json_array_get('bad',0) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_get 6",
+    "sql": "SELECT json_array_get('[3]',CAST(NULL AS bigint)) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_length 0",
+    "sql": "SELECT json_array_length('[]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_length 1",
+    "sql": "SELECT json_array_length('[1,null,3]') AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_length 2",
+    "sql": "SELECT json_array_length('null') AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_length 3",
+    "sql": "SELECT json_array_length('bad') AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 0",
+    "sql": "SELECT json_array_contains('[]',true) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 1",
+    "sql": "SELECT json_array_contains('[1]',true) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 2",
+    "sql": "SELECT json_array_contains('[1.0]',cast(1 as bigint)) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 3",
+    "sql": "SELECT json_array_contains('[1]',cast(1 as double)) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 4",
+    "sql": "SELECT json_array_contains('[null]',cast(null as boolean)) AS probe"
+  },
+  {
+    "name": "JSON boundary json_array_contains 5",
+    "sql": "SELECT json_array_contains('bad',true) AS probe"
+  },
+  {
+    "name": "JSON boundary is_json_scalar 0",
+    "sql": "SELECT is_json_scalar('null') AS probe"
+  },
+  {
+    "name": "JSON boundary is_json_scalar 1",
+    "sql": "SELECT is_json_scalar('[]') AS probe"
+  },
+  {
+    "name": "JSON boundary is_json_scalar 2",
+    "sql": "SELECT is_json_scalar('bad') AS probe"
+  },
+  {
+    "name": "JSON boundary json_size 0",
+    "sql": "SELECT json_size('null','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_size 1",
+    "sql": "SELECT json_size('[1,2]','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_size 2",
+    "sql": "SELECT json_size('{}','$.absent') AS probe"
+  },
+  {
+    "name": "JSON boundary json_size 3",
+    "sql": "SELECT json_size('bad','$') AS probe"
+  },
+  {
+    "name": "JSON boundary json_format 0",
+    "sql": "SELECT json_format(json_parse(' { \"b\":1, \"a\":2 } ')) AS probe"
+  },
+  {
+    "name": "JSON boundary json_format 1",
+    "sql": "SELECT json_format(JSON 'null') AS probe"
+  },
+  {
+    "name": "JSON array forward prefix",
+    "sql": "SELECT json_array_get('[1,broken',0) AS probe"
+  },
+  {
+    "name": "JSON array nested skip",
+    "sql": "SELECT json_array_get('[{\"a\":[1,2]},[\"x\",\"y\"],\"雪\"]',2) AS probe"
+  },
+  {
+    "name": "JSON array format string",
+    "sql": "SELECT json_format(json_array_get('[\"abc\"]',0)) AS probe"
+  },
+  {
+    "name": "JSON array null document",
+    "sql": "SELECT json_array_get(NULL,0) AS probe"
+  },
+  {
+    "name": "JSON array negative text",
+    "sql": "SELECT json_array_get('[\"café\"]',-1) AS probe"
+  },
+  {
+    "name": "JSON array empty string",
+    "sql": "SELECT json_array_get('[\"\"]',0) AS probe"
+  },
+  {
+    "name": "JSON array text null",
+    "sql": "SELECT json_array_get('[\"null\"]',0) AS probe"
+  },
+  {
+    "name": "JSON array negative null",
+    "sql": "SELECT json_array_get('[null]',-1) AS probe"
+  }
+]

@@ -140,6 +140,7 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/histogram.json `
   --fixture benchmarks/sql/fixtures/url-edges.json `
   --fixture benchmarks/sql/fixtures/text-overloads.json `
+  --fixture benchmarks/sql/fixtures/json-edges.json `
   --fixture benchmarks/sql/fixtures/text-edges.json `
   --fixture benchmarks/sql/fixtures/padding-edges.json `
   --fixture benchmarks/sql/fixtures/statistical-edges.json `
@@ -158,6 +159,11 @@ requires the checked-in SQL and matching, successful results in every round.
 A generic signature may have only one concrete example. The report distinguishes
 failed probes from unprobed signatures. A mismatch fails the run. An unprobed
 signature remains unknown, even when all submitted queries pass.
+
+The JSON edge fixture includes `json_array_get('[null]', -1)`. The reference
+server at version 483 returns `GENERIC_INTERNAL_ERROR` for this negative index.
+Kaveon returns SQL `NULL` for a selected JSON null in either direction.
+The comparison counts the difference as a failure.
 
 Case names must be unique across the selected fixtures. Use the default set or
 the repeated explicit form for release evidence; a single `--fixture` is a
