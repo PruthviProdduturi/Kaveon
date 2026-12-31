@@ -727,6 +727,11 @@ pub fn trino_logical_plan_with_session_timezone(
     let _ = visit_expressions_mut(&mut statements, &mut |expression: &mut ast::Expr| {
         if let ast::Expr::Function(func) = expression {
             let prefix = match func.name.to_string().to_ascii_uppercase().as_str() {
+                // This dialect always returns an array, including for string inputs.
+                "REPEAT" => {
+                    func.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_REPEAT_VALUE")]);
+                    None
+                }
                 "CURRENT_TIMEZONE" => Some("__KAVEON_CURRENT_ZONE_"),
                 "FROM_UNIXTIME" => Some("__KAVEON_EPOCH_MS_"),
                 "FROM_UNIXTIME_NANOS" => Some("__KAVEON_EPOCH_NS_"),

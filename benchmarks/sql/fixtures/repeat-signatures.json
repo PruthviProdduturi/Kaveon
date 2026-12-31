@@ -1,0 +1,6 @@
+[
+  {
+    "name": "repeat(T, bigint) -> array(T)",
+    "sql": "SELECT repeat(ARRAY[1,2], BIGINT '3') AS probe"
+  }
+]

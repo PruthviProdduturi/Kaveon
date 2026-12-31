@@ -197,6 +197,9 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 ("REGEXP_EXTRACT_ALL", [Expr::Literal(ScalarValue::Null), ..]) => {
                     OutputType::Array(Box::new(OutputType::Varchar(Some(0))))
                 }
+                ("__KAVEON_REPEAT_VALUE", [value, _]) => {
+                    OutputType::Array(Box::new(expression(value, input)))
+                }
                 ("ARRAY", values) => OutputType::Array(Box::new(
                     values.iter().fold(OutputType::Null, |ty, value| {
                         ty.common(expression(value, input))

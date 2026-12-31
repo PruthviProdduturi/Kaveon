@@ -6047,6 +6047,15 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
         {
             "json".to_owned()
         }
+        Expr::Function { name, args } if name == "__KAVEON_REPEAT_VALUE" && args.len() == 2 => {
+            let element = trino_scoped_expr_type(&args[0], bindings);
+            // An unresolved column must use the physical list's element type.
+            if element.contains("unknown") {
+                "unknown".into()
+            } else {
+                format!("array({element})")
+            }
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
             let element_type = trino_container_element_type(args, trino_expr_type);
             format!("array({element_type})")
