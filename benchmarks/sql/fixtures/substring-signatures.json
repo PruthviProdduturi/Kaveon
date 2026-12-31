@@ -1,0 +1,18 @@
+[
+  {
+    "name": "substr(char(x), bigint) -> varchar(x)",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 1) AS probe"
+  },
+  {
+    "name": "substr(char(x), bigint, bigint) -> varchar(x)",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 1, 3) AS probe"
+  },
+  {
+    "name": "substr(varbinary, bigint) -> varbinary",
+    "sql": "SELECT substr(X'ff001122ee', 1) AS probe"
+  },
+  {
+    "name": "substr(varbinary, bigint, bigint) -> varbinary",
+    "sql": "SELECT substr(X'ff001122ee', 1, 3) AS probe"
+  }
+]

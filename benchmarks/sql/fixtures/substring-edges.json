@@ -1,0 +1,114 @@
+[
+  {
+    "name": "char(x) slice False 1",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 0) AS probe"
+  },
+  {
+    "name": "char(x) slice False 2",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -1) AS probe"
+  },
+  {
+    "name": "char(x) slice False 3",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 4) AS probe"
+  },
+  {
+    "name": "char(x) slice False 4",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 7) AS probe"
+  },
+  {
+    "name": "char(x) slice False 5",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -8) AS probe"
+  },
+  {
+    "name": "char(x) slice False 6",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 2) AS probe"
+  },
+  {
+    "name": "char(x) slice False 7",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -3) AS probe"
+  },
+  {
+    "name": "char(x) slice True 1",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 0, 2) AS probe"
+  },
+  {
+    "name": "char(x) slice True 2",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -1, 1) AS probe"
+  },
+  {
+    "name": "char(x) slice True 3",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 4, 3) AS probe"
+  },
+  {
+    "name": "char(x) slice True 4",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 7, 4) AS probe"
+  },
+  {
+    "name": "char(x) slice True 5",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -8, 10) AS probe"
+  },
+  {
+    "name": "char(x) slice True 6",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), 2, 0) AS probe"
+  },
+  {
+    "name": "char(x) slice True 7",
+    "sql": "SELECT substr(CAST('abc' AS CHAR(6)), -3, -1) AS probe"
+  },
+  {
+    "name": "varbinary slice False 1",
+    "sql": "SELECT substr(X'ff001122ee', 0) AS probe"
+  },
+  {
+    "name": "varbinary slice False 2",
+    "sql": "SELECT substr(X'ff001122ee', -1) AS probe"
+  },
+  {
+    "name": "varbinary slice False 3",
+    "sql": "SELECT substr(X'ff001122ee', 4) AS probe"
+  },
+  {
+    "name": "varbinary slice False 4",
+    "sql": "SELECT substr(X'ff001122ee', 7) AS probe"
+  },
+  {
+    "name": "varbinary slice False 5",
+    "sql": "SELECT substr(X'ff001122ee', -8) AS probe"
+  },
+  {
+    "name": "varbinary slice False 6",
+    "sql": "SELECT substr(X'ff001122ee', 2) AS probe"
+  },
+  {
+    "name": "varbinary slice False 7",
+    "sql": "SELECT substr(X'ff001122ee', -3) AS probe"
+  },
+  {
+    "name": "varbinary slice True 1",
+    "sql": "SELECT substr(X'ff001122ee', 0, 2) AS probe"
+  },
+  {
+    "name": "varbinary slice True 2",
+    "sql": "SELECT substr(X'ff001122ee', -1, 1) AS probe"
+  },
+  {
+    "name": "varbinary slice True 3",
+    "sql": "SELECT substr(X'ff001122ee', 4, 3) AS probe"
+  },
+  {
+    "name": "varbinary slice True 4",
+    "sql": "SELECT substr(X'ff001122ee', 7, 4) AS probe"
+  },
+  {
+    "name": "varbinary slice True 5",
+    "sql": "SELECT substr(X'ff001122ee', -8, 10) AS probe"
+  },
+  {
+    "name": "varbinary slice True 6",
+    "sql": "SELECT substr(X'ff001122ee', 2, 0) AS probe"
+  },
+  {
+    "name": "varbinary slice True 7",
+    "sql": "SELECT substr(X'ff001122ee', -3, -1) AS probe"
+  }
+]
