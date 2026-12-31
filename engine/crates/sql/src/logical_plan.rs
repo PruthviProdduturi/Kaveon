@@ -5880,7 +5880,7 @@ fn interval_arithmetic(
     };
     // Preserve the duration type for timestamp arithmetic. The runtime can
     // then handle literal and computed intervals through the same path.
-    if matches!(
+    let timestamp_operand = matches!(
         date,
         ast::Expr::TypedString {
             data_type: ast::DataType::Timestamp(..),
@@ -5889,15 +5889,20 @@ fn interval_arithmetic(
             data_type: ast::DataType::Timestamp(..),
             ..
         }
-    ) && matches!(
-        interval.leading_field,
-        Some(
-            ast::DateTimeField::Day
-                | ast::DateTimeField::Hour
-                | ast::DateTimeField::Minute
-                | ast::DateTimeField::Second
+    );
+    let fractional = matches!(interval.leading_field, Some(ast::DateTimeField::Second))
+        && matches!(interval.value.as_ref(), ast::Expr::Value(ast::Value::SingleQuotedString(text) | ast::Value::Number(text, _)) if text.contains('.'));
+    if (timestamp_operand || fractional || interval.last_field.is_some())
+        && matches!(
+            interval.leading_field,
+            Some(
+                ast::DateTimeField::Day
+                    | ast::DateTimeField::Hour
+                    | ast::DateTimeField::Minute
+                    | ast::DateTimeField::Second
+            )
         )
-    ) {
+    {
         return Ok(Some(Expr::BinaryOp {
             left: Box::new(ast_expr_to_expr(date)?),
             op: if negate {
@@ -5950,7 +5955,7 @@ fn interval_arithmetic(
                 Ok(Some(arithmetic))
             } else {
                 Ok(Some(Expr::Function {
-                    name: "DATE_ADD_DAYS".into(),
+                    name: "INTERVAL_ADD_DAYS".into(),
                     args: vec![date, Expr::Literal(ScalarValue::Int64(days))],
                 }))
             }
@@ -5972,7 +5977,7 @@ fn interval_arithmetic(
                 ));
             }
             Ok(Some(Expr::Function {
-                name: "DATE_ADD_SECONDS".into(),
+                name: "INTERVAL_ADD_SECONDS".into(),
                 args: vec![date, Expr::Literal(ScalarValue::Int64(seconds))],
             }))
         }
@@ -6809,27 +6814,33 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         _ => {}
     }
 
-    // Adding a day-to-second duration promotes the timestamp precision
-    // to at least 3, even when the resulting instant is a whole second.
+    // Adding a day-to-second duration promotes timestamp precision to at
+    // least 3, even when the resulting instant is a whole second.
     if name == "TIMESTAMP_OBJECTID"
-        && let [
+        && let [arg] = args.as_slice()
+    {
+        let adds_duration = match arg {
+            Expr::Function { name, .. } => {
+                matches!(name.as_str(), "INTERVAL_ADD_DAYS" | "INTERVAL_ADD_SECONDS")
+            }
             Expr::BinaryOp {
                 left,
                 op: BinaryOp::Plus | BinaryOp::Minus,
                 right,
-            },
-        ] = args.as_slice()
-        && [left, right].iter().any(|item| match item.as_ref() {
-            Expr::Function { name, .. } => matches!(
-                name.as_str(),
-                "INTERVAL_MICROS" | "INTERVAL_DAY_TO_SECOND_LITERAL" | "INTERVAL_SCALE"
-            ),
+            } => [left, right].iter().any(|item| match item.as_ref() {
+                Expr::Function { name, .. } => matches!(
+                    name.as_str(),
+                    "INTERVAL_MICROS" | "INTERVAL_DAY_TO_SECOND_LITERAL" | "INTERVAL_SCALE"
+                ),
+                _ => false,
+            }),
             _ => false,
-        })
-    {
-        return Err(KaveonError::FunctionNotFound(
-            "TIMESTAMP_OBJECTID requires timestamp(0)".into(),
-        ));
+        };
+        if adds_duration {
+            return Err(KaveonError::FunctionNotFound(
+                "TIMESTAMP_OBJECTID requires timestamp(0)".into(),
+            ));
+        }
     }
     if name == "TIMESTAMP_OBJECTID"
         && let [arg] = args.as_slice()
@@ -10572,7 +10583,7 @@ mod tests {
             filter("SELECT x FROM t WHERE d + INTERVAL '7' DAY < e"),
             Expr::BinaryOp {
                 left: Box::new(Expr::Function {
-                    name: "DATE_ADD_DAYS".into(),
+                    name: "INTERVAL_ADD_DAYS".into(),
                     args: vec![
                         Expr::Column("d".into()),
                         Expr::Literal(ScalarValue::Int64(7))
@@ -10649,7 +10660,7 @@ mod tests {
             filter("SELECT x FROM t WHERE ts + INTERVAL '2' HOUR < e"),
             Expr::BinaryOp {
                 left: Box::new(Expr::Function {
-                    name: "DATE_ADD_SECONDS".into(),
+                    name: "INTERVAL_ADD_SECONDS".into(),
                     args: vec![
                         Expr::Column("ts".into()),
                         Expr::Literal(ScalarValue::Int64(7_200))
@@ -10663,7 +10674,7 @@ mod tests {
             filter("SELECT x FROM t WHERE d + INTERVAL '2' WEEK < e"),
             Expr::BinaryOp {
                 left: Box::new(Expr::Function {
-                    name: "DATE_ADD_DAYS".into(),
+                    name: "INTERVAL_ADD_DAYS".into(),
                     args: vec![
                         Expr::Column("d".into()),
                         Expr::Literal(ScalarValue::Int64(14))

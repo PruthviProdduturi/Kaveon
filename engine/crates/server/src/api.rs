@@ -4763,6 +4763,17 @@ fn trino_output_metadata_with_catalog(
     } {
         projected = input;
     }
+    // A projected timestamp may carry a narrower logical precision than
+    // its Arrow storage. Resolve unambiguous aliases once per query block.
+    let temporal_sources = if let LogicalPlan::Project { input, .. } = projected {
+        projected_timestamp_types(input)
+    } else {
+        HashMap::new()
+    };
+    let bindings = temporal_sources
+        .iter()
+        .filter_map(|(n, ty)| ty.as_deref().map(|value| (n.as_str(), value)))
+        .collect::<Vec<_>>();
     if let Some(catalog) = catalog
         && let Some(table) = trino_wildcard_scan_table(projected)
     {
@@ -4831,6 +4842,12 @@ fn trino_output_metadata_with_catalog(
                 if let Some(ty) = trino_sorted_projection_type(projected, index, expression) {
                     return ty;
                 }
+                if !bindings.is_empty() {
+                    let ty = trino_scoped_expr_type(expression, &bindings);
+                    if ty.starts_with("timestamp(") || ty == "interval day to second" {
+                        return ty;
+                    }
+                }
                 varchar_bounds
                     .get(index)
                     .cloned()
@@ -4840,6 +4857,52 @@ fn trino_output_metadata_with_catalog(
             (name, trino_format_type(&data_type), aliased)
         })
         .collect())
+}
+
+// Derived tables add a projection that renames t to alias.t. Carry types
+// from inner projections outward, including bare names only when unique.
+fn projected_timestamp_types(mut plan: &LogicalPlan) -> HashMap<String, Option<String>> {
+    let mut layers = Vec::new();
+    loop {
+        match plan {
+            LogicalPlan::Project { input, columns } => {
+                layers.push(columns);
+                plan = input;
+            }
+            LogicalPlan::Filter { input, .. }
+            | LogicalPlan::Sort { input, .. }
+            | LogicalPlan::Limit { input, .. }
+            | LogicalPlan::Offset { input, .. }
+            | LogicalPlan::Distinct { input } => plan = input,
+            _ => break,
+        }
+    }
+    let mut types: HashMap<String, Option<String>> = HashMap::new();
+    for columns in layers.into_iter().rev() {
+        let bindings = types
+            .iter()
+            .filter_map(|(n, ty)| ty.as_deref().map(|v| (n.as_str(), v)))
+            .collect::<Vec<_>>();
+        let mut next = HashMap::new();
+        for column in columns {
+            let (name, expr) = match column {
+                Expr::Alias { name, expr } => (name, expr.as_ref()),
+                Expr::Column(name) => (name, column),
+                _ => continue,
+            };
+            let ty = trino_scoped_expr_type(expr, &bindings);
+            let ty = ty.starts_with("timestamp(").then_some(ty);
+            for spelling in
+                std::iter::once(name.as_str()).chain(name.rsplit_once('.').map(|(_, bare)| bare))
+            {
+                next.entry(spelling.to_ascii_lowercase())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert_with(|| ty.clone());
+            }
+        }
+        types = next;
+    }
+    types
 }
 
 // ORDER BY can add a hidden sort key and a final projection that drops it.
@@ -5587,6 +5650,21 @@ fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManag
     }
 }
 
+fn elapsed_timestamp_type(timestamp: &str) -> String {
+    let precision = timestamp
+        .split(['(', ')'])
+        .nth(1)
+        .and_then(|p| p.parse::<u8>().ok())
+        .unwrap_or(3)
+        .max(3);
+    let zone = if timestamp.ends_with("with time zone") {
+        " with time zone"
+    } else {
+        ""
+    };
+    format!("timestamp({precision}){zone}")
+}
+
 fn trino_expr_type(expression: &Expr) -> String {
     trino_scoped_expr_type(expression, &[])
 }
@@ -5919,6 +5997,19 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
             .unwrap_or_else(|| "unknown".into()),
         Expr::Function { name, .. } if name == "INTERVAL_MICROS" => "interval day to second".into(),
         Expr::Function { name, .. } if name == "INTERVAL_MONTHS" => "interval year to month".into(),
+        Expr::Function { name, args }
+            if matches!(name.as_str(), "INTERVAL_ADD_DAYS" | "INTERVAL_ADD_SECONDS") =>
+        {
+            let ty = args
+                .first()
+                .map(trino_expr_type)
+                .unwrap_or_else(|| "unknown".into());
+            if ty.starts_with("timestamp(") {
+                elapsed_timestamp_type(&ty)
+            } else {
+                ty
+            }
+        }
         Expr::Function { name, args } if name.starts_with("DATE_ADD_") => args
             .first()
             .map(trino_expr_type)
@@ -6306,18 +6397,7 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                         if timestamp.starts_with("timestamp(")
                             && interval == "interval day to second"
                         {
-                            let precision = timestamp
-                                .split(['(', ')'])
-                                .nth(1)
-                                .and_then(|p| p.parse::<u8>().ok())
-                                .unwrap_or(3)
-                                .max(3);
-                            let zone = if timestamp.ends_with("with time zone") {
-                                " with time zone"
-                            } else {
-                                ""
-                            };
-                            return format!("timestamp({precision}){zone}");
+                            return elapsed_timestamp_type(timestamp);
                         }
                     }
                 }
@@ -32960,6 +33040,14 @@ mod streamed_root_tests {
             metadata,
             vec![("month_start".to_owned(), "timestamp(3)".to_owned(), true)]
         );
+    }
+
+    #[test]
+    fn trino_interval_and_date_add_have_distinct_precision_on_derived_columns() {
+        let sql = "SELECT t + INTERVAL '1' DAY AS shifted, date_add('day', 1, x.t) AS original FROM (SELECT TIMESTAMP '2020-01-01 00:00:00 UTC' AS t) x";
+        let meta = trino_output_metadata(sql).unwrap();
+        assert_eq!(meta[0].1, "timestamp(3) with time zone");
+        assert_eq!(meta[1].1, "timestamp(0) with time zone");
     }
 
     #[test]
