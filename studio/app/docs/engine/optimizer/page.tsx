@@ -42,6 +42,10 @@ export default function EngineOptimizerDocs() {
       </tbody>
     </table></div>
 
+    <h2>Exact counts of unique IDs</h2>
+    <p>When a DISTINCT operator receives one BIGINT column, it stores a bitmap for each range of 64 IDs it encounters. Repeated IDs set the same bit. Missing ranges consume no bitmap entries, so a large gap between IDs does not require a large contiguous allocation.</p>
+    <p>For <code>COUNT(DISTINCT user_id)</code>, workers can remove duplicates before exchanging the remaining keys. Matching keys must still meet on the same partition to avoid counting a user twice. The final count excludes NULL. For sparse IDs, check peak memory as well as elapsed time.</p>
+
     <h2>Statistics and freshness</h2>
     <p><code>ANALYZE</code> stores table and column statistics against a source identity. The optimizer accepts column statistics only when they still match the identity of the pinned source; stale statistics are not used to make a current join build appear safer. Local Parquet, Delta, and Iceberg metadata can also supply exact source row and byte facts where that reader exposes them.</p>
     <p>Refresh statistics after a source changes when the table needs statistics-driven estimates. Do not run <code>ANALYZE</code> as a generic response to every slow query: first compare the plan, the source version, and the observed work.</p>

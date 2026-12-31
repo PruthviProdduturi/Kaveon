@@ -25,6 +25,9 @@ const COMPACT_KEY_BYTES: u64 = 40;
 
 pub struct DistinctOperator {
     source: Box<dyn BatchOperator>,
+    int_words: AHashMap<i64, u64>,
+    int_null_seen: bool,
+    int_storage: Option<MemoryReservation>,
     seen: HashSet<Vec<AggregateValue>>,
     compact: AHashSet<CompactKey>,
     /// Text values seen so far, each with the word that stands for it in a
@@ -44,6 +47,54 @@ pub struct DistinctOperator {
 }
 
 impl DistinctOperator {
+    /// A signed word index and six unsigned low bits identify every i64,
+    /// including negative keys. Retain the first row for each bit in input
+    /// order. Runs within one word need just one hash lookup per run.
+    fn keep_int64(&mut self, array: &ArrayRef) -> Result<Vec<u32>> {
+        let values = array.as_primitive::<Int64Type>();
+        let keys = values.values();
+        let mut keep = Vec::new();
+        let mut row = 0;
+        while row < keys.len() {
+            if values.is_null(row) {
+                if !self.int_null_seen {
+                    self.int_null_seen = true;
+                    keep.push(row as u32);
+                }
+                row += 1;
+                continue;
+            }
+            let index = keys[row] >> 6;
+            if self.int_words.len() == self.int_words.capacity()
+                && !self.int_words.contains_key(&index)
+            {
+                // Reserve the replacement table while the old allocation
+                // is still live. Include hash control bytes and padding.
+                let slots = (self.int_words.len() as u64 + 1)
+                    .next_power_of_two()
+                    .saturating_mul(2)
+                    .max(4);
+                let storage = self
+                    .memory
+                    .as_ref()
+                    .map(|m| m.reserve(slots.saturating_mul(17).saturating_add(64)))
+                    .transpose()?;
+                self.int_words.reserve(1);
+                self.int_storage = storage;
+            }
+            let word = self.int_words.entry(index).or_default();
+            while row < keys.len() && keys[row] >> 6 == index && values.is_valid(row) {
+                let bit = 1u64 << (keys[row] & 63);
+                if *word & bit == 0 {
+                    *word |= bit;
+                    keep.push(row as u32);
+                }
+                row += 1;
+            }
+        }
+        Ok(keep)
+    }
+
     /// The rows of `batch` that are new to this operator, through the
     /// columnar table, or None when the batch has a shape it does not
     /// carry.
@@ -110,6 +161,9 @@ impl DistinctOperator {
     pub fn new(source: Box<dyn BatchOperator>) -> Self {
         Self {
             source,
+            int_words: AHashMap::new(),
+            int_null_seen: false,
+            int_storage: None,
             seen: HashSet::new(),
             compact: AHashSet::new(),
             interned: AHashMap::new(),
@@ -278,6 +332,9 @@ impl BatchOperator for DistinctOperator {
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
         loop {
             let Some(batch) = self.source.next_batch()? else {
+                self.int_words = AHashMap::new();
+                self.int_storage = None;
+                self.int_null_seen = false;
                 self.seen = HashSet::new();
                 self.compact = AHashSet::new();
                 self.interned = AHashMap::new();
@@ -307,9 +364,13 @@ impl BatchOperator for DistinctOperator {
             // collapse to one row per distinct key combination, so the
             // value extraction below touches a handful of rows instead of
             // every row.
-            let kept = match self.keep_by_columnar(&batch)? {
-                Some(kept) => Some(kept),
-                None => self.keep_by_compact_keys(&batch)?,
+            let kept = if num_cols == 1 && batch.column(0).data_type() == &DataType::Int64 {
+                Some(self.keep_int64(batch.column(0))?)
+            } else {
+                match self.keep_by_columnar(&batch)? {
+                    Some(kept) => Some(kept),
+                    None => self.keep_by_compact_keys(&batch)?,
+                }
             };
             let (mut keep, candidates) = match kept {
                 Some(keep) => (keep, Vec::new()),
@@ -825,6 +886,74 @@ mod tests {
         assert_eq!(kept, rows);
         let calls = account.snapshot().reservation_calls;
         assert!(calls < 2_000, "{calls} reservation calls for {rows} keys");
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn int64_words_match_first_occurrences_in_sliced_batches() {
+        use arrow::array::Int64Array;
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+        let mut input = vec![
+            None,
+            Some(i64::MIN),
+            Some(i64::MAX),
+            Some(-1),
+            Some(0),
+            Some(-64),
+            Some(63),
+            None,
+            Some(64),
+            Some(-65),
+            Some(-1),
+        ];
+        input.extend((-8192..8192).map(Some));
+        input.extend((0..4096i64).map(|i| Some(i.wrapping_mul(0x6a09e667f3bcc909))));
+        input.extend_from_within(..);
+        let mut seen = HashSet::new();
+        let expected = input
+            .iter()
+            .copied()
+            .filter(|v| seen.insert(*v))
+            .collect::<Vec<_>>();
+        let array = Int64Array::from(input);
+        let batches = (0..array.len())
+            .step_by(151)
+            .map(|offset| {
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![Arc::new(array.slice(offset, 151.min(array.len() - offset)))],
+                )
+                .unwrap()
+            })
+            .collect();
+        // Each slice retains the full backing array in the workspace charge.
+        let pool = kaveon_core::QueryMemoryPool::new("word-slices", 2 << 20).unwrap();
+        let mut op = DistinctOperator::new(Box::new(Input { schema, batches }))
+            .with_memory(pool.operator("words").unwrap());
+        let mut actual = Vec::new();
+        while let Some(batch) = op.next_batch().unwrap() {
+            actual.extend(batch.column(0).as_primitive::<Int64Type>().iter());
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn int64_sparse_growth_respects_the_pool() {
+        let pool = kaveon_core::QueryMemoryPool::new("word-limit", 1024).unwrap();
+        let mut op = DistinctOperator::new(Box::new(Input {
+            schema: Arc::new(Schema::empty()),
+            batches: VecDeque::new(),
+        }))
+        .with_memory(pool.operator("words").unwrap());
+        let dense: ArrayRef = Arc::new(arrow::array::Int64Array::from_iter_values(0..1024));
+        assert_eq!(op.keep_int64(&dense).unwrap().len(), 1024);
+        assert_eq!(op.int_words.len(), 16);
+        let sparse: ArrayRef = Arc::new(arrow::array::Int64Array::from_iter_values(
+            (0..1024).map(|v| v * 64),
+        ));
+        assert!(op.keep_int64(&sparse).is_err());
+        drop(op);
         assert_eq!(pool.snapshot().current_bytes, 0);
     }
 
