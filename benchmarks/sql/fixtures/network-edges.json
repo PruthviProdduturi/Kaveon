@@ -1,0 +1,222 @@
+[
+  {
+    "name": "network 192.0.2.0/24 192.0.3.1",
+    "sql": "SELECT contains('192.0.2.0/24',IPADDRESS '192.0.3.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/24 192.0.2.255",
+    "sql": "SELECT contains('192.0.2.0/24',IPADDRESS '192.0.2.255') AS probe"
+  },
+  {
+    "name": "network 192.0.2.1/24 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.1/24',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.1/32 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.1/32',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 0.0.0.0/0 255.255.255.255",
+    "sql": "SELECT contains('0.0.0.0/0',IPADDRESS '255.255.255.255') AS probe"
+  },
+  {
+    "name": "network 0.0.0.0/0 ::1",
+    "sql": "SELECT contains('0.0.0.0/0',IPADDRESS '::1') AS probe"
+  },
+  {
+    "name": "network ::/0 192.0.2.1",
+    "sql": "SELECT contains('::/0',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network ::/0 ::1",
+    "sql": "SELECT contains('::/0',IPADDRESS '::1') AS probe"
+  },
+  {
+    "name": "network ::/96 192.0.2.1",
+    "sql": "SELECT contains('::/96',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network ::ffff:192.0.2.0/120 192.0.2.1",
+    "sql": "SELECT contains('::ffff:192.0.2.0/120',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/24 ::ffff:192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/24',IPADDRESS '::ffff:192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 2001:db8::/32 2001:db8::1",
+    "sql": "SELECT contains('2001:db8::/32',IPADDRESS '2001:db8::1') AS probe"
+  },
+  {
+    "name": "network 2001:db8::/32 2001:db9::1",
+    "sql": "SELECT contains('2001:db8::/32',IPADDRESS '2001:db9::1') AS probe"
+  },
+  {
+    "name": "network 2001:db8::1/64 2001:db8::2",
+    "sql": "SELECT contains('2001:db8::1/64',IPADDRESS '2001:db8::2') AS probe"
+  },
+  {
+    "name": "network ::1/128 ::1",
+    "sql": "SELECT contains('::1/128',IPADDRESS '::1') AS probe"
+  },
+  {
+    "name": "network ::1/128 ::2",
+    "sql": "SELECT contains('::1/128',IPADDRESS '::2') AS probe"
+  },
+  {
+    "name": "network 2001:db8::/33 2001:db8:8000::",
+    "sql": "SELECT contains('2001:db8::/33',IPADDRESS '2001:db8:8000::') AS probe"
+  },
+  {
+    "name": "network ::/129 ::1",
+    "sql": "SELECT contains('::/129',IPADDRESS '::1') AS probe"
+  },
+  {
+    "name": "network ::/-1 ::1",
+    "sql": "SELECT contains('::/-1',IPADDRESS '::1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/33 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/33',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/-1 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/-1',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network invalid/24 192.0.2.1",
+    "sql": "SELECT contains('invalid/24',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/ 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/x 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/x',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/24/7 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/24/7',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/024 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/024',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/+24 192.0.2.1",
+    "sql": "SELECT contains('192.0.2.0/+24',IPADDRESS '192.0.2.1') AS probe"
+  },
+  {
+    "name": "network 192.0.2.0/24 bad",
+    "sql": "SELECT contains('192.0.2.0/24',IPADDRESS 'bad') AS probe"
+  },
+  {
+    "name": "network null prefix",
+    "sql": "SELECT contains(CAST(NULL AS VARCHAR),IPADDRESS '127.0.0.1') AS probe"
+  },
+  {
+    "name": "network null address",
+    "sql": "SELECT contains('10.0.0.0/8',CAST(NULL AS IPADDRESS)) AS probe"
+  },
+  {
+    "name": "network cast",
+    "sql": "SELECT contains('10.0.0.0/8',CAST('10.20.30.40' AS IPADDRESS)) AS probe"
+  },
+  {
+    "name": "network cast bad",
+    "sql": "SELECT CAST('bad' AS IPADDRESS) AS probe"
+  },
+  {
+    "name": "network try cast bad",
+    "sql": "SELECT TRY_CAST('bad' AS IPADDRESS) AS probe"
+  },
+  {
+    "name": "network text",
+    "sql": "SELECT contains('10.0.0.0/8','10.0.0.1') AS probe"
+  },
+  {
+    "name": "network array",
+    "sql": "SELECT contains(ARRAY['abc','def'],'abc') AS probe"
+  },
+  {
+    "name": "network mapped",
+    "sql": "SELECT IPADDRESS '::ffff:192.0.2.1' AS probe"
+  },
+  {
+    "name": "network cast mapped",
+    "sql": "SELECT CAST('::ffff:192.0.2.1' AS IPADDRESS) AS probe"
+  },
+  {
+    "name": "network column",
+    "sql": "SELECT id,contains(cidr,CAST(ip AS IPADDRESS)) AS probe FROM (VALUES (1,'192.0.2.0/24','192.0.2.5'),(2,'2001:db8::/32','2001:db9::'),(3,NULL,'::'),(4,'10.0.0.0/8',NULL)) t(id,cidr,ip) ORDER BY id"
+  },
+  {
+    "name": "network IPv4 widths 0 to 19",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (0,'0.0.0.0/0','255.255.255.255','203.0.113.179'),(1,'128.0.0.0/1','255.255.255.255','75.0.113.179'),(2,'192.0.0.0/2','255.255.255.255','139.0.113.179'),(3,'192.0.0.0/3','223.255.255.255','235.0.113.179'),(4,'192.0.0.0/4','207.255.255.255','219.0.113.179'),(5,'200.0.0.0/5','207.255.255.255','195.0.113.179'),(6,'200.0.0.0/6','203.255.255.255','207.0.113.179'),(7,'202.0.0.0/7','203.255.255.255','201.0.113.179'),(8,'203.0.0.0/8','203.255.255.255','202.0.113.179'),(9,'203.0.0.0/9','203.127.255.255','203.128.113.179'),(10,'203.0.0.0/10','203.63.255.255','203.64.113.179'),(11,'203.0.0.0/11','203.31.255.255','203.32.113.179'),(12,'203.0.0.0/12','203.15.255.255','203.16.113.179'),(13,'203.0.0.0/13','203.7.255.255','203.8.113.179'),(14,'203.0.0.0/14','203.3.255.255','203.4.113.179'),(15,'203.0.0.0/15','203.1.255.255','203.2.113.179'),(16,'203.0.0.0/16','203.0.255.255','203.1.113.179'),(17,'203.0.0.0/17','203.0.127.255','203.0.241.179'),(18,'203.0.64.0/18','203.0.127.255','203.0.49.179'),(19,'203.0.96.0/19','203.0.127.255','203.0.81.179')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv4 widths 20 to 32",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (20,'203.0.112.0/20','203.0.127.255','203.0.97.179'),(21,'203.0.112.0/21','203.0.119.255','203.0.121.179'),(22,'203.0.112.0/22','203.0.115.255','203.0.117.179'),(23,'203.0.112.0/23','203.0.113.255','203.0.115.179'),(24,'203.0.113.0/24','203.0.113.255','203.0.112.179'),(25,'203.0.113.128/25','203.0.113.255','203.0.113.51'),(26,'203.0.113.128/26','203.0.113.191','203.0.113.243'),(27,'203.0.113.160/27','203.0.113.191','203.0.113.147'),(28,'203.0.113.176/28','203.0.113.191','203.0.113.163'),(29,'203.0.113.176/29','203.0.113.183','203.0.113.187'),(30,'203.0.113.176/30','203.0.113.179','203.0.113.183'),(31,'203.0.113.178/31','203.0.113.179','203.0.113.177'),(32,'203.0.113.179/32','203.0.113.179','203.0.113.178')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 0 to 19",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (0,'::/0','ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2001:db8:abcd:1234:1234:5678:90ab:cdef'),(1,'::/1','7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','a001:db8:abcd:1234:1234:5678:90ab:cdef'),(2,'::/2','3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','6001:db8:abcd:1234:1234:5678:90ab:cdef'),(3,'2000::/3','3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','1:db8:abcd:1234:1234:5678:90ab:cdef'),(4,'2000::/4','2fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','3001:db8:abcd:1234:1234:5678:90ab:cdef'),(5,'2000::/5','27ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2801:db8:abcd:1234:1234:5678:90ab:cdef'),(6,'2000::/6','23ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2401:db8:abcd:1234:1234:5678:90ab:cdef'),(7,'2000::/7','21ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2201:db8:abcd:1234:1234:5678:90ab:cdef'),(8,'2000::/8','20ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2101:db8:abcd:1234:1234:5678:90ab:cdef'),(9,'2000::/9','207f:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2081:db8:abcd:1234:1234:5678:90ab:cdef'),(10,'2000::/10','203f:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2041:db8:abcd:1234:1234:5678:90ab:cdef'),(11,'2000::/11','201f:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2021:db8:abcd:1234:1234:5678:90ab:cdef'),(12,'2000::/12','200f:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2011:db8:abcd:1234:1234:5678:90ab:cdef'),(13,'2000::/13','2007:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2009:db8:abcd:1234:1234:5678:90ab:cdef'),(14,'2000::/14','2003:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2005:db8:abcd:1234:1234:5678:90ab:cdef'),(15,'2000::/15','2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2003:db8:abcd:1234:1234:5678:90ab:cdef'),(16,'2001::/16','2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff','2000:db8:abcd:1234:1234:5678:90ab:cdef'),(17,'2001::/17','2001:7fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:8db8:abcd:1234:1234:5678:90ab:cdef'),(18,'2001::/18','2001:3fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:4db8:abcd:1234:1234:5678:90ab:cdef'),(19,'2001::/19','2001:1fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:2db8:abcd:1234:1234:5678:90ab:cdef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 20 to 39",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (20,'2001::/20','2001:fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:1db8:abcd:1234:1234:5678:90ab:cdef'),(21,'2001:800::/21','2001:fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:5b8:abcd:1234:1234:5678:90ab:cdef'),(22,'2001:c00::/22','2001:fff:ffff:ffff:ffff:ffff:ffff:ffff','2001:9b8:abcd:1234:1234:5678:90ab:cdef'),(23,'2001:c00::/23','2001:dff:ffff:ffff:ffff:ffff:ffff:ffff','2001:fb8:abcd:1234:1234:5678:90ab:cdef'),(24,'2001:d00::/24','2001:dff:ffff:ffff:ffff:ffff:ffff:ffff','2001:cb8:abcd:1234:1234:5678:90ab:cdef'),(25,'2001:d80::/25','2001:dff:ffff:ffff:ffff:ffff:ffff:ffff','2001:d38:abcd:1234:1234:5678:90ab:cdef'),(26,'2001:d80::/26','2001:dbf:ffff:ffff:ffff:ffff:ffff:ffff','2001:df8:abcd:1234:1234:5678:90ab:cdef'),(27,'2001:da0::/27','2001:dbf:ffff:ffff:ffff:ffff:ffff:ffff','2001:d98:abcd:1234:1234:5678:90ab:cdef'),(28,'2001:db0::/28','2001:dbf:ffff:ffff:ffff:ffff:ffff:ffff','2001:da8:abcd:1234:1234:5678:90ab:cdef'),(29,'2001:db8::/29','2001:dbf:ffff:ffff:ffff:ffff:ffff:ffff','2001:db0:abcd:1234:1234:5678:90ab:cdef'),(30,'2001:db8::/30','2001:dbb:ffff:ffff:ffff:ffff:ffff:ffff','2001:dbc:abcd:1234:1234:5678:90ab:cdef'),(31,'2001:db8::/31','2001:db9:ffff:ffff:ffff:ffff:ffff:ffff','2001:dba:abcd:1234:1234:5678:90ab:cdef'),(32,'2001:db8::/32','2001:db8:ffff:ffff:ffff:ffff:ffff:ffff','2001:db9:abcd:1234:1234:5678:90ab:cdef'),(33,'2001:db8:8000::/33','2001:db8:ffff:ffff:ffff:ffff:ffff:ffff','2001:db8:2bcd:1234:1234:5678:90ab:cdef'),(34,'2001:db8:8000::/34','2001:db8:bfff:ffff:ffff:ffff:ffff:ffff','2001:db8:ebcd:1234:1234:5678:90ab:cdef'),(35,'2001:db8:a000::/35','2001:db8:bfff:ffff:ffff:ffff:ffff:ffff','2001:db8:8bcd:1234:1234:5678:90ab:cdef'),(36,'2001:db8:a000::/36','2001:db8:afff:ffff:ffff:ffff:ffff:ffff','2001:db8:bbcd:1234:1234:5678:90ab:cdef'),(37,'2001:db8:a800::/37','2001:db8:afff:ffff:ffff:ffff:ffff:ffff','2001:db8:a3cd:1234:1234:5678:90ab:cdef'),(38,'2001:db8:a800::/38','2001:db8:abff:ffff:ffff:ffff:ffff:ffff','2001:db8:afcd:1234:1234:5678:90ab:cdef'),(39,'2001:db8:aa00::/39','2001:db8:abff:ffff:ffff:ffff:ffff:ffff','2001:db8:a9cd:1234:1234:5678:90ab:cdef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 40 to 59",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (40,'2001:db8:ab00::/40','2001:db8:abff:ffff:ffff:ffff:ffff:ffff','2001:db8:aacd:1234:1234:5678:90ab:cdef'),(41,'2001:db8:ab80::/41','2001:db8:abff:ffff:ffff:ffff:ffff:ffff','2001:db8:ab4d:1234:1234:5678:90ab:cdef'),(42,'2001:db8:abc0::/42','2001:db8:abff:ffff:ffff:ffff:ffff:ffff','2001:db8:ab8d:1234:1234:5678:90ab:cdef'),(43,'2001:db8:abc0::/43','2001:db8:abdf:ffff:ffff:ffff:ffff:ffff','2001:db8:abed:1234:1234:5678:90ab:cdef'),(44,'2001:db8:abc0::/44','2001:db8:abcf:ffff:ffff:ffff:ffff:ffff','2001:db8:abdd:1234:1234:5678:90ab:cdef'),(45,'2001:db8:abc8::/45','2001:db8:abcf:ffff:ffff:ffff:ffff:ffff','2001:db8:abc5:1234:1234:5678:90ab:cdef'),(46,'2001:db8:abcc::/46','2001:db8:abcf:ffff:ffff:ffff:ffff:ffff','2001:db8:abc9:1234:1234:5678:90ab:cdef'),(47,'2001:db8:abcc::/47','2001:db8:abcd:ffff:ffff:ffff:ffff:ffff','2001:db8:abcf:1234:1234:5678:90ab:cdef'),(48,'2001:db8:abcd::/48','2001:db8:abcd:ffff:ffff:ffff:ffff:ffff','2001:db8:abcc:1234:1234:5678:90ab:cdef'),(49,'2001:db8:abcd::/49','2001:db8:abcd:7fff:ffff:ffff:ffff:ffff','2001:db8:abcd:9234:1234:5678:90ab:cdef'),(50,'2001:db8:abcd::/50','2001:db8:abcd:3fff:ffff:ffff:ffff:ffff','2001:db8:abcd:5234:1234:5678:90ab:cdef'),(51,'2001:db8:abcd::/51','2001:db8:abcd:1fff:ffff:ffff:ffff:ffff','2001:db8:abcd:3234:1234:5678:90ab:cdef'),(52,'2001:db8:abcd:1000::/52','2001:db8:abcd:1fff:ffff:ffff:ffff:ffff','2001:db8:abcd:234:1234:5678:90ab:cdef'),(53,'2001:db8:abcd:1000::/53','2001:db8:abcd:17ff:ffff:ffff:ffff:ffff','2001:db8:abcd:1a34:1234:5678:90ab:cdef'),(54,'2001:db8:abcd:1000::/54','2001:db8:abcd:13ff:ffff:ffff:ffff:ffff','2001:db8:abcd:1634:1234:5678:90ab:cdef'),(55,'2001:db8:abcd:1200::/55','2001:db8:abcd:13ff:ffff:ffff:ffff:ffff','2001:db8:abcd:1034:1234:5678:90ab:cdef'),(56,'2001:db8:abcd:1200::/56','2001:db8:abcd:12ff:ffff:ffff:ffff:ffff','2001:db8:abcd:1334:1234:5678:90ab:cdef'),(57,'2001:db8:abcd:1200::/57','2001:db8:abcd:127f:ffff:ffff:ffff:ffff','2001:db8:abcd:12b4:1234:5678:90ab:cdef'),(58,'2001:db8:abcd:1200::/58','2001:db8:abcd:123f:ffff:ffff:ffff:ffff','2001:db8:abcd:1274:1234:5678:90ab:cdef'),(59,'2001:db8:abcd:1220::/59','2001:db8:abcd:123f:ffff:ffff:ffff:ffff','2001:db8:abcd:1214:1234:5678:90ab:cdef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 60 to 79",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (60,'2001:db8:abcd:1230::/60','2001:db8:abcd:123f:ffff:ffff:ffff:ffff','2001:db8:abcd:1224:1234:5678:90ab:cdef'),(61,'2001:db8:abcd:1230::/61','2001:db8:abcd:1237:ffff:ffff:ffff:ffff','2001:db8:abcd:123c:1234:5678:90ab:cdef'),(62,'2001:db8:abcd:1234::/62','2001:db8:abcd:1237:ffff:ffff:ffff:ffff','2001:db8:abcd:1230:1234:5678:90ab:cdef'),(63,'2001:db8:abcd:1234::/63','2001:db8:abcd:1235:ffff:ffff:ffff:ffff','2001:db8:abcd:1236:1234:5678:90ab:cdef'),(64,'2001:db8:abcd:1234::/64','2001:db8:abcd:1234:ffff:ffff:ffff:ffff','2001:db8:abcd:1235:1234:5678:90ab:cdef'),(65,'2001:db8:abcd:1234::/65','2001:db8:abcd:1234:7fff:ffff:ffff:ffff','2001:db8:abcd:1234:9234:5678:90ab:cdef'),(66,'2001:db8:abcd:1234::/66','2001:db8:abcd:1234:3fff:ffff:ffff:ffff','2001:db8:abcd:1234:5234:5678:90ab:cdef'),(67,'2001:db8:abcd:1234::/67','2001:db8:abcd:1234:1fff:ffff:ffff:ffff','2001:db8:abcd:1234:3234:5678:90ab:cdef'),(68,'2001:db8:abcd:1234:1000::/68','2001:db8:abcd:1234:1fff:ffff:ffff:ffff','2001:db8:abcd:1234:234:5678:90ab:cdef'),(69,'2001:db8:abcd:1234:1000::/69','2001:db8:abcd:1234:17ff:ffff:ffff:ffff','2001:db8:abcd:1234:1a34:5678:90ab:cdef'),(70,'2001:db8:abcd:1234:1000::/70','2001:db8:abcd:1234:13ff:ffff:ffff:ffff','2001:db8:abcd:1234:1634:5678:90ab:cdef'),(71,'2001:db8:abcd:1234:1200::/71','2001:db8:abcd:1234:13ff:ffff:ffff:ffff','2001:db8:abcd:1234:1034:5678:90ab:cdef'),(72,'2001:db8:abcd:1234:1200::/72','2001:db8:abcd:1234:12ff:ffff:ffff:ffff','2001:db8:abcd:1234:1334:5678:90ab:cdef'),(73,'2001:db8:abcd:1234:1200::/73','2001:db8:abcd:1234:127f:ffff:ffff:ffff','2001:db8:abcd:1234:12b4:5678:90ab:cdef'),(74,'2001:db8:abcd:1234:1200::/74','2001:db8:abcd:1234:123f:ffff:ffff:ffff','2001:db8:abcd:1234:1274:5678:90ab:cdef'),(75,'2001:db8:abcd:1234:1220::/75','2001:db8:abcd:1234:123f:ffff:ffff:ffff','2001:db8:abcd:1234:1214:5678:90ab:cdef'),(76,'2001:db8:abcd:1234:1230::/76','2001:db8:abcd:1234:123f:ffff:ffff:ffff','2001:db8:abcd:1234:1224:5678:90ab:cdef'),(77,'2001:db8:abcd:1234:1230::/77','2001:db8:abcd:1234:1237:ffff:ffff:ffff','2001:db8:abcd:1234:123c:5678:90ab:cdef'),(78,'2001:db8:abcd:1234:1234::/78','2001:db8:abcd:1234:1237:ffff:ffff:ffff','2001:db8:abcd:1234:1230:5678:90ab:cdef'),(79,'2001:db8:abcd:1234:1234::/79','2001:db8:abcd:1234:1235:ffff:ffff:ffff','2001:db8:abcd:1234:1236:5678:90ab:cdef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 80 to 99",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (80,'2001:db8:abcd:1234:1234::/80','2001:db8:abcd:1234:1234:ffff:ffff:ffff','2001:db8:abcd:1234:1235:5678:90ab:cdef'),(81,'2001:db8:abcd:1234:1234::/81','2001:db8:abcd:1234:1234:7fff:ffff:ffff','2001:db8:abcd:1234:1234:d678:90ab:cdef'),(82,'2001:db8:abcd:1234:1234:4000::/82','2001:db8:abcd:1234:1234:7fff:ffff:ffff','2001:db8:abcd:1234:1234:1678:90ab:cdef'),(83,'2001:db8:abcd:1234:1234:4000::/83','2001:db8:abcd:1234:1234:5fff:ffff:ffff','2001:db8:abcd:1234:1234:7678:90ab:cdef'),(84,'2001:db8:abcd:1234:1234:5000::/84','2001:db8:abcd:1234:1234:5fff:ffff:ffff','2001:db8:abcd:1234:1234:4678:90ab:cdef'),(85,'2001:db8:abcd:1234:1234:5000::/85','2001:db8:abcd:1234:1234:57ff:ffff:ffff','2001:db8:abcd:1234:1234:5e78:90ab:cdef'),(86,'2001:db8:abcd:1234:1234:5400::/86','2001:db8:abcd:1234:1234:57ff:ffff:ffff','2001:db8:abcd:1234:1234:5278:90ab:cdef'),(87,'2001:db8:abcd:1234:1234:5600::/87','2001:db8:abcd:1234:1234:57ff:ffff:ffff','2001:db8:abcd:1234:1234:5478:90ab:cdef'),(88,'2001:db8:abcd:1234:1234:5600::/88','2001:db8:abcd:1234:1234:56ff:ffff:ffff','2001:db8:abcd:1234:1234:5778:90ab:cdef'),(89,'2001:db8:abcd:1234:1234:5600::/89','2001:db8:abcd:1234:1234:567f:ffff:ffff','2001:db8:abcd:1234:1234:56f8:90ab:cdef'),(90,'2001:db8:abcd:1234:1234:5640::/90','2001:db8:abcd:1234:1234:567f:ffff:ffff','2001:db8:abcd:1234:1234:5638:90ab:cdef'),(91,'2001:db8:abcd:1234:1234:5660::/91','2001:db8:abcd:1234:1234:567f:ffff:ffff','2001:db8:abcd:1234:1234:5658:90ab:cdef'),(92,'2001:db8:abcd:1234:1234:5670::/92','2001:db8:abcd:1234:1234:567f:ffff:ffff','2001:db8:abcd:1234:1234:5668:90ab:cdef'),(93,'2001:db8:abcd:1234:1234:5678::/93','2001:db8:abcd:1234:1234:567f:ffff:ffff','2001:db8:abcd:1234:1234:5670:90ab:cdef'),(94,'2001:db8:abcd:1234:1234:5678::/94','2001:db8:abcd:1234:1234:567b:ffff:ffff','2001:db8:abcd:1234:1234:567c:90ab:cdef'),(95,'2001:db8:abcd:1234:1234:5678::/95','2001:db8:abcd:1234:1234:5679:ffff:ffff','2001:db8:abcd:1234:1234:567a:90ab:cdef'),(96,'2001:db8:abcd:1234:1234:5678::/96','2001:db8:abcd:1234:1234:5678:ffff:ffff','2001:db8:abcd:1234:1234:5679:90ab:cdef'),(97,'2001:db8:abcd:1234:1234:5678:8000:0/97','2001:db8:abcd:1234:1234:5678:ffff:ffff','2001:db8:abcd:1234:1234:5678:10ab:cdef'),(98,'2001:db8:abcd:1234:1234:5678:8000:0/98','2001:db8:abcd:1234:1234:5678:bfff:ffff','2001:db8:abcd:1234:1234:5678:d0ab:cdef'),(99,'2001:db8:abcd:1234:1234:5678:8000:0/99','2001:db8:abcd:1234:1234:5678:9fff:ffff','2001:db8:abcd:1234:1234:5678:b0ab:cdef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 100 to 119",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (100,'2001:db8:abcd:1234:1234:5678:9000:0/100','2001:db8:abcd:1234:1234:5678:9fff:ffff','2001:db8:abcd:1234:1234:5678:80ab:cdef'),(101,'2001:db8:abcd:1234:1234:5678:9000:0/101','2001:db8:abcd:1234:1234:5678:97ff:ffff','2001:db8:abcd:1234:1234:5678:98ab:cdef'),(102,'2001:db8:abcd:1234:1234:5678:9000:0/102','2001:db8:abcd:1234:1234:5678:93ff:ffff','2001:db8:abcd:1234:1234:5678:94ab:cdef'),(103,'2001:db8:abcd:1234:1234:5678:9000:0/103','2001:db8:abcd:1234:1234:5678:91ff:ffff','2001:db8:abcd:1234:1234:5678:92ab:cdef'),(104,'2001:db8:abcd:1234:1234:5678:9000:0/104','2001:db8:abcd:1234:1234:5678:90ff:ffff','2001:db8:abcd:1234:1234:5678:91ab:cdef'),(105,'2001:db8:abcd:1234:1234:5678:9080:0/105','2001:db8:abcd:1234:1234:5678:90ff:ffff','2001:db8:abcd:1234:1234:5678:902b:cdef'),(106,'2001:db8:abcd:1234:1234:5678:9080:0/106','2001:db8:abcd:1234:1234:5678:90bf:ffff','2001:db8:abcd:1234:1234:5678:90eb:cdef'),(107,'2001:db8:abcd:1234:1234:5678:90a0:0/107','2001:db8:abcd:1234:1234:5678:90bf:ffff','2001:db8:abcd:1234:1234:5678:908b:cdef'),(108,'2001:db8:abcd:1234:1234:5678:90a0:0/108','2001:db8:abcd:1234:1234:5678:90af:ffff','2001:db8:abcd:1234:1234:5678:90bb:cdef'),(109,'2001:db8:abcd:1234:1234:5678:90a8:0/109','2001:db8:abcd:1234:1234:5678:90af:ffff','2001:db8:abcd:1234:1234:5678:90a3:cdef'),(110,'2001:db8:abcd:1234:1234:5678:90a8:0/110','2001:db8:abcd:1234:1234:5678:90ab:ffff','2001:db8:abcd:1234:1234:5678:90af:cdef'),(111,'2001:db8:abcd:1234:1234:5678:90aa:0/111','2001:db8:abcd:1234:1234:5678:90ab:ffff','2001:db8:abcd:1234:1234:5678:90a9:cdef'),(112,'2001:db8:abcd:1234:1234:5678:90ab:0/112','2001:db8:abcd:1234:1234:5678:90ab:ffff','2001:db8:abcd:1234:1234:5678:90aa:cdef'),(113,'2001:db8:abcd:1234:1234:5678:90ab:8000/113','2001:db8:abcd:1234:1234:5678:90ab:ffff','2001:db8:abcd:1234:1234:5678:90ab:4def'),(114,'2001:db8:abcd:1234:1234:5678:90ab:c000/114','2001:db8:abcd:1234:1234:5678:90ab:ffff','2001:db8:abcd:1234:1234:5678:90ab:8def'),(115,'2001:db8:abcd:1234:1234:5678:90ab:c000/115','2001:db8:abcd:1234:1234:5678:90ab:dfff','2001:db8:abcd:1234:1234:5678:90ab:edef'),(116,'2001:db8:abcd:1234:1234:5678:90ab:c000/116','2001:db8:abcd:1234:1234:5678:90ab:cfff','2001:db8:abcd:1234:1234:5678:90ab:ddef'),(117,'2001:db8:abcd:1234:1234:5678:90ab:c800/117','2001:db8:abcd:1234:1234:5678:90ab:cfff','2001:db8:abcd:1234:1234:5678:90ab:c5ef'),(118,'2001:db8:abcd:1234:1234:5678:90ab:cc00/118','2001:db8:abcd:1234:1234:5678:90ab:cfff','2001:db8:abcd:1234:1234:5678:90ab:c9ef'),(119,'2001:db8:abcd:1234:1234:5678:90ab:cc00/119','2001:db8:abcd:1234:1234:5678:90ab:cdff','2001:db8:abcd:1234:1234:5678:90ab:cfef')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network IPv6 widths 120 to 128",
+    "sql": "SELECT w, contains(net,CAST(inside_ip AS IPADDRESS)) AS last_in, contains(net,CAST(other_ip AS IPADDRESS)) AS adjacent FROM (VALUES (120,'2001:db8:abcd:1234:1234:5678:90ab:cd00/120','2001:db8:abcd:1234:1234:5678:90ab:cdff','2001:db8:abcd:1234:1234:5678:90ab:ccef'),(121,'2001:db8:abcd:1234:1234:5678:90ab:cd80/121','2001:db8:abcd:1234:1234:5678:90ab:cdff','2001:db8:abcd:1234:1234:5678:90ab:cd6f'),(122,'2001:db8:abcd:1234:1234:5678:90ab:cdc0/122','2001:db8:abcd:1234:1234:5678:90ab:cdff','2001:db8:abcd:1234:1234:5678:90ab:cdaf'),(123,'2001:db8:abcd:1234:1234:5678:90ab:cde0/123','2001:db8:abcd:1234:1234:5678:90ab:cdff','2001:db8:abcd:1234:1234:5678:90ab:cdcf'),(124,'2001:db8:abcd:1234:1234:5678:90ab:cde0/124','2001:db8:abcd:1234:1234:5678:90ab:cdef','2001:db8:abcd:1234:1234:5678:90ab:cdff'),(125,'2001:db8:abcd:1234:1234:5678:90ab:cde8/125','2001:db8:abcd:1234:1234:5678:90ab:cdef','2001:db8:abcd:1234:1234:5678:90ab:cde7'),(126,'2001:db8:abcd:1234:1234:5678:90ab:cdec/126','2001:db8:abcd:1234:1234:5678:90ab:cdef','2001:db8:abcd:1234:1234:5678:90ab:cdeb'),(127,'2001:db8:abcd:1234:1234:5678:90ab:cdee/127','2001:db8:abcd:1234:1234:5678:90ab:cdef','2001:db8:abcd:1234:1234:5678:90ab:cded'),(128,'2001:db8:abcd:1234:1234:5678:90ab:cdef/128','2001:db8:abcd:1234:1234:5678:90ab:cdef','2001:db8:abcd:1234:1234:5678:90ab:cdee')) t(w,net,inside_ip,other_ip) ORDER BY w"
+  },
+  {
+    "name": "network derived",
+    "sql": "SELECT a,contains('2001:db8::/32',a) AS probe FROM (SELECT IPADDRESS '2001:db8::1' AS a) q"
+  },
+  {
+    "name": "network filter",
+    "sql": "SELECT id FROM (VALUES (1,'10.0.0.1'),(2,'127.0.0.1')) t(id,a) WHERE contains('10.0.0.0/8',CAST(a AS IPADDRESS))"
+  },
+  {
+    "name": "network null try",
+    "sql": "SELECT contains('10.0.0.0/8',TRY_CAST('bad' AS IPADDRESS)) AS probe"
+  },
+  {
+    "name": "network noncanonical IPv6",
+    "sql": "SELECT contains('2001:db8::1/64',IPADDRESS '2001:db8::3') AS probe"
+  },
+  {
+    "name": "network bad prefix null ip",
+    "sql": "SELECT contains('abcd',CAST(NULL AS IPADDRESS)) AS probe"
+  },
+  {
+    "name": "network null literal",
+    "sql": "SELECT contains(NULL,IPADDRESS '10.0.0.1') AS probe"
+  },
+  {
+    "name": "network array null",
+    "sql": "SELECT contains(ARRAY[1,2,NULL],3) AS probe"
+  }
+]

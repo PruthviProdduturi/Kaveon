@@ -4219,7 +4219,7 @@ fn build_projection(
     }
 
     for column in &mut columns {
-        bind_sketch_operations(&plan, column);
+        bind_opaque_operations(&plan, column);
     }
     if is_star
         && !has_qualified_star
@@ -5373,6 +5373,18 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             ..
         } => {
             let inner = ast_expr_to_expr(expr)?;
+            if matches!(data_type,ast::DataType::Custom(name,params) if params.is_empty() && name.to_string().eq_ignore_ascii_case("ipaddress"))
+            {
+                return Ok(Expr::Function {
+                    name: if matches!(kind, ast::CastKind::TryCast | ast::CastKind::SafeCast) {
+                        "KAVEON_TRY_CAST_IP"
+                    } else {
+                        "KAVEON_CAST_IP"
+                    }
+                    .into(),
+                    args: vec![inner],
+                });
+            }
             if matches!(data_type, ast::DataType::Varbinary(None)) {
                 // Both casts are lossless for supported text and binary sources.
                 return Ok(Expr::Function {
@@ -6426,12 +6438,29 @@ fn is_sketch_result(expr: &Expr) -> bool {
     matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"APPROX_SET"|"EMPTY_APPROX_SET"|"MERGE"))
 }
 
-// Resolve a logical sketch through aliases without inspecting encoded values.
+fn is_ip_result(expr: &Expr) -> bool {
+    matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"IPADDRESS_LITERAL"|"KAVEON_CAST_IP"|"KAVEON_TRY_CAST_IP"))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OpaqueType {
+    Sketch,
+    Ip,
+}
+
+pub fn ip_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    opaque_expression(input, expr, OpaqueType::Ip)
+}
+
+// Resolve a logical type through aliases without inspecting encoded values.
 // A VARCHAR with the same bytes must never gain sketch semantics.
 pub fn sketch_expression(input: &LogicalPlan, expr: &Expr) -> bool {
+    opaque_expression(input, expr, OpaqueType::Sketch)
+}
+fn opaque_expression(input: &LogicalPlan, expr: &Expr, kind: OpaqueType) -> bool {
     match expr {
-        Expr::Alias { expr, .. } => sketch_expression(input, expr),
-        Expr::Column(name) => sketch_column(input, name),
+        Expr::Alias { expr, .. } => opaque_expression(input, expr, kind),
+        Expr::Column(name) => opaque_column(input, name, kind),
         Expr::Case {
             when_then,
             else_expr,
@@ -6439,13 +6468,18 @@ pub fn sketch_expression(input: &LogicalPlan, expr: &Expr) -> bool {
         } if matches!(else_expr.as_deref(), Some(Expr::Literal(ScalarValue::Null)))
             && !when_then.is_empty() =>
         {
-            when_then.iter().all(|(_, v)| sketch_expression(input, v))
+            when_then
+                .iter()
+                .all(|(_, v)| opaque_expression(input, v, kind))
         }
-        _ => is_sketch_result(expr),
+        _ => match kind {
+            OpaqueType::Ip => is_ip_result(expr),
+            OpaqueType::Sketch => is_sketch_result(expr),
+        },
     }
 }
 
-fn sketch_column(plan: &LogicalPlan, column: &str) -> bool {
+fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
     let bare = |name: &str| {
         name.rsplit('.')
             .next()
@@ -6458,31 +6492,40 @@ fn sketch_column(plan: &LogicalPlan, column: &str) -> bool {
                 Expr::Column(name) | Expr::Alias { name, .. } => bare(name),
                 _ => false,
             });
-            matching
-                .next()
-                .is_some_and(|expr| matching.next().is_none() && sketch_expression(input, expr))
+            matching.next().is_some_and(|expr| {
+                matching.next().is_none() && opaque_expression(input, expr, kind)
+            })
         }
-        LogicalPlan::Aggregate { aggregates, .. } => aggregates.iter().any(|a| {
-            matches!(a, AggregateExpr::ApproxSet(_) | AggregateExpr::MergeHll(_))
-                && bare(&a.output_name())
-        }),
+        LogicalPlan::Aggregate { aggregates, .. } => {
+            kind == OpaqueType::Sketch
+                && aggregates.iter().any(|a| {
+                    matches!(a, AggregateExpr::ApproxSet(_) | AggregateExpr::MergeHll(_))
+                        && bare(&a.output_name())
+                })
+        }
         LogicalPlan::Filter { input, .. }
         | LogicalPlan::Sort { input, .. }
         | LogicalPlan::Limit { input, .. }
         | LogicalPlan::Offset { input, .. }
-        | LogicalPlan::Distinct { input } => sketch_column(input, column),
+        | LogicalPlan::Distinct { input } => opaque_column(input, column, kind),
         _ => false,
     }
 }
 
-fn bind_sketch_operations(input: &LogicalPlan, expr: &mut Expr) {
+fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
     match expr {
-        Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_sketch_operations(input, expr),
+        Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_opaque_operations(input, expr),
         Expr::BinaryOp { left, right, .. } => {
-            bind_sketch_operations(input, left);
-            bind_sketch_operations(input, right);
+            bind_opaque_operations(input, left);
+            bind_opaque_operations(input, right);
         }
         Expr::Function { name, args } => {
+            if matches!(name.as_str(), "CONTAINS" | "KAVEON_TYPED_CONTAINS")
+                && let [_, addr] = args.as_slice()
+                && ip_expression(input, addr)
+            {
+                *name = "KAVEON_NETWORK_CONTAINS".into();
+            }
             if matches!(name.as_str(), "CARDINALITY" | "KAVEON_CAST_VARBINARY")
                 && let [arg] = args.as_slice()
                 && sketch_expression(input, arg)
@@ -6496,7 +6539,7 @@ fn bind_sketch_operations(input: &LogicalPlan, expr: &mut Expr) {
             }
             if name != "__KAVEON_LAMBDA" {
                 for arg in args {
-                    bind_sketch_operations(input, arg);
+                    bind_opaque_operations(input, arg);
                 }
             }
         }
@@ -8062,6 +8105,12 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
     }
     if name == "CARDINALITY" && matches!(args.as_slice(),[arg] if is_sketch_result(arg)) {
         name = "KAVEON_HLL_CARDINALITY".into();
+    }
+    if matches!(name.as_str(), "CONTAINS" | "KAVEON_TYPED_CONTAINS")
+        && let [_, addr] = args.as_slice()
+        && is_ip_result(addr)
+    {
+        name = "KAVEON_NETWORK_CONTAINS".into();
     }
     // LISTAGG's separator is optional and defaults to the empty string.
     // Materialize that default in the normalized expression so the

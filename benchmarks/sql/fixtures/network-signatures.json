@@ -1,0 +1,6 @@
+[
+  {
+    "name": "contains(varchar, ipaddress) -> boolean",
+    "sql": "SELECT contains('192.0.2.0/24',IPADDRESS '192.0.2.1') AS probe"
+  }
+]

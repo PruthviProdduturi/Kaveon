@@ -40,7 +40,16 @@ impl VisitorMut for TrinoArithmetic {
             }
             // Scalar function signatures receive Trino's INTEGER-width
             // literals too; notably MOD is a function, not a binary operator.
-            Expr::Function(function) => type_function_arguments(&mut function.args),
+            Expr::Function(function) => {
+                // Native SQL also permits substring CONTAINS. The wire dialect
+                // only accepts an array or a typed network address.
+                if let [id] = function.name.0.as_mut_slice()
+                    && id.value.eq_ignore_ascii_case("contains")
+                {
+                    id.value = "KAVEON_TYPED_CONTAINS".into();
+                }
+                type_function_arguments(&mut function.args)
+            }
             // Typing an array's direct elements also covers ARRAY literals in
             // MAP(), UNNEST(), and nested array constructors.
             Expr::Array(array) => array.elem.iter_mut().for_each(type_literal),
