@@ -5499,18 +5499,26 @@ fn trino_expr_type(expression: &Expr) -> String {
             | BinaryOp::Modulo => {
                 let left_type = trino_expr_type(left);
                 let right_type = trino_expr_type(right);
-                if *op == BinaryOp::TrinoMultiply
+                if matches!(op, BinaryOp::TrinoMultiply | BinaryOp::Divide)
                     && (left_type.starts_with("decimal(") || right_type.starts_with("decimal("))
                     && let (Some((lp, ls)), Some((rp, rs))) = (
                         trino_decimal_operand(&left_type),
                         trino_decimal_operand(&right_type),
                     )
                 {
-                    let (p, s) = kaveon_core::expr::trino_product_type(lp, ls, rp, rs);
+                    let (p, s) = if *op == BinaryOp::Divide {
+                        kaveon_core::expr::trino_division_type(lp, ls, rp, rs)
+                    } else {
+                        kaveon_core::expr::trino_product_type(lp, ls, rp, rs)
+                    };
                     return format!("decimal({p},{s})");
                 }
                 if left_type == "double" || right_type == "double" {
                     "double".to_owned()
+                } else if left_type == right_type
+                    && matches!(left_type.as_str(), "tinyint" | "smallint")
+                {
+                    left_type
                 } else if left_type == "integer" && right_type == "integer" {
                     "integer".to_owned()
                 } else if left_type == "bigint" || right_type == "bigint" {
