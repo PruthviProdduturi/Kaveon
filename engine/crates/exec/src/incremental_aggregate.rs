@@ -425,12 +425,20 @@ impl IncrementalAggregateMerger {
                 // into an existing one is charged by what it grew after.
                 if existing.is_none() {
                     growth = growth.saturating_add(state.sketch_bytes());
+                    if let AggregateState::MapAgg(map) = state {
+                        growth = growth.saturating_add(map.growth_over(None));
+                    }
                     growth =
                         growth.saturating_add(state.array_agg_retained_bytes().unwrap_or_default());
                 } else if let Some(slot) = existing {
                     let current = self.states[slot as usize]
                         .get(position)
                         .ok_or_else(|| error("aggregate state count mismatch"))?;
+                    if let (AggregateState::MapAgg(previous), AggregateState::MapAgg(map)) =
+                        (current, state)
+                    {
+                        growth = growth.saturating_add(map.growth_over(Some(previous)));
+                    }
                     growth = growth
                         .saturating_add(current.array_agg_merge_growth(state)?.unwrap_or_default());
                 }

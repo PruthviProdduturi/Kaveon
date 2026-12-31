@@ -10294,7 +10294,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
-        "__KAVEON_REGRESSION_PAIR" | "__KAVEON_EXTREME_PAIR" | "__KAVEON_ANY_PAIR" => {
+        "__KAVEON_REGRESSION_PAIR"
+        | "__KAVEON_EXTREME_PAIR"
+        | "__KAVEON_ANY_PAIR"
+        | "__KAVEON_MAP_PAIR" => {
             let arbitrary = name.eq_ignore_ascii_case("__KAVEON_ANY_PAIR");
             let (fields, values) = if arbitrary {
                 if !(1..=2).contains(&args.len()) {
@@ -10313,7 +10316,9 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                         Arc::new(compute::is_not_null(&args[0])?) as ArrayRef,
                     ],
                 )
-            } else if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR") {
+            } else if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR")
+                || name.eq_ignore_ascii_case("__KAVEON_MAP_PAIR")
+            {
                 if !(2..=3).contains(&args.len()) {
                     return Err(KaveonError::Execution("expected a value and key".into()));
                 }
