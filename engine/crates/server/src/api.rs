@@ -5053,11 +5053,15 @@ fn trino_decimal_operand(ty: &str) -> Option<(u8, i8)> {
     }
 }
 
-fn trino_numeric_function_type(name: &str, args: &[Expr]) -> String {
+fn trino_numeric_function_type(
+    name: &str,
+    args: &[Expr],
+    infer: impl Fn(&Expr) -> String,
+) -> String {
     let Some(first) = args.first() else {
         return "unknown".into();
     };
-    let input = trino_expr_type(first);
+    let input = infer(first);
     if input == "number" {
         return input;
     }
@@ -5065,7 +5069,7 @@ fn trino_numeric_function_type(name: &str, args: &[Expr]) -> String {
         let Some(second) = args.get(1) else {
             return "unknown".into();
         };
-        let rhs = trino_expr_type(second);
+        let rhs = infer(second);
         if rhs == "number" {
             return rhs;
         }
@@ -5454,7 +5458,88 @@ fn fold_trino_typeof(plan: &mut LogicalPlan, catalog: &kaveon_core::CatalogManag
 }
 
 fn trino_expr_type(expression: &Expr) -> String {
+    trino_scoped_expr_type(expression, &[])
+}
+
+fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> String {
+    // A lambda parameter is stored as a column reference. Search from the
+    // innermost scope so nested transforms can capture or shadow outer names.
+    let trino_expr_type = |child: &Expr| trino_scoped_expr_type(child, bindings);
     match expression {
+        Expr::Column(name) => bindings
+            .iter()
+            .rev()
+            .find(|(parameter, _)| parameter.eq_ignore_ascii_case(name))
+            .map_or_else(|| "unknown".into(), |(_, ty)| (*ty).to_owned()),
+        Expr::Function { name, .. } if name == "FEATURES" => "map(bigint,double)".into(),
+        Expr::Function { name, args }
+            if matches!(name.as_str(), "TRANSFORM_KEYS" | "TRANSFORM_VALUES") =>
+        {
+            let [
+                source,
+                Expr::Function {
+                    name: lambda,
+                    args: params,
+                },
+            ] = args.as_slice()
+            else {
+                return "unknown".into();
+            };
+            let [
+                Expr::Literal(ScalarValue::Utf8(key)),
+                Expr::Literal(ScalarValue::Utf8(value)),
+                body,
+            ] = params.as_slice()
+            else {
+                return "unknown".into();
+            };
+            let source = trino_expr_type(source);
+            let Some(inner) = source
+                .strip_prefix("map(")
+                .and_then(|s| s.strip_suffix(')'))
+            else {
+                return "unknown".into();
+            };
+            let types = split_trino_type_arguments(inner);
+            let [key_type, value_type] = types.as_slice() else {
+                return "unknown".into();
+            };
+            if lambda != "__KAVEON_LAMBDA" {
+                return "unknown".into();
+            }
+            let mut scope = bindings.to_vec();
+            scope.push((key, key_type));
+            scope.push((value, value_type));
+            let output = trino_scoped_expr_type(body, &scope);
+            if output == "unknown" && !matches!(body, Expr::Literal(ScalarValue::Null)) {
+                return "unknown".into();
+            }
+            if name == "TRANSFORM_KEYS" {
+                format!("map({output},{value_type})")
+            } else {
+                format!("map({key_type},{output})")
+            }
+        }
+        Expr::Function { name, args }
+            if matches!(name.as_str(), "ELEMENT_AT" | "SUBSCRIPT" | "MAP_ELEMENT_AT")
+                && args.len() == 2 =>
+        {
+            let source = trino_expr_type(&args[0]);
+            if let Some(element) = source
+                .strip_prefix("array(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                return element.to_owned();
+            }
+            if let Some(inner) = source
+                .strip_prefix("map(")
+                .and_then(|s| s.strip_suffix(')'))
+                && let [_, value] = split_trino_type_arguments(inner).as_slice()
+            {
+                return (*value).to_owned();
+            }
+            "unknown".into()
+        }
         Expr::Function { name, .. } if name == "CHR" => "varchar(1)".into(),
         Expr::Function { name, .. } if name == "CHAR2HEXINT" => "varchar".into(),
         Expr::Function { name, args } if matches!(name.as_str(), "GREATEST" | "LEAST") => {
@@ -5496,7 +5581,7 @@ fn trino_expr_type(expression: &Expr) -> String {
                 "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "SIGN" | "TRUNCATE" | "MOD"
             ) =>
         {
-            trino_numeric_function_type(name, args)
+            trino_numeric_function_type(name, args, trino_expr_type)
         }
         Expr::Function { name, args }
             if name.starts_with("__KAVEON_FORMAT_ISO_") || name == "TO_ISO8601" =>
@@ -5896,7 +5981,7 @@ fn trino_expr_type(expression: &Expr) -> String {
             "json".to_owned()
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ARRAY") => {
-            let element_type = trino_container_element_type(args);
+            let element_type = trino_container_element_type(args, trino_expr_type);
             format!("array({element_type})")
         }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("ZIP") => {
@@ -6056,10 +6141,10 @@ fn trino_expr_type(expression: &Expr) -> String {
 /// Infer the common element type used by Trino array constructors. The
 /// executor currently stores integer literals in Int64 arrays, but that
 /// physical representation must not widen their SQL result metadata.
-fn trino_container_element_type(expressions: &[Expr]) -> String {
+fn trino_container_element_type(expressions: &[Expr], infer: impl Fn(&Expr) -> String) -> String {
     let types = expressions
         .iter()
-        .map(trino_expr_type)
+        .map(infer)
         .filter(|data_type| data_type != "unknown")
         .collect::<Vec<_>>();
     if types.is_empty() {
@@ -33062,6 +33147,76 @@ mod streamed_root_tests {
             ("substr(src, 2)", "varchar(6)"),
         ] {
             let call = call.replace("src", "CAST(' ab' AS CHAR(6))");
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+    }
+
+    #[test]
+    fn trino_map_transform_types_follow_lambda_parameters() {
+        for (call, expected) in [
+            ("features(1e0, 2e0)", "map(bigint, double)"),
+            ("transform_keys(nums, (k,v) -> -k)", "map(integer, integer)"),
+            (
+                "transform_keys(nums, (k,v) -> cast(k as bigint))",
+                "map(bigint, integer)",
+            ),
+            (
+                "transform_values(nums, (k,v) -> cast(v as double))",
+                "map(integer, double)",
+            ),
+            (
+                "transform_values(nums, (k,v) -> array[k,v])",
+                "map(integer, array(integer))",
+            ),
+            (
+                "transform_keys(txt, (k,v) -> upper(k))",
+                "map(varchar(1), integer)",
+            ),
+            (
+                "transform_keys(txt, (k,v) -> concat(k,'x'))",
+                "map(varchar, integer)",
+            ),
+            (
+                "transform_values(txt, (k,v) -> upper(k))",
+                "map(varchar(1), varchar(1))",
+            ),
+            (
+                "transform_values(txt, (k,v) -> k)",
+                "map(varchar(1), varchar(1))",
+            ),
+            (
+                "transform_values(txt, (k,v) -> v)",
+                "map(varchar(1), integer)",
+            ),
+            (
+                "transform_values(txt, (k,v) -> concat(k,'x'))",
+                "map(varchar(1), varchar)",
+            ),
+            (
+                "transform_values(txt, (k,v) -> array[k])",
+                "map(varchar(1), array(varchar(1)))",
+            ),
+            (
+                "transform_values(map(array['ab'],array[array[3,4]]), (k,v) -> v[1])",
+                "map(varchar(2), integer)",
+            ),
+            (
+                "transform_values(nested, (k,v) -> transform_values(v,(k,s) -> array[k]))",
+                "map(varchar(1), map(integer, array(integer)))",
+            ),
+            (
+                "transform_values(nested, (k,v) -> transform_values(v,(j,s) -> array[k]))",
+                "map(varchar(1), map(integer, array(varchar(1))))",
+            ),
+        ] {
+            let call = call
+                .replace("nums", "map(array[1,2],array[3,4])")
+                .replace("txt", "map(array['a','b'],array[1,NULL])")
+                .replace(
+                    "nested",
+                    "map(array['x'],array[map(array[1],array['abc'])])",
+                );
             let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
             assert_eq!(metadata[0].1, expected, "{call}");
         }

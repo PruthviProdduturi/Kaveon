@@ -27,3 +27,13 @@ python benchmarks/sql/random_contract.py @endpoints --output engine/audit/random
 ```
 
 Each overload produces 256 samples per engine. The check requires matching column metadata, the expected row count, values inside the half-open interval and more than one distinct value. It cannot establish uniformity or independence. These checks stay separate from exact comparisons. The deterministic suite covers singleton ranges, nulls and invalid arguments.
+
+## Map transformations
+
+With the same endpoints and binary, run the serial loopback comparison.
+
+```powershell
+python benchmarks/sql/map_latency.py @endpoints --kaveon-binary engine/target/debug/kaveon-server.exe --output engine/audit/map-latency.json
+```
+
+Each query builds a map, transforms its keys or values and returns the entry count. The timer includes the client round trip. Seven samples alternate engine order. The median excludes the first sample, which does not establish a cold start. A separate untimed query verifies the complete transformed map and schema. The report is written only if all checks pass.
