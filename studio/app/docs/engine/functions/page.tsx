@@ -27,6 +27,11 @@ FROM (VALUES (1, 3), (2, 3), (9, 4)) AS t(x, w)`}</Code>
 FROM TABLE(sequence(start => 2, stop => 8, step => 3))
 ORDER BY 1`}</Code>
     <p>This produces three rows with values 2, 5 and 8. The table form requires a stop value and defaults to a start of 0 and a step of 1. Supply a negative step for descending ranges. For one array value, use <code>SELECT sequence(2, 8, 3)</code>.</p>
+    <h2 id="statement-clock">Read the statement time</h2>
+    <Code lang="sql">{`SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS started_at,
+       now() = CURRENT_TIMESTAMP AS same_instant`}</Code>
+    <p>The coordinator samples the clock once when planning the statement. <code>now()</code> and <code>CURRENT_TIMESTAMP</code> return the same UTC instant with millisecond precision. <code>CURRENT_DATE</code> returns the UTC date. Use these expressions without a table to check the clock in SQL Lab.</p>
+    <p>The T-SQL functions <code>GETDATE()</code>, <code>GETUTCDATE()</code>, <code>SYSDATETIME()</code> and <code>SYSUTCDATETIME()</code> return the UTC clock reading without a time zone. Kaveon retains microseconds for these calls.</p>
     <h2 id="timezone">Read a time zone offset</h2>
     <Code lang="sql">{"SELECT timezone(TIME '15:04:03.123 +05:45')"}</Code>
     <p>The result is <code>+05:45</code>. This reads the offset attached to the time. To convert a zoned timestamp to another zone, see <code>at_timezone</code> in the index.</p>
