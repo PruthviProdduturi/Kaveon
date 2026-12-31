@@ -103,6 +103,12 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
     }
     match Parser::parse_sql(&dialect, &normalized) {
         Ok(statements) => Ok(statements),
+        Err(_)
+            if normalized.to_ascii_uppercase().contains("VALUES")
+                && let Some(statements) = parse_scalar_values_query(&normalized) =>
+        {
+            Ok(statements)
+        }
         Err(primary) if normalized.to_ascii_uppercase().contains("WITH OFFSET") => {
             // sqlparser's DuckDB dialect does not expose BigQuery's
             // zero-based UNNEST offset form. Retry that narrow surface with
@@ -133,6 +139,66 @@ pub fn parse_sql(sql: &str) -> Result<Vec<Statement>> {
             Err(KaveonError::Sql(primary.to_string()))
         }
     }
+}
+
+/// Trino permits one-column VALUES rows without parentheses. sqlparser
+/// requires parentheses, so use its expression parser to find row boundaries
+/// and replay the original tokens. Never split quoted text or function args.
+fn parse_scalar_values_query(sql: &str) -> Option<Vec<Statement>> {
+    use sqlparser::keywords::Keyword;
+    use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+
+    let dialect = DuckDbDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize_with_location()
+        .ok()?;
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens.clone());
+    let mut original = tokens.into_iter().peekable();
+    let mut output = Vec::new();
+    let mut changed = false;
+    let mut query_start = true;
+    while parser.peek_token().token != Token::EOF {
+        let token = parser.next_token().token;
+        let values =
+            query_start && matches!(&token, Token::Word(w) if w.keyword == Keyword::VALUES);
+        query_start = token == Token::LParen
+            || matches!(&token, Token::Word(w) if matches!(w.keyword, Keyword::UNION | Keyword::INTERSECT | Keyword::EXCEPT | Keyword::ALL | Keyword::DISTINCT));
+        if !values {
+            continue;
+        }
+        loop {
+            let start = parser.peek_token();
+            let expr = parser.parse_expr().ok()?;
+            let end = parser.peek_token();
+            while original.peek()?.span != start.span {
+                output.push(original.next()?);
+            }
+            let wrap = !matches!(expr, Expr::Tuple(_) | Expr::Nested(_))
+                && !matches!(&start.token, Token::Word(w) if w.keyword == Keyword::ROW);
+            if wrap {
+                output.push(TokenWithSpan::wrap(Token::LParen));
+                changed = true;
+            }
+            while original.peek().is_some_and(|t| t.span != end.span) {
+                output.push(original.next()?);
+            }
+            if wrap {
+                output.push(TokenWithSpan::wrap(Token::RParen));
+            }
+            if !parser.consume_token(&Token::Comma) {
+                break;
+            }
+        }
+    }
+    if !changed {
+        return None;
+    }
+    output.extend(original);
+    let statements = Parser::new(&dialect)
+        .with_tokens_with_locations(output)
+        .parse_statements()
+        .ok()?;
+    matches!(statements.as_slice(), [Statement::Query(_)]).then_some(statements)
 }
 
 fn contains_empty_array_constructor(sql: &str) -> bool {
@@ -4897,6 +4963,34 @@ mod tests {
             ),
             "SELECT IPADDRESS_LITERAL('192.0.2.1'), 'IPADDRESS ''198.51.100.1''', \"IPADDRESS '203.0.113.1'\" -- IPADDRESS '1.1.1.1'\n"
         );
+    }
+
+    #[test]
+    fn scalar_values_preserve_expression_boundaries_and_only_extend_queries() {
+        for (sql, canonical) in [
+            ("VALUES 1, (2), 3 + 4", "VALUES (1), (2), (3 + 4)"),
+            (
+                "SELECT x FROM (VALUES 'café,雪', /* , */ concat('a', 'b')) t(x)",
+                "SELECT x FROM (VALUES ('café,雪'), (concat('a', 'b'))) t(x)",
+            ),
+            (
+                "WITH t(x) AS (VALUES 1, NULL) SELECT x FROM t UNION ALL VALUES 2",
+                "WITH t(x) AS (VALUES (1), (NULL)) SELECT x FROM t UNION ALL VALUES (2)",
+            ),
+        ] {
+            assert_eq!(
+                parse_sql(sql).unwrap()[0].to_string(),
+                parse_sql(canonical).unwrap()[0].to_string()
+            );
+        }
+        for sql in [
+            "INSERT INTO t VALUES 1, 2",
+            "VALUES 1; DELETE FROM t",
+            "VALUES 1,,2",
+            "VALUES 1,",
+        ] {
+            assert!(parse_sql(sql).is_err(), "{sql}");
+        }
     }
 
     #[test]

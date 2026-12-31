@@ -55,7 +55,17 @@ fn query_label_changes(mut set: &SetExpr, width: usize) -> Vec<(usize, LabelChan
                     .collect();
             }
             SetExpr::Select(select) => {
-                if let Some(inner) = wildcard_subquery(select) {
+                if let Some((inner, aliases)) = wildcard_subquery(select) {
+                    if !aliases.is_empty() {
+                        if aliases.len() != width {
+                            return vec![];
+                        }
+                        return aliases
+                            .iter()
+                            .enumerate()
+                            .map(|(i, col)| (i, LabelChange::Named(col.name.value.clone())))
+                            .collect();
+                    }
                     set = inner;
                 } else {
                     return select_label_changes(&select.projection, width);
@@ -67,7 +77,9 @@ fn query_label_changes(mut set: &SetExpr, width: usize) -> Vec<(usize, LabelChan
 }
 
 /// A single unmodified star forwards a derived relation's fields positionally.
-fn wildcard_subquery(select: &Select) -> Option<&SetExpr> {
+fn wildcard_subquery(
+    select: &Select,
+) -> Option<(&SetExpr, &[sqlparser::ast::TableAliasColumnDef])> {
     let [source] = select.from.as_slice() else {
         return None;
     };
@@ -80,17 +92,14 @@ fn wildcard_subquery(select: &Select) -> Option<&SetExpr> {
     else {
         return None;
     };
-    if alias
-        .as_ref()
-        .is_some_and(|alias| !alias.columns.is_empty())
-    {
-        return None;
-    }
     match select.projection.as_slice() {
         [SelectItem::Wildcard(options)] | [SelectItem::QualifiedWildcard(_, options)]
             if *options == Default::default() =>
         {
-            Some(&subquery.body)
+            Some((
+                &subquery.body,
+                alias.as_ref().map_or(&[], |a| a.columns.as_slice()),
+            ))
         }
         _ => None,
     }
@@ -162,6 +171,9 @@ fn select_label_changes(items: &[SelectItem], width: usize) -> Vec<(usize, Label
 }
 
 fn projection_label_change(item: &SelectItem) -> Option<LabelChange> {
+    if let SelectItem::ExprWithAlias { alias, .. } = item {
+        return Some(LabelChange::Named(alias.value.clone()));
+    }
     let SelectItem::UnnamedExpr(expression) = item else {
         return None;
     };
