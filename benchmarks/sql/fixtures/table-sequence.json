@@ -1,0 +1,110 @@
+[
+  {
+    "name": "table sequence named",
+    "sql": "SELECT sequential_number FROM TABLE(sequence(start => 1, stop => 4)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence missing stop",
+    "sql": "SELECT * FROM TABLE(sequence(3)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence descending",
+    "sql": "SELECT * FROM TABLE(sequence(5,1,-2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence zero step",
+    "sql": "SELECT * FROM TABLE(sequence(1,5,0))"
+  },
+  {
+    "name": "table sequence descending implicit",
+    "sql": "SELECT * FROM TABLE(sequence(5,1)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence equal zero",
+    "sql": "SELECT * FROM TABLE(sequence(1,1,0))"
+  },
+  {
+    "name": "table sequence negative uphill",
+    "sql": "SELECT * FROM TABLE(sequence(1,3,-1))"
+  },
+  {
+    "name": "table sequence null stop",
+    "sql": "SELECT * FROM TABLE(sequence(1,NULL))"
+  },
+  {
+    "name": "table sequence column alias",
+    "sql": "SELECT n FROM TABLE(sequence(1,5,2)) AS s(n) ORDER BY 1"
+  },
+  {
+    "name": "table sequence above scalar limit",
+    "sql": "SELECT count(*) AS n FROM TABLE(sequence(0,12345))"
+  },
+  {
+    "name": "table sequence named default",
+    "sql": "SELECT * FROM TABLE(sequence(stop=>3)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence mixed",
+    "sql": "SELECT * FROM TABLE(sequence(3,stop=>4)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence unknown",
+    "sql": "SELECT * FROM TABLE(sequence(a=>1,stop=>2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence duplicate",
+    "sql": "SELECT * FROM TABLE(sequence(start=>1,start=>2,stop=>3)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence too many",
+    "sql": "SELECT * FROM TABLE(sequence(1,2,3,4)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence decimal",
+    "sql": "SELECT * FROM TABLE(sequence(1.5,2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence computed stop",
+    "sql": "SELECT * FROM TABLE(sequence(1,2+3)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence equal negative",
+    "sql": "SELECT * FROM TABLE(sequence(1,1,-2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence null step",
+    "sql": "SELECT * FROM TABLE(sequence(1,3,NULL)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence upper edge",
+    "sql": "SELECT * FROM TABLE(sequence(9223372036854775804,9223372036854775807,2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence lower edge",
+    "sql": "SELECT * FROM TABLE(sequence(-9223372036854775805,-9223372036854775807,-2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence named reorder",
+    "sql": "SELECT * FROM TABLE(sequence(stop => 6, step => 2, start => 2)) ORDER BY 1"
+  },
+  {
+    "name": "table sequence multiple batches",
+    "sql": "SELECT count(*) AS n, sum(sequential_number) AS total FROM TABLE(sequence(1,100000))"
+  },
+  {
+    "name": "table sequence typed null",
+    "sql": "SELECT * FROM TABLE(sequence(CAST(NULL AS BIGINT), 2))"
+  },
+  {
+    "name": "table sequence filter",
+    "sql": "SELECT s.n FROM TABLE(sequence(1, 8194)) AS s(n) WHERE s.n > 8190 ORDER BY 1"
+  },
+  {
+    "name": "table sequence batch join",
+    "sql": "SELECT count(*) AS n FROM TABLE(sequence(1,10001)) AS a(x) JOIN TABLE(sequence(9999,10003)) AS b(y) ON a.x=b.y"
+  },
+  {
+    "name": "table sequence bigint sum",
+    "sql": "SELECT count(*) AS n, sum(v) AS total FROM TABLE(sequence(start => 100000, stop => 1, step => -1)) AS s(v)"
+  }
+]

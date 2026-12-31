@@ -3311,6 +3311,24 @@ fn distributed_sequence_unnest_matches_trino_rows() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+#[test]
+fn distributed_sequence_table_preserves_multi_batch_range() {
+    let directory =
+        std::env::temp_dir().join(format!("kaveon-table-sequence-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let manager = events_catalog(&directory);
+    let statement = "SELECT count(*) AS n, sum(v) AS total FROM TABLE(sequence(start => 100000, stop => 1, step => -1)) AS s(v)";
+    let plan = bound_plan(statement, &manager);
+    let pool = QueryMemoryPool::new("distributed-table-sequence", 16 << 20).unwrap();
+    let batches = execute_distributed(statement, &plan, &manager, 3, &pool).unwrap();
+    assert_eq!(
+        canonical_rows(&batches, true),
+        vec!["100000\u{1f}5000050000"]
+    );
+    assert_eq!(pool.snapshot().current_bytes, 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// Trino infers a descending unit step when SEQUENCE starts above its stop.
 #[test]
 fn distributed_sequence_unnest_infers_descending_default_step() {

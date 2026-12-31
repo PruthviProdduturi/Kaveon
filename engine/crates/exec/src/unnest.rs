@@ -19,6 +19,72 @@ pub struct UnnestOperator {
     ordinality: bool,
     ordinality_start: i64,
     emitted: bool,
+    sequence: Option<SequenceRows>,
+}
+
+/// Keep the cursor wider than BIGINT so advancing past either endpoint
+/// cannot overflow, including when step is i64::MIN.
+struct SequenceRows {
+    next: i128,
+    step: i128,
+    remaining: i128,
+}
+impl SequenceRows {
+    fn new(args: &[Expr], input: &RecordBatch) -> Result<Self> {
+        let [start, stop, step] = args else {
+            return Err(KaveonError::InvalidArguments(
+                "expected three sequence bounds".into(),
+            ));
+        };
+        let bound = |expr: &Expr| -> Result<i128> {
+            let a = crate::expr_eval::evaluate(expr, input)?;
+            if a.len() != 1 || a.data_type() == &DataType::Null || a.is_null(0) {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "sequence requires non-null bounds".into(),
+                ));
+            }
+            if !a.data_type().is_signed_integer() {
+                return Err(KaveonError::TypeMismatch(
+                    "sequence requires BIGINT arguments".into(),
+                ));
+            }
+            let v = arrow::compute::cast(&a, &DataType::Int64)?;
+            Ok(i128::from(
+                v.as_any().downcast_ref::<Int64Array>().unwrap().value(0),
+            ))
+        };
+        let next = bound(start)?;
+        let stop = bound(stop)?;
+        let step = bound(step)?;
+        let distance = stop - next;
+        if distance != 0 && distance.signum() != step.signum() {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "sequence step must advance toward stop".into(),
+            ));
+        }
+        let remaining = if distance == 0 {
+            1
+        } else {
+            distance / step + 1
+        };
+        Ok(Self {
+            next,
+            step,
+            remaining,
+        })
+    }
+    fn batch(&mut self) -> Option<Int64Array> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let len = self.remaining.min(8192);
+        let rows = Int64Array::from_iter_values(
+            (0..len as usize).map(|i| (self.next + i as i128 * self.step) as i64),
+        );
+        self.next += len * self.step;
+        self.remaining -= len;
+        Some(rows)
+    }
 }
 
 impl UnnestOperator {
@@ -38,6 +104,24 @@ impl UnnestOperator {
             return Err(KaveonError::Execution(
                 "UNNEST requires at least one ARRAY expression and output column".into(),
             ));
+        }
+        if let [Expr::Function { name, args }] = expressions
+            && name == "$SEQUENCE_TABLE"
+            && !ordinality
+            && columns.len() == 1
+        {
+            return Ok(Self {
+                schema: Arc::new(Schema::new(vec![Field::new(
+                    &columns[0],
+                    DataType::Int64,
+                    false,
+                )])),
+                values: vec![],
+                ordinality,
+                ordinality_start,
+                emitted: false,
+                sequence: Some(SequenceRows::new(args, &empty)?),
+            });
         }
         let mut values = Vec::with_capacity(columns.len());
         let mut fields = Vec::with_capacity(columns.len() + usize::from(ordinality));
@@ -147,6 +231,7 @@ impl UnnestOperator {
             ordinality,
             ordinality_start,
             emitted: false,
+            sequence: None,
         })
     }
 }
@@ -157,6 +242,15 @@ impl BatchOperator for UnnestOperator {
     }
 
     fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+        if let Some(sequence) = &mut self.sequence {
+            let Some(rows) = sequence.batch() else {
+                return Ok(None);
+            };
+            return Ok(Some(RecordBatch::try_new(
+                self.schema.clone(),
+                vec![Arc::new(rows)],
+            )?));
+        }
         if self.emitted {
             return Ok(None);
         }
@@ -180,6 +274,58 @@ impl BatchOperator for UnnestOperator {
 mod tests {
     use super::*;
     use arrow::array::{Array, Int64Array};
+
+    fn sequence(start: i64, stop: i64, step: i64) -> Result<UnnestOperator> {
+        let expr = Expr::Function {
+            name: "$SEQUENCE_TABLE".into(),
+            args: [start, stop, step]
+                .into_iter()
+                .map(|v| Expr::Literal(kaveon_core::ScalarValue::Int64(v)))
+                .collect(),
+        };
+        UnnestOperator::new(&[expr], vec!["n".into()], false, "ordinality", 1)
+    }
+
+    #[test]
+    fn table_sequence_batches_and_stops_at_both_bigint_edges() {
+        let mut op = sequence(i64::MAX - 8192, i64::MAX, 1).unwrap();
+        assert_eq!(op.next_batch().unwrap().unwrap().num_rows(), 8192);
+        let last = op.next_batch().unwrap().unwrap();
+        assert_eq!(
+            last.column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[i64::MAX]
+        );
+        assert!(op.next_batch().unwrap().is_none());
+        let mut op = sequence(0, i64::MIN, i64::MIN).unwrap();
+        let last = op.next_batch().unwrap().unwrap();
+        assert_eq!(
+            last.column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[0, i64::MIN]
+        );
+        assert!(op.next_batch().unwrap().is_none());
+        let mut huge = sequence(i64::MIN, i64::MAX, 1).unwrap();
+        assert_eq!(huge.next_batch().unwrap().unwrap().num_rows(), 8192);
+    }
+
+    #[test]
+    fn table_sequence_validates_direction_and_singleton() {
+        assert!(sequence(3, 4, 0).is_err());
+        assert!(sequence(3, 1, 1).is_err());
+        assert!(sequence(1, 3, -1).is_err());
+        let mut op = sequence(1, 1, 0).unwrap();
+        assert_eq!(op.next_batch().unwrap().unwrap().num_rows(), 1);
+        assert!(op.next_batch().unwrap().is_none());
+    }
 
     #[test]
     fn expands_constant_array_with_ordinality() {

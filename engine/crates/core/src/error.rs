@@ -17,6 +17,13 @@ pub enum KaveonError {
     #[error("invalid literal: {0}")]
     InvalidLiteral(String),
 
+    #[error("missing argument: {0}")]
+    MissingArgument(String),
+    #[error("invalid arguments: {0}")]
+    InvalidArguments(String),
+    #[error("type mismatch: {0}")]
+    TypeMismatch(String),
+
     #[error("invalid function argument: {0}")]
     InvalidFunctionArgument(String),
 
