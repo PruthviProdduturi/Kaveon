@@ -279,6 +279,7 @@ pub enum AggregateFunction {
     /// bounds, both sketches) as the result — JSON, the statistics
     /// document's own rendering.
     ColumnStatistics,
+    MultimapAgg,
 }
 
 impl AggregateFunction {

@@ -1,0 +1,6 @@
+[
+  {
+    "name": "multimap_agg(K, V) -> map(K,array(V))",
+    "sql": "SELECT multimap_agg(x,y) AS probe FROM (VALUES (1,2),(1,3),(2,7),(1,2)) t(x,y)"
+  }
+]

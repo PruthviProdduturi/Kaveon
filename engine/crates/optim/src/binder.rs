@@ -1714,6 +1714,9 @@ impl Binder<'_> {
             AggregateExpr::BitwiseXor(expr) => {
                 AggregateExpr::BitwiseXor(self.bind_expr(expr, scope, None)?)
             }
+            AggregateExpr::MultimapAgg(expr) => {
+                AggregateExpr::MultimapAgg(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::MapAgg(expr) => {
                 AggregateExpr::MapAgg(self.bind_expr(expr, scope, None)?)
             }

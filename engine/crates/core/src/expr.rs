@@ -411,6 +411,7 @@ pub const AGGREGATE_FUNCTION_NAMES: &[&str] = &[
     "BITWISE_XOR_AGG",
     "HISTOGRAM",
     "MAP_AGG",
+    "MULTIMAP_AGG",
     "MIN_BY",
     "MAX_BY",
     "ANY_VALUE",

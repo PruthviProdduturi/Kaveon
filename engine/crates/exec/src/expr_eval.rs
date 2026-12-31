@@ -8354,7 +8354,7 @@ fn validate_map_keys(
 
 // Group by first key occurrence within each input row. Scatter indices into
 // contiguous runs so nested values are gathered once, in input order.
-fn multimap_from_entries(input: &ArrayRef) -> Result<ArrayRef> {
+pub(crate) fn multimap_from_entries(input: &ArrayRef) -> Result<ArrayRef> {
     use arrow::row::{RowConverter, SortField};
     let invalid =
         || KaveonError::FunctionNotFound("multimap_from_entries expects array(row(K,V))".into());

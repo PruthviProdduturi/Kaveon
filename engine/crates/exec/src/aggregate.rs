@@ -179,6 +179,7 @@ pub enum AggFunc {
     BitwiseXor,
     Histogram,
     MapAgg,
+    MultimapAgg,
     MinBy,
     MaxBy,
     Corr,
@@ -320,6 +321,7 @@ impl AggExpr {
             AggFunc::BitwiseXor => "bitwise_xor_agg",
             AggFunc::Histogram => "histogram",
             AggFunc::MapAgg => "map_agg",
+            AggFunc::MultimapAgg => "multimap_agg",
             AggFunc::MinBy => "min_by",
             AggFunc::MaxBy => "max_by",
             AggFunc::Corr => "corr",
@@ -439,6 +441,7 @@ pub enum AggregateState {
     Max(Option<f64>),
     Histogram(Histogram),
     MapAgg(MapAgg),
+    MultimapAgg(MultimapAgg),
     Interval(IntervalTotal),
     Number(Box<NumberTotal>),
     Keyed(KeyedExtreme),
@@ -556,16 +559,20 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                 }
                 return Ok(field.data_type().clone());
             }
-            if agg.func == AggFunc::MapAgg {
+            if matches!(agg.func, AggFunc::MapAgg | AggFunc::MultimapAgg) {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
                     && fields.len() == 2
                 {
                     let key = execution_data_type(fields[0].data_type());
                     let value = execution_data_type(fields[1].data_type());
-                    if [&key, &value]
-                        .iter()
-                        .all(|t| array_agg_scalar_type(t) || **t == DataType::Null)
-                    {
+                    if [&key, &value].iter().all(|t| {
+                        array_agg_scalar_type(t) || matches!(**t, DataType::Null | DataType::Date32)
+                    }) {
+                        let value = if agg.func == AggFunc::MultimapAgg {
+                            DataType::List(Arc::new(Field::new("item", value, true)))
+                        } else {
+                            value
+                        };
                         return Ok(aggregate_map_type(key, value));
                     }
                 }
@@ -1094,6 +1101,7 @@ impl AggregateState {
             (AggFunc::Max, false) => Self::Max(None),
             (AggFunc::Histogram, false) => Self::Histogram(Histogram::default()),
             (AggFunc::MapAgg, false) => Self::MapAgg(MapAgg::default()),
+            (AggFunc::MultimapAgg, false) => Self::MultimapAgg(MultimapAgg::default()),
             (AggFunc::MinBy | AggFunc::MaxBy, false) => {
                 Self::new_typed(expression, &DataType::Float64)
             }
@@ -1839,6 +1847,9 @@ impl AggregateState {
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
             (Self::MapAgg(left), Self::MapAgg(right)) => left.merge(right),
+            (Self::MultimapAgg(left), Self::MultimapAgg(right)) => {
+                left.0.extend_from_slice(&right.0)
+            }
             (Self::Interval(left), Self::Interval(right)) => left.merge(right)?,
             (Self::Number(left), Self::Number(right)) => left.merge(right)?,
             (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
@@ -2580,7 +2591,9 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::Interval(total) if total.data_type() == *data_type => {
                     data_type.clone()
                 }
-                AggregateState::MapAgg(_) | AggregateState::Histogram(_)
+                AggregateState::MapAgg(_)
+                | AggregateState::MultimapAgg(_)
+                | AggregateState::Histogram(_)
                     if matches!(data_type, DataType::Map(_, false)) =>
                 {
                     data_type.clone()
@@ -3122,6 +3135,7 @@ const STATE_MAP_AGG: u8 = 46;
 const STATE_INTERVAL: u8 = 47;
 const STATE_INTERVAL_LAST: u8 = 50;
 const STATE_NUMBER: u8 = 51;
+const STATE_MULTIMAP: u8 = 52;
 
 pub fn interval_type(ty: &DataType) -> bool {
     matches!(
@@ -3340,29 +3354,95 @@ impl MapAgg {
     }
     fn decode(bytes: &[u8]) -> Result<Self> {
         let mut result = Self::default();
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let start = offset;
-            if read_u64(bytes, &mut offset)? != 2 {
-                return Err(exec_err("invalid map aggregate pair"));
+        decode_map_pairs(bytes, |key, value| {
+            if result.0.insert(key, value).is_some() {
+                return Err(exec_err("duplicate map aggregate key"));
             }
-            for _ in 0..2 {
-                let len = usize::try_from(read_u64(bytes, &mut offset)?)
-                    .map_err(|_| exec_err("map entry too large"))?;
-                offset = offset
-                    .checked_add(len)
-                    .filter(|end| *end <= bytes.len())
-                    .ok_or_else(|| exec_err("truncated map aggregate entry"))?;
-            }
-            let [key, value]: [AggregateValue; 2] = decode_group_keys(&bytes[start..offset])?
-                .try_into()
-                .map_err(|_| exec_err("invalid map aggregate entry"))?;
-            if key == AggregateValue::Null || result.0.insert(key, value).is_some() {
-                return Err(exec_err("null or duplicate map aggregate key"));
-            }
-        }
+            Ok(())
+        })?;
         Ok(result)
     }
+}
+
+// Each partial keeps the encounter order, including repeated keys. Group once
+// at finalization, after all partials have been concatenated.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MultimapAgg(Vec<(AggregateValue, AggregateValue)>);
+impl MultimapAgg {
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        self.0.iter().fold(0u64, |n, (k, v)| {
+            n.saturating_add(estimated_distinct_value_bytes(k))
+                .saturating_add(estimated_distinct_value_bytes(v))
+        })
+    }
+    fn add_row(
+        &mut self,
+        array: &ArrayRef,
+        row: usize,
+        memory: Option<&OperatorMemoryAccount>,
+        reservations: &mut ReservationSlab,
+    ) -> Result<()> {
+        let pair = array.as_struct();
+        if pair.is_null(row) {
+            return Ok(());
+        }
+        let key = KeyedExtreme::read(pair.column(0), row)?;
+        if key == AggregateValue::Null {
+            return Ok(());
+        }
+        let value = KeyedExtreme::read(pair.column(1), row)?;
+        if let Some(account) = memory {
+            reservations.reserve(
+                account,
+                estimated_distinct_value_bytes(&key) + estimated_distinct_value_bytes(&value),
+            )?;
+        }
+        self.0.push((key, value));
+        Ok(())
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for (key, value) in &self.0 {
+            encode_group_keys_into(&[key.clone(), value.clone()], &mut bytes)?;
+        }
+        Ok(bytes)
+    }
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut result = Self::default();
+        decode_map_pairs(bytes, |key, value| {
+            result.0.push((key, value));
+            Ok(())
+        })?;
+        Ok(result)
+    }
+}
+fn decode_map_pairs(
+    bytes: &[u8],
+    mut push: impl FnMut(AggregateValue, AggregateValue) -> Result<()>,
+) -> Result<()> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let start = offset;
+        if read_u64(bytes, &mut offset)? != 2 {
+            return Err(exec_err("invalid map aggregate pair"));
+        }
+        for _ in 0..2 {
+            let len = usize::try_from(read_u64(bytes, &mut offset)?)
+                .map_err(|_| exec_err("map entry too large"))?;
+            offset = offset
+                .checked_add(len)
+                .filter(|end| *end <= bytes.len())
+                .ok_or_else(|| exec_err("truncated map aggregate entry"))?;
+        }
+        let [key, value]: [AggregateValue; 2] = decode_group_keys(&bytes[start..offset])?
+            .try_into()
+            .map_err(|_| exec_err("invalid map aggregate entry"))?;
+        if key == AggregateValue::Null {
+            return Err(exec_err("null map aggregate key"));
+        }
+        push(key, value)?;
+    }
+    Ok(())
 }
 
 pub fn map_agg_column(
@@ -3392,6 +3472,10 @@ pub fn map_agg_column(
         );
     }
     let column = |items: Vec<AggregateValue>, ty: &DataType| -> Result<ArrayRef> {
+        if ty == &DataType::Date32 {
+            let days = array_agg_list_column(vec![Some(items)], &DataType::Int32)?;
+            return Ok(arrow::compute::cast(days.as_list::<i32>().values(), ty)?);
+        }
         if ty == &DataType::Null {
             if items.iter().any(|v| v != &AggregateValue::Null) {
                 return Err(exec_err("expected null map entries"));
@@ -3403,6 +3487,27 @@ pub fn map_agg_column(
             .values()
             .clone())
     };
+    if let DataType::List(item) = fields[1].data_type() {
+        let pairs = arrow::array::StructArray::try_new(
+            vec![
+                fields[0].clone(),
+                Arc::new(Field::new("value", item.data_type().clone(), true)),
+            ]
+            .into(),
+            vec![
+                column(keys, fields[0].data_type())?,
+                column(values, item.data_type())?,
+            ],
+            None,
+        )?;
+        let entries = arrow::array::ListArray::try_new(
+            Arc::new(Field::new("item", pairs.data_type().clone(), true)),
+            arrow::buffer::OffsetBuffer::new(offsets.into()),
+            Arc::new(pairs),
+            Some(arrow::buffer::NullBuffer::from(valid)),
+        )?;
+        return crate::expr_eval::multimap_from_entries(&(Arc::new(entries) as ArrayRef));
+    }
     let entries = arrow::array::StructArray::try_new(
         fields.clone(),
         vec![
@@ -4004,6 +4109,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
                     AggregateState::Histogram(_) => STATE_HISTOGRAM,
                     AggregateState::MapAgg(_) => STATE_MAP_AGG,
+                    AggregateState::MultimapAgg(_) => STATE_MULTIMAP,
                     AggregateState::Interval(t) => t.tag(),
                     AggregateState::Number(_) => STATE_NUMBER,
                     AggregateState::Keyed(state) => state.tag(),
@@ -4110,6 +4216,7 @@ pub fn finalize_grouped_aggregate_states(
                         .map(FinalAggregateValue::NumericList),
                     AggregateState::Histogram(h) => Ok(FinalAggregateValue::Histogram(h.pairs())),
                     AggregateState::MapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.pairs())),
+                    AggregateState::MultimapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.0.clone())),
                     AggregateState::Interval(t) => Ok(FinalAggregateValue::Interval(*t)),
                     AggregateState::Number(t) => Ok(FinalAggregateValue::Number(t.result())),
                     AggregateState::Keyed(k) => k.result(),
@@ -4453,6 +4560,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 counts.push(None);
                 extrema.push(None);
                 distinct_payloads.push(Some(t.encode()));
+            }
+            AggregateState::MultimapAgg(h) => {
+                kinds.push(STATE_MULTIMAP);
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(h.encode()?));
             }
             AggregateState::MapAgg(h) => {
                 kinds.push(STATE_MAP_AGG);
@@ -4824,6 +4938,12 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         return Err(exec_err("missing interval payload"));
                     }
                     AggregateState::Interval(IntervalTotal::decode(tag, distinct.value(row))?)
+                }
+                STATE_MULTIMAP => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing multimap state"));
+                    }
+                    AggregateState::MultimapAgg(MultimapAgg::decode(distinct.value(row))?)
                 }
                 STATE_MAP_AGG => {
                     if distinct.is_null(row) {
@@ -5554,6 +5674,7 @@ impl HashAggregate {
                         agg.func,
                         AggFunc::Histogram
                             | AggFunc::MapAgg
+                            | AggFunc::MultimapAgg
                             | AggFunc::MinBy
                             | AggFunc::MaxBy
                             | AggFunc::Corr
@@ -6212,6 +6333,8 @@ impl HashAggregate {
                             t.add_row(array, row)?;
                         } else if let AggregateState::Interval(t) = &mut *state {
                             t.add_row(array, row)?;
+                        } else if let AggregateState::MultimapAgg(m) = &mut *state {
+                            m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::MapAgg(m) = &mut *state {
                             m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Histogram(h) = &mut *state {
@@ -6775,6 +6898,8 @@ impl HashAggregate {
                             t.add_row(array, row)?;
                         } else if let AggregateState::Interval(t) = &mut accumulators[index] {
                             t.add_row(array, row)?;
+                        } else if let AggregateState::MultimapAgg(m) = &mut accumulators[index] {
+                            m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::MapAgg(m) = &mut accumulators[index] {
                             m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Histogram(h) = &mut accumulators[index] {
@@ -8027,12 +8152,16 @@ impl BatchOperator for HashAggregate {
                     columns.push(arrow::compute::cast(&wide, &DataType::Float32)?);
                 }
                 data_type @ DataType::Map(_, _)
-                    if matches!(self.aggregates[ai].func, AggFunc::MapAgg) =>
+                    if matches!(
+                        self.aggregates[ai].func,
+                        AggFunc::MapAgg | AggFunc::MultimapAgg
+                    ) =>
                 {
                     let values = entries
                         .iter()
                         .map(|(_, states)| match &states[ai] {
                             AggregateState::MapAgg(h) => Ok(h.pairs()),
+                            AggregateState::MultimapAgg(h) => Ok(h.0.clone()),
                             _ => Err(exec_err("invalid map_agg state")),
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -8774,6 +8903,30 @@ mod tests {
             assert!(IntervalTotal::decode(merged.tag(), &merged.encode()[..23]).is_err());
             assert!(IntervalTotal::decode(merged.tag(), &total(1, 0).encode()).is_err());
         }
+    }
+
+    #[test]
+    fn multimap_partials_retain_duplicate_keys_null_values_and_order() {
+        use AggregateValue::{Int32, Null};
+        let left = MultimapAgg(vec![(Int32(1), Int32(3)), (Int32(1), Null)]);
+        let right = MultimapAgg(vec![(Int32(1), Int32(2))]);
+        let payload = left.encode().unwrap();
+        assert!(MultimapAgg::decode(&payload[..payload.len() - 1]).is_err());
+        assert!(MultimapAgg::decode(&encode_group_keys(&[Null, Int32(2)]).unwrap()).is_err());
+        let state = AggregateState::MultimapAgg(left);
+        let mut bytes = Vec::new();
+        compact_state::encode_into(std::slice::from_ref(&state), &mut bytes).unwrap();
+        let mut restored = compact_state::decode(&bytes).unwrap().remove(0);
+        assert_eq!(restored, state);
+        restored.merge(&AggregateState::MultimapAgg(right)).unwrap();
+        assert_eq!(
+            restored,
+            AggregateState::MultimapAgg(MultimapAgg(vec![
+                (Int32(1), Int32(3)),
+                (Int32(1), Null),
+                (Int32(1), Int32(2))
+            ]))
+        );
     }
 
     #[test]

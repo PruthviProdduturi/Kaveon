@@ -114,6 +114,7 @@ pub enum AggregateExpr {
     BitwiseXor(Expr),
     Histogram(Expr),
     MapAgg(Expr),
+    MultimapAgg(Expr),
     MinBy(Expr),
     MaxBy(Expr),
     Corr(Expr),
@@ -175,6 +176,7 @@ impl AggregateExpr {
             Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
             Self::Histogram(_) => "HISTOGRAM",
             Self::MapAgg(_) => "MAP_AGG",
+            Self::MultimapAgg(_) => "MULTIMAP_AGG",
             Self::MinBy(_) => "MIN_BY",
             Self::MaxBy(_) => "MAX_BY",
             Self::Corr(_) => "CORR",
@@ -215,6 +217,7 @@ impl AggregateExpr {
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
             | Self::MapAgg(expr)
+            | Self::MultimapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::Corr(expr)
@@ -254,6 +257,7 @@ impl AggregateExpr {
             | Self::BitwiseXor(expr)
             | Self::Histogram(expr)
             | Self::MapAgg(expr)
+            | Self::MultimapAgg(expr)
             | Self::MinBy(expr)
             | Self::MaxBy(expr)
             | Self::Corr(expr)
@@ -1320,7 +1324,7 @@ fn set_expr_to_plan(body: &ast::SetExpr, ctes: &Lowering) -> Result<LogicalPlan>
                         name: "ARRAY".to_owned(),
                         args: rows
                             .iter()
-                            .map(|row| ast_expr_to_expr(&row[column]))
+                            .map(|row| ast_projection_expr_to_expr(&row[column]))
                             .collect::<Result<Vec<_>>>()?,
                     })
                 })
@@ -7668,6 +7672,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             | "COVAR_POP"
             | "COVAR_SAMP"
             | "MAP_AGG"
+            | "MULTIMAP_AGG"
             | "MIN_BY"
             | "MAX_BY"
             | "REGR_SLOPE"
@@ -7715,6 +7720,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 | "COVAR_POP"
                 | "COVAR_SAMP"
                 | "MAP_AGG"
+                | "MULTIMAP_AGG"
                 | "MIN_BY"
                 | "MAX_BY"
                 | "REGR_SLOPE"
@@ -8411,7 +8417,13 @@ fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
         ));
     }
     let mut pair = argument_expressions(func)
-        .map(ast_expr_to_expr)
+        .map(|expr| {
+            if matches!(name, "MULTIMAP_AGG" | "MAP_AGG") {
+                ast_projection_expr_to_expr(expr)
+            } else {
+                ast_expr_to_expr(expr)
+            }
+        })
         .collect::<Result<Vec<_>>>()?;
     if list.args.len() != 2 || pair.len() != 2 {
         return Err(sql_err("paired aggregate requires two arguments"));
@@ -8420,7 +8432,7 @@ fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
         pair.push(ast_expr_to_expr(filter)?);
     }
     Ok(Expr::Function {
-        name: if name == "MAP_AGG" {
+        name: if matches!(name, "MAP_AGG" | "MULTIMAP_AGG") {
             "__KAVEON_MAP_PAIR"
         } else if matches!(name, "MIN_BY" | "MAX_BY") {
             "__KAVEON_EXTREME_PAIR"
@@ -8889,6 +8901,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         | "COVAR_POP"
                         | "COVAR_SAMP"
                         | "MAP_AGG"
+                        | "MULTIMAP_AGG"
                         | "MIN_BY"
                         | "MAX_BY"
                         | "REGR_SLOPE"
@@ -9006,6 +9019,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MAP_AGG" => AggregateExpr::MapAgg(arg),
+                    "MULTIMAP_AGG" => AggregateExpr::MultimapAgg(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" | "ANY_VALUE" | "ARBITRARY" => AggregateExpr::MaxBy(arg),
                     "CORR" => AggregateExpr::Corr(arg),
