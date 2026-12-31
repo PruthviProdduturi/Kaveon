@@ -69,6 +69,11 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             .transpose()
     });
     match name {
+        "ST_CONVEXHULL" => shape_column(
+            shapes
+                .map(|row| Ok(row?.map(planar::convex_hull)))
+                .collect::<Result<_>>()?,
+        ),
         "ST_ENVELOPE" => shape_column(
             shapes
                 .map(|row| Ok(row?.as_ref().map(envelope)))

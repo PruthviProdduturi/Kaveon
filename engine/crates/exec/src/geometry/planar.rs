@@ -25,6 +25,83 @@ fn orient(a: Point, b: Point, p: Point) -> f64 {
     dx.mul_add(py, -product) - dy.mul_add(px, -product)
 }
 
+// Two distinct coordinates are returned in the reference coordinate set's
+// bucket order, with input order breaking ties. Larger sets use ring order.
+fn coordinate_bucket(p: Point) -> u32 {
+    let hash = |v: f64| {
+        let bits = v.to_bits();
+        (bits ^ (bits >> 32)) as u32
+    };
+    let key = (17u32 * 37)
+        .wrapping_add(hash(p.x))
+        .wrapping_mul(37)
+        .wrapping_add(hash(p.y));
+    (key ^ (key >> 16)) & 15
+}
+
+// Andrew's monotone chain. Sort by latitude then longitude so the clockwise
+// ring starts at the lowest vertex, breaking ties at the leftmost vertex.
+pub(super) fn convex_hull(shape: Shape) -> Shape {
+    let srid = shape.srid();
+    let mut vertices = match shape {
+        Shape::Point(_) => return shape,
+        Shape::Line(ref points, _) | Shape::MultiPoint(ref points, _)
+            if points.iter().all(|p| p.empty) =>
+        {
+            return shape;
+        }
+        Shape::Line(points, _) | Shape::MultiPoint(points, _) => points,
+        Shape::Polygon(rings, _) => rings.into_iter().flatten().collect(),
+    };
+    vertices.retain(|p| !p.empty);
+    let Some(&first) = vertices.first() else {
+        return Shape::Polygon(Vec::new(), srid);
+    };
+    let Some(&second) = vertices.iter().find(|&&p| !same(first, p)) else {
+        return Shape::Point(first);
+    };
+    if vertices.iter().all(|&p| same(first, p) || same(second, p)) {
+        let mut ends = vec![first, second];
+        if coordinate_bucket(second) < coordinate_bucket(first) {
+            ends.swap(0, 1);
+        }
+        return Shape::Line(ends, srid);
+    }
+    vertices.sort_by(|a, b| {
+        let cmp = |x: f64, y: f64| {
+            if x == y {
+                std::cmp::Ordering::Equal
+            } else {
+                x.total_cmp(&y)
+            }
+        };
+        cmp(a.y, b.y).then_with(|| cmp(a.x, b.x))
+    });
+    vertices.dedup_by(|a, b| same(*a, *b));
+    let mut hull = Vec::with_capacity(vertices.len() + 1);
+    for reverse in [false, true] {
+        let base = hull.len();
+        for i in 0..vertices.len() {
+            let p = vertices[if reverse { vertices.len() - 1 - i } else { i }];
+            while hull.len() >= base + 2 {
+                let n = hull.len();
+                if orient(hull[n - 2], hull[n - 1], p) < 0.0 {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    if hull.len() == 2 {
+        Shape::Line(hull, srid)
+    } else {
+        hull.push(hull[0]);
+        Shape::Polygon(vec![hull], srid)
+    }
+}
+
 fn ring_area2(ring: &[Point]) -> f64 {
     ring.windows(2).map(|s| orient(ring[0], s[0], s[1])).sum()
 }
@@ -336,6 +413,40 @@ mod tests {
         assert!(!intersects_point(&shape, p(2., 3.)));
         assert!(!intersects_point(&shape, p(0., 0.)));
         assert_eq!(centroid(&Shape::MultiPoint(vec![], 0)), None);
+    }
+
+    #[test]
+    fn hull_orders_vertices_and_preserves_srid() {
+        let a = p(0., 0.);
+        let b = p(0., 2.);
+        let c = p(2., 2.);
+        let d = p(2., 0.);
+        let input = Shape::MultiPoint(vec![c, b, p(1., 1.), a, d, p(0., 1.), a], 4326);
+        let expected = Shape::Polygon(vec![vec![a, b, c, d, a]], 4326);
+        assert_eq!(convex_hull(input), expected);
+        assert_eq!(convex_hull(expected.clone()), expected);
+    }
+
+    #[test]
+    fn hull_distinguishes_empty_singleton_and_collinear_inputs() {
+        for empty in [
+            Shape::Line(vec![], 0),
+            Shape::Polygon(vec![], 0),
+            Shape::MultiPoint(vec![], 0),
+        ] {
+            assert_eq!(convex_hull(empty.clone()), empty);
+        }
+        let a = p(3., 1.);
+        let b = p(1., 3.);
+        assert_eq!(convex_hull(Shape::Line(vec![a, a], 0)), Shape::Point(a));
+        assert_eq!(
+            convex_hull(Shape::Line(vec![b, p(2., 2.), a, b], 0)),
+            Shape::Line(vec![a, b], 0)
+        );
+        assert_eq!(
+            convex_hull(Shape::Line(vec![p(1., 4.), p(5., 3.)], 0)),
+            Shape::Line(vec![p(5., 3.), p(1., 4.)], 0)
+        );
     }
 
     #[test]
