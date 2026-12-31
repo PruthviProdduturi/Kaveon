@@ -139,6 +139,9 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                 .iter()
                 .fold(default, |w, (_, e)| w.common(expression(e, input)))
         }
+        Expr::Function { name, args } if name == "__KAVEON_EXTREME_PAIR" => args
+            .first()
+            .map_or(OutputType::Unknown, |v| expression(v, input)),
         Expr::Function { name, args } => {
             if let Some((width, fixed)) = name
                 .strip_prefix("KAVEON_CAST_TEXT_")
@@ -366,6 +369,9 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                     .chain(aggregates.iter().map(|a| {
                         let width = match a {
                             AggregateExpr::Min(e) | AggregateExpr::Max(e) => expression(e, &input),
+                            AggregateExpr::MinBy(e) | AggregateExpr::MaxBy(e) => {
+                                expression(e, &input)
+                            }
                             _ => OutputType::Unknown,
                         };
                         (a.output_name(), width)
@@ -487,6 +493,17 @@ mod tests {
         output_types_with_source_widths,
     };
     use crate::logical_plan::trino_logical_plan;
+
+    #[test]
+    fn keyed_value_bounds() {
+        let sql = "SELECT g,min_by(v,k) AS lo,max_by(v,k) AS hi FROM (VALUES (1,'a',2),(1,'b',1),(2,'c',3),(2,'d',NULL)) t(g,v,k) GROUP BY g ORDER BY g";
+        let plan = trino_logical_plan(sql, &[], &Default::default(), false).unwrap();
+        assert_eq!(
+            output_bounds(&plan),
+            vec![None, Some(1), Some(1)],
+            "{plan:?}"
+        );
+    }
 
     #[test]
     fn declared_width_follows_the_relation_and_counts_unicode_scalars() {

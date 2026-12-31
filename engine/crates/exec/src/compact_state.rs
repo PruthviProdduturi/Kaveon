@@ -177,6 +177,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                     out.push(u8::from(*value));
                 }
             }
+            AggregateState::Keyed(state) => {
+                out.push(state.tag());
+                payload(out, &state.encode()?)?;
+            }
             AggregateState::Regression(state) => {
                 out.push(if state.intercept {
                     STATE_INTERCEPT
@@ -438,6 +442,9 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                         m2,
                     }
                 }
+            }
+            STATE_MIN_BY | STATE_MAX_BY => {
+                AggregateState::Keyed(KeyedExtreme::decode(input.payload()?, tag)?)
             }
             STATE_SLOPE | STATE_INTERCEPT => AggregateState::Regression(RegressionState::decode(
                 &input.fixed::<40>()?,

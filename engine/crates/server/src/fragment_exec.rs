@@ -2011,6 +2011,8 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseAnd => (AggFunc::BitwiseAnd, false),
                 AggregateFunction::BitwiseOr => (AggFunc::BitwiseOr, false),
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
+                AggregateFunction::MinBy => (AggFunc::MinBy, false),
+                AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
                 AggregateFunction::RegrSlope => (AggFunc::RegrSlope, false),
                 AggregateFunction::RegrIntercept => (AggFunc::RegrIntercept, false),
                 AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),

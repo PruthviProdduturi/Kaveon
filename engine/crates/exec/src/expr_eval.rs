@@ -10049,32 +10049,45 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
-        "__KAVEON_REGRESSION_PAIR" => {
-            if !(2..=3).contains(&args.len())
-                || !args[..2]
-                    .iter()
-                    .all(|a| a.data_type().is_numeric() || a.data_type() == &DataType::Null)
-            {
-                return Err(KaveonError::Execution(
-                    "regression requires two numeric expressions".into(),
-                ));
-            }
-            let dtype = if args[..2]
-                .iter()
-                .any(|a| a.data_type() == &DataType::Float64)
-            {
-                DataType::Float64
+        "__KAVEON_REGRESSION_PAIR" | "__KAVEON_EXTREME_PAIR" => {
+            let (fields, values) = if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR") {
+                if !(2..=3).contains(&args.len()) {
+                    return Err(KaveonError::Execution("expected a value and key".into()));
+                }
+                let fields = ["value", "key"]
+                    .into_iter()
+                    .zip(args)
+                    .map(|(n, a)| Arc::new(Field::new(n, a.data_type().clone(), true)))
+                    .collect::<Vec<_>>();
+                (fields, args[..2].to_vec())
             } else {
-                DataType::Float32
+                if !(2..=3).contains(&args.len())
+                    || !args[..2]
+                        .iter()
+                        .all(|a| a.data_type().is_numeric() || a.data_type() == &DataType::Null)
+                {
+                    return Err(KaveonError::Execution(
+                        "regression requires two numeric expressions".into(),
+                    ));
+                }
+                let dtype = if args[..2]
+                    .iter()
+                    .any(|a| a.data_type() == &DataType::Float64)
+                {
+                    DataType::Float64
+                } else {
+                    DataType::Float32
+                };
+                let fields = vec![
+                    Arc::new(Field::new("y", dtype.clone(), true)),
+                    Arc::new(Field::new("x", dtype.clone(), true)),
+                ];
+                let values = args[..2]
+                    .iter()
+                    .map(|a| compute::cast(a, &dtype))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                (fields, values)
             };
-            let fields = vec![
-                Arc::new(Field::new("y", dtype.clone(), true)),
-                Arc::new(Field::new("x", dtype.clone(), true)),
-            ];
-            let values = args[..2]
-                .iter()
-                .map(|a| compute::cast(a, &dtype))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
             let mask = args
                 .get(2)
                 .map(|a| {

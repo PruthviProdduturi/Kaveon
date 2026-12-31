@@ -1714,6 +1714,8 @@ impl Binder<'_> {
             AggregateExpr::BitwiseXor(expr) => {
                 AggregateExpr::BitwiseXor(self.bind_expr(expr, scope, None)?)
             }
+            AggregateExpr::MinBy(expr) => AggregateExpr::MinBy(self.bind_expr(expr, scope, None)?),
+            AggregateExpr::MaxBy(expr) => AggregateExpr::MaxBy(self.bind_expr(expr, scope, None)?),
             AggregateExpr::RegrSlope(expr) => {
                 AggregateExpr::RegrSlope(self.bind_expr(expr, scope, None)?)
             }

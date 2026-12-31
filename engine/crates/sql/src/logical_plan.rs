@@ -112,6 +112,8 @@ pub enum AggregateExpr {
     BitwiseAnd(Expr),
     BitwiseOr(Expr),
     BitwiseXor(Expr),
+    MinBy(Expr),
+    MaxBy(Expr),
     RegrSlope(Expr),
     RegrIntercept(Expr),
     BoolAnd(Expr),
@@ -161,6 +163,8 @@ impl AggregateExpr {
             Self::BitwiseAnd(_) => "BITWISE_AND_AGG",
             Self::BitwiseOr(_) => "BITWISE_OR_AGG",
             Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
+            Self::MinBy(_) => "MIN_BY",
+            Self::MaxBy(_) => "MAX_BY",
             Self::RegrSlope(_) => "REGR_SLOPE",
             Self::RegrIntercept(_) => "REGR_INTERCEPT",
             Self::BoolAnd(_) => "BOOL_AND",
@@ -191,6 +195,8 @@ impl AggregateExpr {
             | Self::BitwiseAnd(expr)
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
+            | Self::MinBy(expr)
+            | Self::MaxBy(expr)
             | Self::RegrSlope(expr)
             | Self::RegrIntercept(expr)
             | Self::BoolAnd(expr)
@@ -220,6 +226,8 @@ impl AggregateExpr {
             | Self::BitwiseAnd(expr)
             | Self::BitwiseOr(expr)
             | Self::BitwiseXor(expr)
+            | Self::MinBy(expr)
+            | Self::MaxBy(expr)
             | Self::RegrSlope(expr)
             | Self::RegrIntercept(expr)
             | Self::BoolAnd(expr)
@@ -7097,8 +7105,11 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         None
     };
 
-    if matches!(name.as_str(), "REGR_SLOPE" | "REGR_INTERCEPT") {
-        args = vec![regression_argument(func)?];
+    if matches!(
+        name.as_str(),
+        "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+    ) {
+        args = vec![paired_argument(func, &name)?];
     }
 
     // Trino's COUNT_IF(predicate) is COUNT(*) FILTER (WHERE predicate).
@@ -7129,7 +7140,10 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
 
     if let Some(filter) = &func.filter
         && !is_count_if
-        && !matches!(name.as_str(), "REGR_SLOPE" | "REGR_INTERCEPT")
+        && !matches!(
+            name.as_str(),
+            "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+        )
     {
         if !is_aggregate_function(&name) {
             return Err(sql_err(format!(
@@ -7767,29 +7781,34 @@ fn normalize_tsql_time_literal(value: &str, style: u32) -> Option<String> {
 /// semantics unchanged: rows that fail the predicate contribute NULL, while
 /// COUNT(*) receives a non-null constant only when the predicate is true.
 /// Carry both inputs through the same projection, partition and filter mask.
-fn regression_argument(func: &ast::Function) -> Result<Expr> {
+fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
     let ast::FunctionArguments::List(list) = &func.args else {
-        return Err(sql_err("regression requires two arguments"));
+        return Err(sql_err("paired aggregate requires two arguments"));
     };
     if func.over.is_some()
         || list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct)
         || !list.clauses.is_empty()
     {
         return Err(sql_err(
-            "window, DISTINCT and ordered regression are unsupported",
+            "window, DISTINCT and ordered paired aggregates are unsupported",
         ));
     }
     let mut pair = argument_expressions(func)
         .map(ast_expr_to_expr)
         .collect::<Result<Vec<_>>>()?;
     if list.args.len() != 2 || pair.len() != 2 {
-        return Err(sql_err("regression requires two arguments"));
+        return Err(sql_err("paired aggregate requires two arguments"));
     }
     if let Some(filter) = &func.filter {
         pair.push(ast_expr_to_expr(filter)?);
     }
     Ok(Expr::Function {
-        name: "__KAVEON_REGRESSION_PAIR".into(),
+        name: if matches!(name, "MIN_BY" | "MAX_BY") {
+            "__KAVEON_EXTREME_PAIR"
+        } else {
+            "__KAVEON_REGRESSION_PAIR"
+        }
+        .into(),
         args: pair,
     })
 }
@@ -8208,8 +8227,11 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         when_then: vec![(condition, Expr::Literal(ScalarValue::Int64(1)))],
                         else_expr: Some(Box::new(Expr::Literal(ScalarValue::Null))),
                     }
-                } else if matches!(name.as_str(), "REGR_SLOPE" | "REGR_INTERCEPT") {
-                    regression_argument(func)?
+                } else if matches!(
+                    name.as_str(),
+                    "MIN_BY" | "MAX_BY" | "REGR_SLOPE" | "REGR_INTERCEPT"
+                ) {
+                    paired_argument(func, &name)?
                 } else if name == "ARRAY_AGG" {
                     arg
                 } else if let Some(filter) = &func.filter {
@@ -8317,6 +8339,8 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BITWISE_AND_AGG" => AggregateExpr::BitwiseAnd(arg),
                     "BITWISE_OR_AGG" => AggregateExpr::BitwiseOr(arg),
                     "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
+                    "MIN_BY" => AggregateExpr::MinBy(arg),
+                    "MAX_BY" => AggregateExpr::MaxBy(arg),
                     "REGR_SLOPE" => AggregateExpr::RegrSlope(arg),
                     "REGR_INTERCEPT" => AggregateExpr::RegrIntercept(arg),
                     "BOOL_AND" => AggregateExpr::BoolAnd(arg),

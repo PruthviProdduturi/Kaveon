@@ -1,0 +1,82 @@
+[
+  {
+    "name": "keyed extrema integer 0",
+    "sql": "SELECT min_by(CAST(v AS integer),k) AS lo, max_by(CAST(v AS integer),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema integer 1",
+    "sql": "SELECT min_by(CAST(v AS integer),k) AS lo, max_by(CAST(v AS integer),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema bigint 0",
+    "sql": "SELECT min_by(CAST(v AS bigint),k) AS lo, max_by(CAST(v AS bigint),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema bigint 1",
+    "sql": "SELECT min_by(CAST(v AS bigint),k) AS lo, max_by(CAST(v AS bigint),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema real 0",
+    "sql": "SELECT min_by(CAST(v AS real),k) AS lo, max_by(CAST(v AS real),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema real 1",
+    "sql": "SELECT min_by(CAST(v AS real),k) AS lo, max_by(CAST(v AS real),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema double 0",
+    "sql": "SELECT min_by(CAST(v AS double),k) AS lo, max_by(CAST(v AS double),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema double 1",
+    "sql": "SELECT min_by(CAST(v AS double),k) AS lo, max_by(CAST(v AS double),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema decimal(10,2) 0",
+    "sql": "SELECT min_by(CAST(v AS decimal(10,2)),k) AS lo, max_by(CAST(v AS decimal(10,2)),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema decimal(10,2) 1",
+    "sql": "SELECT min_by(CAST(v AS decimal(10,2)),k) AS lo, max_by(CAST(v AS decimal(10,2)),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema varchar 0",
+    "sql": "SELECT min_by(CAST(v AS varchar),k) AS lo, max_by(CAST(v AS varchar),k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema varchar 1",
+    "sql": "SELECT min_by(CAST(v AS varchar),k) AS lo, max_by(CAST(v AS varchar),k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema boolean 0",
+    "sql": "SELECT min_by(v > 2,k) AS lo, max_by(v > 2,k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema boolean 1",
+    "sql": "SELECT min_by(v > 2,k) AS lo, max_by(v > 2,k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema date 0",
+    "sql": "SELECT min_by(CASE WHEN v IS NULL THEN CAST(NULL AS date) ELSE DATE '2026-01-01' END,k) AS lo, max_by(CASE WHEN v IS NULL THEN CAST(NULL AS date) ELSE DATE '2026-01-01' END,k) AS hi FROM (VALUES (2,3),(4,1),(NULL,5),(6,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema date 1",
+    "sql": "SELECT min_by(CASE WHEN v IS NULL THEN CAST(NULL AS date) ELSE DATE '2026-01-01' END,k) AS lo, max_by(CASE WHEN v IS NULL THEN CAST(NULL AS date) ELSE DATE '2026-01-01' END,k) AS hi FROM (VALUES (4,NULL),(NULL,NULL)) t(v,k)"
+  },
+  {
+    "name": "keyed extrema grouped or filtered 0",
+    "sql": "SELECT g,min_by(v,k) AS lo,max_by(v,k) AS hi FROM (VALUES (1,'a',2),(1,'b',1),(2,'c',3),(2,'d',NULL)) t(g,v,k) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "keyed extrema grouped or filtered 1",
+    "sql": "SELECT min_by(v,k) FILTER (WHERE v<>1) AS lo, max_by(v,k) FILTER (WHERE v<>2) AS hi FROM (VALUES (1,'a'),(2,'b')) t(v,k)"
+  },
+  {
+    "name": "keyed extrema grouped or filtered 2",
+    "sql": "SELECT min_by(v,k) AS lo,max_by(v,k) AS hi FROM (VALUES (1,1)) t(v,k) WHERE v=2"
+  },
+  {
+    "name": "keyed extrema grouped or filtered 3",
+    "sql": "SELECT min_by(v,CAST(k AS real)) AS lo,max_by(v,CAST(k AS real)) AS hi FROM (VALUES (3,2),(4,11)) t(v,k)"
+  }
+]
