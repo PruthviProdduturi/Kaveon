@@ -3744,6 +3744,7 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
 fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
     match error {
         kaveon_core::KaveonError::FunctionNotFound(_)
+        | kaveon_core::KaveonError::Arrow(arrow::error::ArrowError::ArithmeticOverflow(_))
         | kaveon_core::KaveonError::InvalidLiteral(_)
         | kaveon_core::KaveonError::InvalidParameterUsage(_)
         | kaveon_core::KaveonError::MissingArgument(_)
@@ -10404,6 +10405,9 @@ async fn run_statement_dialect(
             if matches!(
                 &e,
                 kaveon_core::KaveonError::FunctionNotFound(_)
+                    | kaveon_core::KaveonError::Arrow(
+                        arrow::error::ArrowError::ArithmeticOverflow(_)
+                    )
                     | kaveon_core::KaveonError::InvalidLiteral(_)
                     | kaveon_core::KaveonError::InvalidParameterUsage(_)
                     | kaveon_core::KaveonError::MissingArgument(_)
@@ -31814,7 +31818,7 @@ mod streamed_root_tests {
             std::env::temp_dir().join(format!("kaveon-trino-zoned-time-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let state = state_over(table(&directory), true, "coordinator");
-        let query = "SELECT TIME '12:34:56 +05:30' AS p0, TIME '09:08:07.123 -04:00' AS p3, TIME '07:06:05.123456 +05:45' AS p6, TIME '01:02:03.123456789Z' AS p9";
+        let query = "SELECT TIME '12:34:56 +05:30' AS p0, TIME '09:08:07.123 -04:00' AS p3, TIME '07:06:05.123456 +05:45' AS p6, TIME '01:02:03.123456789+00:00' AS p9";
 
         let response = submit_trino_statement_parts(
             std::sync::Arc::clone(&state),

@@ -1,0 +1,110 @@
+[
+  {
+    "name": "time zone east",
+    "sql": "SELECT timezone(TIME '12:34:56.123+05:30') AS probe"
+  },
+  {
+    "name": "time zone west",
+    "sql": "SELECT timezone(TIME '12:34:56-03:30') AS probe"
+  },
+  {
+    "name": "time zone zero",
+    "sql": "SELECT timezone(TIME '00:00:00+00:00') AS probe"
+  },
+  {
+    "name": "time zone negzero",
+    "sql": "SELECT timezone(TIME '00:00:00-00:00') AS probe"
+  },
+  {
+    "name": "time zone no zone",
+    "sql": "SELECT timezone(TIME '00:00:00') AS probe"
+  },
+  {
+    "name": "time zone text",
+    "sql": "SELECT timezone('00:00:00+01:00') AS probe"
+  },
+  {
+    "name": "time zone utc",
+    "sql": "SELECT timezone(TIME '12:00:00Z') AS probe"
+  },
+  {
+    "name": "time zone hour",
+    "sql": "SELECT timezone(TIME '00:20:00+14:00') AS probe"
+  },
+  {
+    "name": "time zone null",
+    "sql": "SELECT timezone(CAST(NULL AS TIME WITH TIME ZONE)) AS probe"
+  },
+  {
+    "name": "time zone column",
+    "sql": "SELECT timezone(v) AS probe FROM (VALUES (TIME '13:00:00+01:00'), (TIME '14:00:00-08:00'),(NULL)) t(v) ORDER BY 1"
+  },
+  {
+    "name": "time zone varchar column",
+    "sql": "SELECT timezone(v) AS probe FROM (VALUES ('13:00:00+01:00')) t(v)"
+  },
+  {
+    "name": "time zone session timestamp",
+    "sql": "SELECT timezone(TIMESTAMP '2026-03-11 12:30:00') AS probe"
+  },
+  {
+    "name": "time zone offset predicate",
+    "sql": "SELECT count(*) AS n FROM (VALUES (TIME '13:00:00+01:00'),(TIME '14:00:00-08:00')) t(v) WHERE timezone(v)='+01:00'"
+  },
+  {
+    "name": "time zone derived alias",
+    "sql": "SELECT timezone(x) AS probe FROM (SELECT TIME '02:03:04+05:45' AS x) t"
+  },
+  {
+    "name": "time zone time with gap",
+    "sql": "SELECT timezone(TIME '00:00:01.000 -00:30') AS probe"
+  },
+  {
+    "name": "time zone invalid offset",
+    "sql": "SELECT timezone(TIME '12:00:00+15:00') AS probe"
+  },
+  {
+    "name": "time zone short",
+    "sql": "SELECT timezone(TIME '1:2:3+01:30') AS probe"
+  },
+  {
+    "name": "time zone minute",
+    "sql": "SELECT timezone(TIME '10:20+05:30') AS probe"
+  },
+  {
+    "name": "time zone offset width",
+    "sql": "SELECT timezone(TIME '11:00:00+1:00') AS probe"
+  },
+  {
+    "name": "time zone edge invalid",
+    "sql": "SELECT timezone(TIME '00:00:00+14:01') AS probe"
+  },
+  {
+    "name": "time zone picoseconds",
+    "sql": "SELECT timezone(TIME '23:59:59.123456789012+05:45') AS probe"
+  },
+  {
+    "name": "time zone precision error",
+    "sql": "SELECT timezone(TIME '00:00:00.1234567890123+01:00') AS probe"
+  },
+  {
+    "name": "time zone invalid minute",
+    "sql": "SELECT timezone(TIME '00:00:00+00:60') AS probe"
+  },
+  {
+    "name": "time zone invalid hour",
+    "sql": "SELECT timezone(TIME '25:00:00+01:00') AS probe"
+  },
+  {
+    "name": "time zone zone name",
+    "sql": "SELECT timezone(TIME '11:22:33 UTC') AS probe"
+  },
+  {
+    "name": "time zone left edge",
+    "sql": "SELECT timezone(TIME '00:00:00-14:00') AS probe"
+  },
+  {
+    "name": "time zone negative hour",
+    "sql": "SELECT timezone(TIME '-1:01:03+02:00') AS probe"
+  }
+]

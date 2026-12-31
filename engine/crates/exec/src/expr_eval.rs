@@ -16247,6 +16247,71 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "DATE_PARSE" | "TO_DATE" | "TO_TIMESTAMP" | "FORMAT_DATETIME" => {
             date_patterns::evaluate(&upper, args, num_rows)
         }
+        "__KAVEON_TIME_OFFSET" => {
+            check_arity(name, args, 1)?;
+            let offsets = (0..num_rows)
+                .map(|row| {
+                    let Some(text) = text_value(&args[0], row)? else {
+                        return Ok(None);
+                    };
+                    let (_, label, offset) = zoned_clock(text)?;
+                    Ok(Some(if offset == 0 {
+                        "+00:00".to_string()
+                    } else {
+                        label
+                    }))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(StringArray::from(offsets)))
+        }
+        "__KAVEON_SESSION_TIMEZONE" => {
+            check_arity(name, args, 3)?;
+            if matches!(args[0].data_type(), DataType::Timestamp(_, Some(_))) {
+                return eval_scalar_function("TIMEZONE", &args[..1], num_rows);
+            }
+            if !matches!(
+                args[0].data_type(),
+                DataType::Time64(_) | DataType::Time32(_) | DataType::Timestamp(_, None)
+            ) {
+                return Err(KaveonError::FunctionNotFound(
+                    "timezone requires TIME or TIMESTAMP".into(),
+                ));
+            }
+            if num_rows == 0 {
+                return Ok(Arc::new(StringArray::from(Vec::<String>::new())));
+            }
+            let zone = text_value(&args[1], 0)?.ok_or_else(|| {
+                KaveonError::InvalidFunctionArgument("missing session zone".into())
+            })?;
+            let (label, iana, fixed) = timezone_identity(zone)?;
+            let result = if matches!(args[0].data_type(), DataType::Timestamp(..)) {
+                label
+            } else {
+                let offset = if let Some(tz) = iana {
+                    let clock = args[2]
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .ok_or_else(|| {
+                            KaveonError::InvalidFunctionArgument("missing session instant".into())
+                        })?;
+                    let utc = chrono::DateTime::from_timestamp_micros(clock.value(0)).ok_or_else(
+                        || KaveonError::InvalidFunctionArgument("invalid session instant".into()),
+                    )?;
+                    i64::from(utc.with_timezone(&tz).offset().fix().local_minus_utc()) / 60
+                } else {
+                    fixed / 60_000_000
+                };
+                format!(
+                    "{}{:02}:{:02}",
+                    if offset < 0 { '-' } else { '+' },
+                    offset.abs() / 60,
+                    offset.abs() % 60
+                )
+            };
+            Ok(Arc::new(StringArray::from_iter((0..num_rows).map(|row| {
+                args[0].is_valid(row).then_some(result.as_str())
+            }))))
+        }
         "TIMEZONE" => {
             check_arity(name, args, 1)?;
             let DataType::Timestamp(_, Some(zone)) = args[0].data_type() else {
@@ -22092,6 +22157,26 @@ mod tests {
         let values: ArrayRef = Arc::new(StringArray::from(vec!["LINESTRING (0 x, 1 1)"]));
         let error = eval_scalar_function("ST_GeometryFromText", &[values], 1).unwrap_err();
         assert!(matches!(error, KaveonError::InvalidFunctionArgument(_)));
+    }
+
+    #[test]
+    fn session_timezone_uses_statement_instant_and_preserves_nulls() {
+        let clock: ArrayRef = Arc::new(Time64MicrosecondArray::from(vec![Some(0), None]));
+        for (zone, instant, expected) in [
+            ("America/Los_Angeles", 1704067200000000_i64, "-08:00"),
+            ("America/Los_Angeles", 1719792000000000, "-07:00"),
+            ("Asia/Kathmandu", 1719792000000000, "+05:45"),
+            ("-00:30", 1719792000000000, "-00:30"),
+        ] {
+            let args: Vec<ArrayRef> = vec![
+                clock.clone(),
+                Arc::new(StringArray::from(vec![zone; 2])),
+                Arc::new(Int64Array::from(vec![instant; 2])),
+            ];
+            let offsets = eval_scalar_function("__KAVEON_SESSION_TIMEZONE", &args, 2).unwrap();
+            assert_eq!(offsets.as_string::<i32>().value(0), expected);
+            assert!(offsets.is_null(1));
+        }
     }
 
     #[test]
