@@ -13665,7 +13665,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 ))),
             }
         }
-        "SLICE" => {
+        "SLICE" | "__KAVEON_TOP_N" => {
             check_arity(name, args, 3)?;
             let starts = compute::cast(&args[1], &DataType::Int64)?;
             let lengths = compute::cast(&args[2], &DataType::Int64)?;
@@ -13673,6 +13673,15 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 starts.as_primitive::<Int64Type>(),
                 lengths.as_primitive::<Int64Type>(),
             );
+            if name.eq_ignore_ascii_case("__KAVEON_TOP_N")
+                && lengths.iter().enumerate().any(|(i, n)| {
+                    args[0].is_valid(i) && n.is_some_and(|n| !(1..=10000).contains(&n))
+                })
+            {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "top-N count must be between 1 and 10000".into(),
+                ));
+            }
             if let Some(list) = args[0].as_any().downcast_ref::<ListArray>() {
                 slice_by_length(list, starts, lengths)
             } else if let Some(list) = args[0].as_any().downcast_ref::<LargeListArray>() {

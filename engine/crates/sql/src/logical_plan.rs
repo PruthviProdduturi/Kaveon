@@ -787,7 +787,7 @@ fn lower(sql: &str, outer_references: bool, approximate: bool) -> Result<Logical
 }
 
 fn lower_statements(
-    stmts: Vec<ast::Statement>,
+    mut stmts: Vec<ast::Statement>,
     outer_references: bool,
     approximate: bool,
 ) -> Result<LogicalPlan> {
@@ -797,6 +797,14 @@ fn lower_statements(
     }
     if stmts.len() > 1 {
         return Err(sql_err("only single statements are supported"));
+    }
+    if let ControlFlow::Break(err) =
+        visit_expressions_mut(&mut stmts, |expr| match lower_top_n(expr) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(err) => ControlFlow::Break(err),
+        })
+    {
+        return Err(err);
     }
     match &stmts[0] {
         ast::Statement::Query(query) => query_to_plan(
@@ -809,6 +817,100 @@ fn lower_statements(
         ),
         _ => Err(sql_err("only SELECT queries are supported")),
     }
+}
+
+// Keep the count outside the aggregate so it applies once after partial
+// states merge. MIN_BY/MAX_BY discard null keys but retain null payloads.
+fn lower_top_n(expr: &mut ast::Expr) -> Result<()> {
+    use ast::{Expr as E, FunctionArg, FunctionArgExpr, FunctionArguments};
+    let E::Function(call) = expr else {
+        return Ok(());
+    };
+    let FunctionArguments::List(list) = &call.args else {
+        return Ok(());
+    };
+    let name = call.name.to_string().to_ascii_uppercase();
+    let keyed = match name.as_str() {
+        "MIN" | "MAX" => false,
+        "MIN_BY" | "MAX_BY" => true,
+        _ => return Ok(()),
+    };
+    if list.args.len() == 1 + usize::from(keyed) {
+        return Ok(());
+    }
+    if list.args.len() != 2 + usize::from(keyed)
+        || call.over.is_some()
+        || !list.clauses.is_empty()
+        || !call.within_group.is_empty()
+        || (keyed && list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct))
+    {
+        return Err(sql_err("unsupported top-N aggregate arguments"));
+    }
+    let args = argument_expressions(call).cloned().collect::<Vec<_>>();
+    if args.len() != list.args.len() {
+        return Err(sql_err("expected top-N value expressions"));
+    }
+    let key = &args[usize::from(keyed)];
+    if !matches!(key, E::Identifier(_) | E::CompoundIdentifier(_)) {
+        return Err(sql_err("project the top-N sort key as a column first"));
+    }
+    let count = args.last().unwrap();
+    fn literal_count(e: &E) -> bool {
+        match e {
+            E::Value(ast::Value::Number(s, _)) => s.parse::<i64>().is_ok(),
+            E::Value(ast::Value::Null) => true,
+            E::UnaryOp {
+                op: ast::UnaryOperator::Minus | ast::UnaryOperator::Plus,
+                expr,
+            }
+            | E::Nested(expr)
+            | E::Cast {
+                data_type:
+                    ast::DataType::BigInt(_) | ast::DataType::Integer(_) | ast::DataType::Int(_),
+                expr,
+                ..
+            } => literal_count(expr),
+            _ => false,
+        }
+    }
+    if !literal_count(count) {
+        return Err(sql_err("top-N count requires a constant integer"));
+    }
+    let arg = |e| FunctionArg::Unnamed(FunctionArgExpr::Expr(e));
+    let mut ordered = call.clone();
+    ordered.name = ast::ObjectName(vec![ast::Ident::new("ARRAY_AGG")]);
+    ordered.args = FunctionArguments::List(ast::FunctionArgumentList {
+        duplicate_treatment: list.duplicate_treatment,
+        args: vec![arg(args[0].clone())],
+        clauses: vec![ast::FunctionArgumentClause::OrderBy(vec![
+            ast::OrderByExpr {
+                expr: key.clone(),
+                asc: Some(name.starts_with("MIN")),
+                nulls_first: Some(false),
+                with_fill: None,
+            },
+        ])],
+    });
+    let valid = Box::new(E::IsNotNull(Box::new(key.clone())));
+    ordered.filter = Some(match call.filter.take() {
+        Some(left) => Box::new(E::BinaryOp {
+            left,
+            op: ast::BinaryOperator::And,
+            right: valid,
+        }),
+        None => valid,
+    });
+    call.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_TOP_N")]);
+    call.args = FunctionArguments::List(ast::FunctionArgumentList {
+        duplicate_treatment: None,
+        clauses: vec![],
+        args: vec![
+            arg(E::Function(ordered)),
+            arg(E::Value(ast::Value::Number("1".into(), false))),
+            arg(count.clone()),
+        ],
+    });
+    Ok(())
 }
 
 fn bind_parameters(
@@ -7945,6 +8047,11 @@ fn aggregate_filter_expr(name: &str, argument: Expr, filter: &ast::Expr) -> Resu
 fn supported_array_agg_filter(expr: &Expr) -> bool {
     match expr {
         Expr::Column(_) | Expr::Literal(ScalarValue::Bool(_)) => true,
+        Expr::Literal(ScalarValue::Int64(_)) => true,
+        Expr::Cast {
+            data_type: CastTarget::Int32,
+            expr,
+        } => matches!(expr.as_ref(), Expr::Literal(ScalarValue::Int64(_))),
         Expr::BinaryOp {
             left,
             op:

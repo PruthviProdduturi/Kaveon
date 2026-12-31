@@ -219,6 +219,7 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                     _ => OutputType::Unknown,
                 },
                 ("SOUNDEX", [_]) => OutputType::Varchar(Some(4)),
+                ("__KAVEON_TOP_N" | "SLICE", [source, _, _]) => expression(source, input),
                 ("SPLIT" | "REGEXP_SPLIT", [source, ..]) => {
                     OutputType::Array(Box::new(expression(source, input)))
                 }
@@ -431,6 +432,9 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                     .chain(aggregates.iter().map(|a| {
                         let width = match a {
                             AggregateExpr::Min(e) | AggregateExpr::Max(e) => expression(e, &input),
+                            AggregateExpr::ArrayAgg { expr, .. } => {
+                                OutputType::Array(Box::new(expression(expr, &input)))
+                            }
                             AggregateExpr::MinBy(e) | AggregateExpr::MaxBy(e) => {
                                 expression(e, &input)
                             }
@@ -532,6 +536,25 @@ pub fn output_bounds_with_source_widths(
         .collect()
 }
 
+/// Preserve bounded text through scalar and array projections for protocol
+/// descriptions, including an empty result where no values can be sampled.
+pub fn bounded_text_types(
+    plan: &LogicalPlan,
+    source_widths: &SourceColumnWidths,
+) -> Vec<Option<String>> {
+    schema(plan, Some(source_widths))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, ty)| match &ty {
+            OutputType::Varchar(Some(_)) => ty.trino_type(),
+            OutputType::Array(item) if matches!(item.as_ref(), OutputType::Varchar(Some(_))) => {
+                ty.trino_type()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Per-output Trino types for expressions whose logical type cannot be
 /// recovered from Arrow alone. Currently this preserves explicit fixed-width
 /// CHAR values, including their nested use in ARRAY, MAP, ROW, and UNION.
@@ -555,6 +578,22 @@ mod tests {
         output_types_with_source_widths,
     };
     use crate::logical_plan::trino_logical_plan;
+
+    #[test]
+    fn top_n_retains_bounded_text() {
+        let plan = trino_logical_plan(
+            "SELECT max(v,2) AS probe FROM (VALUES ('b'),('z'),(NULL),('a')) t(v)",
+            &[],
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            super::bounded_text_types(&plan, &Default::default()),
+            vec![Some("array(varchar(1))".into())],
+            "{plan:?}"
+        );
+    }
 
     #[test]
     fn keyed_value_bounds() {
