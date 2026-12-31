@@ -174,6 +174,9 @@ pub enum AggFunc {
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
+    Histogram,
+    MinBy,
+    MaxBy,
     RegrSlope,
     RegrIntercept,
     BoolAnd,
@@ -299,6 +302,9 @@ impl AggExpr {
             AggFunc::BitwiseAnd => "bitwise_and_agg",
             AggFunc::BitwiseOr => "bitwise_or_agg",
             AggFunc::BitwiseXor => "bitwise_xor_agg",
+            AggFunc::Histogram => "histogram",
+            AggFunc::MinBy => "min_by",
+            AggFunc::MaxBy => "max_by",
             AggFunc::RegrSlope => "regr_slope",
             AggFunc::RegrIntercept => "regr_intercept",
             AggFunc::BoolAnd => "bool_and",
@@ -408,6 +414,8 @@ pub enum AggregateState {
     Count(u64),
     Min(Option<f64>),
     Max(Option<f64>),
+    Histogram(Histogram),
+    Keyed(KeyedExtreme),
     Regression(RegressionState),
     BitwiseAnd(Option<i64>),
     BitwiseOr(Option<i64>),
@@ -510,6 +518,28 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
     aggregates
         .iter()
         .map(|agg| {
+            if agg.func == AggFunc::Histogram {
+                let key = execution_data_type(input.field_with_name(&agg.column)?.data_type());
+                if !array_agg_scalar_type(&key) {
+                    return Err(exec_err(format!("unsupported histogram key: {key}")));
+                }
+                return Ok(histogram_type(key));
+            }
+            if matches!(agg.func, AggFunc::MinBy | AggFunc::MaxBy) {
+                if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
+                    && fields.len() == 2
+                    && fields.iter().enumerate().all(|(i, f)| {
+                        (i == 1 && f.data_type() == &DataType::Null)
+                            || array_agg_scalar_type(&execution_data_type(f.data_type()))
+                            || matches!(f.data_type(), DataType::Date32 | DataType::Float32)
+                    })
+                {
+                    return Ok(execution_data_type(fields[0].data_type()));
+                }
+                return Err(exec_err(
+                    "MIN_BY/MAX_BY requires a supported value and order key",
+                ));
+            }
             if matches!(agg.func, AggFunc::RegrSlope | AggFunc::RegrIntercept) {
                 let field = input.field_with_name(&agg.column)?;
                 if let DataType::Struct(fields) = field.data_type()
@@ -650,6 +680,7 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinalAggregateValue {
+    Histogram(Vec<(AggregateValue, i64)>),
     Count(u64),
     Numeric(Option<f64>),
     Boolean(Option<bool>),
@@ -747,6 +778,12 @@ pub struct FinalizedAggregateGroup {
 
 impl AggregateState {
     pub fn new_typed(expression: &AggExpr, output_type: &DataType) -> Self {
+        if matches!(expression.func, AggFunc::MinBy | AggFunc::MaxBy) {
+            return Self::Keyed(KeyedExtreme::new(
+                expression.func == AggFunc::MaxBy,
+                output_type,
+            ));
+        }
         if matches!(expression.func, AggFunc::ArrayAgg) {
             return Self::new(expression);
         }
@@ -936,6 +973,10 @@ impl AggregateState {
     }
     pub fn integer_result(&self) -> Result<Option<i128>> {
         match self {
+            Self::Keyed(k) => match k.result()? {
+                FinalAggregateValue::Integer(value) => Ok(value),
+                _ => Err(exec_err("keyed result type mismatch")),
+            },
             Self::Count(_) | Self::CountDistinct(_) => Ok(Some(i128::from(self.count_result()?))),
             Self::IntegerSum { sum, count } => Ok((*count > 0).then_some(*sum)),
             Self::BitwiseAnd(value) => Ok(value.map(i128::from)),
@@ -965,6 +1006,10 @@ impl AggregateState {
             (AggFunc::Count, false) => Self::Count(0),
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
+            (AggFunc::Histogram, false) => Self::Histogram(Histogram::default()),
+            (AggFunc::MinBy | AggFunc::MaxBy, false) => {
+                Self::new_typed(expression, &DataType::Float64)
+            }
             (AggFunc::RegrSlope | AggFunc::RegrIntercept, false) => {
                 Self::Regression(RegressionState {
                     intercept: expression.func == AggFunc::RegrIntercept,
@@ -1666,6 +1711,8 @@ impl AggregateState {
                     .checked_add(*other_count)
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
+            (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
+            (Self::Keyed(left), Self::Keyed(right)) => left.merge(right)?,
             (Self::Regression(state), Self::Regression(other)) => state.merge(other)?,
             (Self::BitwiseAnd(value), Self::BitwiseAnd(other)) => {
                 if let Some(n) = other {
@@ -2022,6 +2069,10 @@ impl AggregateState {
 
     pub fn numeric_result(&self) -> Result<Option<f64>> {
         match self {
+            Self::Keyed(k) => match k.result()? {
+                FinalAggregateValue::Numeric(value) => Ok(value),
+                _ => Err(exec_err("keyed result type mismatch")),
+            },
             Self::Regression(state) => Ok(state.result()),
             Self::Sum { sum, count } => Ok((*count > 0).then_some(*sum)),
             Self::Min(value) | Self::Max(value) => Ok(*value),
@@ -2062,6 +2113,10 @@ impl AggregateState {
 
     pub fn boolean_result(&self) -> Result<Option<bool>> {
         match self {
+            Self::Keyed(k) => match k.result()? {
+                FinalAggregateValue::Boolean(value) => Ok(value),
+                _ => Err(exec_err("keyed result type mismatch")),
+            },
             Self::BoolAnd(value) | Self::BoolOr(value) => Ok(*value),
             _ => Err(exec_err(
                 "boolean result requested from a non-boolean aggregate state",
@@ -2073,6 +2128,10 @@ impl AggregateState {
     /// bytes in base64, a column profile's JSON.
     pub fn utf8_result(&self) -> Result<Option<String>> {
         match self {
+            Self::Keyed(k) => match k.result()? {
+                FinalAggregateValue::Utf8(value) => Ok(value),
+                _ => Err(exec_err("keyed result type mismatch")),
+            },
             Self::Utf8Min(value) | Self::Utf8Max(value) => Ok(value.clone()),
             Self::StringAgg {
                 value: _value,
@@ -2374,6 +2433,12 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::Utf8Min(_) | AggregateState::Utf8Max(_)
                     if matches!(data_type, DataType::Utf8 | DataType::LargeUtf8) =>
                 {
+                    data_type.clone()
+                }
+                AggregateState::Histogram(_) if matches!(data_type, DataType::Map(_, false)) => {
+                    data_type.clone()
+                }
+                AggregateState::Keyed(state) if state.kind == KeyedExtreme::kind(data_type) => {
                     data_type.clone()
                 }
                 AggregateState::Regression(_)
@@ -2767,8 +2832,291 @@ const STATE_AVG_DISTINCT: u8 = 8;
 const STATE_BITWISE_AND_AGG: u8 = 32;
 const STATE_BITWISE_OR_AGG: u8 = 33;
 const STATE_BITWISE_XOR_AGG: u8 = 34;
+/// Partial histograms retain one counter per distinct non-null key.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Histogram(AHashMap<AggregateValue, i64>);
+impl Histogram {
+    fn add(
+        &mut self,
+        key: AggregateValue,
+        count: i64,
+        memory: Option<&OperatorMemoryAccount>,
+        reservations: &mut ReservationSlab,
+    ) -> Result<()> {
+        if key == AggregateValue::Null {
+            return Ok(());
+        }
+        if let Some(current) = self.0.get_mut(&key) {
+            *current = current
+                .checked_add(count)
+                .ok_or_else(|| exec_err("histogram count overflow"))?;
+        } else {
+            if let Some(account) = memory {
+                reservations.reserve(account, estimated_distinct_value_bytes(&key) + 8)?;
+            }
+            self.0.insert(key, count);
+        }
+        Ok(())
+    }
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        let mut unused = ReservationSlab::default();
+        for (key, count) in &other.0 {
+            self.add(key.clone(), *count, None, &mut unused)?;
+        }
+        Ok(())
+    }
+    fn pairs(&self) -> Vec<(AggregateValue, i64)> {
+        let mut pairs: Vec<_> = self.0.iter().map(|(k, n)| (k.clone(), *n)).collect();
+        pairs.sort_unstable_by(|a, b| compare_array_agg_scalar(&a.0, &b.0, true, false));
+        pairs
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for (key, n) in self.pairs() {
+            let payload = encode_aggregate_value(&key)?;
+            write_u64(&mut bytes, payload.len())?;
+            bytes.extend_from_slice(&payload);
+            bytes.extend_from_slice(&n.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+    fn decode(mut bytes: &[u8]) -> Result<Self> {
+        let mut state = Self::default();
+        while !bytes.is_empty() {
+            let (len, tail) = bytes
+                .split_first_chunk::<8>()
+                .ok_or_else(|| exec_err("truncated histogram"))?;
+            let size = usize::try_from(u64::from_le_bytes(*len))
+                .map_err(|_| exec_err("histogram key overflow"))?;
+            let (raw, rest) = tail
+                .split_at_checked(size)
+                .ok_or_else(|| exec_err("truncated histogram key"))?;
+            let key = decode_aggregate_value(raw)?;
+            let (n, tail) = rest
+                .split_first_chunk::<8>()
+                .ok_or_else(|| exec_err("truncated histogram count"))?;
+            let n = i64::from_le_bytes(*n);
+            if n <= 0 || key == AggregateValue::Null || state.0.insert(key, n).is_some() {
+                return Err(exec_err("invalid histogram entry"));
+            }
+            bytes = tail;
+        }
+        Ok(state)
+    }
+}
+
+fn histogram_type(key: DataType) -> DataType {
+    DataType::Map(
+        Arc::new(Field::new(
+            "entries",
+            DataType::Struct(
+                vec![
+                    Field::new("key", key, false),
+                    Field::new("value", DataType::Int64, true),
+                ]
+                .into(),
+            ),
+            false,
+        )),
+        false,
+    )
+}
+
+pub fn histogram_column(
+    groups: Vec<Vec<(AggregateValue, i64)>>,
+    output: &DataType,
+) -> Result<ArrayRef> {
+    let DataType::Map(entry, false) = output else {
+        return Err(exec_err("expected histogram map"));
+    };
+    let DataType::Struct(fields) = entry.data_type() else {
+        return Err(exec_err("invalid histogram entry"));
+    };
+    if fields.len() != 2 || fields[1].data_type() != &DataType::Int64 {
+        return Err(exec_err("invalid histogram schema"));
+    }
+    let mut counts = Vec::new();
+    let mut keys = Vec::with_capacity(groups.len());
+    for group in groups {
+        if group.is_empty() {
+            keys.push(None);
+            continue;
+        }
+        let mut items = Vec::with_capacity(group.len());
+        for (k, n) in group {
+            items.push(k);
+            counts.push(n);
+        }
+        keys.push(Some(items));
+    }
+    let list = array_agg_list_column(keys, fields[0].data_type())?;
+    let list = list.as_list::<i32>();
+    let entries = arrow::array::StructArray::try_new(
+        fields.clone(),
+        vec![list.values().clone(), Arc::new(Int64Array::from(counts))],
+        None,
+    )?;
+    Ok(Arc::new(arrow::array::MapArray::try_new(
+        entry.clone(),
+        list.offsets().clone(),
+        entries,
+        list.nulls().cloned(),
+        false,
+    )?))
+}
+
+const STATE_HISTOGRAM: u8 = 39;
+const STATE_MIN_BY: u8 = 37;
+const STATE_MAX_BY: u8 = 38;
 const STATE_SLOPE: u8 = 35;
 const STATE_INTERCEPT: u8 = 36;
+
+/// A key is the presence flag. SQL NULL values can still win.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyedExtreme {
+    max: bool,
+    kind: i32,
+    reserved: u64,
+    pair: [AggregateValue; 2],
+}
+impl KeyedExtreme {
+    fn kind(t: &DataType) -> i32 {
+        match t {
+            DataType::Boolean => 1,
+            DataType::Int32 | DataType::Date32 => 2,
+            DataType::Int64 => 3,
+            DataType::Float32 | DataType::Float64 => 4,
+            DataType::Utf8 => 5,
+            DataType::Decimal128(_, scale) => 256 + i32::from(*scale),
+            _ => 0,
+        }
+    }
+    fn new(max: bool, t: &DataType) -> Self {
+        Self {
+            max,
+            kind: Self::kind(t),
+            reserved: 0,
+            pair: [AggregateValue::Null, AggregateValue::Null],
+        }
+    }
+    fn tag(&self) -> u8 {
+        if self.max { STATE_MAX_BY } else { STATE_MIN_BY }
+    }
+    fn wins(&self, key: &AggregateValue) -> Result<bool> {
+        use AggregateValue::*;
+        if matches!(key, Null) {
+            return Ok(false);
+        }
+        let previous = &self.pair[0];
+        if matches!(previous, Null) {
+            return Ok(true);
+        }
+        if std::mem::discriminant(key) != std::mem::discriminant(previous) {
+            return Err(exec_err("key type mismatch"));
+        }
+        if let (Float64Bits(a), Float64Bits(b)) = (key, previous) {
+            let (a, b) = (f64::from_bits(*a), f64::from_bits(*b));
+            if a.is_nan() || b.is_nan() {
+                return Ok(b.is_nan() && !a.is_nan());
+            }
+            return Ok(if self.max { a > b } else { a < b });
+        }
+        Ok(compare_array_agg_scalar(key, previous, !self.max, false).is_lt())
+    }
+    fn read(a: &ArrayRef, row: usize) -> Result<AggregateValue> {
+        if a.data_type() == &DataType::Null || a.is_null(row) {
+            return Ok(AggregateValue::Null);
+        }
+        if matches!(a.data_type(), DataType::Float32 | DataType::Float64) {
+            return Ok(AggregateValue::Float64Bits(extract_f64(a, row)?.to_bits()));
+        }
+        Ok(extract_key(a, row).into())
+    }
+    fn add_row(
+        &mut self,
+        array: &ArrayRef,
+        row: usize,
+        memory: Option<&OperatorMemoryAccount>,
+        reservations: &mut ReservationSlab,
+    ) -> Result<()> {
+        let pair = array.as_struct();
+        if pair.is_null(row) {
+            return Ok(());
+        }
+        let key = Self::read(pair.column(1), row)?;
+        if self.wins(&key)? {
+            let next = [key, Self::read(pair.column(0), row)?];
+            let bytes = next
+                .iter()
+                .map(|v| match v {
+                    AggregateValue::Utf8(s) => s.len() as u64,
+                    _ => 0,
+                })
+                .sum::<u64>();
+            if let Some(account) = memory
+                && bytes > self.reserved
+            {
+                reservations.reserve(account, bytes - self.reserved)?;
+                self.reserved = bytes;
+            }
+            self.pair = next;
+        }
+        Ok(())
+    }
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        if self.max != other.max || self.kind != other.kind {
+            return Err(exec_err("incompatible keyed extrema"));
+        }
+        if self.wins(&other.pair[0])? {
+            self.pair.clone_from(&other.pair)
+        }
+        Ok(())
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = self.kind.to_le_bytes().to_vec();
+        encode_group_keys_into(&self.pair, &mut bytes)?;
+        Ok(bytes)
+    }
+    fn decode(bytes: &[u8], tag: u8) -> Result<Self> {
+        let Some((kind, payload)) = bytes.split_first_chunk::<4>() else {
+            return Err(exec_err("truncated keyed extreme"));
+        };
+        let pair = decode_group_keys(payload)?
+            .try_into()
+            .map_err(|_| exec_err("invalid keyed pair"))?;
+        let state = Self {
+            max: tag == STATE_MAX_BY,
+            kind: i32::from_le_bytes(*kind),
+            reserved: 0,
+            pair,
+        };
+        if state.pair[0] == AggregateValue::Null && state.pair[1] != AggregateValue::Null {
+            return Err(exec_err("value without order key"));
+        }
+        state.result()?;
+        Ok(state)
+    }
+    fn result(&self) -> Result<FinalAggregateValue> {
+        use AggregateValue::*;
+        use FinalAggregateValue as F;
+        Ok(match (self.kind, &self.pair[1]) {
+            (1, Bool(b)) => F::Boolean(Some(*b)),
+            (1, Null) => F::Boolean(None),
+            (2, Int32(n)) => F::Integer(Some(i128::from(*n))),
+            (3, Int64(n)) => F::Integer(Some(i128::from(*n))),
+            (2 | 3, Null) => F::Integer(None),
+            (4, Float64Bits(v)) => F::Numeric(Some(f64::from_bits(*v))),
+            (4, Null) => F::Numeric(None),
+            (5, Utf8(s)) => F::Utf8(Some(s.clone())),
+            (5, Null) => F::Utf8(None),
+            (k, Decimal128(v, scale)) if k == 256 + i32::from(*scale) => {
+                F::Decimal(Some(*v), *scale)
+            }
+            (k @ 128..=383, Null) => F::Decimal(None, (k - 256) as i8),
+            _ => return Err(exec_err("invalid keyed value type")),
+        })
+    }
+}
 
 /// Paired centered moments. Merging preserves the between-partition term,
 /// even when neither partition has enough observations for a slope.
@@ -2906,6 +3254,8 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                         } + u8::from(distinct.is_some()) * 4
                     }
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
+                    AggregateState::Histogram(_) => STATE_HISTOGRAM,
+                    AggregateState::Keyed(state) => state.tag(),
                     AggregateState::Regression(state) => {
                         if state.intercept {
                             STATE_INTERCEPT
@@ -3006,6 +3356,8 @@ pub fn finalize_grouped_aggregate_states(
                     } => state
                         .percentile_result()
                         .map(FinalAggregateValue::NumericList),
+                    AggregateState::Histogram(h) => Ok(FinalAggregateValue::Histogram(h.pairs())),
+                    AggregateState::Keyed(k) => k.result(),
                     AggregateState::ArrayAgg { .. } => {
                         state.array_agg_result().map(FinalAggregateValue::ArrayList)
                     }
@@ -3332,6 +3684,20 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 distinct_payloads.push(Some(encode_aggregate_value(&AggregateValue::Decimal128(
                     *sum, 0,
                 ))?));
+            }
+            AggregateState::Histogram(h) => {
+                kinds.push(STATE_HISTOGRAM);
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(h.encode()?));
+            }
+            AggregateState::Keyed(state) => {
+                kinds.push(state.tag());
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(state.encode()?));
             }
             AggregateState::Regression(state) => {
                 kinds.push(if state.intercept {
@@ -3663,6 +4029,21 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     sum: required_f64(sums, row, "sum")?,
                     count: required_u64(counts, row, "sum count")?,
                 },
+                STATE_HISTOGRAM => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing histogram state"));
+                    }
+                    AggregateState::Histogram(Histogram::decode(distinct.value(row))?)
+                }
+                STATE_MIN_BY | STATE_MAX_BY => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing keyed extreme"));
+                    }
+                    AggregateState::Keyed(KeyedExtreme::decode(
+                        distinct.value(row),
+                        kinds.value(row),
+                    )?)
+                }
                 STATE_SLOPE | STATE_INTERCEPT => {
                     if distinct.is_null(row) {
                         return Err(exec_err("missing regression state"));
@@ -4357,7 +4738,14 @@ impl HashAggregate {
                         agg.func,
                         AggFunc::BitwiseAnd | AggFunc::BitwiseOr | AggFunc::BitwiseXor
                     )
-                    && !matches!(agg.func, AggFunc::RegrSlope | AggFunc::RegrIntercept)
+                    && !matches!(
+                        agg.func,
+                        AggFunc::Histogram
+                            | AggFunc::MinBy
+                            | AggFunc::MaxBy
+                            | AggFunc::RegrSlope
+                            | AggFunc::RegrIntercept
+                    )
                     && !is_numeric_type(data_type)
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
@@ -5002,6 +5390,15 @@ impl HashAggregate {
                                     .distinct_values_admitted
                                     .fetch_add(1, Ordering::Relaxed);
                             }
+                        } else if let AggregateState::Histogram(h) = &mut *state {
+                            h.add(
+                                extract_key(array, row).into(),
+                                1,
+                                self.memory.as_ref(),
+                                &mut reservations,
+                            )?;
+                        } else if let AggregateState::Keyed(k) = &mut *state {
+                            k.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Regression(summary) = &mut *state {
                             summary.add_row(array, row)?;
                         } else if matches!(
@@ -5548,6 +5945,15 @@ impl HashAggregate {
                             )?;
                         } else if matches!(accumulators[index], AggregateState::Exact { .. }) {
                             accumulators[index].update_exact(extract_key(array, row).into())?;
+                        } else if let AggregateState::Histogram(h) = &mut accumulators[index] {
+                            h.add(
+                                extract_key(array, row).into(),
+                                1,
+                                self.memory.as_ref(),
+                                &mut reservations,
+                            )?;
+                        } else if let AggregateState::Keyed(k) = &mut accumulators[index] {
+                            k.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Regression(summary) = &mut accumulators[index]
                         {
                             summary.add_row(array, row)?;
@@ -6588,6 +6994,10 @@ impl BatchOperator for HashAggregate {
                             AggregateState::DecimalAvg { sum, count, .. } => (*count > 0)
                                 .then(|| rounded_decimal_average(*sum, *count))
                                 .transpose(),
+                            AggregateState::Keyed(k) => match k.result()? {
+                                FinalAggregateValue::Decimal(v, _) => Ok(v),
+                                _ => Err(exec_err("keyed decimal mismatch")),
+                            },
                             _ => Err(exec_err("decimal SUM output state mismatch")),
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -6650,6 +7060,18 @@ impl BatchOperator for HashAggregate {
                         .collect();
                     let wide = Float64Array::from(values?);
                     columns.push(arrow::compute::cast(&wide, &DataType::Float32)?);
+                }
+                data_type @ DataType::Map(_, _)
+                    if matches!(self.aggregates[ai].func, AggFunc::Histogram) =>
+                {
+                    let values = entries
+                        .iter()
+                        .map(|(_, states)| match &states[ai] {
+                            AggregateState::Histogram(h) => Ok(h.pairs()),
+                            _ => Err(exec_err("invalid histogram state")),
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    columns.push(histogram_column(values, data_type)?);
                 }
                 DataType::List(field) => {
                     if matches!(self.aggregates[ai].func, AggFunc::ArrayAgg) {
@@ -7335,6 +7757,68 @@ mod tests {
             .as_primitive::<Float64Type>()
             .value(0);
         assert_eq!(ordered_sum, 1.0);
+    }
+
+    #[test]
+    fn histogram_partials_combine_duplicate_keys_and_reject_invalid_payloads() {
+        let mut state = Histogram::default();
+        let key = AggregateValue::Utf8("east".into());
+        let mut reservations = ReservationSlab::default();
+        for _ in 0..20 {
+            state.add(key.clone(), 1, None, &mut reservations).unwrap();
+            state
+                .add(AggregateValue::Null, 1, None, &mut reservations)
+                .unwrap();
+        }
+        assert_eq!(state.0.len(), 1);
+        let encoded = state.encode().unwrap();
+        assert!(Histogram::decode(&encoded[..encoded.len() - 1]).is_err());
+        assert!(Histogram::decode(&[encoded.clone(), encoded].concat()).is_err());
+        let states = vec![AggregateState::Histogram(state)];
+        let mut bytes = Vec::new();
+        compact_state::encode_into(&states, &mut bytes).unwrap();
+        let restored = compact_state::decode(&bytes).unwrap();
+        assert_eq!(restored, states);
+        let mut merged =
+            decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap();
+        merged[0].merge(&restored[0]).unwrap();
+        let AggregateState::Histogram(h) = &mut merged[0] else {
+            panic!()
+        };
+        assert_eq!(h.pairs(), vec![(key.clone(), 40)]);
+        assert!(h.add(key, i64::MAX, None, &mut reservations).is_err());
+    }
+
+    #[test]
+    fn keyed_extrema_merge_preserves_null_winner_and_exact_keys() {
+        for max in [false, true] {
+            let mut first = KeyedExtreme::new(max, &DataType::Utf8);
+            let mut second = first.clone();
+            let base = 1_i64 << 55;
+            first.pair = [
+                AggregateValue::Int64(base),
+                AggregateValue::Utf8("first".into()),
+            ];
+            second.pair = [AggregateValue::Int64(base + 1), AggregateValue::Null];
+            let states = vec![AggregateState::Keyed(first), AggregateState::Keyed(second)];
+            let mut bytes = Vec::new();
+            compact_state::encode_into(&states, &mut bytes).unwrap();
+            let restored = compact_state::decode(&bytes).unwrap();
+            assert_eq!(restored, states);
+            assert_eq!(
+                decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+                states
+            );
+            for (a, b) in [(0, 1), (1, 0)] {
+                let mut combined = restored[a].clone();
+                combined.merge(&restored[b]).unwrap();
+                assert_eq!(
+                    combined.utf8_result().unwrap(),
+                    (!max).then(|| "first".into())
+                );
+            }
+        }
+        assert!(KeyedExtreme::decode(&[0; 3], STATE_MIN_BY).is_err());
     }
 
     #[test]

@@ -136,6 +136,8 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/numeric-edges.json `
   --fixture benchmarks/sql/fixtures/bitwise-aggregates.json `
   --fixture benchmarks/sql/fixtures/regression.json `
+  --fixture benchmarks/sql/fixtures/keyed-extrema.json `
+  --fixture benchmarks/sql/fixtures/histogram.json `
   --fixture benchmarks/sql/fixtures/sql-equations.json `
   --fixture benchmarks/sql/fixtures/trino-sql-parity.json `
   --fixture benchmarks/sql/fixtures/trino-relational-parity.json `

@@ -2011,6 +2011,9 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseAnd => (AggFunc::BitwiseAnd, false),
                 AggregateFunction::BitwiseOr => (AggFunc::BitwiseOr, false),
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
+                AggregateFunction::Histogram => (AggFunc::Histogram, false),
+                AggregateFunction::MinBy => (AggFunc::MinBy, false),
+                AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
                 AggregateFunction::RegrSlope => (AggFunc::RegrSlope, false),
                 AggregateFunction::RegrIntercept => (AggFunc::RegrIntercept, false),
                 AggregateFunction::BoolAnd => (AggFunc::BoolAnd, false),
@@ -2822,6 +2825,23 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
+        } else if matches!(aggregate.func, AggFunc::Histogram) {
+            let values = groups
+                .iter()
+                .map(|g| match g.values.get(index) {
+                    Some(FinalAggregateValue::Histogram(pairs)) => Ok(pairs.clone()),
+                    _ => Err(exec_err("invalid final histogram state")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                output_types[index].clone(),
+                true,
+            ));
+            columns.push(kaveon_exec::aggregate::histogram_column(
+                values,
+                &output_types[index],
+            )?);
         } else if let DataType::List(_) = output_types[index] {
             let column = if matches!(aggregate.func, AggFunc::ArrayAgg) {
                 let values = groups
@@ -4083,6 +4103,8 @@ mod tests {
         for (function, output) in [
             (AggregateFunction::RegrSlope, "slope"),
             (AggregateFunction::RegrIntercept, "intercept"),
+            (AggregateFunction::MinBy, "lo"),
+            (AggregateFunction::MaxBy, "hi"),
         ] {
             aggregates.push(AggregateSpec {
                 function,
@@ -4091,6 +4113,12 @@ mod tests {
                 ..aggregates[0].clone()
             });
         }
+        aggregates.push(AggregateSpec {
+            function: AggregateFunction::Histogram,
+            output: "frequencies".into(),
+            argument: Some(Expr::Column("flags".into())),
+            ..aggregates[0].clone()
+        });
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4162,13 +4190,36 @@ mod tests {
             assert!(flags.is_null(east));
             assert_eq!(flags.value(west), expected);
         }
-        for (index, expected) in [2.0_f32, 3.0].into_iter().enumerate() {
+        for (index, expected) in [2.0_f32, 3.0, 5.0, 9.0].into_iter().enumerate() {
             let value = result
                 .column(index + 6)
                 .as_primitive::<arrow::datatypes::Float32Type>();
             assert_eq!(value.value(west), expected);
             assert!(value.is_null(east));
         }
+        let histogram = result
+            .column(10)
+            .as_any()
+            .downcast_ref::<arrow::array::MapArray>()
+            .unwrap();
+        assert!(histogram.is_null(east));
+        let entries = histogram.value(west);
+        assert_eq!(
+            entries
+                .column(0)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .as_ref(),
+            &[i64::MIN | 6, i64::MIN | 13]
+        );
+        assert_eq!(
+            entries
+                .column(1)
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .as_ref(),
+            &[1, 1]
+        );
     }
 
     #[test]

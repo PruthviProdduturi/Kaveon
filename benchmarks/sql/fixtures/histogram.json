@@ -1,0 +1,62 @@
+[
+  {
+    "name": "histogram integer global",
+    "sql": "SELECT histogram(CAST(x AS integer)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram integer grouped",
+    "sql": "SELECT g, histogram(CAST(x AS integer)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram bigint global",
+    "sql": "SELECT histogram(CAST(x AS bigint)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram bigint grouped",
+    "sql": "SELECT g, histogram(CAST(x AS bigint)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram boolean global",
+    "sql": "SELECT histogram(x > 1) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram boolean grouped",
+    "sql": "SELECT g, histogram(x > 1) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram double global",
+    "sql": "SELECT histogram(CAST(x AS double)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram double grouped",
+    "sql": "SELECT g, histogram(CAST(x AS double)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram decimal(10,2) global",
+    "sql": "SELECT histogram(CAST(x AS decimal(10,2))) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram decimal(10,2) grouped",
+    "sql": "SELECT g, histogram(CAST(x AS decimal(10,2))) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram varchar global",
+    "sql": "SELECT histogram(CAST(x AS varchar)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x)"
+  },
+  {
+    "name": "histogram varchar grouped",
+    "sql": "SELECT g, histogram(CAST(x AS varchar)) AS frequencies FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,NULL),(3,2)) t(g,x) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "histogram empty",
+    "sql": "SELECT histogram(x) AS h FROM (VALUES 1) t(x) WHERE x>5"
+  },
+  {
+    "name": "histogram filter",
+    "sql": "SELECT histogram(x) FILTER (WHERE x>1) AS h FROM (VALUES 1,2,2,3) t(x)"
+  },
+  {
+    "name": "histogram null",
+    "sql": "SELECT histogram(CAST(NULL AS integer)) AS h"
+  }
+]
