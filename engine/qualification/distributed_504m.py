@@ -202,6 +202,48 @@ def percentile(values: list[float], fraction: float) -> float | None:
     return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
 
 
+def runtime_snapshot(names: list[str]) -> dict[str, Any]:
+    """Record only lifecycle fields. Docker inspect also contains credentials."""
+    nodes = docker_json("inspect", *names)
+    result = {}
+    for name, node in zip(names, nodes, strict=True):
+        state = node["State"]
+        result[name] = {
+            "id": node["Id"], "started_at": state["StartedAt"],
+            "restart_count": node["RestartCount"], "status": state["Status"],
+            "oom_killed": state["OOMKilled"],
+        }
+    return result
+
+
+def check_runtime(report: dict[str, Any], names: list[str]) -> None:
+    current = runtime_snapshot(names)
+    evidence = report.setdefault("runtime_continuity", {"initial": current})
+    evidence["latest"] = current
+    changed = [
+        name for name, node in current.items()
+        if node["status"] != "running" or node["oom_killed"] or node != evidence["initial"].get(name)
+    ]
+    if changed:
+        raise RuntimeError(f"Containers stopped, restarted or replaced during qualification: {changed}")
+
+
+def pooled_load_metrics(batches: list[dict[str, Any]]) -> dict[str, Any]:
+    """Weight each request equally for tail latency and include release time in throughput."""
+    requested = sum(batch["requests"] for batch in batches)
+    exact = sum(batch["successful_exact_requests"] for batch in batches)
+    wall_ms = sum(batch["batch_wall_ms_including_result_release"] for batch in batches)
+    latencies = [ms for batch in batches for ms in batch["request_latency_ms"]]
+    return {
+        "requests": requested,
+        "exact_requests": exact,
+        "failed_or_mismatched": requested - exact,
+        "end_to_end_exact_qps": exact * 1000 / wall_ms if wall_ms else None,
+        "p95_ms": percentile(latencies, .95) if len(latencies) == exact == requested else None,
+        "p99_ms": percentile(latencies, .99) if len(latencies) == exact == requested else None,
+    }
+
+
 def mixed_workload_assignment(query_ids: list[str], clients: int, repetition: int) -> list[str]:
     """Assign the same deterministic, rotated query mix to each engine round."""
     if not query_ids:
@@ -540,6 +582,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             actual_nodes.append({"name": item["Name"].lstrip("/"), "image_id": item["Image"],
                                  "limits": limits, "scan_partitions_per_worker_env": scan_override})
         report["cluster"]["inspected_nodes"] = actual_nodes
+        monitored = [*names, trino_container]
+        check_runtime(report, monitored)
 
         with requests.Session() as session:
             engine_table_location = f"{schema_name}/events" if args.engine_data_docker_volume else "events"
@@ -826,7 +870,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                     })
                     # Preserve completed concurrency rounds if a later round fails.
                     report["concurrency_qualification"] = concurrent
+                    check_runtime(report, monitored)
                     save("running")
+            concurrent["pooled"] = {
+                engine: pooled_load_metrics(batches) for engine, batches in concurrent["engines"].items()
+            }
             ratios = {}
             for metric in ("response_throughput_qps", "p95_latency_ms"):
                 values = {
@@ -881,6 +929,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             )
         else:
             report["conclusion"] = "Exact distributed output and matched aggregate CPU/memory limits were established for this one local query. Compare the recorded medians only for this workload; no general performance claim follows."
+        check_runtime(report, monitored)
     except BaseException as error:
         report["failure"] = {"type": type(error).__name__, "message": str(error)}
         save("failed")

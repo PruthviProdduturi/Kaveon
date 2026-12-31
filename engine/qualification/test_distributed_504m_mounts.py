@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from engine.qualification import distributed_504m
 from engine.qualification.distributed_504m import (
@@ -10,6 +11,39 @@ from engine.qualification.distributed_504m import (
     mixed_workload_assignment,
     validate_existing_trino_lake_mount,
 )
+
+
+class LoadReliabilityTests(unittest.TestCase):
+    def test_runtime_checks_identity_restart_and_oom_without_saving_environment(self):
+        for key, value in [("Id", "other"), ("RestartCount", 1), ("StartedAt", "later"),
+                           ("Status", "exited"), ("OOMKilled", True)]:
+            node = {"Id": "first", "RestartCount": 0, "Config": {"Env": ["private"]},
+                    "State": {"StartedAt": "initial", "Status": "running", "OOMKilled": False}}
+            report = {}
+            with self.subTest(key=key), patch.object(distributed_504m, "docker_json", return_value=[node]):
+                distributed_504m.check_runtime(report, ["worker"])
+                distributed_504m.check_runtime(report, ["worker"])
+                self.assertNotIn("private", str(report))
+                target = node if key in node else node["State"]
+                target[key] = value
+                with self.assertRaisesRegex(RuntimeError, "worker"):
+                    distributed_504m.check_runtime(report, ["worker"])
+
+    def test_pool_uses_total_wall_time_and_does_not_hide_failed_requests(self):
+        batches = [
+            {"requests": 10, "successful_exact_requests": 10, "request_latency_ms": [1] * 10,
+             "batch_wall_ms_including_result_release": 100},
+            {"requests": 10, "successful_exact_requests": 10, "request_latency_ms": [5] * 9 + [800],
+             "batch_wall_ms_including_result_release": 900},
+        ]
+        result = distributed_504m.pooled_load_metrics(batches)
+        self.assertEqual(result["end_to_end_exact_qps"], 20)
+        self.assertEqual((result["p95_ms"], result["p99_ms"]), (5, 800))
+        batches[1]["successful_exact_requests"] = 9
+        result = distributed_504m.pooled_load_metrics(batches)
+        self.assertIsNone(result["p95_ms"])
+        self.assertEqual(result["failed_or_mismatched"], 1)
+        self.assertEqual(result["end_to_end_exact_qps"], 19)
 
 
 class ExecutionPathQualificationTests(unittest.TestCase):
