@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from same_files import EXTENDED_QUERIES
+from engine.qualification.same_files import EXTENDED_QUERIES
 
 
 TARGET = 1.90

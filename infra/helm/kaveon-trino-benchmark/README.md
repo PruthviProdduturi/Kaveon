@@ -177,7 +177,7 @@ Run the read-only preflight. It addresses Azure by subscription, resource group,
 and cluster name, so the unrelated local `kubectl` context cannot redirect it:
 
 ```powershell
-python engine/qualification/aks_trino_benchmark_preflight.py `
+python -m benchmarks.sql.gates.aks_trino_benchmark_preflight `
   --subscription $subscription --resource-group $resourceGroup --cluster $cluster `
   --namespace $namespace --release $release --manifest "tmp/$runId/manifest.json" `
   --kaveon-image-digest $kaveonDigest --output "tmp/$runId/preflight.json"
@@ -207,7 +207,7 @@ After the Job is complete, fetch and evaluate the report:
 python scripts/fetch-aks-trino-benchmark.py --subscription $subscription `
   --resource-group $resourceGroup --cluster $cluster --namespace $namespace `
   --job "$release-$runId" --output "tmp/$runId/report.json"
-python engine/qualification/trino_cloud_claim_gate.py "tmp/$runId/report.json" `
+python -m benchmarks.sql.gates.trino_cloud_claim_gate "tmp/$runId/report.json" `
   --output "tmp/$runId/claim-gate.json"
 ```
 

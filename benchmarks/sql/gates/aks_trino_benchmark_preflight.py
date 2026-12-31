@@ -9,9 +9,9 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from same_files import EXTENDED_QUERIES
-from manifest_integrity import validate_manifest_payload
-from aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
+from engine.qualification.same_files import EXTENDED_QUERIES
+from engine.qualification.manifest_integrity import validate_manifest_payload
+from engine.qualification.aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
 
 
 def dataset_checks(manifest):

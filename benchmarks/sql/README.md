@@ -109,3 +109,17 @@ To reproduce the inputs, initialize Python's `random.Random(91837)` once. For ea
 | Degrees of freedom | 10 to 1200 | 10 |
 
 Use fixed-point literals with the number of fractional digits indicated by the divisor. Restart row numbering at zero in each batch.
+
+## IP membership throughput
+
+With the loopback endpoints above and result caching disabled, run
+
+```powershell
+python benchmarks/sql/network_throughput.py @endpoints --kaveon-binary engine/target/debug/kaveon-server.exe --output out/benchmarks/sql/network.json
+```
+
+The probe casts generated IPv4 strings and counts matches in a single subnet.
+After checking the count and schema, it alternates engine order across six batches
+at one and eight clients for 128 and 10,000 rows. Each batch checks every response.
+The median includes client and transport overhead. Keep build profiles, resource
+limits and host placement comparable before drawing performance conclusions.

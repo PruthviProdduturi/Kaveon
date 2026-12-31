@@ -1,7 +1,7 @@
 import sys
 import unittest
 
-from trino_benchmark_preflight import command_result, classify_docker_failure, required_checks_pass
+from benchmarks.sql.gates.trino_benchmark_preflight import command_result, classify_docker_failure, required_checks_pass
 
 
 class TrinoBenchmarkPreflightTests(unittest.TestCase):

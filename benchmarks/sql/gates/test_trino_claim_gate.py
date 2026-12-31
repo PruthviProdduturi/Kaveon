@@ -3,8 +3,8 @@ import hashlib
 import json
 import unittest
 
-from same_files import EXTENDED_QUERIES, performance_gates
-from trino_claim_gate import evaluate
+from engine.qualification.same_files import EXTENDED_QUERIES, performance_gates
+from benchmarks.sql.gates.trino_claim_gate import evaluate
 
 
 def valid_report():

@@ -311,7 +311,7 @@ For a resource-matched single-node comparison, build the release image and run:
 
 ```powershell
 docker build -t kaveon-engine:qualification -f engine/Dockerfile engine
-& engine/qualification/venv/Scripts/python.exe engine/qualification/trino_benchmark_preflight.py --docker-image kaveon-engine:qualification --output tmp/qualification-matched/preflight.json
+& engine/qualification/venv/Scripts/python.exe -m benchmarks.sql.gates.trino_benchmark_preflight --docker-image kaveon-engine:qualification --output tmp/qualification-matched/preflight.json
 & engine/qualification/venv/Scripts/python.exe engine/qualification/same_files.py --docker-image kaveon-engine:qualification --rows 1000000 --repetitions 5 --local-parallelism 4 --throughput-rounds 20 --concurrency 4 --output tmp/qualification-matched
 ```
 
@@ -590,7 +590,7 @@ When local Docker/WSL is unavailable, the three-worker AKS path is defined by
 the [resource-matched Trino chart](../../infra/helm/kaveon-trino-benchmark/README.md).
 It builds the same extended fixture, records DuckDB result hashes, verifies the
 immutable ADLS objects, alternates exclusive Kaveon/Trino leases on the existing
-nodes, and evaluates the resulting report with `trino_cloud_claim_gate.py`.
+nodes, and evaluates the resulting report with `benchmarks.sql.gates.trino_cloud_claim_gate`.
 Expand qualification to typed numeric semantics, randomized/property cases,
 cloud snapshots, constrained memory, concurrency, skew, worker loss, retries,
 and cancellation before making production-readiness claims.

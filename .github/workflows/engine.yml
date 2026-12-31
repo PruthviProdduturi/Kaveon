@@ -58,15 +58,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python scripts/validate-tsql-compatibility-tracker.py
 
-      - name: Test AKS benchmark topology and claim gates
-        working-directory: ${{ github.workspace }}/engine/qualification
-        run: python -m unittest -v test_aks_trino_benchmark_preflight test_trino_cloud_claim_gate
-
       - name: Test local Trino differential harness
         working-directory: ${{ github.workspace }}
         run: |
           python -m pip install trino==0.339.0
-          python -m unittest -v benchmarks.sql.test_compare engine.qualification.test_trino_client_contract
+          python -m unittest discover -s benchmarks/sql
+          python -m unittest -v engine.qualification.test_trino_client_contract
           python -m unittest discover -s benchmarks/tpch -t .
 
       - uses: azure/setup-helm@v4.3.0
