@@ -19,6 +19,23 @@ except ImportError:
 
 
 class TrinoSqlParityTests(unittest.TestCase):
+    def test_shared_failures_are_not_parity(self):
+        for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},
+                        {"client_failure": {"name": "TimeoutError"}}, {"client_protocol_error": {}}):
+            self.assertFalse(parity.compare_outcomes(failure, failure))
+        self.assertFalse(parity.compare_outcomes({"columns": [], "rows": [[True]]},
+                                                 {"columns": [], "rows": [[1]]}))
+
+    def test_parallel_batch_keeps_order_and_failure_without_sensitive_details(self):
+        def execute(origin, sql, **options):
+            if sql == "second":
+                raise TimeoutError("secret")
+            return sql
+        with mock.patch.object(parity, "run_query", side_effect=execute):
+            results = parity.run_batch(None, [{"sql": s} for s in ("first", "second", "third")],
+                                       2, kaveon=False)
+        self.assertEqual(results, ["first", {"client_failure": {"name": "TimeoutError"}}, "third"])
+
     def test_image_identity_requires_full_immutable_digest(self):
         digest = "sha256:" + "a" * 64
         self.assertEqual(artifact_identity.image_id(digest), digest)

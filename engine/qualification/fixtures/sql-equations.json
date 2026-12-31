@@ -1,0 +1,82 @@
+[
+  {
+    "name": "signed arithmetic precedence",
+    "sql": "SELECT -7 / 3 AS quotient, -7 % 3 AS remainder, (2 + 3) * 4 - 9 / 2 AS expression_value"
+  },
+  {
+    "name": "decimal weighted average",
+    "sql": "SELECT sum(price * qty) / nullif(sum(qty), 0) AS weighted FROM (VALUES (DECIMAL '10.20', 3), (DECIMAL '8.30', 2)) AS t(price, qty)"
+  },
+  {
+    "name": "zero safe percentage",
+    "sql": "SELECT k, 100.0 * n / nullif(d, 0) AS pct FROM (VALUES (1, 2, 3), (2, 3, 0), (3, NULL, 4)) t(k,n,d) ORDER BY k"
+  },
+  {
+    "name": "bigint division by zero",
+    "sql": "SELECT CAST(17 AS BIGINT) / 0 AS value"
+  },
+  {
+    "name": "try arithmetic overflow",
+    "sql": "SELECT try(CAST(9223372036854775807 AS BIGINT) + 1) AS value"
+  },
+  {
+    "name": "round negative tie",
+    "sql": "SELECT round(DECIMAL '-2.55', 1) AS rounded, abs(DECIMAL '-1.00') AS magnitude"
+  },
+  {
+    "name": "vector magnitude",
+    "sql": "SELECT sqrt(power(3, 2) + power(4, 2)) AS magnitude"
+  },
+  {
+    "name": "logarithm and exponential",
+    "sql": "SELECT ln(exp(1.0)) AS identity_value, log2(1024) AS bits"
+  },
+  {
+    "name": "trigonometric identity",
+    "sql": "SELECT round(sin(pi()/4) * sin(pi()/4) + cos(pi()/4) * cos(pi()/4), 10) AS unit_value"
+  },
+  {
+    "name": "bit flags",
+    "sql": "SELECT bitwise_and(13, 6) AS common_bits, bitwise_xor(13, 6) AS toggle_bits"
+  },
+  {
+    "name": "linear fit",
+    "sql": "SELECT regr_slope(y,x) AS slope, regr_intercept(y,x) AS intercept FROM (VALUES (1,5),(2,7),(3,9)) t(x,y)"
+  },
+  {
+    "name": "variance and sample deviation",
+    "sql": "SELECT var_pop(x) AS variance_value, stddev_samp(x) AS sample_sd FROM (VALUES (1),(2),(3),(NULL)) t(x)"
+  },
+  {
+    "name": "date leap boundary",
+    "sql": "SELECT date_add('year', 1, DATE '2024-02-29') AS anniversary, date_diff('day', DATE '2024-02-28', DATE '2024-03-01') AS days"
+  },
+  {
+    "name": "ordered running balance",
+    "sql": "SELECT k, sum(v) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance FROM (VALUES (1,4),(2,-1),(3,NULL),(4,2)) t(k,v) ORDER BY k"
+  },
+  {
+    "name": "rolling average by group",
+    "sql": "SELECT k, avg(v) OVER (PARTITION BY g ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling_mean FROM (VALUES (1,1,4),(2,1,8),(3,2,6),(4,1,2)) t(k,g,v) ORDER BY k"
+  },
+  {
+    "name": "join fanout with missing keys",
+    "sql": "WITH a(k) AS (VALUES 1,1,2,3), b(k,v) AS (VALUES (1,5),(1,7),(2,NULL)) SELECT a.k, count(b.k) AS matches_count, sum(b.v) AS total FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k ORDER BY a.k"
+  },
+  {
+    "name": "nested grouped ranking",
+    "sql": "WITH grouped AS (SELECT g, sum(v) AS total FROM (VALUES ('a',4),('b',6),('a',2),('c',1)) t(g,v) GROUP BY g) SELECT g, total, dense_rank() OVER (ORDER BY total DESC) AS rnk FROM grouped ORDER BY g"
+  },
+  {
+    "name": "array transform reduce",
+    "sql": "SELECT reduce(transform(ARRAY[1,2,3], x -> x*x), 0, (s,x) -> s+x, s -> s) AS square_sum"
+  },
+  {
+    "name": "map null and absent",
+    "sql": "SELECT element_at(map(ARRAY['a','b'], ARRAY[1,NULL]), 'b') AS present_null, element_at(map(ARRAY['a'],ARRAY[2]), 'c') AS absent"
+  },
+  {
+    "name": "json nested numeric",
+    "sql": "SELECT try_cast(json_extract_scalar('{\"a\":[3,4]}', '$.a[1]') AS INTEGER) * 2 AS doubled"
+  }
+]

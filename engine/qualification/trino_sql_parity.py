@@ -1,6 +1,7 @@
 """Run a small, pinned Trino/Kaveon SQL semantics differential on loopback only."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
@@ -116,7 +117,25 @@ def normalize_error(error):
 
 def compare_outcomes(reference, candidate):
     """Exact comparison of normalized success schemas/values or error identity."""
-    return reference == candidate
+    if "error" in reference:
+        if reference["error"].get("type") != "USER_ERROR":
+            return False
+    elif not {"columns", "rows"} <= reference.keys():
+        return False
+    return canonical_json(reference) == canonical_json(candidate)
+
+
+def run_batch(origin, cases, clients, **options):
+    """Bound in-flight queries and preserve fixture order across independent sessions."""
+    def execute(case):
+        try:
+            return run_query(origin, case["sql"], ordered=case.get("ordered", True), **options)
+        except Exception as error:
+            # Keep the other cases running without logging URLs or auth details.
+            return {"client_failure": {"name": type(error).__name__}}
+
+    with ThreadPoolExecutor(max_workers=clients) as pool:
+        return list(pool.map(execute, cases))
 
 
 def origin_address(origin):
@@ -243,6 +262,8 @@ def main(argv=None):
         "--fixture", type=Path, action="append", dest="fixtures",
         help="Local JSON fixture to run. Repeat to combine suites; defaults to the checked-in SQL corpus.",
     )
+    parser.add_argument("--clients", type=int, choices=(1, 2, 4, 8, 16), default=1)
+    parser.add_argument("--rounds", type=int, default=1, help="Repeat the full read-only suite and check stability.")
     parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
     parser.add_argument("--kaveon-catalog", help="Optional catalog for Kaveon endpoints with no default catalog.")
     parser.add_argument("--kaveon-schema", help="Optional schema paired with --kaveon-catalog.")
@@ -259,6 +280,8 @@ def main(argv=None):
     )
     parser.add_argument("--output", type=Path, help="Optional local JSON report path.")
     args = parser.parse_args(argv)
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     if origin_address(args.kaveon) == origin_address(args.trino):
         parser.error("Two distinct loopback coordinators are required.")
 
@@ -290,28 +313,26 @@ def main(argv=None):
         "kaveon_image_id": args.kaveon_image_id,
         "cases": [],
     }
-    for case in cases:
-        ordered = case.get("ordered", True)
-        reference = run_query(args.trino, case["sql"], kaveon=False, ordered=ordered)
-        candidate = run_query(
-            args.kaveon,
-            case["sql"],
-            kaveon=True,
-            token=token,
-            ordered=ordered,
-            catalog=args.kaveon_catalog,
-            schema=args.kaveon_schema,
-        )
-        exact = compare_outcomes(reference, candidate)
-        row = {
-            "name": case["name"],
-            "sql": case["sql"],
-            "outcome": "exact" if exact else "mismatch",
-            "reference": reference,
-            "kaveon": candidate,
-        }
-        report["cases"].append(row)
-        print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
+    report.update(clients=args.clients, rounds=args.rounds)
+    baseline = {}
+    for iteration in range(1, args.rounds + 1):
+        references = run_batch(args.trino, cases, args.clients, kaveon=False)
+        candidates = run_batch(args.kaveon, cases, args.clients, kaveon=True, token=token,
+                               catalog=args.kaveon_catalog, schema=args.kaveon_schema)
+        for case, reference, candidate in zip(cases, references, candidates, strict=True):
+            expected = baseline.setdefault(case["name"], case.get("expected_trino", reference))
+            stable = compare_outcomes(expected, reference)
+            exact = stable and compare_outcomes(reference, candidate)
+            report["cases"].append({
+                "name": case["name"],
+                "sql": case["sql"],
+                "round": iteration,
+                "reference_stable": stable,
+                "outcome": "exact" if exact else "mismatch",
+                "reference": reference,
+                "kaveon": candidate,
+            })
+            print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
 
     passed = sum(case["outcome"] == "exact" for case in report["cases"])
     report["passed"] = passed
