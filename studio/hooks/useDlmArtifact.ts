@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { msalFetch } from "../utils/msalFetch";
 
@@ -57,11 +57,13 @@ export interface DlmArtifact {
 }
 
 /** `loading` until the read settles; `none` when no artifact has been built. */
-export type DlmArtifactState = "loading" | "none" | "ready";
+export type DlmArtifactState = "loading" | "none" | "ready" | "unavailable";
 
 export interface DlmArtifactHandle {
   artifact: DlmArtifact | null;
   state: DlmArtifactState;
+  /** A failed status read is distinct from a successful read with no artifact. */
+  error: string | null;
   /** Row count across the artifact's tables, or null when it reports none. */
   rowCount: number | null;
   reload: () => Promise<void>;
@@ -70,31 +72,58 @@ export interface DlmArtifactHandle {
 export function useDlmArtifact(datasetId: string | undefined, enabled = true): DlmArtifactHandle {
   const [artifact, setArtifact] = useState<DlmArtifact | null>(null);
   const [state, setState] = useState<DlmArtifactState>("loading");
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef<AbortController | null>(null);
 
   const reload = useCallback(async () => {
-    if (!datasetId || !enabled) return;
+    pending.current?.abort();
+    if (!datasetId || !enabled) {
+      setArtifact(null);
+      setError(null);
+      setState("none");
+      return;
+    }
+    const controller = new AbortController();
+    pending.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    setError(null);
+    setState("loading");
     try {
-      const res = await msalFetch(`/api/v1/datasets/${datasetId}/dlm`);
+      const res = await msalFetch(`/api/v1/datasets/${datasetId}/dlm`, { signal: controller.signal });
+      if (pending.current !== controller) return;
       if (res.ok) {
         setArtifact((await res.json()) as DlmArtifact);
         setState("ready");
-      } else {
+      } else if (res.status === 404) {
         setArtifact(null);
         setState("none");
+      } else {
+        setError(`The Kaveon API could not read compiled context (HTTP ${res.status}).`);
+        setState("unavailable");
       }
-    } catch {
-      setArtifact(null);
-      setState("none");
+    } catch (cause) {
+      if (pending.current !== controller) return;
+      setError(cause instanceof Error && cause.name === "AbortError"
+        ? "The Kaveon API did not respond within 15 seconds. Retry the status check; this does not mean the context was deleted."
+        : "The Kaveon API could not be reached. Retry the status check; this does not mean the context was deleted.");
+      setState("unavailable");
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === controller) pending.current = null;
     }
   }, [datasetId, enabled]);
 
   useEffect(() => {
     void reload();
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
   }, [reload]);
 
   const counts = artifact?.stats_rollup?.row_counts;
   const values = counts ? Object.values(counts).map(Number).filter(Number.isFinite) : [];
   const max = values.length > 0 ? Math.max(...values) : 0;
 
-  return { artifact, state, rowCount: max > 0 ? max : null, reload };
+  return { artifact, state, error, rowCount: max > 0 ? max : null, reload };
 }

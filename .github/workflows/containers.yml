@@ -56,7 +56,15 @@ jobs:
           python engine/qualification/trino_client_contract.py
           --kaveon http://127.0.0.1:8081
           --trino http://127.0.0.1:18080
-          --output tmp/qualification-trino-client/report.json
+          --output ${{ runner.temp }}/qualification-trino-client/report.json
+
+      - name: Archive Trino client contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trino-client-contract-report
+          path: ${{ runner.temp }}/qualification-trino-client/report.json
+          if-no-files-found: ignore
 
       - name: Smoke-test public endpoints
         run: |

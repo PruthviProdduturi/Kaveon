@@ -2579,7 +2579,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn mapped_counting_reader_returns_exact_ranges_and_tracks_consumed_bytes() {
+    fn mapped_counting_reader_returns_exact_ranges_and_tracks_fetched_bytes() {
         let fixture = fixture();
         let expected = std::fs::read(&fixture.0).expect("fixture bytes should be readable");
         let file = Arc::new(File::open(&fixture.0).expect("fixture should open"));
@@ -2606,7 +2606,8 @@ mod tests {
             .get_bytes(64, 12)
             .expect("mapped positional range should be readable");
         assert_eq!(range.as_ref(), &expected[64..76]);
-        assert_eq!(metrics.snapshot().local_bytes_read, 28);
+        let buffered_read = DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY.min(expected.len() - 32);
+        assert_eq!(metrics.snapshot().local_bytes_read, buffered_read + 12);
     }
 
     #[test]

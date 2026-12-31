@@ -162,6 +162,7 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertEqual(contract.normalize_error_message("Division by zero"), "division by zero")
         self.assertEqual(contract.normalize_error_message("arrow: Divide by zero error"), "division by zero")
         self.assertEqual(contract.normalize_error_message("  DIVISION   BY ZERO. "), "division by zero")
+        self.assertEqual(contract.normalize_error_message("Decimal overflow"), "decimal overflow")
         self.assertEqual(contract.normalize_error_message("invalid denominator"), "invalid denominator")
 
         expected = {

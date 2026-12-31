@@ -43,7 +43,7 @@ Receipts and detailed local ledger are currently under `C:/temp/kaveon-arrow60-p
 5. Expand exact SQL/client compatibility coverage, including error behavior; qualify joins, windows, high-cardinality aggregation, concurrency, worker loss, cancellation, federation, and Fabric transaction workflows.
 6. Repeat matched 504M and mixed-load tests with stable cache methodology, then qualify cloud/ADLS storage and production recovery/security gates before making broad ship claims.
 
-## Git handoff state at update time
+## Initial checkpoint state (historical)
 
 - Local branch: `dev` at `1d0c18278b9cd802570f6005dd7d2799bc53f5b2`.
 - Fetched `origin/dev`: `0aade22e33500837559432a637acb22be5ce9a76`; local branch is 0 ahead and 118 commits behind.
@@ -51,10 +51,23 @@ Receipts and detailed local ledger are currently under `C:/temp/kaveon-arrow60-p
 - Do not stage the generated `qualification-lake/` data. Preserve the existing dirty worktree, reconcile source changes on top of current `origin/dev`, review for secrets, run gates, then push and merge only after checks pass.
 - No source changes have been pushed or merged by this handoff update.
 
-## Checkpoint status — 2026-12-30
+## Checkpoint creation — 2026-12-30 (historical)
 
 - The full source/documentation snapshot is committed as `ca965e226f9d206fc822ee2f831367d00a825dd1` on `codex/engine-qualification-handoff-20261230`, and that branch is pushed to `origin`.
 - Draft PR: https://github.com/PruthviProdduturi/Kaveon/pull/62. It is currently marked conflicting against `dev`; a local merge trial found conflicts in product docs, Engine server and qualification code, Helm charts, and Studio docs. The trial was aborted, leaving the pushed checkpoint intact.
 - GitHub currently reports no checks for the draft PR. The complete workspace and release gates still need to be rerun after reconciling against current `dev`.
 - Sanitized machine-readable receipts are tracked in `docs/engineering/evidence/engine-504m-local-receipts-2026-12-09.json`. They retain run IDs, SQL, exact result hashes, per-sample timings, image digests, resource limits, fixture manifest hashes, and validation flags while omitting local filesystem paths. The original detailed ledger and raw reports remain under `C:/temp`; they are optional for the handoff. The 504M fixture/data mirror is machine-local and excluded from Git; restore it from the authorized source or regenerate it before rerunning the workload.
 - The worktree is clean after pushing the snapshot. No merge to `dev` has happened yet.
+
+## Latest continuation status — 2026-12-30
+
+- Work is on the personal GitHub remote `PruthviProdduturi/Kaveon`, branch `codex/engine-qualification-handoff-20261230`. No work Azure account or Azure resource was used.
+- The branch was reconciled with `origin/dev` in merge commit `b9fbd67d5`, then pushed. PR #62 is open and marked ready for review. A Trino response-shape fix is in `9a852c3b4`; Clippy cleanup is in `a7c80043c`.
+- Local evidence after reconciliation: 110 Trino-focused Rust tests passed; 104 qualification Python tests passed; workspace Clippy and formatting passed; documentation validation passed (128 Markdown files, 54 routes, 10 SVGs). GitHub CI passed API, web, Helm, and secret scan on the latest pushed commit.
+- The latest Engine CI run failed one Linux storage test, not a result comparison: buffered mmap reads count bytes fetched into the buffer, while the old assertion counted only the bytes consumed by the caller (1058 observed versus 28 expected). The output bytes were correct. The assertion is being updated to check the buffer prefetch plus the explicit 12-byte range; the Linux-only test still needs a green CI run.
+- The full Docker/Trino client contract workflow was still running at the last check. Merge to `dev` is pending a green Engine run and completion of that workflow; Engine build/release jobs were skipped after the test failure.
+- Studio's “Reading compiled context” label is a pending read, not proof an artifact was deleted. The affected reads are `GET /api/v1/dlm/coverage` and `GET /api/v1/datasets/{id}/dlm`. The dataset hook had no timeout and treated non-404 failures as “not built.” Local changes now add a 15-second timeout, a retry action, and a separate unavailable state; a last successfully read artifact stays visible during refresh or a transient failure. Verify the actual personal deployment's Network response before regenerating any dataset; no personal deployment credentials or URL were available in this handoff session.
+- Compiled context persistence is split: KaveonDB owns dataset, definition, and ready-run records; a run points to an immutable artifact object in ADLS (or the persistent product volume in local Docker). Lake table files alone do not include DLM context. A read returning HTTP 500 is an operational failure, not a valid “no context” result.
+- Local Docker inspection found 10 dataset, 10 definition, and 10 run records, but each current ready run pointed to an absent artifact version in the configured persistent volume. Other DLM object versions existed for some IDs but did not match the run records' referenced versions. This proves the local product-record and artifact copies are out of sync; it does not establish the personal deployment's state. Before claiming DLM state was migrated, reconcile or regenerate the artifacts against their current KaveonDB definitions and verify each run's path and SHA-256.
+- A local force-generation pilot for dataset 15 was invoked outside an authenticated request context. Artifact publication wrote an unreferenced immutable `v5` object, then KaveonDB correctly rejected the run transaction because the test invocation lacked the caller's Entra principal. The existing run record was unchanged; the normal authenticated generation path skips occupied orphan versions. Do not reuse the diagnostic identity for a repair run.
+- Current closure: finish local type/format checks, push the Linux assertion and loading-state fix to the personal GitHub branch, rerun CI, confirm the container stock-Trino contract, then merge PR #62 into `dev`. Keep the 504M evidence scoped to the exact local workload; the broad comparison goal remains open.

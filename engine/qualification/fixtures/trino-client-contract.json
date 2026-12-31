@@ -218,7 +218,7 @@
       "name": "NUMERIC_VALUE_OUT_OF_RANGE",
       "code": 19,
       "type": "USER_ERROR",
-      "message_normalized": "Decimal overflow"
+      "message_normalized": "decimal overflow"
     }
   },
   {
