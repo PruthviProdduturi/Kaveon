@@ -112,6 +112,7 @@
   "ceiling(smallint) -> smallint": "SELECT ceiling(CAST(2 AS smallint)) AS probe",
   "ceiling(tinyint) -> tinyint": "SELECT ceiling(CAST(2 AS tinyint)) AS probe",
   "char2hexint(varchar) -> varchar": "SELECT char2hexint('hello') AS probe",
+  "checksum(T) -> varbinary": "SELECT checksum(x) AS probe FROM (VALUES (1), (2), (NULL), (1)) AS t(x)",
   "chr(bigint) -> varchar(1)": "SELECT chr(9731) AS probe",
   "codepoint(varchar(1)) -> integer": "SELECT codepoint('😀') AS probe",
   "color(double, color, color) -> color": "SELECT color(0.25e0,color('#f00'),color('#0f0')) AS probe",

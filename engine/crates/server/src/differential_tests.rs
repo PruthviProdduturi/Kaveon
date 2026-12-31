@@ -3312,6 +3312,32 @@ fn distributed_sequence_unnest_matches_trino_rows() {
 }
 
 #[test]
+fn distributed_checksum_matches_local_grouped_and_filtered_sums() {
+    let directory = std::env::temp_dir().join(format!("kaveon-checksum-{}", uuid::Uuid::new_v4()));
+    let manager = events_catalog(&directory);
+    let pool = QueryMemoryPool::new("checksum", 32 << 20).unwrap();
+    for sql in [
+        "SELECT surface, to_hex(checksum(industry)) AS c, to_hex(checksum(user_id)) AS u FROM events GROUP BY surface ORDER BY surface",
+        "SELECT to_hex(checksum(user_id) FILTER (WHERE industry IS NULL)) AS c FROM events",
+        "SELECT to_hex(checksum(x)) AS c FROM (VALUES (1),(2),(NULL)) t(x)",
+    ] {
+        let plan = bound_plan(sql, &manager);
+        let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool).unwrap();
+        let expected = canonical_rows(&drain(local.operator.as_mut()), true);
+        drop(local);
+        let batches = execute_distributed(sql, &plan, &manager, 3, &pool)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!expected.is_empty());
+        assert_eq!(canonical_rows(&batches, true), expected, "{sql}");
+        if sql.contains("VALUES") {
+            assert_eq!(expected, vec!["EA51BC7B38D908D5"]);
+        }
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn distributed_numeric_histogram_preserves_weights_and_real_keys() {
     use arrow::array::AsArray;
     use arrow::datatypes::Float32Type;

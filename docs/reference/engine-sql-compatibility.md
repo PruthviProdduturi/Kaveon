@@ -149,6 +149,19 @@ Other constraint values remain explicitly rejected.
 
 `ST_Normalize(geometry)` returns a geometry in canonical coordinate order. It accepts points, multipoints, linestrings and polygons. It preserves duplicate points and the spatial reference. Multipoints sort by X then Y. Lines use the lexicographically smaller direction. Polygon rings start at their smallest coordinate, with clockwise shells, counterclockwise holes and sorted holes. Use valid rings. Normalization does not repair invalid geometry or reproject coordinates.
 
+## Compare grouped results
+
+`checksum(value)` returns eight bytes (VARBINARY). Row order does not affect the result. Duplicates count, each NULL contributes a fixed value, and an empty input returns NULL. Workers sum signed contributions using decimal partial states. The final step emits the low 64 bits in little-endian order.
+
+```sql
+SELECT to_hex(checksum(x)) AS digest
+FROM (VALUES (1), (2), (NULL)) AS t(x)
+```
+
+The example returns `EA51BC7B38D908D5`. Grouping and `FILTER` are supported. Use the same types on both sides, including decimal precision and scale. Tested inputs include signed integers, floating-point values, decimals, booleans, text, binary, dates, timestamps without time zone, arrays, maps and rows. Direct fixed-width CHAR casts exclude trailing spaces. Values already materialized as VARCHAR retain their spaces. Window and DISTINCT forms are unsupported.
+
+Use this aggregate to flag differences quickly. Equal checksums can collide. For exact validation compare the schema, values, NULLs and duplicate counts directly.
+
 ## Approximate aggregates
 
 ### Numeric histograms

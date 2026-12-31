@@ -39,6 +39,12 @@ ORDER BY 1`}</Code>
       <li><code>BIT_COUNT(value)</code> counts set bits across the stored width. The existing two-argument form uses an explicit signed width.</li>
     </ul>
 
+    <h2 id="checksum">Check whether a group changed</h2>
+    <Code lang="sql">{`SELECT count(*) AS rows_seen, to_hex(checksum(x)) AS digest
+FROM (VALUES (1), (2), (NULL)) AS t(x)`}</Code>
+    <p>The result is 3 rows counted and <code>EA51BC7B38D908D5</code>. Changing row order leaves the checksum unchanged. Duplicate values and NULLs contribute to the sum. An empty group returns NULL.</p>
+    <p>Use the same input types in both queries. Compare each group separately with <code>GROUP BY</code> or limit the input with <code>FILTER</code>. A matching checksum can hide a collision. Compare rows and schemas directly when you need exact equality.</p>
+
     <h2 id="normalize">Compare geometries in a consistent order</h2>
     <Code lang="sql">{`SELECT ST_AsText(ST_Normalize(
     ST_GeometryFromText('LINESTRING (4 1, 2 2, 1 1)')

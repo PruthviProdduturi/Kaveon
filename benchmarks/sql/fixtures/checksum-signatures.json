@@ -1,0 +1,6 @@
+[
+  {
+    "name": "checksum(T) -> varbinary",
+    "sql": "SELECT checksum(x) AS probe FROM (VALUES (1), (2), (NULL), (1)) AS t(x)"
+  }
+]

@@ -6102,6 +6102,7 @@ fn trino_scoped_expr_type(expression: &Expr, bindings: &[(&str, &str)]) -> Strin
                 "FROM_BASE64",
                 "FROM_BASE64URL",
                 "FROM_BASE32",
+                "__KAVEON_CHECKSUM_FINISH",
                 "XXHASH64",
                 "MURMUR3",
                 "SPOOKY_HASH_V2_32",

@@ -499,6 +499,11 @@ these observations.
 The image tag above identifies a local dirty-tree candidate, not a release.
 Use a new immutable image tag and output directory for each qualification run.
 
+Use `--query-id checksum_by_surface` to compare ordered groups, row counts
+and the hexadecimal checksum of user IDs. This measures the aggregate itself.
+A matching checksum does not prove that two input datasets are identical.
+Keep the same pinned snapshot and compare the returned rows and schema.
+
 The distributed runner includes two exact DISTINCT workloads. Use
 `count_distinct_user_id` for the whole table. Repeat with
 `--query-id distinct_users_by_surface` and a fresh output directory for the

@@ -858,6 +858,7 @@ fn lower_statements(
     if let ControlFlow::Break(err) =
         visit_expressions_mut(&mut stmts, |expr| {
             match lower_listagg(expr)
+                .and_then(|_| lower_checksum(expr))
                 .and_then(|_| lower_numeric_histogram(expr))
                 .and_then(|_| lower_top_n(expr))
             {
@@ -879,6 +880,47 @@ fn lower_statements(
         ),
         _ => Err(sql_err("only SELECT queries are supported")),
     }
+}
+
+// A signed 64-bit contribution times at most i64::MAX rows fits in
+// DECIMAL(38,0). Reuse the exact partial SUM and wrap only at finalization.
+fn lower_checksum(expr: &mut ast::Expr) -> Result<()> {
+    use ast::{Expr as E, FunctionArg, FunctionArgExpr, FunctionArguments};
+    let E::Function(call) = expr else {
+        return Ok(());
+    };
+    if !call.name.to_string().eq_ignore_ascii_case("checksum") {
+        return Ok(());
+    }
+    let FunctionArguments::List(list) = &call.args else {
+        return Err(sql_err("expected checksum(value)"));
+    };
+    if list.args.len() != 1
+        || argument_expressions(call).count() != 1
+        || !list.clauses.is_empty()
+        || list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct)
+        || call.over.is_some()
+        || !call.within_group.is_empty()
+    {
+        return Err(sql_err("expected checksum(value) without DISTINCT or OVER"));
+    }
+    let unary = |f| {
+        FunctionArguments::List(ast::FunctionArgumentList {
+            duplicate_treatment: None,
+            clauses: vec![],
+            args: vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(E::Function(f)))],
+        })
+    };
+    let function = |name: &str| ast::ObjectName(vec![ast::Ident::new(name)]);
+    let mut sum = call.clone();
+    call.filter = None;
+    let mut input = call.clone();
+    input.name = function("__KAVEON_CHECKSUM_INPUT");
+    sum.name = function("SUM");
+    sum.args = unary(input);
+    call.name = function("__KAVEON_CHECKSUM_FINISH");
+    call.args = unary(sum);
+    Ok(())
 }
 
 // Keep weights and observations in one mergeable aggregate. Compression
@@ -7282,6 +7324,21 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         return Ok(Expr::Cast {
             expr: Box::new(arg.clone()),
             data_type: CastTarget::Utf8,
+        });
+    }
+    // The columnar CHAR cast materializes padding. The checksum of a
+    // fixed-width value excludes only those trailing space characters.
+    if name == "__KAVEON_CHECKSUM_INPUT"
+        && let [arg @ Expr::Function { name: cast, .. }] = args.as_slice()
+        && cast.starts_with("KAVEON_CAST_TEXT_")
+        && cast.ends_with("_CHAR")
+    {
+        return Ok(Expr::Function {
+            name,
+            args: vec![Expr::Function {
+                name: "TRIM_TRAILING_CHARS".into(),
+                args: vec![arg.clone(), Expr::Literal(ScalarValue::Utf8(" ".into()))],
+            }],
         });
     }
     if matches!(name.as_str(), "LTRIM" | "RTRIM") {

@@ -132,6 +132,14 @@ class MixedWorkloadAssignmentTests(unittest.TestCase):
             "FROM usage.kaveon_events_enriched",
         )
 
+    def test_checksum_keeps_row_counts_and_deterministic_group_order(self):
+        spec = distributed_504m.fixture_query_specs()["checksum_by_surface"]
+        self.assertEqual(
+            spec["sql"],
+            "SELECT surface, COUNT(*) AS n, to_hex(checksum(user_id)) AS digest "
+            "FROM usage.kaveon_events_enriched GROUP BY surface ORDER BY surface",
+        )
+
     def test_rotates_query_mix_between_concurrent_rounds(self):
         queries = ["one_day", "sum_by_surface", "sum_by_pair"]
 

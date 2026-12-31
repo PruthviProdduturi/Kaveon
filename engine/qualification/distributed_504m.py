@@ -38,6 +38,11 @@ DISTINCT_USER_QUERY = {
     "id": "count_distinct_user_id",
     "sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM usage.kaveon_events_enriched",
 }
+CHECKSUM_BY_SURFACE = {
+    "id": "checksum_by_surface",
+    "sql": "SELECT surface, COUNT(*) AS n, to_hex(checksum(user_id)) AS digest "
+           "FROM usage.kaveon_events_enriched GROUP BY surface ORDER BY surface",
+}
 DISTINCT_BY_SURFACE = {
     "id": "distinct_users_by_surface",
     "sql": "SELECT surface, COUNT(DISTINCT user_id) AS distinct_users "
@@ -66,6 +71,7 @@ def fixture_query_specs() -> dict[str, dict[str, Any]]:
     fixture = json.loads(scale.DEFAULT_FIXTURE.read_text(encoding="utf-8"))
     specs = {item["id"]: item for item in fixture["statements"]}
     specs.setdefault(DISTINCT_USER_QUERY["id"], DISTINCT_USER_QUERY)
+    specs.setdefault(CHECKSUM_BY_SURFACE["id"], CHECKSUM_BY_SURFACE)
     specs.setdefault(DISTINCT_BY_SURFACE["id"], DISTINCT_BY_SURFACE)
     return specs
 
