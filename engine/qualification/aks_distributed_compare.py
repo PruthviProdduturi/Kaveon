@@ -20,9 +20,14 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urljoin
 from urllib.request import Request, urlopen
 
-from manifest_integrity import validate_manifest_payload
-from aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
-from trino_result_contract import expected_error_matches, results_match
+if __package__:
+    from .manifest_integrity import validate_manifest_payload
+    from .aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
+    from .trino_result_contract import expected_error_matches, results_match
+else:
+    from manifest_integrity import validate_manifest_payload
+    from aks_504m_policy import SCALE_504M_POLICY, SCALE_504M_QUERY_IDS
+    from trino_result_contract import expected_error_matches, results_match
 
 
 def utcnow():

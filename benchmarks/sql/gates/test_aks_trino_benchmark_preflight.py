@@ -2,11 +2,11 @@ import hashlib
 import json
 import unittest
 
-from aks_trino_benchmark_preflight import (evaluate, dataset_checks, manifest_hash_valid,
+from benchmarks.sql.gates.aks_trino_benchmark_preflight import (evaluate, dataset_checks, manifest_hash_valid,
     SCALE_504M_POLICY, SCALE_504M_QUERY_IDS)
-from aks_distributed_compare import validate_topology
-from same_files import EXTENDED_QUERIES
-from manifest_integrity import manifest_payload_sha256
+from engine.qualification.aks_distributed_compare import validate_topology
+from engine.qualification.same_files import EXTENDED_QUERIES
+from engine.qualification.manifest_integrity import manifest_payload_sha256
 
 
 def sts(name, replicas, image, resources):

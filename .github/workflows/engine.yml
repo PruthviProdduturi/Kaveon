@@ -58,10 +58,6 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python scripts/validate-tsql-compatibility-tracker.py
 
-      - name: Test AKS benchmark topology and claim gates
-        working-directory: ${{ github.workspace }}/engine/qualification
-        run: python -m unittest -v test_aks_trino_benchmark_preflight test_trino_cloud_claim_gate
-
       - name: Test local Trino differential harness
         working-directory: ${{ github.workspace }}
         run: |
