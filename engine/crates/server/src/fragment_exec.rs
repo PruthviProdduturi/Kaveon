@@ -2817,6 +2817,19 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(UInt64Array::from(values)));
+        } else if output_types[index] == DataType::Null {
+            if !groups
+                .iter()
+                .all(|group| matches!(group.values.get(index), Some(FinalAggregateValue::Null)))
+            {
+                return Err(exec_err("null final state type mismatch"));
+            }
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                DataType::Null,
+                true,
+            ));
+            columns.push(arrow::array::new_null_array(&DataType::Null, groups.len()));
         } else if output_types[index] == DataType::Boolean {
             let values = groups
                 .iter()

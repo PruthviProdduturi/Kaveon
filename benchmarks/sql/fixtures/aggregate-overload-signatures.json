@@ -1,0 +1,58 @@
+[
+  {
+    "name": "any_value(T) -> T",
+    "sql": "SELECT any_value(v) AS probe FROM (VALUES (NULL),(3),(3)) AS t(v)"
+  },
+  {
+    "name": "arbitrary(T) -> T",
+    "sql": "SELECT arbitrary(v) AS probe FROM (VALUES (NULL),(3),(3)) AS t(v)"
+  },
+  {
+    "name": "array_agg(T) -> array(T)",
+    "sql": "SELECT array_agg(v ORDER BY k) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "avg(interval day to second) -> interval day to second",
+    "sql": "SELECT avg(v * INTERVAL '2' DAY) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "avg(interval year to month) -> interval year to month",
+    "sql": "SELECT avg(v * INTERVAL '2' MONTH) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "avg(number) -> number",
+    "sql": "SELECT avg(CAST(v AS number)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "map_agg(K, V) -> map(K,V)",
+    "sql": "SELECT map_agg(k,v) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "max(E, bigint) -> array(E)",
+    "sql": "SELECT max(v,CAST(2 AS bigint)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "max_by(V, K, bigint) -> array(V)",
+    "sql": "SELECT max_by(v,k,CAST(2 AS bigint)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "min(E, bigint) -> array(E)",
+    "sql": "SELECT min(v,CAST(2 AS bigint)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "min_by(V, K, bigint) -> array(V)",
+    "sql": "SELECT min_by(v,k,CAST(2 AS bigint)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "sum(interval day to second) -> interval day to second",
+    "sql": "SELECT sum(v * INTERVAL '2' DAY) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "sum(interval year to month) -> interval year to month",
+    "sql": "SELECT sum(v * INTERVAL '2' MONTH) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  },
+  {
+    "name": "sum(number) -> number",
+    "sql": "SELECT sum(CAST(v AS number)) AS probe FROM (VALUES (2,1),(3,2),(1,3)) AS t(v,k)"
+  }
+]

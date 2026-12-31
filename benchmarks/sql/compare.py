@@ -4,7 +4,7 @@ import argparse
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import ipaddress
@@ -16,6 +16,7 @@ import re
 from urllib.parse import urlsplit
 
 import requests
+from dateutil.relativedelta import relativedelta
 import trino
 from trino.auth import JWTAuthentication
 from trino.dbapi import connect
@@ -57,6 +58,13 @@ def normalize_value(value):
         return value
     if isinstance(value, Decimal):
         return {"decimal": str(value)}
+    if isinstance(value, timedelta):
+        return {"interval_microseconds": value // timedelta(microseconds=1)}
+    if isinstance(value, relativedelta):
+        months = value.years * 12 + value.months
+        if value != relativedelta(months=months):
+            raise TypeError("Expected a year-to-month interval")
+        return {"interval_months": months}
     if isinstance(value, datetime):
         if value.tzinfo is not None and value.utcoffset() is not None:
             value = value.astimezone(timezone.utc)

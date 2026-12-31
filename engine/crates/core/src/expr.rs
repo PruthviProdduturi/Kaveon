@@ -396,6 +396,8 @@ pub const AGGREGATE_FUNCTION_NAMES: &[&str] = &[
     "HISTOGRAM",
     "MIN_BY",
     "MAX_BY",
+    "ANY_VALUE",
+    "ARBITRARY",
     "CORR",
     "COVAR_POP",
     "COVAR_SAMP",
