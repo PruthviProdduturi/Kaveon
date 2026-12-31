@@ -570,6 +570,7 @@
   "ST_MakePolygon(geometry) -> geometry": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)')) AS probe",
   "ST_MakePolygon(geometry, array(geometry)) -> geometry": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[ST_GeometryFromText('LINESTRING (2 2, 2 4, 4 4, 4 2, 2 2)')]) AS probe",
   "ST_MultiPoint(array(geometry)) -> geometry": "SELECT ST_MultiPoint(ARRAY[ST_Point(0, 0), ST_Point(3, 4), ST_Point(6, 4)]) AS probe",
+  "ST_Normalize(geometry) -> geometry": "SELECT ST_Normalize(ST_GeometryFromText('LINESTRING (4 1,2 2,1 1)')) AS probe",
   "ST_NumGeometries(geometry) -> integer": "SELECT ST_NumGeometries(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe",
   "ST_NumInteriorRing(geometry) -> bigint": "SELECT ST_NumInteriorRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe",
   "ST_NumPoints(geometry) -> bigint": "SELECT ST_NumPoints(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe",
