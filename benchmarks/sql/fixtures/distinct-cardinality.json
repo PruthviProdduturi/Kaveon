@@ -1,0 +1,146 @@
+[
+  {
+    "name": "distinct cardinality 10 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10"
+  },
+  {
+    "name": "distinct cardinality 10 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10"
+  },
+  {
+    "name": "distinct cardinality 10 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10"
+  },
+  {
+    "name": "distinct cardinality 10 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10"
+  },
+  {
+    "name": "distinct cardinality 50 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<50"
+  },
+  {
+    "name": "distinct cardinality 50 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<50"
+  },
+  {
+    "name": "distinct cardinality 50 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<50"
+  },
+  {
+    "name": "distinct cardinality 50 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<50"
+  },
+  {
+    "name": "distinct cardinality 100 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<100"
+  },
+  {
+    "name": "distinct cardinality 100 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<100"
+  },
+  {
+    "name": "distinct cardinality 100 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<100"
+  },
+  {
+    "name": "distinct cardinality 100 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<100"
+  },
+  {
+    "name": "distinct cardinality 250 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<250"
+  },
+  {
+    "name": "distinct cardinality 250 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<250"
+  },
+  {
+    "name": "distinct cardinality 250 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<250"
+  },
+  {
+    "name": "distinct cardinality 250 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<250"
+  },
+  {
+    "name": "distinct cardinality 500 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<500"
+  },
+  {
+    "name": "distinct cardinality 500 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<500"
+  },
+  {
+    "name": "distinct cardinality 500 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<500"
+  },
+  {
+    "name": "distinct cardinality 500 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<500"
+  },
+  {
+    "name": "distinct cardinality 1000 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<1000"
+  },
+  {
+    "name": "distinct cardinality 1000 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<1000"
+  },
+  {
+    "name": "distinct cardinality 1000 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<1000"
+  },
+  {
+    "name": "distinct cardinality 1000 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<1000"
+  },
+  {
+    "name": "distinct cardinality 2000 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<2000"
+  },
+  {
+    "name": "distinct cardinality 2000 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<2000"
+  },
+  {
+    "name": "distinct cardinality 2000 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<2000"
+  },
+  {
+    "name": "distinct cardinality 2000 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<2000"
+  },
+  {
+    "name": "distinct cardinality 5000 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<5000"
+  },
+  {
+    "name": "distinct cardinality 5000 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<5000"
+  },
+  {
+    "name": "distinct cardinality 5000 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<5000"
+  },
+  {
+    "name": "distinct cardinality 5000 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<5000"
+  },
+  {
+    "name": "distinct cardinality 10000 default",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT)) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10000"
+  },
+  {
+    "name": "distinct cardinality 10000 error 0.01",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.01) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10000"
+  },
+  {
+    "name": "distinct cardinality 10000 error 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.0040625) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10000"
+  },
+  {
+    "name": "distinct cardinality 10000 error 0.26",
+    "sql": "SELECT approx_distinct(CAST(x AS BIGINT),0.26) AS estimate, count(*) AS n FROM (SELECT a+10*b+100*c+1000*d AS x FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) s(a) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) t(b) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) u(c) CROSS JOIN (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) v(d)) q WHERE x<10000"
+  }
+]

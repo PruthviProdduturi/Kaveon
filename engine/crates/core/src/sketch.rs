@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 /// The lowest register precision a sketch accepts (2 048 registers).
 pub const HLL_MIN_PRECISION: u8 = 11;
-/// The highest register precision a sketch accepts (16 384 registers).
-pub const HLL_MAX_PRECISION: u8 = 14;
+/// The highest register precision a sketch accepts (65 536 registers).
+pub const HLL_MAX_PRECISION: u8 = 16;
 /// The precision table statistics use: 4 096 registers, a standard error
 /// of 1.04 / √4096 ≈ 1.6 %.
 pub const HLL_DEFAULT_PRECISION: u8 = 12;
@@ -54,6 +54,15 @@ enum Registers {
 }
 
 impl HllSketch {
+    /// Smallest supported register count meeting the requested relative standard error.
+    pub fn precision_for_error(error: f64) -> Option<u8> {
+        if !(0.0040625..=0.26).contains(&error) {
+            return None;
+        }
+        (HLL_MIN_PRECISION..=HLL_MAX_PRECISION)
+            .find(|p| 1.04 / ((1usize << p) as f64).sqrt() <= error)
+    }
+
     /// An empty sketch at `precision` bits (2^precision registers).
     pub fn new(precision: u8) -> crate::Result<Self> {
         if !(HLL_MIN_PRECISION..=HLL_MAX_PRECISION).contains(&precision) {
@@ -1002,6 +1011,9 @@ fn plain(array: &ArrayRef) -> crate::Result<ArrayRef> {
 /// hashed over the value's canonical text — the text `ANALYZE` hashes, so
 /// a sketch built while a statement runs merges with a stored one.
 pub fn fold_distinct(array: &ArrayRef, sketch: &mut HllSketch) -> crate::Result<()> {
+    if array.data_type() == &DataType::Null {
+        return Ok(());
+    }
     let array = plain(array)?;
     if array.null_count() == array.len() {
         return Ok(());
@@ -1090,7 +1102,7 @@ pub fn fold_distinct_row(
     sketch: &mut HllSketch,
     text: &mut String,
 ) -> crate::Result<()> {
-    if array.is_null(row) {
+    if array.data_type() == &DataType::Null || array.is_null(row) {
         return Ok(());
     }
     if let DataType::Dictionary(key, _) = array.data_type() {
@@ -1214,7 +1226,7 @@ pub fn fold_quantiles_row(
     row: usize,
     sketch: &mut KllSketch,
 ) -> crate::Result<()> {
-    if array.is_null(row) {
+    if array.data_type() == &DataType::Null || array.is_null(row) {
         return Ok(());
     }
     if let DataType::Dictionary(key, _) = array.data_type() {
@@ -1351,6 +1363,33 @@ mod tests {
         let mut again = whole.clone();
         again.insert_text("7");
         assert_eq!(again, whole);
+    }
+
+    #[test]
+    fn requested_error_survives_sparse_and_dense_partial_exchange() {
+        for error in [0.0040625, 0.005, 0.008125, 0.01, 0.01625, 0.023, 0.26] {
+            let p = HllSketch::precision_for_error(error).unwrap();
+            let mut whole = HllSketch::new(p).unwrap();
+            assert!(whole.standard_error() <= error);
+            if p > HLL_MIN_PRECISION {
+                assert!(HllSketch::new(p - 1).unwrap().standard_error() > error);
+            }
+            whole.insert_hash(u64::MAX);
+            let mut merged = HllSketch::from_bytes(&whole.to_bytes()).unwrap();
+            let mut part = HllSketch::new(p).unwrap();
+            for n in 0..50000 {
+                let text = n.to_string();
+                part.insert_text(&text);
+                whole.insert_text(&text);
+            }
+            merged
+                .merge(&HllSketch::from_bytes(&part.to_bytes()).unwrap())
+                .unwrap();
+            assert_eq!(merged, whole);
+        }
+        for error in [0.004, 0.261, f64::NAN, f64::INFINITY] {
+            assert_eq!(HllSketch::precision_for_error(error), None);
+        }
     }
 
     #[test]

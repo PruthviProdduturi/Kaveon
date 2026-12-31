@@ -328,9 +328,12 @@ pub fn match_cube_query(
             (AggregateExpr::Max(_), Expr::Column(column)) => {
                 MatchedMeasure::Declared(column.clone(), MeasureAggregate::Max)
             }
-            (AggregateExpr::ApproxDistinct { .. }, Expr::Column(column)) => {
-                MatchedMeasure::Declared(column.clone(), MeasureAggregate::CountDistinct)
-            }
+            (
+                AggregateExpr::ApproxDistinct {
+                    max_error: None, ..
+                },
+                Expr::Column(column),
+            ) => MatchedMeasure::Declared(column.clone(), MeasureAggregate::CountDistinct),
             _ => return None,
         };
         if let MatchedMeasure::Declared(column, kind) = &measure {

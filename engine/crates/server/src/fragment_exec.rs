@@ -2032,7 +2032,8 @@ fn aggregate_bindings(
                 AggregateFunction::VarianceSamp => (AggFunc::VarianceSamp, aggregate.distinct),
                 AggregateFunction::StringAgg => (AggFunc::StringAgg, false),
                 AggregateFunction::ArrayAgg => (AggFunc::ArrayAgg, false),
-                AggregateFunction::ApproxDistinct => (AggFunc::ApproxDistinct, false),
+                AggregateFunction::ApproxDistinct
+                | AggregateFunction::ApproxDistinctPrecision(_) => (AggFunc::ApproxDistinct, false),
                 AggregateFunction::ApproxPercentile => (AggFunc::ApproxPercentile, false),
                 AggregateFunction::ApproxDistinctState => (AggFunc::ApproxDistinctState, false),
                 AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
@@ -2075,6 +2076,12 @@ fn aggregate_bindings(
                 .unwrap_or_else(|| "*".into());
             let mut expression = AggExpr::new(function, column).with_alias(&aggregate.output);
             expression.percentiles = aggregate.percentiles.clone();
+            if let AggregateFunction::ApproxDistinctPrecision(p) = aggregate.function {
+                if let Some(precision) = p {
+                    kaveon_core::HllSketch::new(precision)?;
+                }
+                expression.hll_precision = p;
+            }
             expression.delimiter = delimiter;
             expression.string_agg_order_desc = aggregate.string_agg_order_desc;
             expression.array_agg_order_by = aggregate

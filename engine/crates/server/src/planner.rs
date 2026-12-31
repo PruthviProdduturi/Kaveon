@@ -1730,6 +1730,12 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 AggregateExpr::VarianceSamp { .. } => AggregateFunction::VarianceSamp,
                 AggregateExpr::StringAgg { .. } => AggregateFunction::StringAgg,
                 AggregateExpr::ArrayAgg { .. } => AggregateFunction::ArrayAgg,
+                AggregateExpr::ApproxDistinct {
+                    max_error: Some(error),
+                    ..
+                } => AggregateFunction::ApproxDistinctPrecision(
+                    kaveon_core::HllSketch::precision_for_error(*error),
+                ),
                 AggregateExpr::ApproxDistinct { .. } => AggregateFunction::ApproxDistinct,
                 AggregateExpr::ApproxPercentile { .. } => AggregateFunction::ApproxPercentile,
                 AggregateExpr::ApproxDistinctState(_) => AggregateFunction::ApproxDistinctState,
@@ -3983,6 +3989,12 @@ fn logical_agg_to_exec(
     }
     if let AggregateExpr::ApproxPercentile { percentiles, .. } = agg {
         expression.percentiles = Some(percentiles.clone());
+    } else if let AggregateExpr::ApproxDistinct {
+        max_error: Some(error),
+        ..
+    } = agg
+    {
+        expression.hll_precision = kaveon_core::HllSketch::precision_for_error(*error);
     }
     // Every planner names the output by the same rule the projection binds
     // by: the function and its arguments as written.

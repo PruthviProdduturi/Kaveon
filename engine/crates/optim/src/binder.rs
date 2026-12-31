@@ -1751,7 +1751,12 @@ impl Binder<'_> {
                 AggregateExpr::BoolOr(self.bind_expr(expr, scope, None)?)
             }
             AggregateExpr::Every(expr) => AggregateExpr::Every(self.bind_expr(expr, scope, None)?),
-            AggregateExpr::ApproxDistinct { expr, as_count } => AggregateExpr::ApproxDistinct {
+            AggregateExpr::ApproxDistinct {
+                expr,
+                as_count,
+                max_error,
+            } => AggregateExpr::ApproxDistinct {
+                max_error,
                 expr: self.bind_expr(expr, scope, None)?,
                 as_count,
             },
