@@ -470,6 +470,12 @@ fn schema(plan: &LogicalPlan, source_widths: Option<&SourceColumnWidths>) -> Opt
                         let width = match a {
                             AggregateExpr::Min(e) | AggregateExpr::Max(e) => expression(e, &input),
                             AggregateExpr::MapAgg(e) => expression(e, &input),
+                            AggregateExpr::MultimapAgg(e) => match expression(e, &input) {
+                                OutputType::Map(k, v) => {
+                                    OutputType::Map(k, Box::new(OutputType::Array(v)))
+                                }
+                                _ => OutputType::Unknown,
+                            },
                             AggregateExpr::ArrayAgg { expr, .. } => {
                                 OutputType::Array(Box::new(expression(expr, &input)))
                             }
@@ -587,7 +593,7 @@ pub fn bounded_text_types(
             OutputType::Varchar(Some(_)) => ty.trino_type(),
             OutputType::Map(key, value)
                 if matches!(key.as_ref(), OutputType::Varchar(Some(_)))
-                    || matches!(value.as_ref(), OutputType::Varchar(Some(_))) =>
+                    || matches!(value.as_ref(), OutputType::Varchar(Some(_))) || matches!(value.as_ref(),OutputType::Array(item) if matches!(item.as_ref(),OutputType::Varchar(Some(_)))) =>
             {
                 ty.trino_type()
             }

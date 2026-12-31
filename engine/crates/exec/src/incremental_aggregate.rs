@@ -421,6 +421,9 @@ impl IncrementalAggregateMerger {
                 0
             };
             for (position, state) in incoming.iter().enumerate() {
+                if let AggregateState::MultimapAgg(map) = state {
+                    growth = growth.saturating_add(map.retained_bytes());
+                }
                 // A new group keeps the incoming sketch as it is; a merge
                 // into an existing one is charged by what it grew after.
                 if existing.is_none() {

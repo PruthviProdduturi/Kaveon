@@ -185,6 +185,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                 out.push(t.tag());
                 payload(out, &t.encode())?;
             }
+            AggregateState::MultimapAgg(h) => {
+                out.push(STATE_MULTIMAP);
+                payload(out, &h.encode()?)?;
+            }
             AggregateState::MapAgg(h) => {
                 out.push(STATE_MAP_AGG);
                 payload(out, &h.encode()?)?;
@@ -464,6 +468,7 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                 }
             }
             STATE_HISTOGRAM => AggregateState::Histogram(Histogram::decode(input.payload()?)?),
+            STATE_MULTIMAP => AggregateState::MultimapAgg(MultimapAgg::decode(input.payload()?)?),
             STATE_MAP_AGG => AggregateState::MapAgg(MapAgg::decode(input.payload()?)?),
             STATE_NUMBER => {
                 AggregateState::Number(Box::new(NumberTotal::decode(input.payload()?)?))

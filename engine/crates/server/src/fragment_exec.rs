@@ -2013,6 +2013,7 @@ fn aggregate_bindings(
                 AggregateFunction::BitwiseXor => (AggFunc::BitwiseXor, false),
                 AggregateFunction::Histogram => (AggFunc::Histogram, false),
                 AggregateFunction::MapAgg => (AggFunc::MapAgg, false),
+                AggregateFunction::MultimapAgg => (AggFunc::MultimapAgg, false),
                 AggregateFunction::MinBy => (AggFunc::MinBy, false),
                 AggregateFunction::MaxBy => (AggFunc::MaxBy, false),
                 AggregateFunction::Corr => (AggFunc::Corr, false),
@@ -2905,7 +2906,7 @@ fn finalized_aggregate_batch(
                 true,
             ));
             columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
-        } else if matches!(aggregate.func, AggFunc::MapAgg) {
+        } else if matches!(aggregate.func, AggFunc::MapAgg | AggFunc::MultimapAgg) {
             let values = groups
                 .iter()
                 .map(|g| match g.values.get(index) {
@@ -4278,6 +4279,12 @@ mod tests {
                 ..aggregates[0].clone()
             });
         }
+        aggregates.push(AggregateSpec {
+            function: AggregateFunction::MultimapAgg,
+            output: "grouped_entries".into(),
+            argument: Some(Expr::Column("entry".into())),
+            ..aggregates[0].clone()
+        });
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4377,6 +4384,18 @@ mod tests {
             format!("1{}1e0", "0".repeat(49))
         );
         assert!(result.column(17).is_null(east));
+        let grouped = result
+            .column(18)
+            .as_any()
+            .downcast_ref::<arrow::array::MapArray>()
+            .unwrap();
+        assert!(grouped.is_null(east));
+        let entries = grouped.value(west);
+        let lists = entries.column(1).as_list::<i32>();
+        assert_eq!(lists.value_offsets(), &[0, 1, 2]);
+        let items = lists.values().as_string::<i32>();
+        assert_eq!(items.value(0), "one");
+        assert!(items.is_null(1));
         let map = result
             .column(14)
             .as_any()

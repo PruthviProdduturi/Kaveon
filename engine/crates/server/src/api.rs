@@ -19752,6 +19752,7 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::BitwiseXor(_)
             | AggregateExpr::Histogram(_)
             | AggregateExpr::MapAgg(_)
+            | AggregateExpr::MultimapAgg(_)
             | AggregateExpr::MinBy(_)
             | AggregateExpr::MaxBy(_)
             | AggregateExpr::Corr(_)
