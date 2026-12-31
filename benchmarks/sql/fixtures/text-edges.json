@@ -1,0 +1,162 @@
+[
+  {
+    "name": "distance and checksum hamming_distance empty",
+    "sql": "SELECT hamming_distance('','') AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance unicode",
+    "sql": "SELECT hamming_distance('😀é中','😀ê日') AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance same",
+    "sql": "SELECT hamming_distance('abc','abc') AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance length",
+    "sql": "SELECT hamming_distance('kitten','sitting') AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance null",
+    "sql": "SELECT hamming_distance(NULL,'x') AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance typed null",
+    "sql": "SELECT hamming_distance('a', CAST(NULL AS varchar)) AS probe"
+  },
+  {
+    "name": "distance and checksum hamming_distance combining",
+    "sql": "SELECT hamming_distance('é','é') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance empty",
+    "sql": "SELECT levenshtein_distance('','') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance unicode",
+    "sql": "SELECT levenshtein_distance('😀é中','😀ê日') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance same",
+    "sql": "SELECT levenshtein_distance('abc','abc') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance length",
+    "sql": "SELECT levenshtein_distance('kitten','sitting') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance null",
+    "sql": "SELECT levenshtein_distance(NULL,'x') AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance typed null",
+    "sql": "SELECT levenshtein_distance('a', CAST(NULL AS varchar)) AS probe"
+  },
+  {
+    "name": "distance and checksum levenshtein_distance combining",
+    "sql": "SELECT levenshtein_distance('é','é') AS probe"
+  },
+  {
+    "name": "distance and checksum edit bound 2004 500",
+    "sql": "SELECT levenshtein_distance(lpad('a',2004,'a'),lpad('b',500,'b')) AS probe"
+  },
+  {
+    "name": "distance and checksum edit bound 500 2005",
+    "sql": "SELECT levenshtein_distance(lpad('a',500,'a'),lpad('b',2005,'b')) AS probe"
+  },
+  {
+    "name": "distance and checksum edit bound 1001 1000",
+    "sql": "SELECT levenshtein_distance(lpad('a',1001,'a'),lpad('b',1000,'b')) AS probe"
+  },
+  {
+    "name": "distance and checksum edit bound 1001 1001",
+    "sql": "SELECT levenshtein_distance(lpad('a',1001,'a'),lpad('b',1001,'b')) AS probe"
+  },
+  {
+    "name": "distance and checksum luhn empty",
+    "sql": "SELECT luhn_check('') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn null",
+    "sql": "SELECT luhn_check(NULL) AS probe"
+  },
+  {
+    "name": "distance and checksum luhn valid",
+    "sql": "SELECT luhn_check('0') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn invalid",
+    "sql": "SELECT luhn_check('123') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn letter",
+    "sql": "SELECT luhn_check('1x') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn nonascii",
+    "sql": "SELECT luhn_check('００') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn space",
+    "sql": "SELECT luhn_check('1 2') AS probe"
+  },
+  {
+    "name": "distance and checksum luhn even",
+    "sql": "SELECT luhn_check('18') AS probe"
+  },
+  {
+    "name": "regexp position unicode",
+    "sql": "SELECT regexp_position('aé😀b','b',2) AS probe"
+  },
+  {
+    "name": "regexp position anchor",
+    "sql": "SELECT regexp_position('abc','^b',2) AS probe"
+  },
+  {
+    "name": "regexp position after end",
+    "sql": "SELECT regexp_position('abc','',4) AS probe"
+  },
+  {
+    "name": "regexp position empty match",
+    "sql": "SELECT regexp_position('abc','',1,4) AS probe"
+  },
+  {
+    "name": "regexp position past last",
+    "sql": "SELECT regexp_position('abc','',1,5) AS probe"
+  },
+  {
+    "name": "regexp position overlap",
+    "sql": "SELECT regexp_position('banana','ana',1,2) AS probe"
+  },
+  {
+    "name": "regexp position nth",
+    "sql": "SELECT regexp_position('aaa','a',1,3) AS probe"
+  },
+  {
+    "name": "regexp position start zero",
+    "sql": "SELECT regexp_position('abc','x',0) AS probe"
+  },
+  {
+    "name": "regexp position occurrence zero",
+    "sql": "SELECT regexp_position('abc','x',1,0) AS probe"
+  },
+  {
+    "name": "regexp position null start",
+    "sql": "SELECT regexp_position('abc','a',CAST(NULL AS integer)) AS probe"
+  },
+  {
+    "name": "regexp position null input",
+    "sql": "SELECT regexp_position(NULL,'a') AS probe"
+  },
+  {
+    "name": "regexp position empty input",
+    "sql": "SELECT regexp_position('','') AS probe"
+  },
+  {
+    "name": "regexp position negative",
+    "sql": "SELECT regexp_position('abc','x',-1) AS probe"
+  },
+  {
+    "name": "regexp position unicode empty",
+    "sql": "SELECT regexp_position('😀é','',1,3) AS probe"
+  }
+]
