@@ -14,6 +14,16 @@ from engine.qualification.distributed_504m import (
 
 
 class LoadReliabilityTests(unittest.TestCase):
+    def test_matched_scale_out_doubles_workers_without_changing_worker_limits(self):
+        small = distributed_504m.node_shape(2, .5, 1)
+        large = distributed_504m.node_shape(4, 1, 2, capacity=2)
+        for key, total in [("cpus", 4), ("memory_bytes", 8 * 1024**3)]:
+            self.assertEqual(sum(node[key] for node in small), total)
+            self.assertEqual(sum(node[key] for node in large), total * 2)
+            self.assertEqual({node[key] for node in small[1:] + large[1:]}, {small[1][key]})
+        with self.assertRaises(ValueError):
+            distributed_504m.node_shape(2, .5, 1, capacity=3)
+
     def test_runtime_checks_identity_restart_and_oom_without_saving_environment(self):
         for key, value in [("Id", "other"), ("RestartCount", 1), ("StartedAt", "later"),
                            ("Status", "exited"), ("OOMKilled", True)]:
