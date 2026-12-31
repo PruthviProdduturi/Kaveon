@@ -7,8 +7,22 @@ HERE = Path(__file__).resolve().parent
 OUTPUT = HERE.parents[1] / "studio/app/docs/engine/functions/examples.json"
 
 
+def generated_values():
+    # These are verified by range and uniqueness contracts, separately from
+    # the fixture directory used for exact result comparisons.
+    yield "uuid() -> uuid", "SELECT uuid() AS id"
+    yield "objectid() -> objectid", "SELECT objectid() AS id"
+    for name in ("rand", "random"):
+        yield f"{name}() -> double", f"SELECT {name}() AS sample_value"
+        for kind in ("tinyint", "smallint", "integer", "bigint"):
+            for args in [(10,), (-5, 5)]:
+                types = ", ".join([kind] * len(args))
+                values = ", ".join(f"CAST({v} AS {kind})" for v in args)
+                yield f"{name}({types}) -> {kind}", f"SELECT {name}({values}) AS sample_value"
+
+
 def render():
-    entries = {}
+    entries = dict(generated_values())
     for path in sorted((HERE / "fixtures").glob("*-signatures.json")):
         for case in json.loads(path.read_text(encoding="utf-8")):
             name, sql = case["name"], case["sql"]
