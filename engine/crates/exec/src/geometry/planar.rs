@@ -25,6 +25,101 @@ fn orient(a: Point, b: Point, p: Point) -> f64 {
     dx.mul_add(py, -product) - dy.mul_add(px, -product)
 }
 
+// Canonical order is planar. Move entire vertices so elevations travel
+// with their coordinates. Normalization never simplifies a line or ring.
+pub(super) fn normalize(mut shape: Shape) -> Shape {
+    use std::cmp::Ordering;
+
+    fn compare(a: &Point, b: &Point) -> Ordering {
+        // A total order is required even for text geometries containing NaN.
+        let axis = |x: f64, y: f64| {
+            x.partial_cmp(&y)
+                .unwrap_or_else(|| x.is_nan().cmp(&y.is_nan()))
+        };
+        b.empty
+            .cmp(&a.empty)
+            .then_with(|| axis(a.x, b.x))
+            .then_with(|| axis(a.y, b.y))
+    }
+
+    fn sequence(a: &[Point], b: &[Point]) -> Ordering {
+        a.iter()
+            .zip(b)
+            .map(|(p, q)| compare(p, q))
+            .find(|c| !c.is_eq())
+            .unwrap_or_else(|| a.len().cmp(&b.len()))
+    }
+
+    fn counterclockwise(vertices: &[Point]) -> bool {
+        // Look at a highest point instead of summing products of large
+        // absolute coordinates. For a flat top, the upper edge runs left.
+        let n = vertices.len();
+        let mut top = None;
+        for i in 0..n {
+            let prev = (i + n - 1) % n;
+            if vertices[i].y > vertices[prev].y
+                && top.is_none_or(|j: usize| vertices[i].y >= vertices[j].y)
+            {
+                top = Some(i);
+            }
+        }
+        let Some(top) = top else { return false };
+        let peak = vertices[top];
+        let prev = vertices[(top + n - 1) % n];
+        let Some(&next) = vertices[top + 1..]
+            .iter()
+            .chain(&vertices[..top])
+            .find(|&&p| !same(p, peak))
+        else {
+            return false;
+        };
+        if next.y == peak.y {
+            next.x < peak.x
+        } else {
+            orient(prev, peak, next) > 0.0
+        }
+    }
+
+    match &mut shape {
+        Shape::Point(_) => {}
+        Shape::MultiPoint(points, _) => points.sort_by(compare),
+        Shape::Line(points, _) => {
+            if points
+                .iter()
+                .zip(points.iter().rev())
+                .map(|(a, b)| compare(a, b))
+                .find(|c| !c.is_eq())
+                == Some(Ordering::Greater)
+            {
+                points.reverse();
+            }
+        }
+        Shape::Polygon(rings, _) => {
+            for (index, ring) in rings.iter_mut().enumerate() {
+                let Some((closing, vertices)) = ring.split_last_mut() else {
+                    continue;
+                };
+                let Some((first, _)) = vertices
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| compare(a, b))
+                else {
+                    continue;
+                };
+                vertices.rotate_left(first);
+                *closing = vertices[0];
+                if counterclockwise(vertices) != (index != 0) {
+                    ring.reverse();
+                }
+            }
+            if let Some((_, holes)) = rings.split_first_mut() {
+                holes.sort_by(|a, b| sequence(a, b));
+            }
+        }
+    }
+    shape
+}
+
 // Two distinct coordinates are returned in the reference coordinate set's
 // bucket order, with input order breaking ties. Larger sets use ring order.
 fn coordinate_bucket(p: Point) -> u32 {

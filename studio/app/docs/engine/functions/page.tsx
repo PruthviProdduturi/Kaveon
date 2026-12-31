@@ -39,6 +39,12 @@ ORDER BY 1`}</Code>
       <li><code>BIT_COUNT(value)</code> counts set bits across the stored width. The existing two-argument form uses an explicit signed width.</li>
     </ul>
 
+    <h2 id="normalize">Compare geometries in a consistent order</h2>
+    <Code lang="sql">{`SELECT ST_AsText(ST_Normalize(
+    ST_GeometryFromText('LINESTRING (4 1, 2 2, 1 1)')
+)) AS normalized`}</Code>
+    <p>The result is <code>LINESTRING (1 1, 2 2, 4 1)</code>. Reversing the input gives the same result. Use <code>ST_Normalize</code> for points, multipoints, linestrings and polygons. It sorts multipoints, chooses a line direction and orders polygon rings. The outer ring runs clockwise and holes run counterclockwise. It preserves duplicates and the spatial reference. It does not repair invalid shapes.</p>
+
     <h2 id="statement-clock">Read the statement time</h2>
     <Code lang="sql">{`SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS started_at,
        now() = CURRENT_TIMESTAMP AS same_instant`}</Code>

@@ -69,6 +69,11 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             .transpose()
     });
     match name {
+        "ST_NORMALIZE" => shape_column(
+            shapes
+                .map(|row| Ok(row?.map(planar::normalize)))
+                .collect::<Result<_>>()?,
+        ),
         "ST_CONVEXHULL" => shape_column(
             shapes
                 .map(|row| Ok(row?.map(planar::convex_hull)))
@@ -128,6 +133,46 @@ mod tests {
                 shapes::as_text(&envelope(&shape), true),
                 format!("SRID=4326;{expected}")
             );
+        }
+    }
+
+    #[test]
+    fn normalization_keeps_duplicates_elevation_and_srid_and_is_idempotent() {
+        let mut rows = vec![None];
+        let cases = [
+            ("POINT EMPTY", "POINT EMPTY"),
+            ("POLYGON ((0 0,1 1,2 2,0 0))", "POLYGON ((0 0,1 1,2 2,0 0))"),
+            (
+                "MULTIPOINT ((2 4),(1 8),(1 3),(1 3))",
+                "MULTIPOINT ((1 3),(1 3),(1 8),(2 4))",
+            ),
+            ("LINESTRING Z (2 3 4,1 2 3)", "LINESTRING Z (1 2 3,2 3 4)"),
+            (
+                "LINESTRING (3 3,2 2,1 1,3 3)",
+                "LINESTRING (3 3,1 1,2 2,3 3)",
+            ),
+            (
+                "POLYGON ((0 0,0 8,8 8,8 0,0 0),(2 2,2 3,3 3,2 2),(1 1,1 2,2 2,1 1))",
+                "POLYGON ((0 0,0 8,8 8,8 0,0 0),(1 1,2 2,1 2,1 1),(2 2,3 3,2 3,2 2))",
+            ),
+            (
+                "POLYGON ((3 0,3 1,2 1,1 1,0 1,0 0,3 0))",
+                "POLYGON ((0 0,0 1,1 1,2 1,3 1,3 0,0 0))",
+            ),
+        ];
+        let parse = |s: &str| shapes::parse_text(&format!("SRID=4326;{s}"), true).unwrap();
+        rows.extend(cases.iter().map(|(input, _)| Some(parse(input))));
+        let mut batch = shape_column(rows).unwrap();
+        for _ in 0..2 {
+            batch = evaluate("ST_NORMALIZE", &[batch], cases.len() + 1).unwrap();
+            assert!(batch.is_null(0));
+            for (i, (_, expected)) in cases.iter().enumerate() {
+                // Empty points store NaN coordinates, which never compare equal.
+                assert_eq!(
+                    shapes::as_text(&read_shape(&batch, i + 1).unwrap(), true),
+                    shapes::as_text(&parse(expected), true)
+                );
+            }
         }
     }
 
