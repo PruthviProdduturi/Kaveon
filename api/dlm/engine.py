@@ -3198,15 +3198,14 @@ def _period_for(spec: dict, slots: Dict[str, Any], unit: str) -> Optional[tuple]
         return f"{slots['year']}-{int(slots['month']):02d}", "month"
     if slots.get("year"):
         return str(slots["year"]), "year"
-    if not latest:
+    if latest is None:
         return None
     grain = "year" if unit == "year" else "month" if unit in ("month", "quarter") else "day"
-    text = str(latest)
-    if grain == "year":
-        return text[:4], "year"
-    if grain == "month":
-        return text[:7] if len(text) >= 7 else text, "month"
-    return text[:10], "day"
+    text = classes.normalize_period(latest, time_spec.get("grain") or "day")
+    width = {"year": 4, "month": 7, "day": 10}[grain]
+    if len(text) < width:
+        raise ValueError("The dataset does not resolve this period")
+    return text[:width], grain
 
 
 def _compose_derived(intent, base_slots: Dict[str, Any], serve, *, spec: dict, question: str,
@@ -3219,26 +3218,39 @@ def _compose_derived(intent, base_slots: Dict[str, Any], serve, *, spec: dict, q
     name = intent.name
     time_spec = spec.get("time") if isinstance(spec.get("time"), dict) else {}
 
+    def invalid_period():
+        return _unanswerable(
+            dataset_id, ds, question, _time_mod.monotonic(),
+            why="The dataset has no valid date for this period. Check its time column and refresh the context.",
+            closest=[])
+
     if name in ("comparison_period", "year_over_year"):
         if not date_column:
             return None
         unit_match = _COMPARE_UNIT.search(question)
         unit = "year" if name == "year_over_year" else (unit_match.group(1).lower() if unit_match else "month")
-        resolved = _period_for(spec, base_slots, unit)
-        if not resolved:
-            return None
-        period, grain = resolved
-        previous = classes.previous_period(period, grain,
-                                           years_back=1 if name == "year_over_year" else 0)
-        earliest = str(time_spec.get("min") or "")[:10]
+        try:
+            resolved = _period_for(spec, base_slots, unit)
+            if not resolved:
+                return invalid_period()
+            period, grain = resolved
+            previous = classes.previous_period(period, grain,
+                                               years_back=1 if name == "year_over_year" else 0)
+            current_window = classes.period_bounds(period, grain)
+            previous_window = classes.period_bounds(previous, grain)
+            earliest = time_spec.get("min")
+            if earliest is not None:
+                earliest = classes.normalize_period(earliest, time_spec.get("grain") or "day")
+        except ValueError:
+            return invalid_period()
         flat = _with(base_slots, group_cols=[], group_col=None, time_group=None, top_n=None)
-        current_result = serve(_with(flat, window=classes.period_bounds(period, grain),
+        current_result = serve(_with(flat, window=current_window,
                                      year=None, month=None, relative_time=None))
         if not current_result.get("ok"):
             return current_result
         previous_result: Dict[str, Any] = {"rows": []}
-        if not earliest or classes.period_bounds(previous, grain)[1] > earliest:
-            previous_result = serve(_with(flat, window=classes.period_bounds(previous, grain),
+        if not earliest or previous_window[1] > earliest:
+            previous_result = serve(_with(flat, window=previous_window,
                                           year=None, month=None, relative_time=None))
             if not previous_result.get("ok"):
                 return previous_result
@@ -3347,10 +3359,14 @@ def _compose_derived(intent, base_slots: Dict[str, Any], serve, *, spec: dict, q
             slots = _with(slots, metric=metric, metric_name=headline,
                           metric_expr=metric.get("expression") or "COUNT(*)")
         period = None
-        if date_column and time_spec.get("latest"):
-            period, grain = str(time_spec["latest"]), time_spec.get("grain") or "day"
-            slots = _with(slots, window=classes.period_bounds(period, grain))
-            period = classes.period_label(period, grain)
+        if date_column:
+            grain = time_spec.get("grain") or "day"
+            try:
+                period = classes.normalize_period(time_spec.get("latest"), grain)
+                slots = _with(slots, window=classes.period_bounds(period, grain))
+                period = classes.period_label(period, grain)
+            except ValueError:
+                return invalid_period()
         result = serve(slots)
         if not result.get("ok"):
             return result

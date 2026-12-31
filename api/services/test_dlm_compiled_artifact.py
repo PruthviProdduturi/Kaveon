@@ -130,6 +130,36 @@ class CompiledArtifactTests(unittest.TestCase):
             artifact.read("7", "analyst", "Analyst")
         self.assertTrue(all(call.args[-1] == "Admin" for call in read.call_args_list))
 
+    def test_bulk_context_follows_demo_dataset_visibility(self):
+        from config import settings
+
+        dataset = {"revision": 4, "document": {"created_by": "owner", "visibility": "internal"}}
+        definition = {"revision": 3, "document": {"dataset_id": "7", "dataset_revision": 4}}
+        client = Client()
+        path = "dlm/7/v2/compiled.json"
+        client.values[path] = artifact._canonical(payload())
+        digest = hashlib.sha256(client.values[path]).hexdigest()
+        runs = [{"id": "7-v2", "document": {"definition_id": "7", "definition_revision": 3,
+                 "status": "ready", "artifact": {"path": path, "sha256": digest}}}]
+        context = artifact.BulkContext({"7": dataset}, {"7": definition}, runs)
+
+        def read():
+            return artifact.read("7", "viewer", "Viewer", context=context)
+
+        with patch.object(settings, "KAVEON_DEMO_MODE", True), \
+                patch.object(settings, "KAVEON_ENTRA_APP_ROLES", False), \
+                patch.object(settings, "KAVEON_DEMO_QUERY_CATALOGS", "OpenSource"), \
+                patch.object(artifact, "_client", return_value=client):
+            self.assertEqual(read(), payload())
+            with patch.object(settings, "KAVEON_DEMO_MODE", False):
+                self.assertIsNone(read())
+            with patch.object(settings, "KAVEON_ENTRA_APP_ROLES", True):
+                self.assertIsNone(read())
+            with patch.object(settings, "KAVEON_DEMO_QUERY_CATALOGS", ""):
+                self.assertIsNone(read())
+            dataset["document"]["visibility"] = "private"
+            self.assertIsNone(read())
+
     def test_enqueue_run_is_owner_and_definition_revision_bound(self):
         transaction = Mock()
         with patch.object(artifact.product_outbox, "enqueue") as enqueue:
