@@ -1,0 +1,30 @@
+[
+  {
+    "name": "sequence(bigint, bigint) -> array(bigint)",
+    "sql": "SELECT sequence(BIGINT '1', BIGINT '8') AS probe"
+  },
+  {
+    "name": "sequence(bigint, bigint, bigint) -> array(bigint)",
+    "sql": "SELECT sequence(BIGINT '1', BIGINT '8', BIGINT '2') AS probe"
+  },
+  {
+    "name": "sequence(date, date) -> array(date)",
+    "sql": "SELECT sequence(DATE '2024-01-31', DATE '2024-05-31') AS probe"
+  },
+  {
+    "name": "sequence(date, date, interval day to second) -> array(date)",
+    "sql": "SELECT sequence(DATE '2024-01-31', DATE '2024-05-31', INTERVAL '15' DAY) AS probe"
+  },
+  {
+    "name": "sequence(date, date, interval year to month) -> array(date)",
+    "sql": "SELECT sequence(DATE '2024-01-31', DATE '2024-05-31', INTERVAL '1' MONTH) AS probe"
+  },
+  {
+    "name": "sequence(timestamp(p), timestamp(p), interval day to second) -> array(timestamp(p))",
+    "sql": "SELECT sequence(TIMESTAMP '2024-01-31 13:14:15.123', TIMESTAMP '2024-05-31 13:14:15.123', INTERVAL '15' DAY) AS probe"
+  },
+  {
+    "name": "sequence(timestamp(p), timestamp(p), interval year to month) -> array(timestamp(p))",
+    "sql": "SELECT sequence(TIMESTAMP '2024-01-31 13:14:15.123', TIMESTAMP '2024-05-31 13:14:15.123', INTERVAL '1' MONTH) AS probe"
+  }
+]

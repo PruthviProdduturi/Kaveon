@@ -7945,68 +7945,156 @@ fn array_zip<L: OffsetSizeTrait>(arrays: &[&GenericListArray<L>]) -> Result<Arra
     )?))
 }
 
+const MAX_SEQUENCE_ELEMENTS: usize = 10_000;
+
+fn sequence_error(message: &str) -> KaveonError {
+    KaveonError::InvalidFunctionArgument(format!("SEQUENCE {message}"))
+}
+
+// Determine cardinality before allocation. Use wide arithmetic so crossing
+// the endpoint of a valid BIGINT sequence never overflows the last step.
+fn sequence_length(start: i64, stop: i64, step: i64, months: bool, scale: i64) -> Result<usize> {
+    if step == 0 {
+        return Err(sequence_error("step must not be zero"));
+    }
+    if (start < stop && step < 0) || (start > stop && step > 0) {
+        return Err(sequence_error("step must point toward the stop value"));
+    }
+    let count = if months {
+        let position = |v: i64| {
+            let (year, month, _) = days_to_ymd(v.div_euclid(scale));
+            i64::from(year) * 12 + i64::from(month)
+        };
+        let steps = (position(stop) - position(start)) / step;
+        // Each month offset is relative to the original date, so Feb 29
+        // does not permanently change a Jan 31 anchor to the 29th.
+        let last = add_months_timestamp_value(start, steps * step, scale)
+            .ok_or_else(|| sequence_error("calendar overflow"))?;
+        let overshot = if step > 0 { last > stop } else { last < stop };
+        i128::from(steps) + i128::from(!overshot)
+    } else {
+        (i128::from(stop) - i128::from(start)) / i128::from(step) + 1
+    };
+    if count > MAX_SEQUENCE_ELEMENTS as i128 {
+        return Err(sequence_error("result exceeds 10000 elements"));
+    }
+    Ok(count as usize)
+}
+
 fn array_sequence(args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
+    use arrow::datatypes::{DurationMicrosecondType, IntervalYearMonthType};
     if !(2..=3).contains(&args.len()) {
-        return Err(KaveonError::Execution(
-            "SEQUENCE requires 2 or 3 arguments".into(),
+        return Err(KaveonError::FunctionNotFound(
+            "SEQUENCE requires two or three arguments".into(),
         ));
     }
-    let starts = compute::cast(&args[0], &DataType::Int64)?;
-    let stops = compute::cast(&args[1], &DataType::Int64)?;
-    let steps = if args.len() == 3 {
-        Some(compute::cast(&args[2], &DataType::Int64)?)
+    let unsupported =
+        || KaveonError::FunctionNotFound("unsupported SEQUENCE endpoint or step types".into());
+    let date = args[..2].iter().any(|a| a.data_type() == &DataType::Date32);
+    let timestamp = args[..2]
+        .iter()
+        .any(|a| matches!(a.data_type(), DataType::Timestamp(_, None)));
+    let ty = if timestamp {
+        DataType::Timestamp(TimeUnit::Microsecond, None)
+    } else if date {
+        DataType::Date32
     } else {
-        None
+        DataType::Int64
     };
-    let starts = starts.as_primitive::<Int64Type>();
-    let stops = stops.as_primitive::<Int64Type>();
-    let steps = steps.as_ref().map(|step| step.as_primitive::<Int64Type>());
-    let mut builder = ListBuilder::new(Int64Builder::new());
-    const MAX_SEQUENCE_ELEMENTS: usize = 1_000_000;
+    let endpoint = |a: &ArrayRef| -> Result<ArrayRef> {
+        if a.data_type() == &DataType::Null {
+            return Ok(arrow::array::new_null_array(&DataType::Int64, num_rows));
+        }
+        match a.data_type() {
+            DataType::Timestamp(_, None) | DataType::Date32 if timestamp => {
+                strict_cast(&strict_cast(a, &ty)?, &DataType::Int64)
+            }
+            DataType::Date32 if date => {
+                strict_cast(&strict_cast(a, &DataType::Int32)?, &DataType::Int64)
+            }
+            t if t.is_integer() && !timestamp && !date => strict_cast(a, &DataType::Int64),
+            _ => Err(unsupported()),
+        }
+    };
+    let start = endpoint(&args[0])?;
+    let stop = endpoint(&args[1])?;
+    let starts = start.as_primitive::<Int64Type>();
+    let stops = stop.as_primitive::<Int64Type>();
+    let temporal = date || timestamp;
+    let scale = if timestamp { CLOCK_DAY } else { 1 };
+    let mut months = false;
+    let step = match args.get(2).map(|a| a.data_type()) {
+        None if timestamp => return Err(unsupported()),
+        None => None,
+        Some(DataType::Null) => Some(arrow::array::new_null_array(&DataType::Int64, num_rows)),
+        Some(t) if !temporal && t.is_integer() => Some(strict_cast(&args[2], &DataType::Int64)?),
+        Some(DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)) if temporal => {
+            months = true;
+            Some(Arc::new(Int64Array::from_iter(
+                args[2]
+                    .as_primitive::<IntervalYearMonthType>()
+                    .iter()
+                    .map(|v| v.map(i64::from)),
+            )) as ArrayRef)
+        }
+        Some(DataType::Duration(TimeUnit::Microsecond)) if temporal => Some(Arc::new(
+            args[2]
+                .as_primitive::<DurationMicrosecondType>()
+                .reinterpret_cast::<Int64Type>(),
+        ) as ArrayRef),
+        _ => return Err(unsupported()),
+    };
+    let steps = step.as_ref().map(|a| a.as_primitive::<Int64Type>());
+    let mut offsets = Vec::with_capacity(num_rows + 1);
+    let mut valid = Vec::with_capacity(num_rows);
+    let mut values = Vec::<i64>::new();
+    offsets.push(0_i32);
     for row in 0..num_rows {
-        if starts.is_null(row) || stops.is_null(row) || steps.is_some_and(|step| step.is_null(row))
-        {
-            builder.append(false);
-            continue;
-        }
-        let start = starts.value(row);
-        let stop = stops.value(row);
-        let step = steps
-            .map(|step| step.value(row))
-            .unwrap_or(if start <= stop { 1 } else { -1 });
-        if step == 0 {
-            return Err(KaveonError::Execution(
-                "SEQUENCE step must not be zero".into(),
-            ));
-        }
-        let ascending = step > 0;
-        if (ascending && start > stop) || (!ascending && start < stop) {
-            builder.append(true);
-            continue;
-        }
-        let mut value = start;
-        let mut count = 0_usize;
-        loop {
-            if count == MAX_SEQUENCE_ELEMENTS {
-                return Err(KaveonError::Execution(
-                    "SEQUENCE result exceeds 1000000 elements".into(),
-                ));
+        let present =
+            starts.is_valid(row) && stops.is_valid(row) && steps.is_none_or(|s| s.is_valid(row));
+        valid.push(present);
+        if present {
+            let (a, b) = (starts.value(row), stops.value(row));
+            let mut delta = steps
+                .map(|s| s.value(row))
+                .unwrap_or(if a <= b { 1 } else { -1 });
+            if date && !timestamp && !months && steps.is_some() {
+                if delta % CLOCK_DAY != 0 {
+                    return Err(sequence_error("DATE step must be a whole number of days"));
+                }
+                delta /= CLOCK_DAY;
             }
-            builder.values().append_value(value);
-            count += 1;
-            if value == stop {
-                break;
+            let len = sequence_length(a, b, delta, months, scale)?;
+            if values.len() + len > i32::MAX as usize {
+                return Err(sequence_error("list offsets exceed capacity"));
             }
-            value = value
-                .checked_add(step)
-                .ok_or_else(|| KaveonError::Execution("SEQUENCE value overflows BIGINT".into()))?;
-            if (ascending && value > stop) || (!ascending && value < stop) {
-                break;
+            values
+                .try_reserve(len)
+                .map_err(|_| sequence_error("output allocation failed"))?;
+            for index in 0..len {
+                values.push(if months {
+                    add_months_timestamp_value(a, index as i64 * delta, scale)
+                        .ok_or_else(|| sequence_error("calendar overflow"))?
+                } else {
+                    (i128::from(a) + index as i128 * i128::from(delta)) as i64
+                });
             }
         }
-        builder.append(true);
+        offsets.push(values.len() as i32);
     }
-    Ok(Arc::new(builder.finish()))
+    let child: ArrayRef = match ty {
+        DataType::Date32 => Arc::new(Date32Array::from_iter_values(
+            values.into_iter().map(|v| v as i32),
+        )),
+        DataType::Timestamp(_, _) => Arc::new(TimestampMicrosecondArray::from(values)),
+        _ => Arc::new(Int64Array::from(values)),
+    };
+    Ok(Arc::new(ListArray::try_new(
+        Arc::new(Field::new("item", ty, true)),
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        child,
+        Some(arrow::buffer::NullBuffer::from(valid)),
+    )?))
 }
 
 /// Compare nested values with SQL's null-safe equality semantics.
@@ -25324,6 +25412,47 @@ mod tests {
         let map = result.as_any().downcast_ref::<MapArray>().unwrap();
         assert_eq!(map.len(), 0);
         assert_eq!(map.values().data_type(), &DataType::Utf8);
+    }
+
+    #[test]
+    fn sequence_lengths_cover_full_width_and_calendar_boundaries() {
+        assert_eq!(
+            sequence_length(i64::MIN, i64::MAX, i64::MAX, false, 1).unwrap(),
+            3
+        );
+        assert_eq!(
+            sequence_length(i64::MAX, i64::MIN, i64::MIN, false, 1).unwrap(),
+            2
+        );
+        assert!(sequence_length(i64::MIN, i64::MAX, 1, false, 1).is_err());
+        assert!(sequence_length(0, 1, -1, false, 1).is_err());
+        assert_eq!(sequence_length(1, 10000, 1, false, 1).unwrap(), 10000);
+        assert!(sequence_length(1, 10001, 1, false, 1).is_err());
+        let day = |m, d| ymd_to_days(2024, m, d) as i32;
+        let args = [
+            Arc::new(Date32Array::from(vec![
+                Some(day(1, 31)),
+                None,
+                Some(day(3, 31)),
+            ])) as ArrayRef,
+            Arc::new(Date32Array::from(vec![day(3, 31), day(1, 1), day(1, 31)])),
+            Arc::new(arrow::array::IntervalYearMonthArray::from(vec![1, 1, -1])),
+        ];
+        let rows = array_sequence(&args, 3).unwrap();
+        let list = rows.as_list::<i32>();
+        assert!(list.is_null(1));
+        assert_eq!(list.value_offsets(), &[0, 3, 3, 6]);
+        assert_eq!(
+            list.values().as_primitive::<Date32Type>().values().as_ref(),
+            &[
+                day(1, 31),
+                day(2, 29),
+                day(3, 31),
+                day(3, 31),
+                day(2, 29),
+                day(1, 31)
+            ]
+        );
     }
 
     #[test]
