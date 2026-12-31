@@ -1,0 +1,66 @@
+[
+  {
+    "name": "listagg ascending",
+    "sql": "SELECT listagg(v, ',') WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg descending",
+    "sql": "SELECT listagg(v, 'λ') WITHIN GROUP (ORDER BY v DESC NULLS FIRST) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg default",
+    "sql": "SELECT listagg(v) WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg ordering key",
+    "sql": "SELECT listagg(v, ':') WITHIN GROUP (ORDER BY n) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',2),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg multi key",
+    "sql": "SELECT listagg(v, ':') WITHIN GROUP (ORDER BY n DESC, v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg distinct",
+    "sql": "SELECT listagg(DISTINCT v, ', ') WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg overflow error",
+    "sql": "SELECT listagg(v, ',' ON OVERFLOW ERROR) WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg truncate",
+    "sql": "SELECT listagg(v, ',' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('z',1),('a',3),(NULL,2),('b',3),('b',4)) AS t(v,n)"
+  },
+  {
+    "name": "listagg nulls",
+    "sql": "SELECT listagg(v, ',') WITHIN GROUP (ORDER BY n) AS probe FROM (VALUES (CAST(NULL AS varchar),1)) AS t(v,n)"
+  },
+  {
+    "name": "listagg empty",
+    "sql": "SELECT listagg(v, ',') WITHIN GROUP (ORDER BY n) AS probe FROM (VALUES ('x',1)) AS t(v,n) WHERE n < 1"
+  },
+  {
+    "name": "listagg grouped",
+    "sql": "SELECT n, listagg(v, '-') WITHIN GROUP (ORDER BY v) AS probe FROM (VALUES ('x',1), ('y',2), ('b',1)) AS t(v,n) GROUP BY n ORDER BY n"
+  },
+  {
+    "name": "listagg filter",
+    "sql": "SELECT listagg(v, '-') WITHIN GROUP (ORDER BY n) FILTER (WHERE n > 1) AS probe FROM (VALUES ('x',1), ('y',2), ('b',3)) AS t(v,n)"
+  },
+  {
+    "name": "listagg size error",
+    "sql": "SELECT length(a) AS n, substr(a,-12) AS tail FROM (SELECT listagg(v, ',' ON OVERFLOW ERROR) WITHIN GROUP (ORDER BY n) AS a FROM (VALUES (rpad('a',600000,'a'),1),(rpad('b',600000,'b'),2),('c',3),(NULL,4)) t(v,n)) AS r"
+  },
+  {
+    "name": "listagg default count",
+    "sql": "SELECT length(a) AS n, substr(a,-12) AS tail FROM (SELECT listagg(v, ',' ON OVERFLOW TRUNCATE WITH COUNT) WITHIN GROUP (ORDER BY n) AS a FROM (VALUES (rpad('a',600000,'a'),1),(rpad('b',600000,'b'),2),('c',3),(NULL,4)) t(v,n)) AS r"
+  },
+  {
+    "name": "listagg no count",
+    "sql": "SELECT length(a) AS n, substr(a,-12) AS tail FROM (SELECT listagg(v, ',' ON OVERFLOW TRUNCATE WITHOUT COUNT) WITHIN GROUP (ORDER BY n) AS a FROM (VALUES (rpad('a',600000,'a'),1),(rpad('b',600000,'b'),2),('c',3),(NULL,4)) t(v,n)) AS r"
+  },
+  {
+    "name": "listagg custom marker",
+    "sql": "SELECT length(a) AS n, substr(a,-12) AS tail FROM (SELECT listagg(v, ',' ON OVERFLOW TRUNCATE '…' WITH COUNT) WITHIN GROUP (ORDER BY n) AS a FROM (VALUES (rpad('a',600000,'a'),1),(rpad('b',600000,'b'),2),('c',3),(NULL,4)) t(v,n)) AS r"
+  }
+]
