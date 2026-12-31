@@ -148,6 +148,70 @@ fn patindex_regex(pattern: &str) -> Result<regex::Regex> {
     compiled_regex_for("PATINDEX", &source)
 }
 
+fn pad_text<O: OffsetSizeTrait>(args: &[ArrayRef], rows: usize, left: bool) -> Result<ArrayRef> {
+    if args.iter().any(|a| a.data_type() == &DataType::Null) {
+        return Ok(Arc::new(arrow::array::GenericStringArray::<O>::new_null(
+            rows,
+        )));
+    }
+    if !is_integer(args[1].data_type()) {
+        return Err(KaveonError::InvalidFunctionArgument(
+            "padding length must be an integer".into(),
+        ));
+    }
+    let lengths = compute::cast(&args[1], &DataType::Int64)?;
+    let lengths = lengths.as_primitive::<Int64Type>();
+    let mut bytes = 0_u64;
+    for i in 0..rows {
+        if args.iter().any(|a| a.is_null(i)) {
+            continue;
+        }
+        let width = lengths.value(i);
+        if !(0..=i64::from(i32::MAX)).contains(&width) {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "Target length must be in the range [0..2147483647]".into(),
+            ));
+        }
+        if text_value(&args[2], i)? == Some("") {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "Padding string must not be empty".into(),
+            ));
+        }
+        bytes = bytes
+            .checked_add(width as u64 * 4)
+            .ok_or_else(|| KaveonError::Execution("padding output size overflow".into()))?;
+    }
+    reserve_string_expansion(bytes, rows)?;
+    let mut out = GenericStringBuilder::<O>::with_capacity(rows, bytes as usize);
+    let mut buffer = String::new();
+    for i in 0..rows {
+        let (Some(value), Some(pad)) = (text_value(&args[0], i)?, text_value(&args[2], i)?) else {
+            out.append_null();
+            continue;
+        };
+        if lengths.is_null(i) {
+            out.append_null();
+            continue;
+        }
+        let width = lengths.value(i) as usize;
+        buffer.clear();
+        if let Some((end, _)) = value.char_indices().nth(width) {
+            out.append_value(&value[..end]);
+            continue;
+        }
+        let padding = pad.chars().cycle().take(width - value.chars().count());
+        if left {
+            buffer.extend(padding);
+            buffer.push_str(value);
+        } else {
+            buffer.push_str(value);
+            buffer.extend(padding);
+        }
+        out.append_value(&buffer);
+    }
+    Ok(Arc::new(out.finish()))
+}
+
 fn replace_text<O: OffsetSizeTrait>(args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let row_values = |row| -> Result<_> {
         let source = text_value(&args[0], row)?;
@@ -10417,23 +10481,23 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
         "CODEPOINT" => {
             check_arity(name, args, 1)?;
-            let result: Int64Array = (0..num_rows)
+            let result: Int32Array = (0..num_rows)
                 .map(|row| {
                     let Some(value) = text_value(&args[0], row)? else {
                         return Ok(None);
                     };
                     let mut characters = value.chars();
                     let character = characters.next().ok_or_else(|| {
-                        KaveonError::Execution(
+                        KaveonError::InvalidFunctionArgument(
                             "CODEPOINT requires exactly one Unicode code point".into(),
                         )
                     })?;
                     if characters.next().is_some() {
-                        return Err(KaveonError::Execution(
+                        return Err(KaveonError::InvalidFunctionArgument(
                             "CODEPOINT requires exactly one Unicode code point".into(),
                         ));
                     }
-                    Ok(Some(i64::from(u32::from(character))))
+                    Ok(Some(character as i32))
                 })
                 .collect::<Result<Vec<_>>>()?
                 .into();
@@ -11754,146 +11818,12 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 ))),
             }
         }
-        "LPAD" => {
+        "LPAD" | "RPAD" => {
             check_arity(name, args, 3)?;
-            let lens = args[1].as_primitive::<Int64Type>();
-            let bytes = (0..num_rows).try_fold(0_u64, |total, index| {
-                if lens.is_null(index) {
-                    return Ok(total);
-                }
-                let (Some(value), Some(pad)) =
-                    (text_value(&args[0], index)?, text_value(&args[2], index)?)
-                else {
-                    return Ok(total);
-                };
-                (lens.value(index).max(0) as u64)
-                    .checked_mul(4)
-                    .and_then(|bytes| bytes.checked_add(value.len() as u64 + pad.len() as u64))
-                    .and_then(|bytes| total.checked_add(bytes))
-                    .ok_or_else(|| KaveonError::Execution("padding output size overflow".into()))
-            })?;
-            reserve_string_expansion(bytes, num_rows)?;
             if args[0].data_type() == &DataType::LargeUtf8 {
-                let mut result = LargeStringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    let (Some(value), Some(pad)) =
-                        (text_value(&args[0], row)?, text_value(&args[2], row)?)
-                    else {
-                        result.append_null();
-                        continue;
-                    };
-                    let target = lens.value(row).max(0) as usize;
-                    let current = value.chars().count();
-                    if current >= target {
-                        result.append_value(value.chars().take(target).collect::<String>());
-                    } else if pad.is_empty() {
-                        result.append_value(value);
-                    } else {
-                        let prefix = pad
-                            .chars()
-                            .cycle()
-                            .take(target - current)
-                            .collect::<String>();
-                        result.append_value(format!("{prefix}{value}"));
-                    }
-                }
-                Ok(Arc::new(result.finish()))
+                pad_text::<i64>(args, num_rows, upper == "LPAD")
             } else {
-                let mut result = StringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    let (Some(value), Some(pad)) =
-                        (text_value(&args[0], row)?, text_value(&args[2], row)?)
-                    else {
-                        result.append_null();
-                        continue;
-                    };
-                    let target = lens.value(row).max(0) as usize;
-                    let current = value.chars().count();
-                    if current >= target {
-                        result.append_value(value.chars().take(target).collect::<String>());
-                    } else if pad.is_empty() {
-                        result.append_value(value);
-                    } else {
-                        let prefix = pad
-                            .chars()
-                            .cycle()
-                            .take(target - current)
-                            .collect::<String>();
-                        result.append_value(format!("{prefix}{value}"));
-                    }
-                }
-                Ok(Arc::new(result.finish()))
-            }
-        }
-        "RPAD" => {
-            check_arity(name, args, 3)?;
-            let lens = args[1].as_primitive::<Int64Type>();
-            let bytes = (0..num_rows).try_fold(0_u64, |total, index| {
-                if lens.is_null(index) {
-                    return Ok(total);
-                }
-                let (Some(value), Some(pad)) =
-                    (text_value(&args[0], index)?, text_value(&args[2], index)?)
-                else {
-                    return Ok(total);
-                };
-                (lens.value(index).max(0) as u64)
-                    .checked_mul(4)
-                    .and_then(|bytes| bytes.checked_add(value.len() as u64 + pad.len() as u64))
-                    .and_then(|bytes| total.checked_add(bytes))
-                    .ok_or_else(|| KaveonError::Execution("padding output size overflow".into()))
-            })?;
-            reserve_string_expansion(bytes, num_rows)?;
-            if args[0].data_type() == &DataType::LargeUtf8 {
-                let mut result = LargeStringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    let (Some(value), Some(pad)) =
-                        (text_value(&args[0], row)?, text_value(&args[2], row)?)
-                    else {
-                        result.append_null();
-                        continue;
-                    };
-                    let target = lens.value(row).max(0) as usize;
-                    let current = value.chars().count();
-                    if current >= target {
-                        result.append_value(value.chars().take(target).collect::<String>());
-                    } else if pad.is_empty() {
-                        result.append_value(value);
-                    } else {
-                        let suffix = pad
-                            .chars()
-                            .cycle()
-                            .take(target - current)
-                            .collect::<String>();
-                        result.append_value(format!("{value}{suffix}"));
-                    }
-                }
-                Ok(Arc::new(result.finish()))
-            } else {
-                let mut result = StringBuilder::with_capacity(num_rows, bytes as usize);
-                for row in 0..num_rows {
-                    let (Some(value), Some(pad)) =
-                        (text_value(&args[0], row)?, text_value(&args[2], row)?)
-                    else {
-                        result.append_null();
-                        continue;
-                    };
-                    let target = lens.value(row).max(0) as usize;
-                    let current = value.chars().count();
-                    if current >= target {
-                        result.append_value(value.chars().take(target).collect::<String>());
-                    } else if pad.is_empty() {
-                        result.append_value(value);
-                    } else {
-                        let suffix = pad
-                            .chars()
-                            .cycle()
-                            .take(target - current)
-                            .collect::<String>();
-                        result.append_value(format!("{value}{suffix}"));
-                    }
-                }
-                Ok(Arc::new(result.finish()))
+                pad_text::<i32>(args, num_rows, upper == "LPAD")
             }
         }
         "STARTS_WITH" => {
@@ -30745,7 +30675,7 @@ mod tests {
             args: vec![Expr::Column("text".into())],
         };
         let result = evaluate(&codepoint, &batch).unwrap();
-        let values = result.as_primitive::<Int64Type>();
+        let values = result.as_primitive::<Int32Type>();
         assert_eq!(values.value(0), 0x41);
         assert_eq!(values.value(1), 0x1F600);
         assert!(values.is_null(2));
@@ -32836,6 +32766,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn padding_accepts_integer_widths_and_checks_input_before_expansion() {
+        let text = Arc::new(StringArray::from(vec!["東京", "xy", "hello"])) as ArrayRef;
+        let pad = Arc::new(StringArray::from(vec!["é.", "x", "y"])) as ArrayRef;
+        for (name, expected) in [("LPAD", "é.é東京"), ("RPAD", "東京é.é")] {
+            for dtype in [
+                DataType::Int8,
+                DataType::Int16,
+                DataType::Int32,
+                DataType::Int64,
+            ] {
+                let widths =
+                    compute::cast(&Int32Array::from(vec![Some(5), None, Some(2)]), &dtype).unwrap();
+                let result =
+                    eval_scalar_function(name, &[text.clone(), widths, pad.clone()], 3).unwrap();
+                assert_eq!(
+                    result.as_string::<i32>().iter().collect::<Vec<_>>(),
+                    vec![Some(expected), None, Some("he")]
+                );
+            }
+            for (length, fill) in [(-1, "x"), (i64::from(i32::MAX) + 1, "x"), (0, "")] {
+                let result = eval_scalar_function(
+                    name,
+                    &[
+                        text.slice(0, 1),
+                        Arc::new(Int64Array::from(vec![length])),
+                        Arc::new(StringArray::from(vec![fill])),
+                    ],
+                    1,
+                );
+                assert!(matches!(
+                    result,
+                    Err(KaveonError::InvalidFunctionArgument(_))
+                ));
+            }
+        }
+    }
     #[test]
     fn lpad_and_rpad_preserve_large_utf8_and_count_unicode_scalars() {
         let batch = RecordBatch::try_from_iter([
@@ -36042,7 +36009,7 @@ mod tests {
             &single,
         )
         .unwrap();
-        let values = codepoint.as_any().downcast_ref::<Int64Array>().unwrap();
+        let values = codepoint.as_any().downcast_ref::<Int32Array>().unwrap();
         assert_eq!(values.iter().collect::<Vec<_>>(), vec![Some(955), None]);
     }
 
