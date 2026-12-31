@@ -23,13 +23,33 @@ class TrinoSqlParityTests(unittest.TestCase):
     def test_extended_corpus_is_read_only_and_unambiguous(self):
         fixtures = parity.FIXTURE.parent
         cases, _ = parity.load_fixture_set([
-            *parity.DEFAULT_FIXTURES, fixtures / "sql-equations.json", fixtures / "numeric-signatures.json",
+            *parity.DEFAULT_FIXTURES, fixtures / "sql-equations.json", *sorted(fixtures.glob("*-signatures.json")),
             fixtures / "numeric-edges.json", fixtures / "bitwise-aggregates.json", fixtures / "regression.json",
         ])
-        self.assertGreaterEqual(len(cases), 546)
+        self.assertGreaterEqual(len(cases), 572)
         for case in cases:
             self.assertTrue(case["sql"].strip().upper().startswith(("SELECT ", "WITH ", "VALUES ", "(")),
                             case["name"])
+
+    def test_signature_coverage_requires_matching_sql_and_each_round(self):
+        row = ["row_number", "bigint", "", "window"]
+        other = ["unknown", "bigint", "", "scalar"]
+        probe = next(case for case in parity.load_cases(parity.FIXTURE.parent / "window-signatures.json")
+                     if case["name"] == "row_number() -> bigint")
+        result = {"columns": [{"type": "bigint"}], "rows": [[1]]}
+        run = dict(probe, round=1, outcome="exact", reference_stable=True,
+                   reference=result, kaveon=result)
+        def counts(*runs):
+            return parity.signature_coverage([row, row, other], runs, 2)["counts"]
+        second = dict(run, round=2)
+        self.assertEqual(counts(run, second), {"exact": 1, "failed": 0, "unprobed": 1})
+        self.assertEqual(counts(run, run)["failed"], 1)
+        self.assertEqual(counts(run)["failed"], 1)
+        self.assertEqual(counts(dict(run, sql="SELECT 1"))["unprobed"], 2)
+        self.assertEqual(counts(run, dict(second, reference_stable=False))["failed"], 1)
+        self.assertEqual(counts(run, dict(second, kaveon={}))["failed"], 1)
+        error = {"error": {"type": "USER_ERROR"}}
+        self.assertEqual(counts(run, dict(second, reference=error, kaveon=error))["failed"], 1)
 
     def test_shared_failures_are_not_parity(self):
         for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},

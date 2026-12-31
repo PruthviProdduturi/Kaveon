@@ -143,6 +143,14 @@ python benchmarks/sql/compare.py `
   --output tmp/qualification-trino-sql-parity/full-sql-parity.json
 ```
 
+Add `--signature-coverage` to include all checked-in `*-signatures.json` probes.
+The runner reads `SHOW FUNCTIONS` from the live reference and groups distinct
+signatures by name, argument types, return type and kind. A passing example
+requires the checked-in SQL and matching, successful results in every round.
+A generic signature may have only one concrete example. The report distinguishes
+failed probes from unprobed signatures. A mismatch fails the run. An unprobed
+signature remains unknown, even when all submitted queries pass.
+
 Case names must be unique across the selected fixtures. Use the default set or
 the repeated explicit form for release evidence; a single `--fixture` is a
 deliberately narrower run and its report identifies that narrower scope.

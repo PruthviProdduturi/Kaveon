@@ -1,0 +1,46 @@
+[
+  {
+    "name": "count() -> bigint",
+    "sql": "SELECT count(*) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "count(T) -> bigint",
+    "sql": "SELECT count(x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "histogram(T) -> map(T,bigint)",
+    "sql": "SELECT histogram(x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "max(T) -> T",
+    "sql": "SELECT max(x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "max_by(V, K) -> V",
+    "sql": "SELECT max_by(y, x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "min(T) -> T",
+    "sql": "SELECT min(x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "min_by(V, K) -> V",
+    "sql": "SELECT min_by(y, x) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "regr_intercept(double, double) -> double",
+    "sql": "SELECT regr_intercept(CAST(y AS double), CAST(x AS double)) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "regr_intercept(real, real) -> real",
+    "sql": "SELECT regr_intercept(CAST(y AS real), CAST(x AS real)) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "regr_slope(double, double) -> double",
+    "sql": "SELECT regr_slope(CAST(y AS double), CAST(x AS double)) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  },
+  {
+    "name": "regr_slope(real, real) -> real",
+    "sql": "SELECT regr_slope(CAST(y AS real), CAST(x AS real)) AS probe FROM (VALUES (1,3),(2,5),(3,7),(NULL,9)) AS t(x,y)"
+  }
+]
