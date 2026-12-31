@@ -1,0 +1,254 @@
+[
+  {
+    "name": "codepoint(varchar(1)) -> integer",
+    "sql": "SELECT codepoint('😀') AS probe"
+  },
+  {
+    "name": "concat(varchar) -> varchar",
+    "sql": "SELECT concat('a','é','b') AS probe"
+  },
+  {
+    "name": "concat_ws(varchar, array(varchar)) -> varchar",
+    "sql": "SELECT concat_ws(',',ARRAY['a',NULL,'b']) AS probe"
+  },
+  {
+    "name": "concat_ws(varchar, varchar) -> varchar",
+    "sql": "SELECT concat_ws(',','a',NULL,'b') AS probe"
+  },
+  {
+    "name": "ends_with(varchar(x), varchar(y)) -> boolean",
+    "sql": "SELECT ends_with('café','é') AS probe"
+  },
+  {
+    "name": "hamming_distance(varchar(x), varchar(y)) -> bigint",
+    "sql": "SELECT hamming_distance('café','cafe') AS probe"
+  },
+  {
+    "name": "length(varchar(x)) -> bigint",
+    "sql": "SELECT length('café 東京') AS probe"
+  },
+  {
+    "name": "levenshtein_distance(varchar(x), varchar(y)) -> bigint",
+    "sql": "SELECT levenshtein_distance('café','cafe') AS probe"
+  },
+  {
+    "name": "lower(varchar(x)) -> varchar(x)",
+    "sql": "SELECT lower('café 東京') AS probe"
+  },
+  {
+    "name": "lpad(char(x), bigint, varchar(y)) -> varchar",
+    "sql": "SELECT lpad(CAST('xy' AS CHAR(3)),6,'é.') AS probe"
+  },
+  {
+    "name": "lpad(varchar(x), bigint, varchar(y)) -> varchar",
+    "sql": "SELECT lpad('xy',6,'é.') AS probe"
+  },
+  {
+    "name": "ltrim(varchar(x)) -> varchar(x)",
+    "sql": "SELECT ltrim('  é  ') AS probe"
+  },
+  {
+    "name": "ltrim(varchar(x), codepoints) -> varchar(x)",
+    "sql": "SELECT ltrim('xéx','x') AS probe"
+  },
+  {
+    "name": "luhn_check(varchar) -> boolean",
+    "sql": "SELECT luhn_check('79927398713') AS probe"
+  },
+  {
+    "name": "normalize(varchar(x), varchar(y)) -> varchar",
+    "sql": "SELECT normalize('café', NFD) AS probe"
+  },
+  {
+    "name": "regexp_count(varchar(x), joniregexp) -> bigint",
+    "sql": "SELECT regexp_count('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_extract(varchar(x), joniregexp) -> varchar(x)",
+    "sql": "SELECT regexp_extract('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_extract(varchar(x), joniregexp, bigint) -> varchar(x)",
+    "sql": "SELECT regexp_extract('abc11é22','([0-9]+)',1) AS probe"
+  },
+  {
+    "name": "regexp_extract_all(varchar(x), joniregexp) -> array(varchar(x))",
+    "sql": "SELECT regexp_extract_all('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_extract_all(varchar(x), joniregexp, bigint) -> array(varchar(x))",
+    "sql": "SELECT regexp_extract_all('abc11é22','([0-9]+)',1) AS probe"
+  },
+  {
+    "name": "regexp_like(varchar(x), joniregexp) -> boolean",
+    "sql": "SELECT regexp_like('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_position(varchar(x), joniregexp) -> integer",
+    "sql": "SELECT regexp_position('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_position(varchar(x), joniregexp, integer) -> integer",
+    "sql": "SELECT regexp_position('abc11é22','([0-9]+)',1) AS probe"
+  },
+  {
+    "name": "regexp_position(varchar(x), joniregexp, integer, integer) -> integer",
+    "sql": "SELECT regexp_position('abc11é22','([0-9]+)',1,2) AS probe"
+  },
+  {
+    "name": "regexp_replace(varchar(x), joniregexp) -> varchar(x)",
+    "sql": "SELECT regexp_replace('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "regexp_replace(varchar(x), joniregexp, varchar(y)) -> varchar(z)",
+    "sql": "SELECT regexp_replace('abc11é22','([0-9]+)','x') AS probe"
+  },
+  {
+    "name": "regexp_split(varchar(x), joniregexp) -> array(varchar(x))",
+    "sql": "SELECT regexp_split('abc11é22','([0-9]+)') AS probe"
+  },
+  {
+    "name": "replace(varchar(x), varchar(y)) -> varchar(x)",
+    "sql": "SELECT replace('aébé','é') AS probe"
+  },
+  {
+    "name": "replace(varchar(x), varchar(y), varchar(z)) -> varchar(u)",
+    "sql": "SELECT replace('aébé','é','ca') AS probe"
+  },
+  {
+    "name": "reverse(varchar(x)) -> varchar(x)",
+    "sql": "SELECT reverse('café 東京') AS probe"
+  },
+  {
+    "name": "rpad(varchar(x), bigint, varchar(y)) -> varchar",
+    "sql": "SELECT rpad('xy',6,'é.') AS probe"
+  },
+  {
+    "name": "rtrim(varchar(x)) -> varchar(x)",
+    "sql": "SELECT rtrim('  é  ') AS probe"
+  },
+  {
+    "name": "rtrim(varchar(x), codepoints) -> varchar(x)",
+    "sql": "SELECT rtrim('xéx','x') AS probe"
+  },
+  {
+    "name": "soundex(varchar) -> varchar(4)",
+    "sql": "SELECT soundex('Robert') AS probe"
+  },
+  {
+    "name": "split(varchar(x), varchar(y)) -> array(varchar(x))",
+    "sql": "SELECT split('a|é|b','|') AS probe"
+  },
+  {
+    "name": "split(varchar(x), varchar(y), bigint) -> array(varchar(x))",
+    "sql": "SELECT split('a|é|b','|',2) AS probe"
+  },
+  {
+    "name": "split_part(varchar(x), varchar(y), bigint) -> varchar(x)",
+    "sql": "SELECT split_part('a|é|b','|',2) AS probe"
+  },
+  {
+    "name": "split_to_map(varchar, varchar, varchar) -> map(varchar,varchar)",
+    "sql": "SELECT split_to_map('a:1,b:2',',',':') AS probe"
+  },
+  {
+    "name": "split_to_multimap(varchar, varchar, varchar) -> map(varchar,array(varchar))",
+    "sql": "SELECT split_to_multimap('a:1,b:2',',',':') AS probe"
+  },
+  {
+    "name": "starts_with(varchar(x), varchar(y)) -> boolean",
+    "sql": "SELECT starts_with('café','ca') AS probe"
+  },
+  {
+    "name": "strpos(varchar(x), varchar(y)) -> bigint",
+    "sql": "SELECT strpos('a|é|b','|') AS probe"
+  },
+  {
+    "name": "strpos(varchar(x), varchar(y), bigint) -> bigint",
+    "sql": "SELECT strpos('a|é|b','|',2) AS probe"
+  },
+  {
+    "name": "substr(varchar(x), bigint) -> varchar(x)",
+    "sql": "SELECT substr('café',2) AS probe"
+  },
+  {
+    "name": "substr(varchar(x), bigint, bigint) -> varchar(x)",
+    "sql": "SELECT substr('café',2,3) AS probe"
+  },
+  {
+    "name": "substring(varchar(x), bigint) -> varchar(x)",
+    "sql": "SELECT substring('café',2) AS probe"
+  },
+  {
+    "name": "substring(varchar(x), bigint, bigint) -> varchar(x)",
+    "sql": "SELECT substring('café',2,3) AS probe"
+  },
+  {
+    "name": "title_case(varchar(x)) -> varchar(x)",
+    "sql": "SELECT title_case('café 東京') AS probe"
+  },
+  {
+    "name": "to_utf8(varchar(x)) -> varbinary",
+    "sql": "SELECT to_utf8('café 東京') AS probe"
+  },
+  {
+    "name": "translate(varchar(x), varchar(y), varchar(z)) -> varchar",
+    "sql": "SELECT translate('abcab','ac','XY') AS probe"
+  },
+  {
+    "name": "trim(varchar(x)) -> varchar(x)",
+    "sql": "SELECT trim('  é  ') AS probe"
+  },
+  {
+    "name": "trim(varchar(x), codepoints) -> varchar(x)",
+    "sql": "SELECT trim('xéx','x') AS probe"
+  },
+  {
+    "name": "upper(varchar(x)) -> varchar(x)",
+    "sql": "SELECT upper('café 東京') AS probe"
+  },
+  {
+    "name": "url_decode(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_decode('caf%C3%A9') AS probe"
+  },
+  {
+    "name": "url_encode(varchar(x)) -> varchar(y)",
+    "sql": "SELECT url_encode('café 42') AS probe"
+  },
+  {
+    "name": "url_extract_fragment(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_extract_fragment('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "url_extract_host(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_extract_host('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "url_extract_parameter(varchar(x), varchar(y)) -> varchar(x)",
+    "sql": "SELECT url_extract_parameter('https://example.org:8443/a?q=abc#test','q') AS probe"
+  },
+  {
+    "name": "url_extract_path(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_extract_path('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "url_extract_port(varchar(x)) -> bigint",
+    "sql": "SELECT url_extract_port('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "url_extract_protocol(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_extract_protocol('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "url_extract_query(varchar(x)) -> varchar(x)",
+    "sql": "SELECT url_extract_query('https://example.org:8443/a?q=abc#test') AS probe"
+  },
+  {
+    "name": "word_stem(varchar(x)) -> varchar(x)",
+    "sql": "SELECT word_stem('running') AS probe"
+  },
+  {
+    "name": "word_stem(varchar(x), varchar(2)) -> varchar(x)",
+    "sql": "SELECT word_stem('running','en') AS probe"
+  }
+]

@@ -5372,7 +5372,11 @@ fn trino_expr_type(expression: &Expr) -> String {
                 .filter(|data_type| data_type.starts_with("varchar"))
                 .unwrap_or_else(|| "varchar".to_owned())
         }
-        Expr::Function { name, args } if name.eq_ignore_ascii_case("REGEXP_EXTRACT_ALL") => {
+        Expr::Function { name, args }
+            if ["REGEXP_EXTRACT_ALL", "REGEXP_SPLIT", "SPLIT"]
+                .iter()
+                .any(|function| name.eq_ignore_ascii_case(function)) =>
+        {
             let element_type = args
                 .first()
                 .map(trino_expr_type)

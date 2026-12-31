@@ -138,6 +138,7 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/regression.json `
   --fixture benchmarks/sql/fixtures/keyed-extrema.json `
   --fixture benchmarks/sql/fixtures/histogram.json `
+  --fixture benchmarks/sql/fixtures/padding-edges.json `
   --fixture benchmarks/sql/fixtures/statistical-edges.json `
   --fixture benchmarks/sql/fixtures/sql-equations.json `
   --fixture benchmarks/sql/fixtures/trino-sql-parity.json `
@@ -147,6 +148,7 @@ python benchmarks/sql/compare.py `
 ```
 
 Add `--signature-coverage` to include all checked-in `*-signatures.json` probes.
+The expanded suite includes open compatibility cases, so it can fail even when the default suite passes.
 The runner reads `SHOW FUNCTIONS` from the live reference and groups distinct
 signatures by name, argument types, return type and kind. A passing example
 requires the checked-in SQL and matching, successful results in every round.

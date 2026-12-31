@@ -178,6 +178,17 @@ fn expression(expr: &Expr, input: &[Field]) -> OutputType {
                         _ => OutputType::Unknown,
                     }
                 }
+                ("LOWER" | "UPPER" | "LTRIM" | "RTRIM" | "TRIM" | "SPLIT_PART", [source, ..]) => {
+                    expression(source, input)
+                }
+                ("REVERSE", [source]) => match expression(source, input) {
+                    source @ OutputType::Varchar(_) => source,
+                    _ => OutputType::Unknown,
+                },
+                ("SOUNDEX", [_]) => OutputType::Varchar(Some(4)),
+                ("SPLIT" | "REGEXP_SPLIT", [source, ..]) => {
+                    OutputType::Array(Box::new(expression(source, input)))
+                }
                 ("REPLACE", [s, _]) => expression(s, input),
                 ("REPLACE", [s, _, replacement]) => {
                     match (expression(s, input), expression(replacement, input)) {

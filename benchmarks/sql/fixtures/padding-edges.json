@@ -1,0 +1,90 @@
+[
+  {
+    "name": "lpad negative",
+    "sql": "SELECT lpad('a',-1,'x') AS probe"
+  },
+  {
+    "name": "lpad too long",
+    "sql": "SELECT lpad('a',2147483648,'x') AS probe"
+  },
+  {
+    "name": "lpad empty fill",
+    "sql": "SELECT lpad('xy',2,'') AS probe"
+  },
+  {
+    "name": "lpad null width",
+    "sql": "SELECT lpad('a',NULL,'x') AS probe"
+  },
+  {
+    "name": "lpad null fill",
+    "sql": "SELECT lpad('a',3,NULL) AS probe"
+  },
+  {
+    "name": "lpad null source",
+    "sql": "SELECT lpad(NULL,3,'x') AS probe"
+  },
+  {
+    "name": "lpad unicode",
+    "sql": "SELECT lpad('\u6771\u4eac',5,'\u00e9.') AS probe"
+  },
+  {
+    "name": "lpad zero",
+    "sql": "SELECT lpad('x',0,'x') AS probe"
+  },
+  {
+    "name": "lpad truncate",
+    "sql": "SELECT lpad('\u00e9\ud83d\ude00abc',2,'*') AS probe"
+  },
+  {
+    "name": "lpad short width",
+    "sql": "SELECT lpad('ab',CAST(4 AS smallint),'*') AS probe"
+  },
+  {
+    "name": "lpad wide",
+    "sql": "SELECT lpad('ab',CAST(4 AS bigint),'*') AS probe"
+  },
+  {
+    "name": "rpad negative",
+    "sql": "SELECT rpad('a',-1,'x') AS probe"
+  },
+  {
+    "name": "rpad too long",
+    "sql": "SELECT rpad('a',2147483648,'x') AS probe"
+  },
+  {
+    "name": "rpad empty fill",
+    "sql": "SELECT rpad('xy',2,'') AS probe"
+  },
+  {
+    "name": "rpad null width",
+    "sql": "SELECT rpad('a',NULL,'x') AS probe"
+  },
+  {
+    "name": "rpad null fill",
+    "sql": "SELECT rpad('a',3,NULL) AS probe"
+  },
+  {
+    "name": "rpad null source",
+    "sql": "SELECT rpad(NULL,3,'x') AS probe"
+  },
+  {
+    "name": "rpad unicode",
+    "sql": "SELECT rpad('\u6771\u4eac',5,'\u00e9.') AS probe"
+  },
+  {
+    "name": "rpad zero",
+    "sql": "SELECT rpad('x',0,'x') AS probe"
+  },
+  {
+    "name": "rpad truncate",
+    "sql": "SELECT rpad('\u00e9\ud83d\ude00abc',2,'*') AS probe"
+  },
+  {
+    "name": "rpad short width",
+    "sql": "SELECT rpad('ab',CAST(4 AS smallint),'*') AS probe"
+  },
+  {
+    "name": "rpad wide",
+    "sql": "SELECT rpad('ab',CAST(4 AS bigint),'*') AS probe"
+  }
+]
