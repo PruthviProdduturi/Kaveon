@@ -416,6 +416,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             ).strip().lower() not in {"0", "false", "off", "no"},
             "late_materialisation": args.late_materialisation,
             "local_parquet_mmap_enabled": args.local_parquet_mmap,
+            "projected_readahead_requested": args.projected_readahead,
             "local_delta_parallel_readers": args.local_delta_parallel_readers,
             # Direct-reader partial aggregation is a coordinator-local
             # execution option. This runner always constructs distributed
@@ -552,6 +553,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 env["KAVEON_SCAN_CPU_TIMING"] = "1"
             if args.parquet_range_diagnostics:
                 env["KAVEON_PARQUET_RANGE_DIAGNOSTICS"] = "1"
+            if args.projected_readahead:
+                env["KAVEON_LOCAL_PARQUET_READAHEAD"] = "1"
             if args.local_parquet_mmap:
                 env["KAVEON_LOCAL_PARQUET_MMAP"] = "1"
             data_mount = (
@@ -1004,6 +1007,8 @@ def main() -> int:
                               help="Use 8 KiB for filtered scans with narrow projections; retain 32 KiB for other scans.")
     parser.add_argument("--late-materialisation", choices=("auto", "always", "never"), default="auto",
                         help="Choose decoder-side or decoded-batch predicate filtering for controlled comparison.")
+    parser.add_argument("--projected-readahead", action="store_true",
+                        help="Request bounded Linux page-cache hints for projected, unfiltered file scans.")
     parser.add_argument("--local-parquet-mmap", action="store_true",
                         help="Use the Linux read-only mmap path; only for immutable local files, not a performance default.")
     parser.add_argument("--use-utf8-view", action="store_true", help="Use Arrow Utf8View for Parquet strings as a controlled grouping-key experiment.")

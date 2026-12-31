@@ -694,7 +694,7 @@ impl DirectoryFiles {
             }
         }
         let footer_started = Instant::now();
-        let builder = reader.open_builder()?;
+        let builder = reader.open_builder(true)?;
         metrics.footer_time(footer_started.elapsed());
         crate::parquet_directory::check_file_schema(
             &self.root.display().to_string(),
@@ -1081,7 +1081,7 @@ impl ParquetReader {
     /// A dictionary page plus less than one uncompressed byte per row is a
     /// cheap indication of repeated keys. This estimate affects speed only.
     pub(crate) fn grouped_schema(&self, candidates: &[String]) -> Result<(SchemaRef, Vec<String>)> {
-        let builder = self.open_builder()?;
+        let builder = self.open_builder(false)?;
         let schema = Arc::clone(builder.schema());
         let metadata = builder.metadata();
         let keys = dictionary_grouping_keys(&schema, metadata, candidates);
@@ -1136,7 +1136,7 @@ impl ParquetReader {
         }
         metrics.files_considered(1);
         let footer_started = Instant::now();
-        let builder = self.open_builder()?;
+        let builder = self.open_builder(true)?;
         metrics.footer_time(footer_started.elapsed());
         metrics.file_opened();
         let (builder, late_filter, effective_projection) =
@@ -1289,7 +1289,7 @@ impl ParquetReader {
         if self.path.is_dir() {
             return self.directory_metadata();
         }
-        let builder = self.open_builder()?;
+        let builder = self.open_builder(false)?;
         let row_count = u64::try_from(builder.metadata().file_metadata().num_rows())
             .map_err(|_| storage_error("Parquet metadata contains a negative row count"))?;
         let file = std::fs::metadata(&self.path)?;
@@ -1351,7 +1351,50 @@ impl ParquetReader {
         Ok(combined)
     }
 
-    fn open_builder(&self) -> Result<ParquetRecordBatchReaderBuilder<CountingFile>> {
+    // Advisory read-ahead only. Never request skipped chunks on behalf of a
+    // metadata lookup or a predicate whose page selection isn't known yet.
+    #[cfg(any(target_os = "linux", test))]
+    fn projected_ranges(&self, metadata: &ParquetMetaData, mut advise: impl FnMut(i64, i64)) {
+        let Some(columns) = &self.columns else { return };
+        if self.predicate.is_some() || columns.is_empty() {
+            return;
+        }
+        let mut budget = 8 * 1024 * 1024i64;
+        let mut calls = 64;
+        for (index, group) in metadata.row_groups().iter().enumerate() {
+            if self
+                .row_groups
+                .as_ref()
+                .is_some_and(|g| !g.contains(&index))
+                || self.partition.is_some_and(|part| !part.contains(index))
+            {
+                continue;
+            }
+            for col in group.columns() {
+                let Some(root) = col.column_path().parts().first() else {
+                    continue;
+                };
+                if !columns.contains(root) {
+                    continue;
+                }
+                let start = col
+                    .dictionary_page_offset()
+                    .unwrap_or_else(|| col.data_page_offset());
+                let len = col.compressed_size().min(budget);
+                if start < 0 || len <= 0 || start.checked_add(len).is_none() {
+                    continue;
+                }
+                advise(start, len);
+                budget -= len;
+                calls -= 1;
+                if budget == 0 || calls == 0 {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn open_builder(&self, _scan: bool) -> Result<ParquetRecordBatchReaderBuilder<CountingFile>> {
         if self.batch_size == 0 {
             return Err(storage_error("batch size must be greater than zero"));
         }
@@ -1403,6 +1446,26 @@ impl ParquetReader {
         } else {
             metadata
         };
+        #[cfg(target_os = "linux")]
+        if _scan
+            && !use_mmap
+            && std::env::var_os("KAVEON_LOCAL_PARQUET_READAHEAD").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            use std::os::fd::AsRawFd;
+            self.projected_ranges(&metadata, |start, len| {
+                // SAFETY: the descriptor stays open for the synchronous hint.
+                // A rejected hint never changes the subsequent read path.
+                unsafe {
+                    libc::posix_fadvise64(
+                        file.file.as_raw_fd(),
+                        start,
+                        len,
+                        libc::POSIX_FADV_WILLNEED,
+                    );
+                }
+            });
+        }
         if adaptive_local_parquet_buffer_capacity_requested() {
             let physical_columns = metadata
                 .file_metadata()
@@ -4004,6 +4067,29 @@ mod tests {
             ScalarValue::Int64(99),
         ));
         assert_eq!(row_count(&absent), 0);
+    }
+
+    #[test]
+    fn read_ahead_visits_only_projected_columns_in_assigned_groups() {
+        let file = fixture();
+        let mut reader = ParquetReader::new(&file.0).with_row_groups(vec![1]);
+        let builder = reader.open_builder(false).unwrap();
+        let footer = builder.metadata();
+        let mut ranges = Vec::new();
+        reader.projected_ranges(footer, |a, b| ranges.push((a, b)));
+        assert!(ranges.is_empty());
+        reader.columns = Some(vec!["id".into()]);
+        reader.projected_ranges(footer, |a, b| ranges.push((a, b)));
+        let chunk = footer
+            .row_group(1)
+            .columns()
+            .iter()
+            .find(|c| c.column_path().parts()[0] == "id")
+            .unwrap();
+        let (start, len) = chunk.byte_range();
+        assert_eq!(ranges, vec![(start as i64, len as i64)]);
+        reader.predicate = Some(compare("id", CompareOp::Eq, ScalarValue::Int64(1)));
+        reader.projected_ranges(footer, |_, _| panic!("predicate read-ahead"));
     }
 
     #[test]
