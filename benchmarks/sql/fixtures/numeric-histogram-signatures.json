@@ -1,0 +1,18 @@
+[
+  {
+    "name": "numeric_histogram(bigint, real) -> map(real,real)",
+    "sql": "SELECT numeric_histogram(4,x) AS probe FROM (VALUES (1,CAST(1 AS real),CAST(1.5 AS DOUBLE)),(1,CAST(3 AS real),CAST(2 AS DOUBLE)),(1,CAST(1 AS real),CAST(2.5 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric_histogram(bigint, real, double) -> map(real,real)",
+    "sql": "SELECT numeric_histogram(4,x,w) AS probe FROM (VALUES (1,CAST(1 AS real),CAST(1.5 AS DOUBLE)),(1,CAST(3 AS real),CAST(2 AS DOUBLE)),(1,CAST(1 AS real),CAST(2.5 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric_histogram(bigint, double) -> map(double,double)",
+    "sql": "SELECT numeric_histogram(4,x) AS probe FROM (VALUES (1,CAST(1 AS double),CAST(1.5 AS DOUBLE)),(1,CAST(3 AS double),CAST(2 AS DOUBLE)),(1,CAST(1 AS double),CAST(2.5 AS DOUBLE))) t(g,x,w)"
+  },
+  {
+    "name": "numeric_histogram(bigint, double, double) -> map(double,double)",
+    "sql": "SELECT numeric_histogram(4,x,w) AS probe FROM (VALUES (1,CAST(1 AS double),CAST(1.5 AS DOUBLE)),(1,CAST(3 AS double),CAST(2 AS DOUBLE)),(1,CAST(1 AS double),CAST(2.5 AS DOUBLE))) t(g,x,w)"
+  }
+]

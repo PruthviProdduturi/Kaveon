@@ -3064,10 +3064,19 @@ fn plan_query_with_predicate(
             // direct Delta reader path keeps serial aggregation by default;
             // its separate opt-in enables partial aggregation over the
             // bounded reader output.
+            // Completion-order merging reorders batches before lossy compression.
+            let histogram = agg_exprs.iter().any(|agg| {
+                agg.func == AggFunc::MultimapAgg
+                    && planned
+                        .operator
+                        .schema()
+                        .field_with_name(&agg.column)
+                        .is_ok_and(|f| kaveon_exec::aggregate::is_histogram_pair(f.data_type()))
+            });
             let parallel_delta_aggregate =
                 !used_parallel_delta_read || local_delta_parallel_aggregation_enabled()?;
             let operator = if let Some(pool) =
-                memory.filter(|_| parallelism > 1 && parallel_delta_aggregate)
+                memory.filter(|_| parallelism > 1 && parallel_delta_aggregate && !histogram)
             {
                 parallel_partial_aggregate(
                     planned.operator,

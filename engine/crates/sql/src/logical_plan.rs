@@ -857,7 +857,10 @@ fn lower_statements(
     }
     if let ControlFlow::Break(err) =
         visit_expressions_mut(&mut stmts, |expr| {
-            match lower_listagg(expr).and_then(|_| lower_top_n(expr)) {
+            match lower_listagg(expr)
+                .and_then(|_| lower_numeric_histogram(expr))
+                .and_then(|_| lower_top_n(expr))
+            {
                 Ok(()) => ControlFlow::Continue(()),
                 Err(err) => ControlFlow::Break(err),
             }
@@ -876,6 +879,80 @@ fn lower_statements(
         ),
         _ => Err(sql_err("only SELECT queries are supported")),
     }
+}
+
+// Keep weights and observations in one mergeable aggregate. Compression
+// runs once after the final merge so partitions cannot lose low-weight bins.
+fn lower_numeric_histogram(expr: &mut ast::Expr) -> Result<()> {
+    use ast::{Expr as E, FunctionArg, FunctionArgExpr, FunctionArguments};
+    let E::Function(call) = expr else {
+        return Ok(());
+    };
+    if !call
+        .name
+        .to_string()
+        .eq_ignore_ascii_case("numeric_histogram")
+    {
+        return Ok(());
+    }
+    let FunctionArguments::List(list) = &call.args else {
+        return Err(sql_err("expected numeric_histogram arguments"));
+    };
+    let args = argument_expressions(call).cloned().collect::<Vec<_>>();
+    if !(2..=3).contains(&args.len())
+        || args.len() != list.args.len()
+        || call.over.is_some()
+        || list.duplicate_treatment == Some(ast::DuplicateTreatment::Distinct)
+        || !list.clauses.is_empty()
+        || !call.within_group.is_empty()
+    {
+        return Err(sql_err(
+            "expected numeric_histogram(buckets, value [, weight])",
+        ));
+    }
+    fn constant(e: &E) -> bool {
+        match e {
+            E::Value(ast::Value::Number(v, _)) => v.parse::<i64>().is_ok(),
+            E::Value(ast::Value::Null) => true,
+            E::UnaryOp {
+                op: ast::UnaryOperator::Minus | ast::UnaryOperator::Plus,
+                expr,
+            }
+            | E::Cast {
+                expr,
+                data_type:
+                    ast::DataType::BigInt(_) | ast::DataType::Int(_) | ast::DataType::Integer(_),
+                ..
+            }
+            | E::Nested(expr) => constant(expr),
+            _ => false,
+        }
+    }
+    if !constant(&args[0]) {
+        return Err(sql_err(
+            "numeric_histogram requires a constant bucket count",
+        ));
+    }
+    let arg = |e| FunctionArg::Unnamed(FunctionArgExpr::Expr(e));
+    let mut paired = call.clone();
+    paired.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_HISTOGRAM_INPUT")]);
+    let weight = args
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| E::Value(ast::Value::Number("1".into(), false)));
+    paired.args = FunctionArguments::List(ast::FunctionArgumentList {
+        duplicate_treatment: None,
+        clauses: vec![],
+        args: vec![arg(args[1].clone()), arg(weight)],
+    });
+    call.filter = None;
+    call.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_NUMERIC_HISTOGRAM")]);
+    call.args = FunctionArguments::List(ast::FunctionArgumentList {
+        duplicate_treatment: None,
+        clauses: vec![],
+        args: vec![arg(args[0].clone()), arg(E::Function(paired))],
+    });
+    Ok(())
 }
 
 /// Reuse the ordered aggregate state so independent keys, FILTER and DISTINCT
@@ -8281,6 +8358,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             | "COVAR_SAMP"
             | "MAP_AGG"
             | "MULTIMAP_AGG"
+            | "__KAVEON_HISTOGRAM_INPUT"
             | "MIN_BY"
             | "MAX_BY"
             | "REGR_SLOPE"
@@ -8329,6 +8407,7 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 | "COVAR_SAMP"
                 | "MAP_AGG"
                 | "MULTIMAP_AGG"
+                | "__KAVEON_HISTOGRAM_INPUT"
                 | "MIN_BY"
                 | "MAX_BY"
                 | "REGR_SLOPE"
@@ -8567,6 +8646,11 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         && is_ip_result(addr)
     {
         name = "KAVEON_NETWORK_CONTAINS".into();
+    }
+    // The pair expression carries the histogram schema. Match the shared
+    // aggregate state name used by the projection and aggregate collector.
+    if name == "__KAVEON_HISTOGRAM_INPUT" {
+        name = "MULTIMAP_AGG".into();
     }
     // LISTAGG's separator is optional and defaults to the empty string.
     // Materialize that default in the normalized expression so the
@@ -9035,7 +9119,10 @@ fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
     }
     let mut pair = argument_expressions(func)
         .map(|expr| {
-            if matches!(name, "MULTIMAP_AGG" | "MAP_AGG") {
+            if matches!(
+                name,
+                "MULTIMAP_AGG" | "MAP_AGG" | "__KAVEON_HISTOGRAM_INPUT"
+            ) {
                 ast_projection_expr_to_expr(expr)
             } else {
                 ast_expr_to_expr(expr)
@@ -9049,7 +9136,9 @@ fn paired_argument(func: &ast::Function, name: &str) -> Result<Expr> {
         pair.push(ast_expr_to_expr(filter)?);
     }
     Ok(Expr::Function {
-        name: if matches!(name, "MAP_AGG" | "MULTIMAP_AGG") {
+        name: if name == "__KAVEON_HISTOGRAM_INPUT" {
+            "__KAVEON_HISTOGRAM_PAIR"
+        } else if matches!(name, "MAP_AGG" | "MULTIMAP_AGG") {
             "__KAVEON_MAP_PAIR"
         } else if matches!(name, "MIN_BY" | "MAX_BY") {
             "__KAVEON_EXTREME_PAIR"
@@ -9527,6 +9616,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         | "COVAR_SAMP"
                         | "MAP_AGG"
                         | "MULTIMAP_AGG"
+                        | "__KAVEON_HISTOGRAM_INPUT"
                         | "MIN_BY"
                         | "MAX_BY"
                         | "REGR_SLOPE"
@@ -9645,7 +9735,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "HISTOGRAM" => AggregateExpr::Histogram(arg),
                     "MAP_AGG" => AggregateExpr::MapAgg(arg),
                     "MAP_UNION" => AggregateExpr::MapUnion(arg),
-                    "MULTIMAP_AGG" => AggregateExpr::MultimapAgg(arg),
+                    "MULTIMAP_AGG" | "__KAVEON_HISTOGRAM_INPUT" => AggregateExpr::MultimapAgg(arg),
                     "MIN_BY" => AggregateExpr::MinBy(arg),
                     "MAX_BY" | "ANY_VALUE" | "ARBITRARY" => AggregateExpr::MaxBy(arg),
                     "CORR" => AggregateExpr::Corr(arg),

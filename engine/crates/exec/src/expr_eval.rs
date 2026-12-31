@@ -15,6 +15,7 @@ mod isofmt;
 mod isoparse;
 mod network;
 mod normal;
+mod numeric_histogram;
 mod object_id;
 mod probability;
 mod radix;
@@ -11091,6 +11092,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "__KAVEON_REGRESSION_PAIR"
         | "__KAVEON_EXTREME_PAIR"
         | "__KAVEON_ANY_PAIR"
+        | "__KAVEON_HISTOGRAM_PAIR"
         | "__KAVEON_MAP_PAIR" => {
             let arbitrary = name.eq_ignore_ascii_case("__KAVEON_ANY_PAIR");
             let (fields, values) = if arbitrary {
@@ -11112,15 +11114,20 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 )
             } else if name.eq_ignore_ascii_case("__KAVEON_EXTREME_PAIR")
                 || name.eq_ignore_ascii_case("__KAVEON_MAP_PAIR")
+                || name.eq_ignore_ascii_case("__KAVEON_HISTOGRAM_PAIR")
             {
                 if !(2..=3).contains(&args.len()) {
                     return Err(KaveonError::Execution("expected a value and key".into()));
                 }
-                let fields = ["value", "key"]
-                    .into_iter()
-                    .zip(args)
-                    .map(|(n, a)| Arc::new(Field::new(n, a.data_type().clone(), true)))
-                    .collect::<Vec<_>>();
+                let fields = if name.eq_ignore_ascii_case("__KAVEON_HISTOGRAM_PAIR") {
+                    ["histogram_value", "weight"]
+                } else {
+                    ["value", "key"]
+                }
+                .into_iter()
+                .zip(args)
+                .map(|(n, a)| Arc::new(Field::new(n, a.data_type().clone(), true)))
+                .collect::<Vec<_>>();
                 (fields, args[..2].to_vec())
             } else {
                 if !(2..=3).contains(&args.len())
@@ -13482,6 +13489,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         "EUCLIDEAN_DISTANCE" | "DOT_PRODUCT" | "COSINE_SIMILARITY" | "COSINE_DISTANCE" => {
             array_vector_metric(&upper, args, num_rows)
         }
+        "__KAVEON_NUMERIC_HISTOGRAM" => numeric_histogram::evaluate(args, num_rows),
         "__KAVEON_LISTAGG" if args.len() == 5 => {
             if let Some(list) = args[0].as_any().downcast_ref::<GenericListArray<i32>>() {
                 return finish_listagg(list, args);

@@ -598,8 +598,25 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     let key = execution_data_type(fields[0].data_type());
                     let value = execution_data_type(fields[1].data_type());
                     if [&key, &value].iter().all(|t| {
-                        array_agg_scalar_type(t) || matches!(**t, DataType::Null | DataType::Date32)
+                        array_agg_scalar_type(t)
+                            || matches!(**t, DataType::Null | DataType::Date32 | DataType::Float32)
                     }) {
+                        // Histogram input shares the serialized pair state but
+                        // keeps repeated observations in encounter order.
+                        if agg.func == AggFunc::MultimapAgg && fields[0].name() == "histogram_value"
+                        {
+                            return Ok(DataType::List(Arc::new(Field::new(
+                                "item",
+                                DataType::Struct(
+                                    vec![
+                                        Field::new("histogram_value", key, true),
+                                        Field::new("weight", value, true),
+                                    ]
+                                    .into(),
+                                ),
+                                true,
+                            ))));
+                        }
                         let value = if agg.func == AggFunc::MultimapAgg {
                             DataType::List(Arc::new(Field::new("item", value, true)))
                         } else {
@@ -2663,6 +2680,9 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::Interval(total) if total.data_type() == *data_type => {
                     data_type.clone()
                 }
+                AggregateState::MultimapAgg(_) if matches!(data_type, DataType::List(item) if is_histogram_pair(item.data_type())) => {
+                    data_type.clone()
+                }
                 AggregateState::MapAgg(_)
                 | AggregateState::MultimapAgg(_)
                 | AggregateState::Histogram(_)
@@ -3535,11 +3555,15 @@ fn decode_map_pairs(
     Ok(())
 }
 
+pub fn is_histogram_pair(ty: &DataType) -> bool {
+    matches!(ty,DataType::Struct(fields) if fields.len()==2 && fields[0].name()=="histogram_value" && fields[1].name()=="weight")
+}
+
 pub fn map_agg_column(
     groups: Vec<Vec<(AggregateValue, AggregateValue)>>,
     output: &DataType,
 ) -> Result<ArrayRef> {
-    let DataType::Map(entry, false) = output else {
+    let (DataType::Map(entry, false) | DataType::List(entry)) = output else {
         return Err(exec_err("expected map output"));
     };
     let DataType::Struct(fields) = entry.data_type() else {
@@ -3562,6 +3586,19 @@ pub fn map_agg_column(
         );
     }
     let column = |items: Vec<AggregateValue>, ty: &DataType| -> Result<ArrayRef> {
+        if ty == &DataType::Float32 {
+            let values = array_agg_list_column(vec![Some(items)], &DataType::Float64)?;
+            let numbers = values
+                .as_list::<i32>()
+                .values()
+                .as_primitive::<arrow::datatypes::Float64Type>();
+            if numbers.null_count() == 0 {
+                return Ok(Arc::new(arrow::array::Float32Array::from_iter_values(
+                    numbers.values().iter().map(|&x| x as f32),
+                )));
+            }
+            return Ok(arrow::compute::cast(numbers, ty)?);
+        }
         if ty == &DataType::Date32 {
             let days = array_agg_list_column(vec![Some(items)], &DataType::Int32)?;
             return Ok(arrow::compute::cast(days.as_list::<i32>().values(), ty)?);
@@ -3577,6 +3614,22 @@ pub fn map_agg_column(
             .values()
             .clone())
     };
+    if matches!(output, DataType::List(_)) {
+        let pairs = arrow::array::StructArray::try_new(
+            fields.clone(),
+            vec![
+                column(keys, fields[0].data_type())?,
+                column(values, fields[1].data_type())?,
+            ],
+            None,
+        )?;
+        return Ok(Arc::new(arrow::array::ListArray::try_new(
+            entry.clone(),
+            arrow::buffer::OffsetBuffer::new(offsets.into()),
+            Arc::new(pairs),
+            Some(arrow::buffer::NullBuffer::from(valid)),
+        )?));
+    }
     if let DataType::List(item) = fields[1].data_type() {
         let pairs = arrow::array::StructArray::try_new(
             vec![
@@ -8260,7 +8313,7 @@ impl BatchOperator for HashAggregate {
                     let wide = Float64Array::from(values?);
                     columns.push(arrow::compute::cast(&wide, &DataType::Float32)?);
                 }
-                data_type @ DataType::Map(_, _)
+                data_type @ (DataType::Map(_, _) | DataType::List(_))
                     if matches!(
                         self.aggregates[ai].func,
                         AggFunc::MapAgg | AggFunc::MultimapAgg | AggFunc::MapUnion

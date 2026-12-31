@@ -413,6 +413,7 @@ pub const AGGREGATE_FUNCTION_NAMES: &[&str] = &[
     "MAP_AGG",
     "MAP_UNION",
     "MULTIMAP_AGG",
+    "__KAVEON_HISTOGRAM_INPUT",
     "MIN_BY",
     "MAX_BY",
     "ANY_VALUE",
