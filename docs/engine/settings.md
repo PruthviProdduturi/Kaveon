@@ -36,6 +36,27 @@ settings read at execution time), `engine/crates/storage/src/adls_reader.rs`
 | `KAVEON_HASH_ADAPTIVE_BYTES` | none | `min(query limit / 16, 64 MiB)`, then capped at `query limit / 4` whatever is configured | bytes | How much a hash aggregate or join may grow in memory before the adaptive partitioned operator starts spilling its partitions. Read per operator at execution time. | worker (task operators), coordinator (node-local operators) | not set |
 | `KAVEON_ADAPTIVE_PARTIAL_AGGREGATION` | none | `on` | `on` / `off` | Whether a grouped partial aggregate judges its own reduction: after each flush round of at least 100 000 rows, a round that made a group for 0.8 or more of its rows switches the partial to passing rows through as their own partial rows (per-row states, the same encoding) for four rounds' worth, then eight, judging an aggregating round in between; a round that reduces resumes aggregating. `off` aggregates every row as before. The thresholds are constants (`ADAPTIVE_PARTIAL_MIN_ROWS`, `ADAPTIVE_PARTIAL_THRESHOLD` in `partitioned.rs`), justified there from the measured probe and encode costs. Read per operator at execution time; the task metrics report `aggregate_partial_mode`, `aggregate_partial_passthrough_rows` and `aggregate_partial_reduction`. | worker (task partials), coordinator (node-local partials) | not set |
 
+### Diagnose scan tasks that queue on the same worker
+
+For equal task budgets, the memory admission limit alone permits at most
+`floor(remaining admission bytes / effective task budget bytes)` additional
+tasks on that worker. Use the capacity left after other reservations, even
+when the process reports low resident memory. CPU slots and scheduling can
+limit concurrency further.
+
+1. Compare `execution.admission_wait_us` and `elapsed_us` for scan tasks in
+   the same stage on the same worker. A long admission wait is time spent
+   waiting for a reservation. Adding scan partitions can simply lengthen the queue.
+2. Check the effective request budget. For requests without an explicit
+   limit, test a lower `KAVEON_DEFAULT_QUERY_MEMORY_LIMIT_BYTES` while
+   keeping the query ceiling and node admission limit fixed. For example,
+   two 768 MiB reservations fit into 2 GiB of available admission capacity.
+   Two 1.25 GiB reservations do not.
+3. Repeat the workload with the same files, worker count, partitions and
+   client concurrency. Separate cold reads from warm runs and compare latency,
+   throughput, spill volume, failures and exact results. Include large joins
+   and aggregations before adopting a lower budget.
+
 ## Parallelism
 
 | Name | Config key | Default | Unit | What it bounds | Applies to | Helm chart value or configuration source |
