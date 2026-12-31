@@ -81,7 +81,7 @@ Every memory and disk budget the Engine reads from the environment is a chart va
 | `workers.stateSizeLimit` | `/state` emptyDir `sizeLimit` | 32 GiB PVC | 16Gi |
 | `spillDiskLimitBytes` | `KAVEON_HASH_SPILL_BYTES` | 4 GiB | 4 GiB |
 
-`<role>` is `coordinator` or `workers`. The spool root is `/state/exchange` on both roles; workers also set `KAVEON_IPC_SPOOL_ROOT=/state` so received exchange payloads spool on the state volume rather than `/tmp` (the directory must exist, and `/state` is always mounted). Hash spill stays under `/tmp/spill` inside the 6 GiB `/tmp` emptyDir.
+`<role>` is `coordinator` or `workers`. The spool root is `/state/exchange` on both roles; workers set `KAVEON_IPC_SPOOL_ROOT=/state` for fully buffered IPC receives. Replayable exchange downloads use the system temporary directory, which defaults to `/tmp` in the image. Allow space for downloads and spill at the same time. Hash spill stays under `/tmp/spill` inside the 6 GiB `/tmp` emptyDir.
 
 With `workers.exchange.spool: true`, each worker keeps the exchange partitions addressed to it on its own disk, so producers upload straight to the consuming worker and the coordinator carries no exchange traffic; `coordinator.exchange.spool` is therefore `false`. The coordinator limits remain sized for its 32 GiB state PVC so the coordinator-hosted spool can be re-enabled without retuning. `queryDiskLimitBytes` is one query's share of the node's spool.
 

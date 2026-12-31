@@ -43,8 +43,8 @@ and result delivery.
    with the supported scan, filter, projection, join, aggregate, sort, window,
    and set operators.
 7. **Exchange as needed.** Distributed plans repartition or broadcast bounded
-   Arrow IPC data. The receiving worker currently materializes an exchange
-   payload before decoding it.
+   Arrow IPC data. The receiving worker can decode batches as the download
+   continues. A replayable spool retains the bytes for repeat reads.
 8. **Return and record.** The coordinator collects the root result, applies the
    requested delivery mode, and records query state and execution telemetry.
 
@@ -101,9 +101,9 @@ procedures.
   and coordinator high availability are not provided by this design.
 - Selected worker/task failures are retryable. Do not read this as a guarantee
   that every plan, failure point, or partially delivered result can recover.
-- Exchange and spill have configured bounds. The current exchange receiver
-  materializes a full exchange payload before decoding; direct consumer
-  streaming is not implemented.
+- Exchange and spill have configured bounds. Overlapping download and decoding
+  still requires temporary disk space. Stage dependencies can still require
+  the producer stage to finish before consumers start.
 - Authentication and TLS mechanisms are implemented. Credential rotation,
   tenant isolation, broad cloud recovery, and sustained production availability
   require separate qualification.

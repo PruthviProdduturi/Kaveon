@@ -120,9 +120,8 @@ task in 4 MiB chunks with four uploads in flight; encoding aborts at its byte
 limit. No exchange wire-version change is required.
 
 This bounds network/result retention but does not make operators fully
-pipelined: stage dependencies still wait for completed producer stages, and a
-consumer downloads a whole payload to its spool before decoding it (each
-producer's payload on a thread of its own). Local and worker CPU execution runs
+pipelined: stage dependencies still wait for completed producer stages, and consumers
+can decode batches during download while retaining bytes for replay. Local and worker CPU execution runs
 in blocking tasks so HTTP cancellation remains responsive.
 
 ## Validation and remaining gates
@@ -187,12 +186,12 @@ a worker keeps the exchange partitions addressed to it under
 `KAVEON_EXCHANGE_SPOOL_ROOT`, producers upload straight to the consuming worker,
 and the coordinator relays no exchange traffic. `KAVEON_EXCHANGE_DISK_LIMIT_BYTES`
 bounds that node's spool and `KAVEON_EXCHANGE_QUERY_DISK_LIMIT_BYTES` is one
-query's share of it (default 8 GiB). `KAVEON_IPC_SPOOL_ROOT` chooses where a
-node spools received exchange payloads before decoding, defaulting to the system
-temporary directory; the directory must exist. The AKS qualification cluster runs
-this mode (`infra/helm/kaveon-engine`): workers spool under `/state/exchange` with
-an 8 GiB node / 6 GiB query limit and `KAVEON_IPC_SPOOL_ROOT=/state`, and the
-coordinator spool is off.
+query's share of it (default 8 GiB). `KAVEON_IPC_SPOOL_ROOT` selects an existing directory
+for fully buffered IPC receives. Replayable exchange downloads use the system
+temporary directory independently. Account for both volumes when sizing pods.
+
+The Helm defaults enable coordinator spooling and disable worker spooling.
+Verify rendered values before assuming that workers host exchange partitions.
 
 ## Platform credential encryption
 
