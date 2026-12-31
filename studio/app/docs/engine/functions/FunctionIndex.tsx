@@ -18,7 +18,7 @@ function displaySignature(signature: string) {
 function FunctionEntry({ name }: { name: string }) {
   const [open, setOpen] = useState(false);
   const variants = entries.filter(([signature]) => signature.startsWith(name + "("));
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details style={{ contain: "inline-size", overflowX: "auto" }} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary style={{ cursor: "pointer", padding: "10px 0" }}>
       <strong>{name}</strong> {variants.length > 1 && <small> · {variants.length} signatures</small>}
     </summary>
