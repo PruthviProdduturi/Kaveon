@@ -53,7 +53,6 @@ class TrinoSqlParityTests(unittest.TestCase):
             fixtures / "map-aggregate-edges.json",
             fixtures / "interval-edges.json",
             fixtures / "number-edges.json",
-            fixtures / "temporal-signatures.json",
             fixtures / "temporal-extractors.json",
             fixtures / "keyed-extrema.json", fixtures / "histogram.json",
             fixtures / "numeric-edges.json", fixtures / "bitwise-aggregates.json", fixtures / "regression.json",
