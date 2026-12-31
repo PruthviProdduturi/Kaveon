@@ -7784,6 +7784,19 @@ fn trino_output_fixed_offsets(sql: &str) -> Vec<Option<String>> {
                 Expr::Alias { expr, .. } => expr.as_ref(),
                 other => other,
             };
+            // Zoned literals now carry their target on the conversion
+            // expression. Recover only a direct projection's fixed offset.
+            if let Expr::Function { name, .. } = expression {
+                let zone = name
+                    .strip_prefix("AT_TIME_ZONE_SESSION__")
+                    .and_then(|context| context.split_once("__TARGET__").map(|(_, target)| target))
+                    .or_else(|| name.strip_prefix("AT_TIME_ZONE_"))?;
+                return (zone.starts_with(['+', '-'])
+                    && zone.len() == 6
+                    && zone.as_bytes()[3] == b':'
+                    && zone.is_ascii())
+                .then(|| zone.to_owned());
+            }
             let Expr::Cast {
                 expr,
                 data_type:
