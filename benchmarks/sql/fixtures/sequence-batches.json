@@ -1,0 +1,30 @@
+[
+  {
+    "name": "sequence mixed input and null batch",
+    "sql": "SELECT sequence(a,b,s) AS probe FROM (VALUES (1,4,2),(7,4,-1),(9,9,1),(CAST(NULL AS INTEGER),2,1)) AS t(a,b,s) ORDER BY a"
+  },
+  {
+    "name": "sequence monthly date columns",
+    "sql": "SELECT sequence(CAST(a AS DATE),CAST(b AS DATE),INTERVAL '1' MONTH) AS probe FROM (VALUES ('2024-01-31','2024-03-31'),('2024-02-29','2024-05-30')) AS t(a,b) ORDER BY a"
+  },
+  {
+    "name": "sequence full width cardinality",
+    "sql": "SELECT cardinality(sequence(-9223372036854775808,9223372036854775807,9223372036854775807)) AS probe"
+  },
+  {
+    "name": "sequence minimum bigint step",
+    "sql": "SELECT sequence(9223372036854775807,-9223372036854775808,-9223372036854775808) AS probe"
+  },
+  {
+    "name": "sequence timestamp zero precision",
+    "sql": "SELECT sequence(TIMESTAMP '2024-01-01 12:00:00', TIMESTAMP '2024-01-01 15:00:00',INTERVAL '1' HOUR) AS probe"
+  },
+  {
+    "name": "sequence billion element rejection",
+    "sql": "SELECT sequence(1,1000000000,1) AS probe"
+  },
+  {
+    "name": "sequence calendar limit rejection",
+    "sql": "SELECT cardinality(sequence(DATE '2021-01-01', DATE '2051-01-01')) AS probe"
+  }
+]

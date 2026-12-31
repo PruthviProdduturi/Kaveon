@@ -5344,6 +5344,28 @@ fn trino_expr_type(expression: &Expr) -> String {
             .first()
             .map(trino_expr_type)
             .unwrap_or_else(|| "unknown".to_owned()),
+        Expr::Function { name, args } if name.eq_ignore_ascii_case("SEQUENCE") => {
+            let endpoints = args.iter().take(2).map(trino_expr_type).collect::<Vec<_>>();
+            if endpoints.iter().any(|ty| ty.starts_with("timestamp(")) {
+                let precision = args
+                    .iter()
+                    .take(2)
+                    .filter(|arg| trino_expr_type(arg).starts_with("timestamp("))
+                    .map(trino_temporal_literal_precision)
+                    .max()
+                    .unwrap_or(3);
+                format!("array(timestamp({precision}))")
+            } else if endpoints.iter().any(|ty| ty == "date") {
+                "array(date)".into()
+            } else if endpoints
+                .iter()
+                .all(|ty| matches!(ty.as_str(), "integer" | "bigint" | "smallint" | "tinyint"))
+            {
+                "array(bigint)".into()
+            } else {
+                "unknown".into()
+            }
+        }
         Expr::Function { name, args } if name.eq_ignore_ascii_case("DATE_TRUNC") => args
             .get(1)
             .map(trino_expr_type)

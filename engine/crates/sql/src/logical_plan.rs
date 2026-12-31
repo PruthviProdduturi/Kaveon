@@ -4873,6 +4873,13 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             op: ast::UnaryOperator::Minus,
             expr,
         } => {
+            // The positive magnitude of BIGINT_MIN cannot be lowered to
+            // i64. Handle the signed literal before numeric promotion.
+            if let ast::Expr::Value(ast::Value::Number(n, _)) = expr.as_ref()
+                && n.parse::<u64>().ok() == Some(i64::MIN.unsigned_abs())
+            {
+                return Ok(Expr::Literal(ScalarValue::Int64(i64::MIN)));
+            }
             let inner = ast_expr_to_expr(expr)?;
             Ok(Expr::BinaryOp {
                 left: Box::new(Expr::Literal(ScalarValue::Int64(0))),
@@ -6273,15 +6280,16 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 match arg {
                     ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) => {
                         lowered.push(
-                            if matches!(name.as_str(), "DATE_PART_SCALAR" | "DATE_TRUNC")
-                                && matches!(
-                                    e,
-                                    ast::Expr::TypedString {
-                                        data_type: ast::DataType::Date,
-                                        ..
-                                    }
-                                )
-                            {
+                            if matches!(
+                                name.as_str(),
+                                "DATE_PART_SCALAR" | "DATE_TRUNC" | "SEQUENCE"
+                            ) && matches!(
+                                e,
+                                ast::Expr::TypedString {
+                                    data_type: ast::DataType::Date,
+                                    ..
+                                }
+                            ) {
                                 Expr::Cast {
                                     expr: Box::new(ast_expr_to_expr(e)?),
                                     data_type: CastTarget::Date32,
