@@ -503,6 +503,7 @@
   "ST_AsText(geometry) -> varchar": "SELECT ST_AsText(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe",
   "ST_Centroid(geometry) -> geometry": "SELECT ST_Centroid(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe",
   "ST_Contains(geometry, geometry) -> boolean": "SELECT ST_Contains(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe",
+  "ST_ConvexHull(geometry) -> geometry": "SELECT ST_ConvexHull(ST_GeometryFromText('MULTIPOINT ((1 1),(3 1),(1 3),(2 2))')) AS probe",
   "ST_CoordDim(geometry) -> tinyint": "SELECT ST_CoordDim(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe",
   "ST_Dimension(geometry) -> tinyint": "SELECT ST_Dimension(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER))) AS probe",
   "ST_Disjoint(geometry, geometry) -> boolean": "SELECT ST_Disjoint(ST_Point(DOUBLE '1.5', DOUBLE '-2'), ST_Point(DOUBLE '4.5', DOUBLE '2')) AS probe",

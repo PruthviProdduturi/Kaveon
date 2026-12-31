@@ -5492,7 +5492,7 @@ fn trino_fixed_function_result(name: &str, arity: usize) -> Option<&'static str>
         )
         | ("T_CDF" | "T_PDF", 2)
         | ("PI", 0) => "double",
-        ("LINE_INTERPOLATE_POINT", 2) | ("ST_ENVELOPE", 1) => "Geometry",
+        ("LINE_INTERPOLATE_POINT", 2) | ("ST_ENVELOPE" | "ST_CONVEXHULL", 1) => "Geometry",
         ("LINE_INTERPOLATE_POINTS", 2) | ("ST_ENVELOPEASPTS", 1) => "array(Geometry)",
         ("LINE_LOCATE_POINT", 2) => "double",
         ("TO_SPHERICAL_GEOGRAPHY" | "FROM_GEOJSON_GEOMETRY", 1) => "SphericalGeography",

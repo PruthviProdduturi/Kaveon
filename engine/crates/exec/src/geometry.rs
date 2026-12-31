@@ -163,7 +163,9 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         ));
     }
     match name {
-        "ST_ENVELOPE" | "ST_ENVELOPEASPTS" => return envelope::evaluate(name, args, n),
+        "ST_CONVEXHULL" | "ST_ENVELOPE" | "ST_ENVELOPEASPTS" => {
+            return envelope::evaluate(name, args, n);
+        }
         "LINE_INTERPOLATE_POINT" | "LINE_INTERPOLATE_POINTS" | "LINE_LOCATE_POINT" => {
             return linear::evaluate(name, args, n);
         }
