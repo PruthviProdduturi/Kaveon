@@ -244,6 +244,77 @@ fn line_centroid<'a>(lines: impl Iterator<Item = &'a [Point]>, srid: i32) -> Opt
     })
 }
 
+/// Pick a label anchor on a nonempty planar geometry.
+pub(super) fn surface_point(shape: &Shape) -> Option<Point> {
+    let srid = shape.srid();
+    match shape {
+        Shape::Point(p) => (!p.empty).then_some(*p),
+        Shape::MultiPoint(points, _) | Shape::Line(points, _) => {
+            let center = centroid(shape)?;
+            let candidates = if matches!(shape, Shape::Line(..)) && points.len() > 2 {
+                &points[1..points.len() - 1]
+            } else {
+                &points[..]
+            };
+            candidates
+                .iter()
+                .filter(|p| !p.empty)
+                .min_by(|a, b| distance(**a, center).total_cmp(&distance(**b, center)))
+                .map(|p| Point { srid, ..*p })
+        }
+        Shape::Polygon(rings, _) => {
+            let shell = rings.first()?;
+            let first = *shell.first()?;
+            let (mut low, mut high) = (first.y, first.y);
+            for p in shell {
+                low = low.min(p.y);
+                high = high.max(p.y);
+            }
+            // Choose a horizontal cut between vertex levels near the middle
+            // of the shell. Include holes when finding the two levels.
+            let mid = low.midpoint(high);
+            for p in rings.iter().flatten() {
+                if p.y <= mid {
+                    low = low.max(p.y);
+                } else {
+                    high = high.min(p.y);
+                }
+            }
+            let y = low.midpoint(high);
+            let mut xs = Vec::new();
+            for edge in rings.iter().flat_map(|ring| ring.windows(2)) {
+                let (a, b) = (edge[0], edge[1]);
+                if (a.y > y) != (b.y > y) {
+                    let x = if a.x == b.x {
+                        a.x
+                    } else {
+                        a.x + (y - a.y) / ((b.y - a.y) / (b.x - a.x))
+                    };
+                    xs.push(x);
+                }
+            }
+            // The even-odd rule pairs crossings into interior spans. Keep
+            // the leftmost widest span, or a vertex for a collapsed shell.
+            xs.sort_unstable_by(f64::total_cmp);
+            let mut best = Point { srid, ..first };
+            let mut width = 0.;
+            for span in xs.as_chunks::<2>().0 {
+                let w = span[1] - span[0];
+                if w > width {
+                    width = w;
+                    best = Point {
+                        x: span[0].midpoint(span[1]),
+                        y,
+                        srid,
+                        ..Point::default()
+                    };
+                }
+            }
+            Some(best)
+        }
+    }
+}
+
 pub(super) fn centroid(shape: &Shape) -> Option<Point> {
     match shape {
         Shape::Point(p) => (!p.empty).then_some(*p),
@@ -428,6 +499,30 @@ pub(super) fn intersects_point(shape: &Shape, p: Point) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_point_avoids_holes_and_prefers_interior_vertices() {
+        let ring = |a, b| vec![p(a, a), p(a, b), p(b, b), p(b, a), p(a, a)];
+        let area = Shape::Polygon(vec![ring(0., 10.), ring(2., 8.)], 4326);
+        let point = surface_point(&area).unwrap();
+        assert_eq!(
+            point,
+            Point {
+                srid: 4326,
+                ..p(1., 5.)
+            }
+        );
+        assert!(contains_point(&area, point));
+        assert_eq!(surface_point(&Shape::Polygon(vec![], 0)), None);
+        assert_eq!(
+            surface_point(&Shape::Line(vec![p(0., 0.), p(1., 1.), p(0., 0.)], 0)),
+            Some(p(1., 1.))
+        );
+        assert_eq!(
+            surface_point(&Shape::MultiPoint(vec![p(1., 1.), p(2., 2.)], 0)),
+            Some(p(1., 1.))
+        );
+    }
 
     fn p(x: f64, y: f64) -> Point {
         Point {

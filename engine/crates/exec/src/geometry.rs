@@ -177,7 +177,8 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         }
         "ST_GEOMETRIES" | "ST_GEOMETRYN" | "ST_POINTS" | "ST_INTERIORRINGS" | "ST_STARTPOINT"
         | "ST_ENDPOINT" | "ST_POINTN" | "ST_EXTERIORRING" | "ST_INTERIORRINGN"
-        | "ST_NUMINTERIORRING" | "ST_ISCLOSED" | "ST_ISRING" | "ST_CENTROID" => {
+        | "ST_NUMINTERIORRING" | "ST_ISCLOSED" | "ST_ISRING" | "ST_CENTROID"
+        | "ST_POINTONSURFACE" => {
             return access::evaluate(name, args, n);
         }
         "ST_AREA" | "ST_LENGTH" if args.first().is_some_and(|a| is_geometry(a.data_type())) => {

@@ -5511,7 +5511,7 @@ fn trino_fixed_function_result(name: &str, arity: usize) -> Option<&'static str>
         ("ST_NUMINTERIORRING", 1) => "bigint",
         (
             "ST_LINEFROMTEXT" | "ST_POLYGON" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_EXTERIORRING"
-            | "ST_CENTROID" | "ST_LINESTRING" | "ST_MAKELINE",
+            | "ST_CENTROID" | "ST_POINTONSURFACE" | "ST_LINESTRING" | "ST_MAKELINE",
             1,
         )
         | ("ST_MAKEPOLYGON", 1 | 2)

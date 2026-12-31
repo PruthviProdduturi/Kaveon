@@ -45,6 +45,13 @@ FROM (VALUES (1), (2), (NULL)) AS t(x)`}</Code>
     <p>The result is 3 rows counted and <code>EA51BC7B38D908D5</code>. Changing row order leaves the checksum unchanged. Duplicate values and NULLs contribute to the sum. An empty group returns NULL.</p>
     <p>Use the same input types in both queries. Compare each group separately with <code>GROUP BY</code> or limit the input with <code>FILTER</code>. A matching checksum can hide a collision. Compare rows and schemas directly when you need exact equality.</p>
 
+    <h2 id="surface-point">Place a label inside a polygon</h2>
+    <Code lang="sql">{`SELECT ST_AsText(ST_PointOnSurface(ST_GeometryFromText(
+    'POLYGON ((0 0,0 10,10 10,10 0,0 0),(2 2,2 8,8 8,8 2,2 2))'
+))) AS label_point`}</Code>
+    <p>The center of this square falls in a hole. <code>ST_PointOnSurface</code> returns <code>POINT (1 5)</code>, halfway across the left strip. Use it for a label that belongs inside a valid planar polygon. Use <code>ST_Centroid</code> when you need the geometric center.</p>
+    <p>The function also accepts points, multipoints and linestrings. It returns NULL for empty or NULL input. The result keeps the spatial reference of the input.</p>
+
     <h2 id="normalize">Compare geometries in a consistent order</h2>
     <Code lang="sql">{`SELECT ST_AsText(ST_Normalize(
     ST_GeometryFromText('LINESTRING (4 1, 2 2, 1 1)')

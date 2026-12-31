@@ -580,6 +580,7 @@
   "ST_Point(double, double, double, integer) -> geometry": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25', CAST(4326 AS INTEGER)) AS probe",
   "ST_Point(double, double, integer) -> geometry": "SELECT ST_Point(DOUBLE '1.5', DOUBLE '-2', CAST(4326 AS INTEGER)) AS probe",
   "ST_PointN(geometry, integer) -> geometry": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), CAST(2 AS INTEGER)) AS probe",
+  "ST_PointOnSurface(geometry) -> geometry": "SELECT ST_PointOnSurface(ST_GeometryFromText('POLYGON ((0 0,0 10,10 10,10 0,0 0),(2 2,2 8,8 8,8 2,2 2))')) AS probe",
   "ST_Points(geometry) -> array(geometry)": "SELECT ST_Points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe",
   "ST_Polygon(varchar) -> geometry": "SELECT ST_Polygon('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))') AS probe",
   "ST_SetSRID(geometry, integer) -> geometry": "SELECT ST_SetSRID(ST_Point(DOUBLE '1.5', DOUBLE '-2', DOUBLE '3.25'), CAST(4326 AS INTEGER)) AS probe",

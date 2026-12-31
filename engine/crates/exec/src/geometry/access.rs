@@ -162,8 +162,8 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                 closed && (name == "ST_ISCLOSED" || planar::is_simple(&points)),
             ))
         }),
-        "ST_CENTROID" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN" | "ST_EXTERIORRING"
-        | "ST_INTERIORRINGN" | "ST_GEOMETRYN" => {
+        "ST_POINTONSURFACE" | "ST_CENTROID" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_POINTN"
+        | "ST_EXTERIORRING" | "ST_INTERIORRINGN" | "ST_GEOMETRYN" => {
             let mut values = Vec::with_capacity(n);
             for row in rows {
                 let Some((shape, index)) = row? else {
@@ -181,6 +181,7 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                         let present = index == 1 && shape.vertices().next().is_some();
                         present.then_some(shape)
                     }
+                    ("ST_POINTONSURFACE", shape) => planar::surface_point(&shape).map(Shape::Point),
                     ("ST_CENTROID", shape) => {
                         Some(Shape::Point(planar::centroid(&shape).unwrap_or(Point {
                             empty: true,

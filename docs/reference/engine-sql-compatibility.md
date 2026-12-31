@@ -147,6 +147,8 @@ Other constraint values remain explicitly rejected.
 
 ## Geometry normalization
 
+`ST_PointOnSurface(geometry)` returns a planar point with the original SRID, or NULL for empty or NULL input. For valid polygons it takes the midpoint of the widest interior span on a horizontal cut near the middle, accounting for holes. A tie selects the leftmost span. The polygon result is two-dimensional. For multipoints and linestrings it picks an existing vertex nearest the centroid, preferring interior vertices for lines and preserving the selected vertex’s elevation. A point returns itself.
+
 `ST_Normalize(geometry)` returns a geometry in canonical coordinate order. It accepts points, multipoints, linestrings and polygons. It preserves duplicate points and the spatial reference. Multipoints sort by X then Y. Lines use the lexicographically smaller direction. Polygon rings start at their smallest coordinate, with clockwise shells, counterclockwise holes and sorted holes. Use valid rings. Normalization does not repair invalid geometry or reproject coordinates.
 
 ## Compare grouped results
