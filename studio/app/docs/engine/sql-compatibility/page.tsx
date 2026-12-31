@@ -8,7 +8,7 @@ const groups = [
   ["Types and expressions", "Typed numeric, string, boolean, date/time, array, map, row, and JSON values with explicit coercion, NULL, overflow, and result-serialization boundaries."],
   ["Aggregates and statistics", "Exact COUNT/SUM/AVG/MIN/MAX and DISTINCT paths; bounded approximate distinct and percentile functions; ANALYZE and statistics-backed answers when the source identity and stored sketches qualify."],
   ["Planning and metadata", "EXPLAIN plan forms, executing EXPLAIN ANALYZE, ANALYZE, SHOW STATS, catalog DDL, metadata discovery, and prepared statements within the documented permissions and result contracts."],
-  ["Selected T-SQL and Fabric-shaped syntax", "A bounded set of date/time aliases, conversion functions, DATEFIRST behavior, and other compatibility forms. This is not full SQL Server or Fabric Warehouse language compatibility."],
+  ["Selected T-SQL syntax", "Selected date and time aliases, conversions, DATEFIRST settings and bit operations. See the function reference for supported inputs and return types."],
   ["KaveonDB transactional statements", "A separate, bounded product-record transaction API and SQL surface. Its INSERT/UPDATE/DELETE/MERGE support does not imply lake-table DML in the analytical Engine."],
 ];
 
@@ -26,6 +26,10 @@ export default function EngineSqlCompatibilityDocs() {
     <div className="engine-table-scroll"><table><thead><tr><th>Area</th><th>Documented scope</th></tr></thead><tbody>
       {groups.map(([name, scope]) => <tr key={name}><th scope="row">{name}</th><td>{scope}</td></tr>)}
     </tbody></table></div>
+
+    <h2 id="tsql">T-SQL read queries</h2>
+    <p>Use <code>TOP</code> with a deterministic <code>ORDER BY</code> to limit rows. <code>WITH TIES</code> requires ordering. Use <code>TRY_CONVERT</code> for supported conversions where invalid input should return NULL.</p>
+    <p>See <a href="/docs/engine/functions#bit-fields">bit operations</a> and <a href="/docs/engine/functions#statement-clock">statement time</a> for examples and differences in result types. General correlated <code>APPLY</code>, <code>PIVOT</code> and <code>UNPIVOT</code> remain outside this scope.</p>
 
     <h2>Compatibility means more than a successful query</h2>
     <p>For a query to count as compatible, compare the ordered result values, column names, logical and wire types, NULL behavior, and expected failure identity. A planner may accept syntax whose physical execution is not available; such a shape is not supported. A passing differential case covers only its specific inputs, data types, client protocol, and reference version.</p>

@@ -27,6 +27,18 @@ FROM (VALUES (1, 3), (2, 3), (9, 4)) AS t(x, w)`}</Code>
 FROM TABLE(sequence(start => 2, stop => 8, step => 3))
 ORDER BY 1`}</Code>
     <p>This produces three rows with values 2, 5 and 8. The table form requires a stop value and defaults to a start of 0 and a step of 1. Supply a negative step for descending ranges. For one array value, use <code>SELECT sequence(2, 8, 3)</code>.</p>
+    <h2 id="bit-fields">Inspect and update bits</h2>
+    <Code lang="sql">{`SELECT GET_BIT(4, 2) AS enabled,
+       SET_BIT(7, 1, 0) AS cleared,
+       LEFT_SHIFT(8, -1) AS shifted,
+       BIT_COUNT(CAST(-1 AS INTEGER)) AS ones`}</Code>
+    <p>The result is <code>true</code>, <code>5</code>, <code>4</code> and <code>32</code>. Bit zero is the least significant bit of the rightmost byte. For signed integers, cast the input to choose its width. Binary values retain their byte length.</p>
+    <ul>
+      <li><code>GET_BIT</code> returns a Boolean. <code>SET_BIT</code> sets a bit to one by default or accepts zero or one. An offset outside the input width raises an error.</li>
+      <li><code>LEFT_SHIFT</code> and <code>RIGHT_SHIFT</code> fill vacated positions with zeros. A negative shift reverses direction. Shifting by the full width or more returns all zeros.</li>
+      <li><code>BIT_COUNT(value)</code> counts set bits across the stored width. The existing two-argument form uses an explicit signed width.</li>
+    </ul>
+
     <h2 id="statement-clock">Read the statement time</h2>
     <Code lang="sql">{`SELECT CURRENT_DATE AS today, CURRENT_TIMESTAMP AS started_at,
        now() = CURRENT_TIMESTAMP AS same_instant`}</Code>

@@ -1,5 +1,6 @@
 mod base32;
 mod binops;
+mod bit_fields;
 mod calendar;
 mod color;
 mod date_patterns;
@@ -8665,6 +8666,13 @@ fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
+    if matches!(
+        upper.as_str(),
+        "GET_BIT" | "SET_BIT" | "LEFT_SHIFT" | "RIGHT_SHIFT"
+    ) || (upper == "BIT_COUNT" && args.len() == 1)
+    {
+        return bit_fields::evaluate(&upper, args, num_rows);
+    }
     if matches!(upper.as_str(), "RGB" | "COLOR" | "RENDER" | "BAR") {
         return color::evaluate(&upper, args, num_rows);
     }
