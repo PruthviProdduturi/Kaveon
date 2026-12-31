@@ -6,7 +6,22 @@ use kaveon_core::{KaveonError, Result};
 // t=k+g+1/2. Coefficients computed with 80-digit decimal arithmetic.
 fn log_gamma(x: f64) -> f64 {
     if x <= 8. {
-        return libm::lgamma(x);
+        if x < 0.5 {
+            return -log_one_plus(reciprocal_delta(x)) - x.ln();
+        }
+        if x <= 2.5 {
+            return -log_one_plus(reciprocal_delta(x - 1.));
+        }
+        let mut y = x;
+        let mut p = 1.;
+        for _ in 0..6 {
+            if y <= 2.5 {
+                break;
+            }
+            y -= 1.;
+            p *= y;
+        }
+        return -log_one_plus(reciprocal_delta(y - 1.)) + p.ln();
     }
     const SERIES: [f64; 15] = [
         0.9999999999999971,
@@ -43,59 +58,178 @@ fn correction(x: f64) -> f64 {
         / x
 }
 
-// Reduce small arguments to Gamma near its minimum. Form the product
-// before taking a logarithm to limit cancellation at integer shapes.
+// Reduce t to n ln(2) + x, |x| <= ln(2)/2. Keep the low part
+// of x for the final sum to avoid rounding errors near powers of two.
+fn distribution_exp(t: f64) -> f64 {
+    use std::f64::consts::{LN_2, LOG2_E};
+    if !(-708.0..=709.0).contains(&t) {
+        return t.exp();
+    }
+    let n = (t * LOG2_E).round();
+    let x = (-n).mul_add(LN_2, t);
+    let dx = -n * 2.319_046_813_846_299_6e-17;
+    // exp(x) = 1 + x + x^2/2! + ... ; the neglected terms
+    // beyond degree 15 are below 3e-21.
+    let mut y = 1.;
+    let mut tail = 0.;
+    for k in (6..=15).rev() {
+        y = x.mul_add(y / f64::from(k), 1.);
+    }
+    // Compensate rounding errors only in the leading terms.
+    for k in (1..=5).rev() {
+        let k = f64::from(k);
+        let z = y * x;
+        let term = z / k;
+        let err = (y.mul_add(x, -z) + (-term).mul_add(k, z) + x * tail) / k;
+        y = 1. + term;
+        tail = term - (y - 1.) + err;
+    }
+    libm::scalbn(y + (tail + dx * y), n as i32)
+}
+
+// Both shapes are in [1, 2]. Subtract one before adding so the small
+// offsets survive rounding, then unwind Gamma(z+1) = z Gamma(z).
+fn log_gamma_sum(x: f64, y: f64) -> f64 {
+    let u = (x - 1.) + (y - 1.);
+    if u <= 0.5 {
+        -log_one_plus(reciprocal_delta(1. + u))
+    } else if u <= 1.5 {
+        -log_one_plus(reciprocal_delta(u)) + log_one_plus(u)
+    } else {
+        -log_one_plus(reciprocal_delta(u - 1.)) + (u * (1. + u)).ln()
+    }
+}
+
+// Taylor series of 1/Gamma(1+u) - 1, evaluated only on [-1/2,1/2].
+// c[0]=1, n*c[n]=EulerGamma*c[n-1]+sum((-1)^(k+1)*zeta(k)*c[n-k],k=2..n).
+fn reciprocal_delta(x: f64) -> f64 {
+    const COEFF: [f64; 24] = [
+        0.5772156649015329,
+        -0.6558780715202539,
+        -0.04200263503409524,
+        0.16653861138229148,
+        -0.04219773455554433,
+        -0.009621971527876973,
+        0.0072189432466631,
+        -0.0011651675918590652,
+        -0.00021524167411495098,
+        0.0001280502823881162,
+        -2.013485478078824e-05,
+        -1.2504934821426706e-06,
+        1.133027231981696e-06,
+        -2.056338416977607e-07,
+        6.116095104481416e-09,
+        5.002007644469223e-09,
+        -1.18127457048702e-09,
+        1.0434267116911005e-10,
+        7.782263439905071e-12,
+        -3.696805618642206e-12,
+        5.100370287454476e-13,
+        -2.0583260535665066e-14,
+        -5.348122539423018e-15,
+        1.2267786282382608e-15,
+    ];
+    let u = if x > 0.5 { x - 1. } else { x };
+    let p = COEFF.iter().rev().fold(0.0, |p, c| p * u + c);
+    if x > 0.5 { (p - 1.) * u / x } else { p * u }
+}
+
 fn small_gamma(mut x: f64) -> f64 {
     let mut product = 1.;
     // The largest input is below 11, so at most ten factors are needed.
     for _ in 0..10 {
-        if x <= 1.5 {
+        if x <= 2.5 {
             break;
         }
         x -= 1.;
         product *= x;
     }
     if x < 1. {
-        product / (x * f64::exp(-libm::lgamma(x + 1.)))
+        product / (x * (1. + reciprocal_delta(x)))
     } else {
-        product / f64::exp(-libm::lgamma(x))
+        product / (1. + reciprocal_delta(x - 1.))
     }
 }
 
+// Compute log(1+x) without losing the residual of 1+x. Range reduction
+// keeps |z| below 0.172 for the odd series 2*atanh(z).
+fn log_one_plus(x: f64) -> f64 {
+    let sum = 1. + x;
+    if !(0.25..=2.).contains(&sum) || x.abs() < 1e-8 {
+        return x.ln_1p();
+    }
+    let rem = (1. - sum) + x;
+    let (scale, exp) = if sum < std::f64::consts::FRAC_1_SQRT_2 {
+        if sum < 0.5 * std::f64::consts::FRAC_1_SQRT_2 {
+            (4., -2.)
+        } else {
+            (2., -1.)
+        }
+    } else if sum > std::f64::consts::SQRT_2 {
+        (0.5, 1.)
+    } else {
+        (1., 0.)
+    };
+    let m = sum * scale;
+    let num = m - 1.;
+    let den = m + 1.;
+    let z = num / den;
+    let dz = ((-z).mul_add(den, num) - z * ((1. - den) + m)) / den;
+    let zz = z * z;
+    let mut poly = 1. / 25.;
+    for i in (1..12).rev() {
+        poly = 1. / (2 * i + 1) as f64 + zz * poly;
+    }
+    let base = exp * std::f64::consts::LN_2;
+    let hi = base + 2. * z;
+    let lo =
+        ((base - hi) + 2. * z) + exp * 2.3190468138462996e-17 + rem / sum + 2. * dz / (1. - zz);
+    hi + (lo + 2. * z * zz * poly)
+}
+
+// Apply B(x+1,y) = x/(x+y) B(x,y) before taking logarithms.
+// For large shapes, subtract Stirling corrections instead of large log-gammas.
 fn log_beta(a: f64, b: f64) -> f64 {
     let (a, b) = (a.min(b), a.max(b));
-    if b < 10. {
-        if a < 1. {
+    if a < 10. {
+        if a < 1. && b < 10. {
             let beta = small_gamma(a) * small_gamma(b) / small_gamma(a + b);
-            if beta.is_finite() {
-                return f64::ln(beta);
-            }
-            return libm::lgamma(a) + libm::lgamma(b) - libm::lgamma(a + b);
+            return if beta.is_finite() {
+                beta.ln()
+            } else {
+                libm::lgamma(a) + libm::lgamma(b) - libm::lgamma(a + b)
+            };
         }
         let (mut x, mut y) = (a, b);
-        let mut product = 1.;
-        // Both inputs are below 10; reductions are strictly decreasing.
+        let mut px = 1.;
         while x > 2. {
             x -= 1.;
-            product *= x / (x + y);
+            let t = x / b;
+            px *= t / (1. + t);
         }
+        if b >= 10. {
+            if px < f64::MIN_POSITIVE {
+                x = a;
+                px = 1.;
+            }
+            let w = correction(b) - correction(b + x);
+            let u = (b + (x - 0.5)) * log_one_plus(x / b);
+            let v = x * (b.ln() - 1.);
+            let ratio = (w - u.min(v)) - u.max(v);
+            return (px.ln() + log_gamma(x)) + ratio;
+        }
+        let mut py = 1.;
         while y > 2. {
             y -= 1.;
-            product *= y / (x + y);
+            py *= y / (x + y);
         }
-        return f64::ln(product)
-            + (libm::lgamma(x) + libm::lgamma(y) - f64::ln(small_gamma(x + y)));
+        return px.ln() + py.ln() + (log_gamma(x) + (log_gamma(y) - log_gamma_sum(x, y)));
     }
-    // Factor the ratio Gamma(b)/Gamma(a+b) before taking logs. Subtracting
-    // two large log-gamma values loses precision for very different shapes.
     let h = a / b;
     let r = correction(b) - correction(a + b);
-    if a < 10. {
-        return libm::lgamma(a) + r - a * f64::ln(b) - ((a + b - 0.5) * f64::ln_1p(h) - a);
-    }
     let base = 0.9189385332046727 - 0.5 * f64::ln(b) + (correction(a) + r);
     let x = (a - 0.5) * f64::ln(h / (1. + h));
-    let y = -b * if h < 0.5 { h.ln_1p() } else { (1. + h).ln() };
+    let y = -b * log_one_plus(h);
     (base + x.max(y)) + x.min(y)
 }
 
@@ -131,10 +265,14 @@ fn beta_cdf(a: f64, b: f64, x: f64) -> Result<f64> {
     if x == 0. || x == 1. {
         return Ok(x);
     }
+    regularized_beta(a, b, x, log_beta(a, b))
+}
+
+fn regularized_beta(a: f64, b: f64, x: f64, normalizer: f64) -> Result<f64> {
     // Evaluate the smaller tail directly to avoid slow convergence near 1.
     let flip = x > (a + 1.) / (a + b + 2.) && 1. - x <= (b + 1.) / (a + b + 2.);
     let (a, b, x) = if flip { (b, a, 1. - x) } else { (a, b, x) };
-    let front = f64::exp(a * f64::ln(x) + b * libm::log1p(-x) - f64::ln(a) - log_beta(a, b));
+    let front = distribution_exp(a * f64::ln(x) + b * log_one_plus(-x) - f64::ln(a) - normalizer);
     let tail = front / fraction(a, b, x)?;
     if !tail.is_finite() {
         return Err(KaveonError::Execution(
@@ -150,7 +288,8 @@ fn quantile(a: f64, b: f64, p: f64) -> Result<f64> {
     }
     // Brent's bracketed root finder. Start at the midpoint and retain the
     // half containing the root. The stopping tolerances matter at the tails.
-    let mid = beta_cdf(a, b, 0.5)? - p;
+    let normalizer = log_beta(a, b);
+    let mid = regularized_beta(a, b, 0.5, normalizer)? - p;
     if mid.abs() <= 1e-15 {
         return Ok(0.5);
     }
@@ -206,7 +345,7 @@ fn quantile(a: f64, b: f64, p: f64) -> Result<f64> {
         } else {
             tol.copysign(half)
         };
-        fr = beta_cdf(a, b, right)? - p;
+        fr = regularized_beta(a, b, right, normalizer)? - p;
         if fr.is_sign_positive() == fo.is_sign_positive() {
             (other, fo) = (left, fl);
             step = right - left;
@@ -262,7 +401,15 @@ pub(super) fn evaluate(name: &str, a: f64, b: f64, c: f64) -> Result<f64> {
                 let factor = log_gamma(half)
                     - 0.5 * (f64::ln(std::f64::consts::PI) + f64::ln(df))
                     - log_gamma(df / 2.);
-                Ok(f64::exp(factor - half * f64::ln(1. + x * x / df)))
+                // Preserve the rounded density base. Near one the log is
+                // small and its low bits are amplified by the degrees of freedom.
+                let base = 1. + x * x / df;
+                let log_base = if base <= std::f64::consts::SQRT_2 {
+                    log_one_plus(base - 1.)
+                } else {
+                    base.ln()
+                };
+                Ok(distribution_exp(factor - half * log_base))
             }
         }
         _ => Err(KaveonError::FunctionNotFound(name.into())),
@@ -286,6 +433,34 @@ mod tests {
             assert!((quantile - inverse).abs() < 1e-9);
             assert!((beta_cdf(a, b, quantile).unwrap() - x).abs() < 1e-8);
         }
+    }
+
+    #[test]
+    fn distribution_rounding_regression() {
+        for (a, b, p, cdf, q) in [
+            (
+                32.4,
+                20.8,
+                0.2088,
+                1.3145149783534194e-10,
+                0.5552030744502484,
+            ),
+            (10.0, 2.6, 0.5945, 0.05406851916055768, 0.8352791304775311),
+            (0.6, 6.4, 0.246, 0.9202184291726695, 0.013502116763276584),
+            (38.6, 49.4, 0.7026, 0.9999998567466551, 0.4664919667122474),
+            (5.4, 9.0, 0.9457, 0.9999999963904312, 0.5829798011841305),
+        ] {
+            assert_eq!(beta_cdf(a, b, p).unwrap(), cdf);
+            assert_eq!(quantile(a, b, p).unwrap(), q);
+        }
+    }
+
+    #[test]
+    fn student_density_large_degrees_of_freedom() {
+        assert_eq!(
+            evaluate("T_PDF", -2.48, 102.4, 0.).unwrap(),
+            0.019507998659399443
+        );
     }
 
     #[test]
