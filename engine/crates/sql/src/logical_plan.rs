@@ -135,6 +135,7 @@ pub enum AggregateExpr {
     ApproxDistinct {
         expr: Expr,
         as_count: bool,
+        max_error: Option<f64>,
     },
     /// `APPROX_PERCENTILE(expr, p)` or `APPROX_PERCENTILE(expr, ARRAY[p, …])`:
     /// the values at the fractions from a KLL sketch.
@@ -288,7 +289,13 @@ impl AggregateExpr {
     /// carries, so both name the output alike.
     pub fn arguments(&self) -> Vec<Expr> {
         let mut args = vec![self.argument().clone()];
-        if let Self::StringAgg { delimiter, .. } = self {
+        if let Self::ApproxDistinct {
+            max_error: Some(error),
+            ..
+        } = self
+        {
+            args.push(Expr::Literal(ScalarValue::Float64(*error)));
+        } else if let Self::StringAgg { delimiter, .. } = self {
             args.push(delimiter.clone());
         } else if let Self::ApproxPercentile { percentiles, .. } = self {
             let literals = percentiles
@@ -386,6 +393,7 @@ impl AggregateExpr {
             } => Self::ApproxDistinct {
                 expr,
                 as_count: true,
+                max_error: None,
             },
             other => other,
         }
@@ -7650,8 +7658,19 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         });
     }
 
-    let mut args = if name == "APPROX_PERCENTILE" {
-        args.into_iter().map(normalise_fraction).collect()
+    let mut args = if name == "APPROX_COUNT_DISTINCT" && args.len() == 2 {
+        let mut args = args;
+        if matches!(args[1], Expr::Literal(ScalarValue::Null)) {
+            args = vec![Expr::Literal(ScalarValue::Null)];
+        } else {
+            args[1] = normalise_fraction(args[1].clone());
+        }
+        args
+    } else if name == "APPROX_PERCENTILE" {
+        args.into_iter()
+            .enumerate()
+            .map(|(i, arg)| if i == 0 { arg } else { normalise_fraction(arg) })
+            .collect()
     } else {
         args
     };
@@ -8247,6 +8266,29 @@ fn supported_array_agg_filter(expr: &Expr) -> bool {
 /// expression.
 fn normalise_fraction(expr: Expr) -> Expr {
     match expr {
+        Expr::Cast {
+            expr,
+            data_type: CastTarget::Int32,
+        } if matches!(expr.as_ref(), Expr::Literal(ScalarValue::Int64(_))) => {
+            normalise_fraction(*expr)
+        }
+        Expr::Cast {
+            expr,
+            data_type: CastTarget::Float64,
+        } => {
+            if let Expr::Literal(ScalarValue::Utf8(text)) = expr.as_ref()
+                && let Ok(value) = text.parse::<f64>()
+            {
+                return Expr::Literal(ScalarValue::Float64(value));
+            }
+            match expr.as_ref() {
+                Expr::Literal(_) => normalise_fraction(*expr),
+                _ => Expr::Cast {
+                    expr,
+                    data_type: CastTarget::Float64,
+                },
+            }
+        }
         Expr::Literal(ScalarValue::Int64(value)) => {
             Expr::Literal(ScalarValue::Float64(value as f64))
         }
@@ -8747,10 +8789,14 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     "BOOL_AND" => AggregateExpr::BoolAnd(arg),
                     "BOOL_OR" => AggregateExpr::BoolOr(arg),
                     "EVERY" => AggregateExpr::Every(arg),
-                    "APPROX_COUNT_DISTINCT" => AggregateExpr::ApproxDistinct {
-                        expr: arg,
-                        as_count: false,
-                    },
+                    "APPROX_COUNT_DISTINCT" => {
+                        let (expr, max_error) = distinct_argument(func, arg)?;
+                        AggregateExpr::ApproxDistinct {
+                            expr,
+                            as_count: false,
+                            max_error,
+                        }
+                    }
                     "APPROX_PERCENTILE" => AggregateExpr::ApproxPercentile {
                         expr: arg,
                         percentiles: approx_percentiles(func)?,
@@ -8867,6 +8913,31 @@ fn canonical_function_name(func: &ast::Function) -> String {
         // mergeable count state.
         "COUNT_BIG" => "COUNT".to_owned(),
         _ => name,
+    }
+}
+
+fn distinct_argument(func: &ast::Function, arg: Expr) -> Result<(Expr, Option<f64>)> {
+    let ast::FunctionArguments::List(args) = &func.args else {
+        return Err(sql_err("APPROX_DISTINCT requires a value"));
+    };
+    if args.args.len() == 1 {
+        return Ok((arg, None));
+    }
+    let [
+        _,
+        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(second)),
+    ] = args.args.as_slice()
+    else {
+        return Err(sql_err(
+            "APPROX_DISTINCT takes a value and an optional standard error",
+        ));
+    };
+    match normalise_fraction(ast_expr_to_expr(second)?) {
+        Expr::Literal(ScalarValue::Float64(error)) => Ok((arg, Some(error))),
+        Expr::Literal(ScalarValue::Null) => Ok((Expr::Literal(ScalarValue::Null), None)),
+        _ => Err(sql_err(
+            "APPROX_DISTINCT requires a constant standard error",
+        )),
     }
 }
 
@@ -14434,10 +14505,12 @@ mod tests {
                 AggregateExpr::ApproxDistinct {
                     expr: Expr::Column("user_id".into()),
                     as_count: false,
+                    max_error: None,
                 },
                 AggregateExpr::ApproxDistinct {
                     expr: Expr::Column("country".into()),
                     as_count: false,
+                    max_error: None,
                 },
                 AggregateExpr::ApproxPercentile {
                     expr: Expr::Column("latency".into()),

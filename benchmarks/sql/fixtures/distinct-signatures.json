@@ -1,0 +1,26 @@
+[
+  {
+    "name": "approx_distinct(T) -> bigint",
+    "sql": "SELECT approx_distinct(CAST(t AS BIGINT)) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_distinct(T, double) -> bigint",
+    "sql": "SELECT approx_distinct(CAST(t AS BIGINT), DOUBLE '0.01') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_distinct(boolean) -> bigint",
+    "sql": "SELECT approx_distinct(t>3) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_distinct(boolean, double) -> bigint",
+    "sql": "SELECT approx_distinct(t>3, DOUBLE '0.01') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_distinct(unknown) -> bigint",
+    "sql": "SELECT approx_distinct(NULL) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  },
+  {
+    "name": "approx_distinct(unknown, double) -> bigint",
+    "sql": "SELECT approx_distinct(NULL, DOUBLE '0.01') AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1),(NULL,1)) r(t,w)"
+  }
+]

@@ -1,0 +1,190 @@
+[
+  {
+    "name": "distinct error int 0.0040625",
+    "sql": "SELECT approx_distinct(t, 0.0040625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.005",
+    "sql": "SELECT approx_distinct(t, 0.005) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.008125",
+    "sql": "SELECT approx_distinct(t, 0.008125) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.01",
+    "sql": "SELECT approx_distinct(t, 0.01) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.01625",
+    "sql": "SELECT approx_distinct(t, 0.01625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.023",
+    "sql": "SELECT approx_distinct(t, 0.023) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.26",
+    "sql": "SELECT approx_distinct(t, 0.26) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.261",
+    "sql": "SELECT approx_distinct(t, 0.261) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0.004",
+    "sql": "SELECT approx_distinct(t, 0.004) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int 0",
+    "sql": "SELECT approx_distinct(t, 0) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error int NULL",
+    "sql": "SELECT approx_distinct(t, NULL) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.0040625",
+    "sql": "SELECT approx_distinct(t>2, 0.0040625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.005",
+    "sql": "SELECT approx_distinct(t>2, 0.005) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.008125",
+    "sql": "SELECT approx_distinct(t>2, 0.008125) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.01",
+    "sql": "SELECT approx_distinct(t>2, 0.01) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.01625",
+    "sql": "SELECT approx_distinct(t>2, 0.01625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.023",
+    "sql": "SELECT approx_distinct(t>2, 0.023) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.26",
+    "sql": "SELECT approx_distinct(t>2, 0.26) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.261",
+    "sql": "SELECT approx_distinct(t>2, 0.261) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0.004",
+    "sql": "SELECT approx_distinct(t>2, 0.004) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool 0",
+    "sql": "SELECT approx_distinct(t>2, 0) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error bool NULL",
+    "sql": "SELECT approx_distinct(t>2, NULL) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.0040625",
+    "sql": "SELECT approx_distinct(NULL, 0.0040625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.005",
+    "sql": "SELECT approx_distinct(NULL, 0.005) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.008125",
+    "sql": "SELECT approx_distinct(NULL, 0.008125) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.01",
+    "sql": "SELECT approx_distinct(NULL, 0.01) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.01625",
+    "sql": "SELECT approx_distinct(NULL, 0.01625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.023",
+    "sql": "SELECT approx_distinct(NULL, 0.023) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.26",
+    "sql": "SELECT approx_distinct(NULL, 0.26) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.261",
+    "sql": "SELECT approx_distinct(NULL, 0.261) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0.004",
+    "sql": "SELECT approx_distinct(NULL, 0.004) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null 0",
+    "sql": "SELECT approx_distinct(NULL, 0) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error null NULL",
+    "sql": "SELECT approx_distinct(NULL, NULL) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.0040625",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.0040625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.005",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.005) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.008125",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.008125) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.01",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.01) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.01625",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.01625) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.023",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.023) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.26",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.26) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.261",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.261) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0.004",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0.004) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text 0",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), 0) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error text NULL",
+    "sql": "SELECT approx_distinct(CAST(t AS VARCHAR), NULL) AS n FROM (VALUES (1),(1),(2),(3),(NULL)) r(t)"
+  },
+  {
+    "name": "distinct error empty",
+    "sql": "SELECT approx_distinct(t,0.01) FROM (VALUES (1)) r(t) WHERE false"
+  },
+  {
+    "name": "distinct error grouped",
+    "sql": "SELECT g,approx_distinct(t,0.01) AS a,approx_distinct(t,0.005) AS b FROM (VALUES (1,1),(1,1),(2,2),(2,3),(3,NULL)) r(g,t) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "distinct error filter",
+    "sql": "SELECT approx_distinct(t,0.01) FILTER(WHERE t>1) FROM (VALUES (1),(2),(3),(NULL)) r(t)"
+  }
+]

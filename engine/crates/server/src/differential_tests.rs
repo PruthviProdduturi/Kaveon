@@ -2047,6 +2047,12 @@ const APPROXIMATE_CASES: &[(&str, &str, bool, f64)] = &[
         0.0,
     ),
     (
+        "approx_distinct_requested_precision",
+        "SELECT region, APPROX_DISTINCT(user_id, 0.0040625) AS u, APPROX_DISTINCT(user_id, DOUBLE '0.01') AS v FROM {T} GROUP BY region ORDER BY region",
+        true,
+        0.0,
+    ),
+    (
         "approx_distinct_grouped_and_filtered",
         "SELECT region, APPROX_COUNT_DISTINCT(user_id) AS u, COUNT(*) AS n FROM {T} WHERE actions > 5 GROUP BY region ORDER BY region",
         true,

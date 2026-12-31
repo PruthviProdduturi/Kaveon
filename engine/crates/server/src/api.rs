@@ -358,8 +358,14 @@ impl ApproximateNote {
             other => format!("{other:?}"),
         };
         Some(match aggregate {
-            AggregateExpr::ApproxDistinct { .. } => {
-                let sketch = kaveon_core::HllSketch::default_precision();
+            AggregateExpr::ApproxDistinct { max_error, .. } => {
+                let sketch = match max_error {
+                    Some(error) => kaveon_core::HllSketch::new(
+                        kaveon_core::HllSketch::precision_for_error(*error)?,
+                    )
+                    .ok()?,
+                    None => kaveon_core::HllSketch::default_precision(),
+                };
                 Self {
                     function: aggregate.written_name().to_owned(),
                     argument,
@@ -3685,6 +3691,7 @@ fn local_execution_error_code(error: &kaveon_core::KaveonError) -> (StatusCode, 
 fn planning_error_status_code(error: &kaveon_core::KaveonError) -> (StatusCode, &'static str) {
     match error {
         kaveon_core::KaveonError::FunctionNotFound(_)
+        | kaveon_core::KaveonError::InvalidFunctionArgument(_)
         | kaveon_core::KaveonError::NestedAggregation => local_execution_error_code(error),
         kaveon_core::KaveonError::Execution(message)
             if message
@@ -14554,6 +14561,7 @@ fn context_answer_shape(plan: &LogicalPlan) -> Option<(&str, Vec<ContextAggregat
                 ContextAggregate::Max(column.clone())
             }
             AggregateExpr::ApproxDistinct {
+                max_error: None,
                 expr: kaveon_core::Expr::Column(column),
                 ..
             } => ContextAggregate::ApproxDistinct {

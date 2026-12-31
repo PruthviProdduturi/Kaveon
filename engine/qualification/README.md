@@ -151,12 +151,15 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/vector-signatures.json `
   --fixture benchmarks/sql/fixtures/sequence-signatures.json `
   --fixture benchmarks/sql/fixtures/bucket-signatures.json `
+  --fixture benchmarks/sql/fixtures/distinct-signatures.json `
   --fixture benchmarks/sql/fixtures/temporal-extractors.json `
   --fixture benchmarks/sql/fixtures/calendar-arithmetic.json `
   --fixture benchmarks/sql/fixtures/vector-edges.json `
   --fixture benchmarks/sql/fixtures/sequence-edges.json `
   --fixture benchmarks/sql/fixtures/sequence-batches.json `
   --fixture benchmarks/sql/fixtures/bucket-edges.json `
+  --fixture benchmarks/sql/fixtures/distinct-edges.json `
+  --fixture benchmarks/sql/fixtures/distinct-cardinality.json `
   --fixture benchmarks/sql/fixtures/json-edges.json `
   --fixture benchmarks/sql/fixtures/text-edges.json `
   --fixture benchmarks/sql/fixtures/padding-edges.json `

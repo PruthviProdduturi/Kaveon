@@ -266,6 +266,7 @@ pub enum AggregateFunction {
     /// `APPROX_COUNT_DISTINCT`: a HyperLogLog sketch of the argument, the
     /// estimate as the result.
     ApproxDistinct,
+    ApproxDistinctPrecision(Option<u8>),
     /// `APPROX_PERCENTILE`: a KLL sketch of the argument, the values at
     /// the spec's `percentiles` as the result.
     ApproxPercentile,
@@ -283,7 +284,10 @@ pub enum AggregateFunction {
 impl AggregateFunction {
     /// Whether the result is an estimate from a sketch.
     pub const fn is_approximate(self) -> bool {
-        matches!(self, Self::ApproxDistinct | Self::ApproxPercentile)
+        matches!(
+            self,
+            Self::ApproxDistinct | Self::ApproxDistinctPrecision(_) | Self::ApproxPercentile
+        )
     }
 }
 

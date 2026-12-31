@@ -246,6 +246,9 @@ pub struct AggExpr {
     /// For `ApproxPercentile`: the fractions and whether they answer as
     /// one list.
     pub percentiles: Option<Percentiles>,
+    /// None indicates an out-of-range request. Boolean and unknown inputs
+    /// do not use the error bound, so validation needs the input type.
+    pub hll_precision: Option<u8>,
     /// Literal separator for bounded unordered STRING_AGG.
     pub delimiter: Option<String>,
     /// `Some(descending)` for bounded ordered `STRING_AGG WITHIN GROUP`.
@@ -266,6 +269,7 @@ impl AggExpr {
             alias: None,
             distinct: false,
             percentiles: None,
+            hll_precision: Some(kaveon_core::sketch::HLL_DEFAULT_PRECISION),
             delimiter: None,
             string_agg_order_desc: None,
             array_agg_order_by: None,
@@ -1152,7 +1156,12 @@ impl AggregateState {
             (AggFunc::Count, true) => Self::CountDistinct(DistinctSet::new()),
             (AggFunc::Sum, true) => Self::SumDistinct(DistinctSet::new()),
             (AggFunc::Avg, true) => Self::AvgDistinct(DistinctSet::new()),
-            (AggFunc::ApproxDistinct, _) => Self::ApproxDistinct(HllSketch::default_precision()),
+            (AggFunc::ApproxDistinct, _) => Self::ApproxDistinct(
+                expression
+                    .hll_precision
+                    .map(|p| HllSketch::new(p).expect("validated sketch precision"))
+                    .unwrap_or_else(HllSketch::default_precision),
+            ),
             (AggFunc::ApproxSet, _) => {
                 Self::TrinoHyperLogLog(kaveon_core::trino_hll::TrinoHyperLogLog::default())
             }
@@ -7300,6 +7309,21 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
     let data_type = source_schema.field(index).data_type();
     match agg.func {
         AggFunc::ApproxDistinct | AggFunc::ApproxDistinctState | AggFunc::ColumnStatistics => {
+            if agg.func == AggFunc::ApproxDistinct {
+                if let Some(p) = agg.hll_precision {
+                    HllSketch::new(p)?;
+                } else if !matches!(
+                    logical_data_type(data_type),
+                    DataType::Boolean | DataType::Null
+                ) {
+                    return Err(kaveon_core::KaveonError::InvalidFunctionArgument(
+                        "APPROX_DISTINCT standard error must be between 0.0040625 and 0.26".into(),
+                    ));
+                }
+                if data_type == &DataType::Null {
+                    return Ok(());
+                }
+            }
             if !kaveon_core::sketch::sketchable(data_type) {
                 return Err(exec_err(format!(
                     "{} cannot sketch a column of type {data_type}",
