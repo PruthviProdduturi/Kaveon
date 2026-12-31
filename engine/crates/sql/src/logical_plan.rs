@@ -736,7 +736,15 @@ pub fn trino_logical_plan_with_session_timezone(
     if session_timezone.is_empty() {
         return Err(sql_err("Trino session time zone must not be empty"));
     }
-    let _ = visit_expressions_mut(&mut statements, &mut |expression: &mut ast::Expr| {
+    let validation = visit_expressions_mut(&mut statements, &mut |expression: &mut ast::Expr| {
+        if let ast::Expr::TypedString {
+            data_type: ast::DataType::Time(_, _),
+            value,
+        } = expression
+            && let Err(error) = normalize_protocol_time(value)
+        {
+            return ControlFlow::Break(error);
+        }
         if let ast::Expr::Function(func) = expression {
             let prefix = match func.name.to_string().to_ascii_uppercase().as_str() {
                 // This dialect always returns an array, including for string inputs.
@@ -744,6 +752,7 @@ pub fn trino_logical_plan_with_session_timezone(
                     func.name = ast::ObjectName(vec![ast::Ident::new("__KAVEON_REPEAT_VALUE")]);
                     None
                 }
+                "TIMEZONE" => Some("__KAVEON_SESSION_TIMEZONE_"),
                 "CURRENT_TIMEZONE" => Some("__KAVEON_CURRENT_ZONE_"),
                 "FROM_UNIXTIME" => Some("__KAVEON_EPOCH_MS_"),
                 "FROM_UNIXTIME_NANOS" => Some("__KAVEON_EPOCH_NS_"),
@@ -766,8 +775,11 @@ pub fn trino_logical_plan_with_session_timezone(
                 "__KAVEON_TZ_SESSION__{session_timezone}__TARGET__{target}"
             )));
         }
-        ControlFlow::<(), ()>::Continue(())
+        ControlFlow::Continue(())
     });
+    if let ControlFlow::Break(error) = validation {
+        return Err(error);
+    }
     lower_statements(statements, true, approximate)
 }
 
@@ -2993,10 +3005,11 @@ fn build_where(plan: LogicalPlan, select: &ast::Select, ctes: &Lowering) -> Resu
             if remaining.is_empty() {
                 Ok(plan)
             } else {
-                let predicate = remaining
+                let mut predicate = remaining
                     .into_iter()
                     .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)))
                     .unwrap();
+                bind_opaque_operations(&plan, &mut predicate);
                 Ok(LogicalPlan::Filter {
                     input: Box::new(plan),
                     predicate,
@@ -5068,6 +5081,55 @@ fn timestamp_literal_has_explicit_zone(value: &str) -> bool {
             .any(|(index, character)| index > 10 && matches!(character, '+' | '-'))
 }
 
+/// Validate before Arrow conversion so a malformed SQL literal is reported
+/// as such, rather than an error from a downstream scalar function.
+fn normalize_protocol_time(value: &mut String) -> Result<()> {
+    let invalid = || KaveonError::InvalidLiteral(format!("invalid TIME literal: '{value}'"));
+    let text = value.trim();
+    let (clock, zone) = text
+        .find(['+', '-'])
+        .map_or((text, ""), |i| text.split_at(i));
+    if !zone.is_empty() && !is_supported_fixed_timezone(zone) {
+        return Err(invalid());
+    }
+    let time = clock.trim_end();
+    let (hms, fraction) = time
+        .split_once('.')
+        .map_or((time, None), |(clock, f)| (clock, Some(f)));
+    let mut parts = hms.split(':');
+    let component = |value: Option<&str>, max: u8| -> Result<u8> {
+        let part = value.ok_or_else(invalid)?;
+        if part.len() > 2 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        part.parse::<u8>()
+            .ok()
+            .filter(|n| *n <= max)
+            .ok_or_else(invalid)
+    };
+    let hour = component(parts.next(), 23)?;
+    let minute = component(parts.next(), 59)?;
+    let seconds = parts.next();
+    if parts.next().is_some() {
+        return Err(invalid());
+    }
+    let second = component(seconds.or(Some("0")), 59)?;
+    if let Some(f) = fraction {
+        if seconds.is_none() || f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        if f.len() > 12 {
+            return Err(arrow::error::ArrowError::ArithmeticOverflow(
+                "TIME precision exceeds 12 digits".into(),
+            )
+            .into());
+        }
+    }
+    let fraction = fraction.map_or_else(String::new, |digits| format!(".{digits}"));
+    *value = format!("{hour:02}:{minute:02}:{second:02}{fraction}{zone}");
+    Ok(())
+}
+
 fn time_literal_has_explicit_zone(value: &str) -> bool {
     let value = value.trim();
     value.ends_with('Z')
@@ -5554,6 +5616,19 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             ..
         } => {
             let inner = ast_expr_to_expr(expr)?;
+            if matches!(
+                data_type,
+                ast::DataType::Time(_, ast::TimezoneInfo::WithTimeZone | ast::TimezoneInfo::Tz)
+            ) && matches!(inner, Expr::Literal(ScalarValue::Null))
+            {
+                return Ok(Expr::Function {
+                    name: "TIME_WITH_TIME_ZONE_LITERAL".into(),
+                    args: vec![Expr::Cast {
+                        expr: Box::new(inner),
+                        data_type: CastTarget::Utf8,
+                    }],
+                });
+            }
             if matches!(data_type,ast::DataType::Custom(name,params) if params.is_empty() && name.to_string().eq_ignore_ascii_case("ipaddress"))
             {
                 return Ok(Expr::Function {
@@ -6663,6 +6738,7 @@ enum OpaqueType {
     ObjectId,
     Uuid,
     Sketch,
+    ZonedTime,
     Ip,
 }
 
@@ -6697,6 +6773,9 @@ fn opaque_expression(input: &LogicalPlan, expr: &Expr, kind: OpaqueType) -> bool
                 .all(|(_, v)| opaque_expression(input, v, kind))
         }
         _ => match kind {
+            OpaqueType::ZonedTime => {
+                matches!(expr,Expr::Function{name,..} if name=="TIME_WITH_TIME_ZONE_LITERAL")
+            }
             OpaqueType::Ip => is_ip_result(expr),
             OpaqueType::ObjectId => {
                 matches!(expr,Expr::Function{name,..} if matches!(name.as_str(),"OBJECTID"|"TIMESTAMP_OBJECTID"))
@@ -6717,6 +6796,33 @@ fn opaque_column(plan: &LogicalPlan, column: &str, kind: OpaqueType) -> bool {
             .eq_ignore_ascii_case(column.rsplit('.').next().unwrap_or(column))
     };
     match plan {
+        LogicalPlan::Unnest {
+            expressions,
+            columns,
+            ..
+        } if kind == OpaqueType::ZonedTime && expressions.len() == columns.len() => {
+            let mut matches = columns
+                .iter()
+                .zip(expressions)
+                .filter(|(name, _)| bare(name));
+            let Some((_, Expr::Function { name, args })) = matches.next() else {
+                return false;
+            };
+            if name != "ARRAY" || matches.next().is_some() {
+                return false;
+            }
+            let mut typed = false;
+            for value in args {
+                if matches!(value, Expr::Literal(ScalarValue::Null)) {
+                    continue;
+                }
+                if expression_contains_column(value) || !opaque_expression(plan, value, kind) {
+                    return false;
+                }
+                typed = true;
+            }
+            typed
+        }
         LogicalPlan::Project { input, columns } => {
             let mut matching = columns.iter().filter(|expr| match expr {
                 Expr::Column(name) | Expr::Alias { name, .. } => bare(name),
@@ -6770,11 +6876,18 @@ fn bind_opaque_operations(input: &LogicalPlan, expr: &mut Expr) {
     }
     match expr {
         Expr::Alias { expr, .. } | Expr::Cast { expr, .. } => bind_opaque_operations(input, expr),
-        Expr::BinaryOp { left, right, .. } => {
+        Expr::And(left, right) | Expr::Or(left, right) | Expr::BinaryOp { left, right, .. } => {
             bind_opaque_operations(input, left);
             bind_opaque_operations(input, right);
         }
         Expr::Function { name, args } => {
+            if matches!(name.as_str(), "TIMEZONE" | "__KAVEON_SESSION_TIMEZONE")
+                && let Some(arg) = args.first()
+                && opaque_expression(input, arg, OpaqueType::ZonedTime)
+            {
+                *name = "__KAVEON_TIME_OFFSET".into();
+                args.truncate(1);
+            }
             if matches!(name.as_str(), "CONTAINS" | "KAVEON_TYPED_CONTAINS")
                 && let [_, addr] = args.as_slice()
                 && ip_expression(input, addr)
@@ -6961,6 +7074,20 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             args.truncate(1);
             return Ok(Expr::Function {
                 name: format!("__KAVEON_EPOCH_MS_{zone}"),
+                args,
+            });
+        }
+        if let Some(zone) = original.strip_prefix("__KAVEON_SESSION_TIMEZONE_") {
+            if args.len() != 1 {
+                return Err(KaveonError::FunctionNotFound(
+                    "timezone requires one temporal argument".into(),
+                ));
+            }
+            // All workers use the same instant when resolving the session offset.
+            args.push(Expr::Literal(ScalarValue::Utf8(zone.to_owned())));
+            args.push(Expr::Literal(ScalarValue::Int64(planning_now_micros())));
+            return Ok(Expr::Function {
+                name: "__KAVEON_SESSION_TIMEZONE".into(),
                 args,
             });
         }
@@ -10606,6 +10733,30 @@ mod tests {
                 if name == "t"
                     && matches!(expr.as_ref(), Expr::Function { name, .. } if name == "TIME_LITERAL")
         ));
+    }
+
+    #[test]
+    fn protocol_time_requires_numeric_offsets_and_keeps_native_z() {
+        let sql = "SELECT TIME '01:02:03.123456789Z' AS p9";
+        assert!(sql_to_logical_plan(sql).is_ok());
+        assert!(matches!(
+            trino_logical_plan(sql, &[], &Default::default(), false),
+            Err(KaveonError::InvalidLiteral(_))
+        ));
+        for bad in ["12:34:00+14:01", "25:00:00-03:00", "11:22:33 UTC"] {
+            assert!(matches!(
+                trino_logical_plan(
+                    &format!("SELECT TIME '{bad}' AS t"),
+                    &[],
+                    &Default::default(),
+                    false
+                ),
+                Err(KaveonError::InvalidLiteral(_))
+            ));
+        }
+        let mut short = "1:2-03:30".to_string();
+        normalize_protocol_time(&mut short).unwrap();
+        assert_eq!(short, "01:02:00-03:30");
     }
 
     #[test]
