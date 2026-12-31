@@ -5650,6 +5650,53 @@ fn interval_literal_to_expr(interval: ast::Interval) -> Result<Expr> {
         }
     };
     let precision = interval.fractional_seconds_precision.unwrap_or(3);
+    if interval.last_field.is_none()
+        && interval.leading_precision.is_none()
+        && let Some(unit) = &interval.leading_field
+    {
+        use ast::DateTimeField::*;
+        let (name, multiplier) = match unit {
+            Year => ("INTERVAL_MONTHS", 12),
+            Month => ("INTERVAL_MONTHS", 1),
+            Day => ("INTERVAL_MICROS", 86_400_000_000i64),
+            Hour => ("INTERVAL_MICROS", 3_600_000_000),
+            Minute => ("INTERVAL_MICROS", 60_000_000),
+            Second => ("INTERVAL_MICROS", 1_000_000),
+            _ => return Err(sql_err(format!("unsupported INTERVAL field: {unit}"))),
+        };
+        let raw = text.trim();
+        let units = if matches!(unit, Second) && raw.contains('.') {
+            let (whole, fraction) = raw
+                .strip_prefix(['-', '+'])
+                .unwrap_or(raw)
+                .split_once('.')
+                .unwrap();
+            if fraction.len() > 6
+                || fraction.is_empty()
+                || !fraction.bytes().all(|c| c.is_ascii_digit())
+                || !whole.bytes().all(|c| c.is_ascii_digit())
+            {
+                return Err(sql_err("invalid interval seconds"));
+            }
+            let magnitude = format!("{whole}{fraction:0<6}")
+                .parse::<i64>()
+                .map_err(|_| sql_err("interval seconds overflow"))?;
+            if raw.starts_with('-') {
+                -magnitude
+            } else {
+                magnitude
+            }
+        } else {
+            raw.parse::<i64>()
+                .ok()
+                .and_then(|v| v.checked_mul(multiplier))
+                .ok_or_else(|| sql_err("invalid or overflowing interval literal"))?
+        };
+        return Ok(Expr::Function {
+            name: name.into(),
+            args: vec![Expr::Literal(ScalarValue::Int64(units))],
+        });
+    }
     let (name, max_precision) = match (&interval.leading_field, &interval.last_field) {
         (Some(ast::DateTimeField::Year), Some(ast::DateTimeField::Month)) => {
             if interval.leading_precision.is_some() {
@@ -5701,6 +5748,21 @@ fn interval_arithmetic(
     op: &ast::BinaryOperator,
     right: &ast::Expr,
 ) -> Result<Option<Expr>> {
+    if matches!(op, ast::BinaryOperator::Multiply)
+        || matches!(op,ast::BinaryOperator::Custom(s) if s=="*")
+    {
+        let (interval, factor) = match (left, right) {
+            (ast::Expr::Interval(i), e) | (e, ast::Expr::Interval(i)) => (i, e),
+            _ => return Ok(None),
+        };
+        return Ok(Some(Expr::Function {
+            name: "INTERVAL_SCALE".into(),
+            args: vec![
+                interval_literal_to_expr(interval.clone())?,
+                ast_expr_to_expr(factor)?,
+            ],
+        }));
+    }
     let (date, interval, negate) = match (left, op, right) {
         (_, ast::BinaryOperator::Plus, ast::Expr::Interval(interval)) => (left, interval, false),
         (_, ast::BinaryOperator::Minus, ast::Expr::Interval(interval)) => (left, interval, true),
@@ -9682,8 +9744,21 @@ mod tests {
 
     #[test]
     fn unsupported_interval_ranges_and_precision_fail_during_analysis() {
+        let LogicalPlan::Project { columns, .. } =
+            sql_to_logical_plan("SELECT INTERVAL '1' YEAR").unwrap()
+        else {
+            panic!("expected project")
+        };
+        assert_eq!(
+            columns[0],
+            Expr::Function {
+                name: "INTERVAL_MONTHS".into(),
+                args: vec![Expr::Literal(ScalarValue::Int64(12))]
+            }
+        );
         for sql in [
-            "SELECT INTERVAL '1' YEAR",
+            "SELECT INTERVAL '1' YEAR TO DAY",
+            "SELECT INTERVAL '--1.25' SECOND",
             "SELECT INTERVAL '1 02:03:04.1234567' DAY TO SECOND(7)",
         ] {
             assert!(sql_to_logical_plan(sql).is_err(), "{sql}");
@@ -9867,7 +9942,8 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("calendar offset overflows"), "{error}");
-        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_err());
+        assert!(sql_to_logical_plan("SELECT INTERVAL '1' DAY FROM t").is_ok());
+        assert!(sql_to_logical_plan("SELECT INTERVAL '9223372036854775807' DAY FROM t").is_err());
         assert!(
             sql_to_logical_plan("SELECT x FROM t WHERE d < DATE '1993-07-01' + INTERVAL '1' HOUR")
                 .is_err()

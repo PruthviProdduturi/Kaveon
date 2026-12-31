@@ -1,14 +1,15 @@
 use arrow::array::{
     Array, ArrayRef, AsArray, BinaryBuilder, BooleanArray, BooleanBuilder, Date32Array,
-    Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, Float32Array, Float32Builder,
-    Float64Array, Float64Builder, GenericListArray, GenericListBuilder, GenericStringBuilder,
-    Int8Array, Int16Array, Int32Array, Int32Builder, Int32DictionaryArray, Int64Array,
-    Int64Builder, LargeListArray, LargeListBuilder, LargeStringArray, LargeStringBuilder,
-    ListArray, ListBuilder, MapArray, NullBuilder, OffsetSizeTrait, PrimitiveArray,
-    PrimitiveBuilder, StringArray, StringBuilder, StringViewArray, StructArray,
-    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+    Date32Builder, Date64Array, Decimal128Array, Decimal128Builder, DurationMicrosecondArray,
+    Float32Array, Float32Builder, Float64Array, Float64Builder, GenericListArray,
+    GenericListBuilder, GenericStringBuilder, Int8Array, Int16Array, Int32Array, Int32Builder,
+    Int32DictionaryArray, Int64Array, Int64Builder, IntervalYearMonthArray, LargeListArray,
+    LargeListBuilder, LargeStringArray, LargeStringBuilder, ListArray, ListBuilder, MapArray,
+    NullBuilder, OffsetSizeTrait, PrimitiveArray, PrimitiveBuilder, StringArray, StringBuilder,
+    StringViewArray, StructArray, Time32MillisecondArray, Time32SecondArray,
+    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt8Array,
+    UInt16Array, UInt32Array, UInt64Array,
 };
 #[cfg(test)]
 use arrow::array::{Time64NanosecondBuilder, TimestampMillisecondBuilder};
@@ -8361,6 +8362,16 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             return Ok(Arc::new(builder.finish()) as ArrayRef);
         }
         return match data_type {
+            DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth) => build_array!(
+                PrimitiveBuilder::<arrow::datatypes::IntervalYearMonthType>::new(),
+                IntervalYearMonthArray,
+                |values: &IntervalYearMonthArray, row| values.value(row)
+            ),
+            DataType::Duration(arrow::datatypes::TimeUnit::Microsecond) => build_array!(
+                PrimitiveBuilder::<arrow::datatypes::DurationMicrosecondType>::new(),
+                DurationMicrosecondArray,
+                |values: &DurationMicrosecondArray, row| values.value(row)
+            ),
             DataType::Boolean => build_array!(
                 BooleanBuilder::new(),
                 BooleanArray,
@@ -15483,6 +15494,85 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Arc::new(StringArray::from(result)))
+        }
+        "INTERVAL_MONTHS" | "INTERVAL_MICROS" | "INTERVAL_SCALE" => {
+            let scale = name.eq_ignore_ascii_case("INTERVAL_SCALE");
+            check_arity(name, args, if scale { 2 } else { 1 })?;
+            let months = name.eq_ignore_ascii_case("INTERVAL_MONTHS")
+                || (scale
+                    && matches!(
+                        args[0].data_type(),
+                        DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)
+                    ));
+            let factors = if !scale {
+                None
+            } else if args[1].data_type().is_integer() || args[1].data_type() == &DataType::Null {
+                Some(compute::cast(&args[1], &DataType::Int64)?)
+            } else if args[1].data_type().is_numeric() {
+                Some(compute::cast(&args[1], &DataType::Float64)?)
+            } else {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "interval multiplier must be numeric".into(),
+                ));
+            };
+            let overflow = || KaveonError::InvalidFunctionArgument("interval overflow".into());
+            let values = (0..num_rows)
+                .map(|row| {
+                    if args[0].is_null(row) || factors.as_ref().is_some_and(|a| a.is_null(row)) {
+                        return Ok(None);
+                    }
+                    let value = match (scale, args[0].data_type()) {
+                        (false, DataType::Int64) => args[0].as_primitive::<Int64Type>().value(row),
+                        (true, DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)) => {
+                            i64::from(
+                                args[0]
+                                    .as_primitive::<arrow::datatypes::IntervalYearMonthType>()
+                                    .value(row),
+                            )
+                        }
+                        (true, DataType::Duration(arrow::datatypes::TimeUnit::Microsecond)) => args
+                            [0]
+                        .as_primitive::<arrow::datatypes::DurationMicrosecondType>()
+                        .value(row),
+                        _ => {
+                            return Err(KaveonError::InvalidFunctionArgument(
+                                "invalid interval type".into(),
+                            ));
+                        }
+                    };
+                    let scaled = match &factors {
+                        None => value,
+                        Some(f) if f.data_type() == &DataType::Int64 => value
+                            .checked_mul(f.as_primitive::<Int64Type>().value(row))
+                            .ok_or_else(overflow)?,
+                        Some(f) => {
+                            let quantum = if months { 1 } else { 1000 };
+                            let product = value as f64
+                                * f.as_primitive::<arrow::datatypes::Float64Type>().value(row)
+                                / quantum as f64;
+                            if !product.is_finite()
+                                || product >= -(i64::MIN as f64)
+                                || product < i64::MIN as f64
+                            {
+                                return Err(overflow());
+                            }
+                            (product as i64).checked_mul(quantum).ok_or_else(overflow)?
+                        }
+                    };
+                    Ok(Some(scaled))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if months {
+                let values = values
+                    .into_iter()
+                    .map(|v| v.map(i32::try_from).transpose().map_err(|_| overflow()))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Arc::new(arrow::array::IntervalYearMonthArray::from(values)))
+            } else {
+                Ok(Arc::new(arrow::array::DurationMicrosecondArray::from(
+                    values,
+                )))
+            }
         }
         "INTERVAL_YEAR_TO_MONTH_LITERAL" => {
             check_arity(name, args, 2)?;

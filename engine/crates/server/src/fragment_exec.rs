@@ -2699,7 +2699,25 @@ fn finalized_aggregate_batch(
         columns.push(group_column(groups, index, data_type)?);
     }
     for (index, aggregate) in aggregates.iter().enumerate() {
-        if matches!(
+        if kaveon_exec::aggregate::interval_type(&output_types[index]) {
+            let totals = groups
+                .iter()
+                .map(|g| match g.values.get(index) {
+                    Some(FinalAggregateValue::Interval(t)) => Ok(*t),
+                    _ => Err(exec_err("invalid final interval aggregate")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            fields.push(Field::new(
+                aggregate_output_name(aggregate),
+                output_types[index].clone(),
+                true,
+            ));
+            columns.push(kaveon_exec::aggregate::interval_column(
+                totals.into_iter(),
+                &output_types[index],
+                aggregate.func,
+            )?);
+        } else if matches!(
             output_types[index],
             DataType::Int32 | DataType::Int64 | DataType::Date32
         ) {
@@ -4092,6 +4110,16 @@ mod tests {
             Field::new("flags", DataType::Int64, true),
             Field::new("pair", pair(0.0).data_type().clone(), false),
             Field::new("entry", entry(1).data_type().clone(), false),
+            Field::new(
+                "months",
+                DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth),
+                true,
+            ),
+            Field::new(
+                "elapsed",
+                DataType::Duration(arrow::datatypes::TimeUnit::Microsecond),
+                true,
+            ),
         ]));
         let first = RecordBatch::try_new(
             schema.clone(),
@@ -4104,6 +4132,14 @@ mod tests {
                 ])),
                 pair(1.0),
                 entry(1),
+                Arc::new(arrow::array::IntervalYearMonthArray::from(vec![
+                    Some(-1),
+                    None,
+                ])),
+                Arc::new(arrow::array::DurationMicrosecondArray::from(vec![
+                    Some(1000),
+                    None,
+                ])),
             ],
         )
         .unwrap();
@@ -4118,6 +4154,14 @@ mod tests {
                 ])),
                 pair(3.0),
                 entry(2),
+                Arc::new(arrow::array::IntervalYearMonthArray::from(vec![
+                    Some(-2),
+                    None,
+                ])),
+                Arc::new(arrow::array::DurationMicrosecondArray::from(vec![
+                    Some(2000),
+                    None,
+                ])),
             ],
         )
         .unwrap();
@@ -4192,6 +4236,17 @@ mod tests {
             argument: Some(Expr::Column("entry".into())),
             ..aggregates[0].clone()
         });
+        for (function, name) in [
+            (AggregateFunction::Avg, "months"),
+            (AggregateFunction::Sum, "elapsed"),
+        ] {
+            aggregates.push(AggregateSpec {
+                function,
+                output: format!("result_{name}"),
+                argument: Some(Expr::Column(name.into())),
+                ..aggregates[0].clone()
+            });
+        }
         let fragment = |mode, exchange: &str| ExecutableFragment {
             version: EXECUTABLE_FRAGMENT_VERSION,
             stage_id: StageId(21),
@@ -4277,6 +4332,15 @@ mod tests {
             assert_eq!(values.value(west), expected);
             assert!(values.is_null(east));
         }
+        let months = result
+            .column(15)
+            .as_primitive::<arrow::datatypes::IntervalYearMonthType>();
+        let elapsed = result
+            .column(16)
+            .as_primitive::<arrow::datatypes::DurationMicrosecondType>();
+        assert_eq!(months.value(west), -1);
+        assert_eq!(elapsed.value(west), 3000);
+        assert!(months.is_null(east) && elapsed.is_null(east));
         let map = result
             .column(14)
             .as_any()

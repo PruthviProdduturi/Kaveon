@@ -144,6 +144,7 @@ python benchmarks/sql/compare.py `
   --fixture benchmarks/sql/fixtures/arbitrary-edges.json `
   --fixture benchmarks/sql/fixtures/top-n-edges.json `
   --fixture benchmarks/sql/fixtures/map-aggregate-edges.json `
+  --fixture benchmarks/sql/fixtures/interval-edges.json `
   --fixture benchmarks/sql/fixtures/json-edges.json `
   --fixture benchmarks/sql/fixtures/text-edges.json `
   --fixture benchmarks/sql/fixtures/padding-edges.json `

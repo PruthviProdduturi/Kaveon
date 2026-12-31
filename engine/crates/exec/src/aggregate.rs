@@ -430,6 +430,7 @@ pub enum AggregateState {
     Max(Option<f64>),
     Histogram(Histogram),
     MapAgg(MapAgg),
+    Interval(IntervalTotal),
     Keyed(KeyedExtreme),
     Distribution(DistributionState),
     Regression(RegressionState),
@@ -534,6 +535,15 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
     aggregates
         .iter()
         .map(|agg| {
+            if matches!(agg.func, AggFunc::Sum | AggFunc::Avg)
+                && let Ok(field) = input.field_with_name(&agg.column)
+                && interval_type(field.data_type())
+            {
+                if agg.distinct {
+                    return Err(exec_err("DISTINCT interval aggregates are unsupported"));
+                }
+                return Ok(field.data_type().clone());
+            }
             if agg.func == AggFunc::MapAgg {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
                     && fields.len() == 2
@@ -722,6 +732,7 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinalAggregateValue {
+    Interval(IntervalTotal),
     Null,
     Histogram(Vec<(AggregateValue, i64)>),
     MapAgg(Vec<(AggregateValue, AggregateValue)>),
@@ -822,6 +833,14 @@ pub struct FinalizedAggregateGroup {
 
 impl AggregateState {
     pub fn new_typed(expression: &AggExpr, output_type: &DataType) -> Self {
+        if interval_type(output_type) && matches!(expression.func, AggFunc::Sum | AggFunc::Avg) {
+            return Self::Interval(IntervalTotal {
+                months: matches!(output_type, DataType::Interval(_)),
+                average: expression.func == AggFunc::Avg,
+                sum: 0,
+                count: 0,
+            });
+        }
         if matches!(expression.func, AggFunc::MinBy | AggFunc::MaxBy) {
             return Self::Keyed(KeyedExtreme::new(
                 expression.func == AggFunc::MaxBy,
@@ -1766,6 +1785,7 @@ impl AggregateState {
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
             (Self::MapAgg(left), Self::MapAgg(right)) => left.merge(right),
+            (Self::Interval(left), Self::Interval(right)) => left.merge(right)?,
             (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
             (Self::Keyed(left), Self::Keyed(right)) => left.merge(right)?,
             (Self::Distribution(a), Self::Distribution(b)) => a.merge(b)?,
@@ -2492,6 +2512,9 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 {
                     data_type.clone()
                 }
+                AggregateState::Interval(total) if total.data_type() == *data_type => {
+                    data_type.clone()
+                }
                 AggregateState::MapAgg(_) | AggregateState::Histogram(_)
                     if matches!(data_type, DataType::Map(_, false)) =>
                 {
@@ -3031,6 +3054,166 @@ pub fn histogram_column(
 }
 
 const STATE_MAP_AGG: u8 = 46;
+const STATE_INTERVAL: u8 = 47;
+const STATE_INTERVAL_LAST: u8 = 50;
+
+pub fn interval_type(ty: &DataType) -> bool {
+    matches!(
+        ty,
+        DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)
+            | DataType::Duration(arrow::datatypes::TimeUnit::Microsecond)
+    )
+}
+
+/// Accumulate base units exactly. Never round a worker's partial average.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IntervalTotal {
+    months: bool,
+    average: bool,
+    sum: i128,
+    count: u64,
+}
+impl IntervalTotal {
+    fn data_type(&self) -> DataType {
+        if self.months {
+            DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth)
+        } else {
+            DataType::Duration(arrow::datatypes::TimeUnit::Microsecond)
+        }
+    }
+    fn tag(&self) -> u8 {
+        STATE_INTERVAL + u8::from(self.months) * 2 + u8::from(self.average)
+    }
+    fn add_row(&mut self, array: &ArrayRef, row: usize) -> Result<()> {
+        if array.data_type() != &self.data_type() {
+            return Err(exec_err("interval input type mismatch"));
+        }
+        if array.is_null(row) {
+            return Ok(());
+        }
+        let unit = if self.months {
+            i128::from(
+                array
+                    .as_primitive::<arrow::datatypes::IntervalYearMonthType>()
+                    .value(row),
+            )
+        } else {
+            i128::from(
+                array
+                    .as_primitive::<arrow::datatypes::DurationMicrosecondType>()
+                    .value(row),
+            )
+        };
+        self.merge(&Self {
+            sum: unit,
+            count: 1,
+            ..*self
+        })
+    }
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        if self.tag() != other.tag() {
+            return Err(exec_err("incompatible interval states"));
+        }
+        let count = self
+            .count
+            .checked_add(other.count)
+            .ok_or_else(|| exec_err("interval count overflow"))?;
+        let sum = self
+            .sum
+            .checked_add(other.sum)
+            .ok_or_else(|| exec_err("interval sum overflow"))?;
+        self.count = count;
+        self.sum = sum;
+        Ok(())
+    }
+    fn result(&self) -> Result<Option<i64>> {
+        if self.count == 0 {
+            return Ok(None);
+        }
+        let value = if self.average {
+            // Month and millisecond averages round half toward positive infinity.
+            let quantum = if self.months { 1 } else { 1000 };
+            let divisor = i128::from(self.count) * quantum;
+            let rounded = self.sum.div_euclid(divisor)
+                + i128::from(self.sum.rem_euclid(divisor) * 2 >= divisor);
+            rounded
+                .checked_mul(quantum)
+                .ok_or_else(|| exec_err("interval average overflow"))?
+        } else {
+            self.sum
+        };
+        i64::try_from(value)
+            .map(Some)
+            .map_err(|_| exec_err("interval result overflow"))
+    }
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = self.sum.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&self.count.to_le_bytes());
+        bytes
+    }
+    fn decode(tag: u8, bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != 24 || !(STATE_INTERVAL..=STATE_INTERVAL_LAST).contains(&tag) {
+            return Err(exec_err("invalid interval state"));
+        }
+        let sum = i128::from_le_bytes(bytes[..16].try_into().unwrap());
+        let count = u64::from_le_bytes(bytes[16..].try_into().unwrap());
+        let months = tag - STATE_INTERVAL >= 2;
+        let (lo, hi) = if months {
+            (i64::from(i32::MIN), i64::from(i32::MAX))
+        } else {
+            (i64::MIN, i64::MAX)
+        };
+        if !(i128::from(lo) * i128::from(count)..=i128::from(hi) * i128::from(count)).contains(&sum)
+        {
+            return Err(exec_err("invalid interval sum"));
+        }
+        Ok(Self {
+            sum,
+            count,
+            months,
+            average: (tag - STATE_INTERVAL) % 2 == 1,
+        })
+    }
+}
+
+pub fn interval_column(
+    totals: impl Iterator<Item = IntervalTotal>,
+    ty: &DataType,
+    func: AggFunc,
+) -> Result<ArrayRef> {
+    let values = totals
+        .map(|total| {
+            if total.data_type() != *ty
+                || func
+                    != if total.average {
+                        AggFunc::Avg
+                    } else {
+                        AggFunc::Sum
+                    }
+            {
+                return Err(exec_err("interval state does not match plan"));
+            }
+            total.result()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    match ty {
+        DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth) => {
+            let months = values
+                .into_iter()
+                .map(|v| {
+                    v.map(i32::try_from)
+                        .transpose()
+                        .map_err(|_| exec_err("month interval overflow"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(arrow::array::IntervalYearMonthArray::from(months)))
+        }
+        DataType::Duration(arrow::datatypes::TimeUnit::Microsecond) => Ok(Arc::new(
+            arrow::array::DurationMicrosecondArray::from(values),
+        )),
+        _ => Err(exec_err("invalid interval result type")),
+    }
+}
 
 /// One retained value per non-null key, including a first value of SQL NULL.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -3755,6 +3938,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
                     AggregateState::Histogram(_) => STATE_HISTOGRAM,
                     AggregateState::MapAgg(_) => STATE_MAP_AGG,
+                    AggregateState::Interval(t) => t.tag(),
                     AggregateState::Keyed(state) => state.tag(),
                     AggregateState::Distribution(state) => state.tag(),
                     AggregateState::Regression(state) => {
@@ -3859,6 +4043,7 @@ pub fn finalize_grouped_aggregate_states(
                         .map(FinalAggregateValue::NumericList),
                     AggregateState::Histogram(h) => Ok(FinalAggregateValue::Histogram(h.pairs())),
                     AggregateState::MapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.pairs())),
+                    AggregateState::Interval(t) => Ok(FinalAggregateValue::Interval(*t)),
                     AggregateState::Keyed(k) => k.result(),
                     AggregateState::ArrayAgg { .. } => {
                         state.array_agg_result().map(FinalAggregateValue::ArrayList)
@@ -4186,6 +4371,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                 distinct_payloads.push(Some(encode_aggregate_value(&AggregateValue::Decimal128(
                     *sum, 0,
                 ))?));
+            }
+            AggregateState::Interval(t) => {
+                kinds.push(t.tag());
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(t.encode()));
             }
             AggregateState::MapAgg(h) => {
                 kinds.push(STATE_MAP_AGG);
@@ -4546,6 +4738,12 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                     sum: required_f64(sums, row, "sum")?,
                     count: required_u64(counts, row, "sum count")?,
                 },
+                tag @ STATE_INTERVAL..=STATE_INTERVAL_LAST => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing interval payload"));
+                    }
+                    AggregateState::Interval(IntervalTotal::decode(tag, distinct.value(row))?)
+                }
                 STATE_MAP_AGG => {
                     if distinct.is_null(row) {
                         return Err(exec_err("missing map_agg state"));
@@ -5284,6 +5482,8 @@ impl HashAggregate {
                             | AggFunc::RegrIntercept
                     )
                     && !is_numeric_type(data_type)
+                    && !(matches!(agg.func, AggFunc::Sum | AggFunc::Avg)
+                        && interval_type(data_type))
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
                             data_type,
@@ -5927,6 +6127,8 @@ impl HashAggregate {
                                     .distinct_values_admitted
                                     .fetch_add(1, Ordering::Relaxed);
                             }
+                        } else if let AggregateState::Interval(t) = &mut *state {
+                            t.add_row(array, row)?;
                         } else if let AggregateState::MapAgg(m) = &mut *state {
                             m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Histogram(h) = &mut *state {
@@ -6486,6 +6688,8 @@ impl HashAggregate {
                             )?;
                         } else if matches!(accumulators[index], AggregateState::Exact { .. }) {
                             accumulators[index].update_exact(extract_key(array, row).into())?;
+                        } else if let AggregateState::Interval(t) = &mut accumulators[index] {
+                            t.add_row(array, row)?;
                         } else if let AggregateState::MapAgg(m) = &mut accumulators[index] {
                             m.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Histogram(h) = &mut accumulators[index] {
@@ -7478,6 +7682,20 @@ impl BatchOperator for HashAggregate {
                 .field(self.group_by.len() + ai)
                 .data_type()
             {
+                ty if interval_type(ty) => {
+                    let totals = entries
+                        .iter()
+                        .map(|(_, states)| match &states[ai] {
+                            AggregateState::Interval(t) => Ok(*t),
+                            _ => Err(exec_err("invalid interval aggregate")),
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    columns.push(interval_column(
+                        totals.into_iter(),
+                        ty,
+                        self.aggregates[ai].func,
+                    )?);
+                }
                 data_type @ (DataType::Int32 | DataType::Date32) => {
                     let values = entries
                         .iter()
@@ -8324,6 +8542,54 @@ mod tests {
             .as_primitive::<Float64Type>()
             .value(0);
         assert_eq!(ordered_sum, 1.0);
+    }
+
+    #[test]
+    fn interval_partial_rounding_and_wire_validation() {
+        for (months, unit) in [(true, 1_i128), (false, 1000)] {
+            let total = |sum, count| IntervalTotal {
+                months,
+                average: true,
+                sum: sum * unit,
+                count,
+            };
+            assert_eq!(total(0, 0).result().unwrap(), None);
+            for (left, right, expected) in [(1, 2, 2), (-1, -2, -1), (0, -1, 0), (0, 1, 1)] {
+                let mut merged = total(left, 1);
+                merged.merge(&total(right, 1)).unwrap();
+                assert_eq!(merged.result().unwrap(), Some((expected * unit) as i64));
+            }
+            let mut merged = total(2, 2);
+            merged.merge(&total(8, 1)).unwrap();
+            assert_eq!(merged.result().unwrap(), Some((3 * unit) as i64));
+            let sum = IntervalTotal {
+                average: false,
+                ..merged
+            };
+            assert!(merged.merge(&sum).is_err());
+            assert!(
+                merged
+                    .merge(&IntervalTotal {
+                        months: !months,
+                        ..merged
+                    })
+                    .is_err()
+            );
+            assert_eq!(sum.result().unwrap(), Some((10 * unit) as i64));
+            let states = vec![
+                AggregateState::Interval(merged),
+                AggregateState::Interval(sum),
+            ];
+            let mut bytes = Vec::new();
+            compact_state::encode_into(&states, &mut bytes).unwrap();
+            assert_eq!(compact_state::decode(&bytes).unwrap(), states);
+            assert_eq!(
+                decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+                states
+            );
+            assert!(IntervalTotal::decode(merged.tag(), &merged.encode()[..23]).is_err());
+            assert!(IntervalTotal::decode(merged.tag(), &total(1, 0).encode()).is_err());
+        }
     }
 
     #[test]

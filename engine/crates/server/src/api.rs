@@ -8450,6 +8450,20 @@ async fn shape_trino_response_with_metadata(
                 }
             }
         }
+        // The reference display name is uppercase. The rawType inside
+        // typeSignature stays lowercase for driver dispatch.
+        if let Some(columns) = object
+            .get_mut("columns")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for column in columns {
+                if let Some(ty @ ("interval day to second" | "interval year to month")) =
+                    column["type"].as_str()
+                {
+                    column["type"] = serde_json::Value::String(ty.to_ascii_uppercase());
+                }
+            }
+        }
         if let Some(query_id) = object
             .get("id")
             .and_then(serde_json::Value::as_str)
@@ -31261,6 +31275,8 @@ mod streamed_root_tests {
             submitted["error"].is_null(),
             "interval query submission failed: {submitted}"
         );
+        assert_eq!(submitted["columns"][0]["type"], "INTERVAL YEAR TO MONTH");
+        assert_eq!(submitted["columns"][1]["type"], "INTERVAL DAY TO SECOND");
         assert_eq!(
             submitted["columns"][0]["typeSignature"],
             serde_json::json!({"rawType":"interval year to month", "arguments": []})
@@ -33069,8 +33085,8 @@ mod streamed_root_tests {
                 {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
                 {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}},
-                {"name":"months","type":"interval year to month","typeSignature":{"rawType":"interval year to month","arguments":[]}},
-                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}},
+                {"name":"months","type":"INTERVAL YEAR TO MONTH","typeSignature":{"rawType":"interval year to month","arguments":[]}},
+                {"name":"duration","type":"INTERVAL DAY TO SECOND","typeSignature":{"rawType":"interval day to second","arguments":[]}},
                 {"name":"wide","type":"decimal(20, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":4}]}}
             ])
         );
