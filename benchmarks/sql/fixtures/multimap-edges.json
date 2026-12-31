@@ -1,0 +1,78 @@
+[
+  {
+    "name": "multimap ARRAY[ROW('a',1),ROW('b',2),ROW('a',3)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW('a',1),ROW('b',2),ROW('a',3)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,'a'),ROW(1,'bc')]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,'a'),ROW(1,'bc')]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,NULL),ROW(1,2)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,NULL),ROW(1,2)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,ARRAY[1,2]),ROW(1,ARRAY[3])]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,ARRAY[1,2]),ROW(1,ARRAY[3])]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,ROW(2,3))]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,ROW(2,3))]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(true,1),ROW(false,2)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(true,1),ROW(false,2)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,1),ROW(NULL,2)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,1),ROW(NULL,2)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[NULL,ROW(1,2)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[NULL,ROW(1,2)]) AS probe"
+  },
+  {
+    "name": "multimap CAST(NULL AS ARRAY(ROW(INTEGER,INTEGER)))",
+    "sql": "SELECT multimap_from_entries(CAST(NULL AS ARRAY(ROW(INTEGER,INTEGER)))) AS probe"
+  },
+  {
+    "name": "multimap CAST(ARRAY[] AS ARRAY(ROW(INTEGER,INTEGER)))",
+    "sql": "SELECT multimap_from_entries(CAST(ARRAY[] AS ARRAY(ROW(INTEGER,INTEGER)))) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[]",
+    "sql": "SELECT multimap_from_entries(ARRAY[]) AS probe"
+  },
+  {
+    "name": "multimap NULL",
+    "sql": "SELECT multimap_from_entries(NULL) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,NULL)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,NULL)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(NULL,1)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(NULL,1)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[1,2]",
+    "sql": "SELECT multimap_from_entries(ARRAY[1,2]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,2,3)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,2,3)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(0e0,2),ROW(-0e0,4)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(0e0,2),ROW(-0e0,4)]) AS probe"
+  },
+  {
+    "name": "multimap ARRAY[ROW(1,1),ROW(2,3),ROW(1,1)]",
+    "sql": "SELECT multimap_from_entries(ARRAY[ROW(1,1),ROW(2,3),ROW(1,1)]) AS probe"
+  },
+  {
+    "name": "multimap row boundaries",
+    "sql": "SELECT id,multimap_from_entries(ARRAY[ROW(x,id),ROW(y,id+1),ROW(x,id+2)]) AS probe FROM (VALUES (1,10,10),(2,10,20),(3,20,10)) t(id,x,y) ORDER BY id"
+  }
+]
