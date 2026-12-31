@@ -1,0 +1,86 @@
+[
+  {
+    "name": "abs(decimal(p,s)) -> decimal(p,s)",
+    "sql": "SELECT abs(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "abs(number) -> number",
+    "sql": "SELECT abs(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "ceil(decimal(p,s)) -> decimal(rp,0)",
+    "sql": "SELECT ceil(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "ceil(number) -> number",
+    "sql": "SELECT ceil(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "ceiling(decimal(p,s)) -> decimal(rp,0)",
+    "sql": "SELECT ceiling(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "ceiling(number) -> number",
+    "sql": "SELECT ceiling(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "floor(decimal(p,s)) -> decimal(rp,0)",
+    "sql": "SELECT floor(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "floor(number) -> number",
+    "sql": "SELECT floor(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "format_number(bigint) -> varchar",
+    "sql": "SELECT format_number(BIGINT '1234567') AS probe"
+  },
+  {
+    "name": "format_number(double) -> varchar",
+    "sql": "SELECT format_number(DOUBLE '-1234.55') AS probe"
+  },
+  {
+    "name": "mod(decimal(a_precision,a_scale), decimal(b_precision,b_scale)) -> decimal(r_precision,r_scale)",
+    "sql": "SELECT mod(CAST('-12345678.1250' AS DECIMAL(14,4)), CAST('2.5' AS DECIMAL(4,1))) AS probe"
+  },
+  {
+    "name": "mod(number, number) -> number",
+    "sql": "SELECT mod(CAST('-12345678.1250' AS NUMBER), CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "round(decimal(p,s)) -> decimal(rp,rs)",
+    "sql": "SELECT round(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "round(decimal(p,s), integer) -> decimal(rp,s)",
+    "sql": "SELECT round(CAST('-12345678.1250' AS DECIMAL(14,4)), 2) AS probe"
+  },
+  {
+    "name": "round(number) -> number",
+    "sql": "SELECT round(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "round(number, integer) -> number",
+    "sql": "SELECT round(CAST('-12345678.1250' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "sign(decimal(p,s)) -> decimal(1,0)",
+    "sql": "SELECT sign(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "sign(number) -> number",
+    "sql": "SELECT sign(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "truncate(decimal(p,s)) -> decimal(rp,0)",
+    "sql": "SELECT truncate(CAST('-12345678.1250' AS DECIMAL(14,4))) AS probe"
+  },
+  {
+    "name": "truncate(decimal(p,s), integer) -> decimal(p,s)",
+    "sql": "SELECT truncate(CAST('-12345678.1250' AS DECIMAL(14,4)), 2) AS probe"
+  },
+  {
+    "name": "truncate(number) -> number",
+    "sql": "SELECT truncate(CAST('-12345678.1250' AS NUMBER)) AS probe"
+  }
+]

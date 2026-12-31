@@ -2,9 +2,11 @@ mod base32;
 mod binops;
 mod calendar;
 mod date_patterns;
+mod decops;
 mod duration;
 mod endian;
 mod epoch;
+mod format_number;
 mod isofmt;
 mod isoparse;
 mod radix;
@@ -15353,13 +15355,36 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
         }
 
         // ── Math functions ──────────────────────────────────────────────
-        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "TRUNC"
-            if (args.len() == 1
-                || (args.len() == 2
-                    && matches!(upper.as_str(), "ROUND" | "TRUNCATE" | "TRUNC")))
-                && matches!(args[0].data_type(), DataType::Decimal128(_, s) if *s >= 0) =>
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "SIGN" | "MOD"
+            if args
+                .first()
+                .is_some_and(|a| crate::number::is_number(a.data_type()))
+                || (upper == "MOD"
+                    && args
+                        .get(1)
+                        .is_some_and(|a| crate::number::is_number(a.data_type()))) =>
         {
-            decimal_math(&upper, &args[0], args.get(1))
+            crate::number::math(&upper, args, num_rows)
+        }
+        "FORMAT_NUMBER" => format_number::evaluate(args, num_rows),
+        "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "TRUNCATE" | "TRUNC" | "SIGN"
+            if args.first().is_some_and(
+                |a| matches!(a.data_type(), DataType::Decimal128(_, s) if *s >= 0),
+            ) =>
+        {
+            decops::evaluate(&upper, args, num_rows)
+        }
+        "MOD"
+            if args.len() == 2
+                && args
+                    .iter()
+                    .any(|a| matches!(a.data_type(), DataType::Decimal128(..)))
+                && args.iter().all(|a| {
+                    is_integer(a.data_type())
+                        || matches!(a.data_type(), DataType::Decimal128(..) | DataType::Null)
+                }) =>
+        {
+            decops::evaluate(&upper, args, num_rows)
         }
         "ABS" | "CEIL" | "CEILING" | "FLOOR" | "ROUND" | "SIGN"
             if (args.len() == 1 || (args.len() == 2 && upper == "ROUND"))

@@ -1,0 +1,1738 @@
+[
+  {
+    "name": "math abs(CAST('-25' AS NUMBER))",
+    "sql": "SELECT abs(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-25' AS NUMBER))",
+    "sql": "SELECT sign(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-25' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-25' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-25' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-25' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER))",
+    "sql": "SELECT round(CAST('-25' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('-25' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('-25' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('-25' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('-25' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-25' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('-25' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-25' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-25' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-25' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-25' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-25' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('-25' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('0' AS NUMBER))",
+    "sql": "SELECT abs(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('0' AS NUMBER))",
+    "sql": "SELECT sign(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0' AS NUMBER))",
+    "sql": "SELECT floor(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER))",
+    "sql": "SELECT round(CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('0' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('0' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('0' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('0' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('0' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('0' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('0' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('0' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('0' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT abs(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT sign(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER))",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.0001' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('-0.0001' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.0001' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-0.0001' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.0001' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-0.0001' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.0001' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('-0.0001' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT abs(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT sign(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER))",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-1.5' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('-1.5' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-1.5' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-1.5' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-1.5' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-1.5' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-1.5' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('-1.5' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT abs(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT sign(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT floor(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER))",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('2.5' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('2.5' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('2.5' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('2.5' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('2.5' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('2.5' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('2.5' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('2.5' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT abs(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT sign(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT floor(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER))",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('9.9999' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('9.9999' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9.9999' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('9.9999' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9.9999' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('9.9999' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9.9999' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('9.9999' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT abs(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT sign(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER))",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-321.55' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('-321.55' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-321.55' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-321.55' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-321.55' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-321.55' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-321.55' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('-321.55' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT abs(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT sign(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT floor(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER))",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('1000000000000000000000000000000000000000000000000000000.125' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT abs(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT sign(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT floor(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER))",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('Infinity' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('Infinity' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('Infinity' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('Infinity' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('Infinity' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('Infinity' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('Infinity' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('Infinity' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT abs(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT sign(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER))",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-Infinity' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('-Infinity' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-Infinity' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-Infinity' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-Infinity' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('-Infinity' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-Infinity' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('-Infinity' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT abs(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT sign(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT floor(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER))",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER), -4)",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER), -1)",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER), 0)",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER), 2)",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('NaN' AS NUMBER), 9)",
+    "sql": "SELECT round(CAST('NaN' AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('NaN' AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST('NaN' AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('NaN' AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST('NaN' AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('NaN' AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST('NaN' AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST(NULL AS NUMBER))",
+    "sql": "SELECT abs(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math sign(CAST(NULL AS NUMBER))",
+    "sql": "SELECT sign(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST(NULL AS NUMBER))",
+    "sql": "SELECT ceil(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST(NULL AS NUMBER))",
+    "sql": "SELECT ceiling(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST(NULL AS NUMBER))",
+    "sql": "SELECT floor(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS NUMBER))",
+    "sql": "SELECT truncate(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER))",
+    "sql": "SELECT round(CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER), -4)",
+    "sql": "SELECT round(CAST(NULL AS NUMBER), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER), -1)",
+    "sql": "SELECT round(CAST(NULL AS NUMBER), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER), 0)",
+    "sql": "SELECT round(CAST(NULL AS NUMBER), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER), 2)",
+    "sql": "SELECT round(CAST(NULL AS NUMBER), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS NUMBER), 9)",
+    "sql": "SELECT round(CAST(NULL AS NUMBER), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS NUMBER), CAST('0' AS NUMBER))",
+    "sql": "SELECT mod(CAST(NULL AS NUMBER), CAST('0' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS NUMBER), CAST('-2.5' AS NUMBER))",
+    "sql": "SELECT mod(CAST(NULL AS NUMBER), CAST('-2.5' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS NUMBER), CAST(NULL AS NUMBER))",
+    "sql": "SELECT mod(CAST(NULL AS NUMBER), CAST(NULL AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-99.125' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST('-99.125' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-99.125' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST('-99.125' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-99.125' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-99.125' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-99.125' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-99.125' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-99.125' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-99.125' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.500' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST('-0.500' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.500' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST('-0.500' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.500' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-0.500' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.500' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-0.500' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-0.500' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('-0.500' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.000' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST('0.000' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.000' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST('0.000' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.000' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.000' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.000' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.000' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.000' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.000' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.5' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST('0.5' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.5' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST('0.5' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.5' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.5' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.5' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.5' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.5' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('0.5' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('999.999' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST('999.999' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('999.999' AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST('999.999' AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('999.999' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('999.999' AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('999.999' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('999.999' AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('999.999' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST('999.999' AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT abs(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math sign(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT sign(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT ceil(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT ceiling(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math floor(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT floor(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)), -4)",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)), -1)",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)), 0)",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)), 2)",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST(NULL AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT round(CAST(NULL AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST(NULL AS DECIMAL(6,3)), 9)",
+    "sql": "SELECT truncate(CAST(NULL AS DECIMAL(6,3)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST(NULL AS DECIMAL(6,3)), CAST('0' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST(NULL AS DECIMAL(6,3)), CAST('-2.5' AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math mod(CAST(NULL AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3)))",
+    "sql": "SELECT mod(CAST(NULL AS DECIMAL(6,3)), CAST(NULL AS DECIMAL(6,3))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT abs(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT sign(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceil(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceiling(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT floor(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)))",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT round(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT truncate(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('-987654321012345678987654321.025' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT abs(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT sign(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceil(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceiling(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT floor(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)))",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT round(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT truncate(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('9999999999999999999999999999.9999999999' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math abs(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT abs(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math sign(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT sign(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceil(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT ceiling(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT floor(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)))",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)), -4)",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10)), -4) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)), -1)",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10)), -1) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 0)",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 0) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 2)",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 2) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0000000001' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT round(CAST('0.0000000001' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 9)",
+    "sql": "SELECT truncate(CAST('0.0000000001' AS DECIMAL(38,10)), 9) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST('0' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST('-2.5' AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10)))",
+    "sql": "SELECT mod(CAST('0.0000000001' AS DECIMAL(38,10)), CAST(NULL AS DECIMAL(38,10))) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('0' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('0' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-1' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('-1' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('999' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('999' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('1000' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('1000' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('9999' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('9999' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('10000' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('10000' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('123456' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('123456' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-123456' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('-123456' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('999999' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('999999' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('1000000' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('1000000' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-1000000000000000000' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('-1000000000000000000' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('9223372036854775807' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('9223372036854775807' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-9223372036854775808' AS BIGINT))",
+    "sql": "SELECT format_number(CAST('-9223372036854775808' AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST(NULL AS BIGINT))",
+    "sql": "SELECT format_number(CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('0' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('0' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-1' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-1' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('999' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('999' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('1000' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('1000' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('9999' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('9999' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('10000' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('10000' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('123456' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('123456' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-123456' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-123456' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('999999' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('999999' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('1000000' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('1000000' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-1000000000000000000' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-1000000000000000000' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('9223372036854775807' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('9223372036854775807' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-9223372036854775808' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-9223372036854775808' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST(NULL AS DOUBLE))",
+    "sql": "SELECT format_number(CAST(NULL AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('0.95' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('0.95' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-1234.99' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-1234.99' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('Infinity' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('Infinity' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('-Infinity' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('-Infinity' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math format_number(CAST('NaN' AS DOUBLE))",
+    "sql": "SELECT format_number(CAST('NaN' AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-105' AS DECIMAL(20,2)), CAST('2.3' AS DECIMAL(10,7)))",
+    "sql": "SELECT mod(CAST('-105' AS DECIMAL(20,2)), CAST('2.3' AS DECIMAL(10,7))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-105' AS DECIMAL(38,0)), CAST('2.3' AS DECIMAL(38,30)))",
+    "sql": "SELECT mod(CAST('-105' AS DECIMAL(38,0)), CAST('2.3' AS DECIMAL(38,30))) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-105' AS DECIMAL(8,4)), CAST('7' AS INTEGER))",
+    "sql": "SELECT mod(CAST('-105' AS DECIMAL(8,4)), CAST('7' AS INTEGER)) AS probe"
+  },
+  {
+    "name": "math mod(CAST('-105' AS BIGINT), CAST('2.3' AS DECIMAL(12,5)))",
+    "sql": "SELECT mod(CAST('-105' AS BIGINT), CAST('2.3' AS DECIMAL(12,5))) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.0001' AS NUMBER))",
+    "sql": "SELECT floor(CAST('0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.0001' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.0001' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.0001' AS NUMBER))",
+    "sql": "SELECT round(CAST('0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.0001' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('0.0001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-0.00000000001' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-0.00000000001' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-0.00000000001' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.00000000001' AS NUMBER))",
+    "sql": "SELECT round(CAST('-0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.00000000001' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.00000000001' AS NUMBER))",
+    "sql": "SELECT floor(CAST('0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.00000000001' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.00000000001' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.00000000001' AS NUMBER))",
+    "sql": "SELECT round(CAST('0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.00000000001' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('0.00000000001' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('-0.49999' AS NUMBER))",
+    "sql": "SELECT floor(CAST('-0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('-0.49999' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('-0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('-0.49999' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('-0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('-0.49999' AS NUMBER))",
+    "sql": "SELECT round(CAST('-0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('-0.49999' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('-0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math floor(CAST('0.49999' AS NUMBER))",
+    "sql": "SELECT floor(CAST('0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceil(CAST('0.49999' AS NUMBER))",
+    "sql": "SELECT ceil(CAST('0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math ceiling(CAST('0.49999' AS NUMBER))",
+    "sql": "SELECT ceiling(CAST('0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math round(CAST('0.49999' AS NUMBER))",
+    "sql": "SELECT round(CAST('0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math truncate(CAST('0.49999' AS NUMBER))",
+    "sql": "SELECT truncate(CAST('0.49999' AS NUMBER)) AS probe"
+  },
+  {
+    "name": "math column sign DECIMAL(7,3)",
+    "sql": "SELECT k, sign(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column sign NUMBER",
+    "sql": "SELECT k, sign(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column abs DECIMAL(7,3)",
+    "sql": "SELECT k, abs(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column abs NUMBER",
+    "sql": "SELECT k, abs(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column round DECIMAL(7,3)",
+    "sql": "SELECT k, round(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column round NUMBER",
+    "sql": "SELECT k, round(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column ceil DECIMAL(7,3)",
+    "sql": "SELECT k, ceil(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column ceil NUMBER",
+    "sql": "SELECT k, ceil(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column floor DECIMAL(7,3)",
+    "sql": "SELECT k, floor(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column floor NUMBER",
+    "sql": "SELECT k, floor(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column truncate DECIMAL(7,3)",
+    "sql": "SELECT k, truncate(CAST(v AS DECIMAL(7,3))) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  },
+  {
+    "name": "math column truncate NUMBER",
+    "sql": "SELECT k, truncate(CAST(v AS NUMBER)) AS probe FROM (VALUES (1,'0.001'), (2,'-2.5'), (3,NULL), (4,'3.45')) AS t(k,v) ORDER BY k"
+  }
+]
