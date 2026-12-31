@@ -5370,12 +5370,16 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
             trim_what,
             trim_characters,
         } => {
-            if trim_characters.is_some() {
-                return Err(sql_err(
-                    "TRIM comma-separated character lists are unsupported",
-                ));
-            }
             let value = ast_expr_to_expr(expr)?;
+            if let Some(characters) = trim_characters {
+                let [chars] = characters.as_slice() else {
+                    return Err(sql_err("TRIM requires a value and one character set"));
+                };
+                return Ok(Expr::Function {
+                    name: "TRIM_CHARS".into(),
+                    args: vec![value, ast_expr_to_expr(chars)?],
+                });
+            }
             match (trim_where, trim_what) {
                 (None, None) => Ok(Expr::Function {
                     name: "TRIM".into(),
@@ -6088,7 +6092,20 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             for (arg_index, arg) in arg_list.args.iter().enumerate() {
                 match arg {
                     ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) => {
-                        lowered.push(if written_name == "ISJSON" && arg_index == 1 {
+                        lowered.push(if written_name == "NORMALIZE" && arg_index == 1 {
+                            let ast::Expr::Identifier(form) = e else {
+                                return Err(sql_err("NORMALIZE expects NFC, NFD, NFKC or NFKD"));
+                            };
+                            if form.quote_style.is_some()
+                                || !matches!(
+                                    form.value.to_ascii_uppercase().as_str(),
+                                    "NFC" | "NFD" | "NFKC" | "NFKD"
+                                )
+                            {
+                                return Err(sql_err("NORMALIZE expects NFC, NFD, NFKC or NFKD"));
+                            }
+                            Expr::Literal(ScalarValue::Utf8(form.value.clone()))
+                        } else if written_name == "ISJSON" && arg_index == 1 {
                             // SQL Server spells the optional JSON type
                             // constraint as an identifier. Keep it literal so
                             // it cannot accidentally bind to a table column.
@@ -6143,6 +6160,20 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         ast::FunctionArguments::None => Vec::new(),
         _ => return Err(sql_err(format!("unsupported function arguments in {name}"))),
     };
+
+    if matches!(name.as_str(), "LTRIM" | "RTRIM") {
+        match args.len() {
+            1 => {}
+            2 => {
+                name = if name == "LTRIM" {
+                    "TRIM_LEADING_CHARS".into()
+                } else {
+                    "TRIM_TRAILING_CHARS".into()
+                };
+            }
+            _ => return Err(sql_err(format!("{name} requires one or two arguments"))),
+        }
+    }
 
     if name == "WITH_TIMEZONE" {
         if args.len() != 2 {
@@ -11930,6 +11961,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn trim_function_forms_match_standard_character_sets() {
+        for (function, direction) in [
+            ("trim", "BOTH"),
+            ("ltrim", "LEADING"),
+            ("rtrim", "TRAILING"),
+        ] {
+            let project = |expr: &str| {
+                let plan = sql_to_logical_plan(&format!("SELECT {expr} FROM t")).unwrap();
+                let LogicalPlan::Project { columns, .. } = plan else {
+                    panic!("expected Project");
+                };
+                columns
+            };
+            assert_eq!(
+                project(&format!("{function} (lower(name), 'é,')")),
+                project(&format!("TRIM({direction} 'é,' FROM lower(name))"))
+            );
+            assert!(
+                matches!(&project(&format!("{function}(name)"))[0], Expr::Function { name, args } if name.eq_ignore_ascii_case(function) && args.len() == 1)
+            );
+            assert!(
+                sql_to_logical_plan(&format!("SELECT {function}(name, 'a', 'b') FROM t")).is_err()
+            );
+        }
     }
 
     #[test]
