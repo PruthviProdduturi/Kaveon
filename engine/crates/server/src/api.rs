@@ -33093,8 +33093,8 @@ mod streamed_root_tests {
                 {"name":"s","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}},
                 {"name":"d","type":"decimal(11, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":11},{"kind":"LONG","value":4}]}},
                 {"name":"u","type":"decimal(20, 0)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":0}]}},
-                {"name":"months","type":"interval year to month","typeSignature":{"rawType":"interval year to month","arguments":[]}},
-                {"name":"duration","type":"interval day to second","typeSignature":{"rawType":"interval day to second","arguments":[]}},
+                {"name":"months","type":"INTERVAL YEAR TO MONTH","typeSignature":{"rawType":"interval year to month","arguments":[]}},
+                {"name":"duration","type":"INTERVAL DAY TO SECOND","typeSignature":{"rawType":"interval day to second","arguments":[]}},
                 {"name":"wide","type":"decimal(20, 4)","typeSignature":{"rawType":"decimal","arguments":[{"kind":"LONG","value":20},{"kind":"LONG","value":4}]}}
             ])
         );
