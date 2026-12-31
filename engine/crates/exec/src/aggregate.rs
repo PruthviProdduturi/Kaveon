@@ -8451,35 +8451,24 @@ fn prepare_keys(array: &ArrayRef) -> PreparedKeys<'_> {
                 .downcast_ref::<Int32DictionaryArray>()
                 .expect("dictionary key type must match schema");
             let values = dictionary.values();
-            // A dictionary may contain values that are not referenced by this
-            // batch (for example after a filter).  Keep the code-to-key table
-            // dense so row lookup remains an index operation, but defer the
-            // Arc<str> allocation for those values.  Unused entries can only
-            // be reached by malformed dictionary keys, which Arrow rejects;
-            // the Null sentinel is therefore safe and preserves the existing
-            // logical null behavior for valid rows.
-            let mut used = vec![false; values.len()];
-            for key in dictionary.keys().iter().flatten() {
-                used[key as usize] = true;
-            }
-            let table: Vec<GroupKey> = (0..values.len())
-                .map(|index| {
-                    if !used[index] || values.is_null(index) {
-                        GroupKey::Null
-                    } else {
-                        match values.data_type() {
-                            DataType::Utf8 => {
-                                GroupKey::Utf8(Arc::from(values.as_string::<i32>().value(index)))
-                            }
-                            _ => GroupKey::Utf8(Arc::from(values.as_string::<i64>().value(index))),
-                        }
-                    }
-                })
-                .collect();
+            // Only materialize referenced entries. A null index and a
+            // valid index pointing at a null dictionary value must share
+            // the same accumulator, even on the coded grouping path.
+            let mut table = vec![GroupKey::Null; values.len()];
             let codes = dictionary
                 .keys()
                 .iter()
-                .map(|key| key.map_or(NULL_CODE, |key| key as u32))
+                .map(|key| {
+                    let Some(key) = key else { return NULL_CODE };
+                    let index = key as usize;
+                    if matches!(table[index], GroupKey::Null) {
+                        if values.is_null(index) {
+                            return NULL_CODE;
+                        }
+                        table[index] = extract_key(values, index);
+                    }
+                    key as u32
+                })
                 .collect();
             PreparedKeys::Coded { codes, table }
         }
@@ -8831,9 +8820,9 @@ fn logical_data_type(data_type: &DataType) -> &DataType {
 /// Arrow's UTF-8 view is an execution representation; aggregate results keep
 /// the engine's stable logical UTF-8 schema after the view-backed scan.
 fn execution_data_type(data_type: &DataType) -> DataType {
-    match data_type {
+    match logical_data_type(data_type) {
         DataType::Utf8View => DataType::Utf8,
-        other => logical_data_type(other).clone(),
+        other => other.clone(),
     }
 }
 
@@ -11601,6 +11590,58 @@ mod tests {
             drop(output);
             drop(aggregate);
             assert_eq!(pool.snapshot().current_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn coded_dictionary_views_merge_null_indices_and_null_values() {
+        use arrow::array::Decimal128Array;
+        let keys: ArrayRef = Arc::new(Int32DictionaryArray::new(
+            Int32Array::from(vec![Some(1), None, Some(0), Some(1), Some(2)]),
+            Arc::new(StringViewArray::from(vec![
+                None,
+                Some("one"),
+                Some("two"),
+                Some("unused"),
+            ])),
+        ));
+        assert_eq!(exchanged_group_key_type(keys.data_type()), DataType::Utf8);
+        let prepared = prepare_keys(&keys);
+        assert_eq!(prepared.key(0), GroupKey::Utf8(Arc::from("one")));
+        assert_eq!(prepared.key(1), GroupKey::Null);
+        assert_eq!(prepared.key(2), GroupKey::Null);
+        let amounts: ArrayRef = Arc::new(
+            Decimal128Array::from(vec![1, 2, 3, 4, 5])
+                .with_precision_and_scale(19, 0)
+                .unwrap(),
+        );
+        let batch = RecordBatch::try_from_iter(vec![("key", keys), ("value", amounts)]).unwrap();
+        let mut op = HashAggregate::new(
+            Box::new(Input::new(batch)),
+            vec!["key".into()],
+            vec![
+                AggExpr::new(AggFunc::Count, "*"),
+                AggExpr::new(AggFunc::Sum, "value"),
+            ],
+        )
+        .unwrap();
+        let out = op.next_batch().unwrap().unwrap();
+        assert_eq!(out.num_rows(), 3);
+        let sums = out
+            .column(2)
+            .as_primitive::<arrow::datatypes::Decimal128Type>();
+        let counts = out.column(1).as_primitive::<Int64Type>();
+        for row in 0..3 {
+            assert_eq!(sums.value(row), 5);
+            let key = extract_key(out.column(0), row);
+            assert_eq!(
+                counts.value(row),
+                if key == GroupKey::Utf8(Arc::from("two")) {
+                    1
+                } else {
+                    2
+                }
+            );
         }
     }
 
