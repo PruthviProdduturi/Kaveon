@@ -6272,38 +6272,57 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
             for (arg_index, arg) in arg_list.args.iter().enumerate() {
                 match arg {
                     ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) => {
-                        lowered.push(if written_name == "NORMALIZE" && arg_index == 1 {
-                            let ast::Expr::Identifier(form) = e else {
-                                return Err(sql_err("NORMALIZE expects NFC, NFD, NFKC or NFKD"));
-                            };
-                            if form.quote_style.is_some()
-                                || !matches!(
-                                    form.value.to_ascii_uppercase().as_str(),
-                                    "NFC" | "NFD" | "NFKC" | "NFKD"
+                        lowered.push(
+                            if name == "DATE_PART_SCALAR"
+                                && matches!(
+                                    e,
+                                    ast::Expr::TypedString {
+                                        data_type: ast::DataType::Date,
+                                        ..
+                                    }
                                 )
                             {
-                                return Err(sql_err("NORMALIZE expects NFC, NFD, NFKC or NFKD"));
-                            }
-                            Expr::Literal(ScalarValue::Utf8(form.value.clone()))
-                        } else if written_name == "ISJSON" && arg_index == 1 {
-                            // SQL Server spells the optional JSON type
-                            // constraint as an identifier. Keep it literal so
-                            // it cannot accidentally bind to a table column.
-                            match e {
-                                ast::Expr::Identifier(identifier) => {
-                                    Expr::Literal(ScalarValue::Utf8(identifier.value.clone()))
+                                Expr::Cast {
+                                    expr: Box::new(ast_expr_to_expr(e)?),
+                                    data_type: CastTarget::Date32,
                                 }
-                                _ => ast_expr_to_expr(e)?,
-                            }
-                        } else if written_name == "FORMAT" && arg_index == 0 {
-                            // Keep typed DATE projections as Date32 rather
-                            // than the compact Int64 day representation used
-                            // by storage predicates. This makes FORMAT's
-                            // temporal contract distinct from numeric input.
-                            ast_projection_expr_to_expr(e)?
-                        } else {
-                            ast_expr_to_expr(e)?
-                        });
+                            } else if written_name == "NORMALIZE" && arg_index == 1 {
+                                let ast::Expr::Identifier(form) = e else {
+                                    return Err(sql_err(
+                                        "NORMALIZE expects NFC, NFD, NFKC or NFKD",
+                                    ));
+                                };
+                                if form.quote_style.is_some()
+                                    || !matches!(
+                                        form.value.to_ascii_uppercase().as_str(),
+                                        "NFC" | "NFD" | "NFKC" | "NFKD"
+                                    )
+                                {
+                                    return Err(sql_err(
+                                        "NORMALIZE expects NFC, NFD, NFKC or NFKD",
+                                    ));
+                                }
+                                Expr::Literal(ScalarValue::Utf8(form.value.clone()))
+                            } else if written_name == "ISJSON" && arg_index == 1 {
+                                // SQL Server spells the optional JSON type
+                                // constraint as an identifier. Keep it literal so
+                                // it cannot accidentally bind to a table column.
+                                match e {
+                                    ast::Expr::Identifier(identifier) => {
+                                        Expr::Literal(ScalarValue::Utf8(identifier.value.clone()))
+                                    }
+                                    _ => ast_expr_to_expr(e)?,
+                                }
+                            } else if written_name == "FORMAT" && arg_index == 0 {
+                                // Keep typed DATE projections as Date32 rather
+                                // than the compact Int64 day representation used
+                                // by storage predicates. This makes FORMAT's
+                                // temporal contract distinct from numeric input.
+                                ast_projection_expr_to_expr(e)?
+                            } else {
+                                ast_expr_to_expr(e)?
+                            },
+                        );
                     }
                     ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard) => {
                         lowered.push(Expr::Star);
@@ -6454,11 +6473,31 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
         )));
     }
 
-    if matches!(written_name.as_str(), "YEAR" | "MONTH" | "DAY") {
+    if name == "DATE_PART_SCALAR" {
         if args.len() != 1 {
             return Err(sql_err(format!(
                 "{written_name} requires exactly one date argument"
             )));
+        }
+        // The timestamp cast normalizes instants to UTC. Reattach the
+        // literal's offset for local clock and calendar selectors.
+        if let Expr::Cast {
+            expr,
+            data_type:
+                CastTarget::TimestampMicros {
+                    with_timezone: true,
+                },
+        } = &args[0]
+            && let Expr::Literal(ScalarValue::Utf8(text)) = expr.as_ref()
+            && let Some(pos) = text.rfind(['+', '-']).filter(|pos| *pos > 10)
+        {
+            let zone = text[pos..].trim();
+            if zone.len() == 6 && zone.is_ascii() && zone.as_bytes()[3] == b':' {
+                args[0] = Expr::Function {
+                    name: format!("AT_TIME_ZONE_{zone}"),
+                    args: vec![args[0].clone()],
+                };
+            }
         }
         args.insert(0, Expr::Literal(ScalarValue::Utf8(written_name.clone())));
     }
@@ -8755,10 +8794,11 @@ fn canonical_function_name(func: &ast::Function) -> String {
         "DATEPART_DATEFIRST_5" => "DATE_PART_TSQL_5".to_owned(),
         "DATEPART_DATEFIRST_6" => "DATE_PART_TSQL_6".to_owned(),
         "DATEPART_DATEFIRST_7" => "DATE_PART_TSQL_7".to_owned(),
-        // SQL Server exposes the common date-part selectors as scalar
-        // aliases. Lower them into the same typed DATE_PART evaluator so
-        // local and distributed execution share one null/type contract.
-        "YEAR" | "MONTH" | "DAY" => "DATE_PART".to_owned(),
+        // Scalar week and weekday functions follow ISO rules independently of DATEFIRST.
+        "YEAR" | "MONTH" | "DAY" | "DAY_OF_MONTH" | "DAY_OF_WEEK" | "DOW" | "DAY_OF_YEAR"
+        | "DOY" | "WEEK" | "WEEK_OF_YEAR" | "YEAR_OF_WEEK" | "YOW" | "QUARTER" | "HOUR"
+        | "MINUTE" | "SECOND" | "MILLISECOND" | "TO_MILLISECONDS" | "TIMEZONE_HOUR"
+        | "TIMEZONE_MINUTE" => "DATE_PART_SCALAR".to_owned(),
         "DATENAME" => "DATE_NAME".to_owned(),
         "DATEFROMPARTS" => "DATE_FROM_PARTS".to_owned(),
         // SQL-standard/Trino LISTAGG shares the bounded STRING_AGG state.

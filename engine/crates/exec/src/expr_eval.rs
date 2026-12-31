@@ -15734,6 +15734,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 .with_timezone("+00:00"),
             ))
         }
+        "DATE_PART_SCALAR" => {
+            check_arity(name, args, 2)?;
+            eval_scalar_part(as_string_array(&args[0])?, &args[1], num_rows)
+        }
         "DATE_PART" => {
             if args.len() != 2 {
                 return Err(KaveonError::Execution(
@@ -18345,8 +18349,8 @@ fn format_decimal_for_array_join(value: i128, scale: i8) -> String {
 }
 
 fn extract_from_micros(micros: i64, field: DateField) -> i64 {
-    let secs = micros / 1_000_000;
-    let days = secs / 86400;
+    let secs = micros.div_euclid(1_000_000);
+    let days = secs.div_euclid(86400);
     let time_of_day = ((secs % 86400) + 86400) % 86400;
     let subsecond = micros.rem_euclid(1_000_000);
 
@@ -19892,6 +19896,137 @@ fn truncate_micros(us: i64, unit: &str) -> i64 {
         "SECOND" => secs * 1_000_000,
         _ => us,
     }
+}
+
+// Scalar selectors use signed interval components and the local calendar
+// of a zoned timestamp. DATEPART keeps its separate DATEFIRST semantics.
+fn eval_scalar_part(fields: &StringArray, source: &ArrayRef, rows: usize) -> Result<ArrayRef> {
+    use arrow::datatypes::{DurationMicrosecondType, IntervalYearMonthType};
+    let zone = match source.data_type() {
+        DataType::Timestamp(_, Some(z)) => Some(timezone_identity(z)?),
+        _ => None,
+    };
+    let result = (0..rows)
+        .map(|i| {
+            if fields.is_null(i) || source.is_null(i) {
+                return Ok(None);
+            }
+            let key = fields.value(i);
+            let bad = || KaveonError::FunctionNotFound(format!("{key}({})", source.data_type()));
+            let mut zone_offset = None;
+            let micros = match source.data_type() {
+                DataType::Interval(arrow::datatypes::IntervalUnit::YearMonth) => {
+                    let months = i64::from(source.as_primitive::<IntervalYearMonthType>().value(i));
+                    return Ok(Some(match key {
+                        "YEAR" => months / 12,
+                        "MONTH" => months % 12,
+                        _ => return Err(bad()),
+                    }));
+                }
+                DataType::Duration(TimeUnit::Microsecond) => {
+                    let ms = source.as_primitive::<DurationMicrosecondType>().value(i) / 1000;
+                    return Ok(Some(match key {
+                        "TO_MILLISECONDS" => ms,
+                        "DAY" | "DAY_OF_MONTH" => ms / 86_400_000,
+                        "HOUR" => ms / 3_600_000 % 24,
+                        "MINUTE" => ms / 60_000 % 60,
+                        "SECOND" => ms / 1000 % 60,
+                        "MILLISECOND" => ms % 1000,
+                        _ => return Err(bad()),
+                    }));
+                }
+                DataType::Time64(TimeUnit::Microsecond) => source
+                    .as_primitive::<arrow::datatypes::Time64MicrosecondType>()
+                    .value(i),
+                DataType::Time64(TimeUnit::Nanosecond) => {
+                    source
+                        .as_primitive::<arrow::datatypes::Time64NanosecondType>()
+                        .value(i)
+                        / 1000
+                }
+                DataType::Time32(TimeUnit::Second) => {
+                    i64::from(
+                        source
+                            .as_primitive::<arrow::datatypes::Time32SecondType>()
+                            .value(i),
+                    ) * 1_000_000
+                }
+                DataType::Time32(TimeUnit::Millisecond) => {
+                    i64::from(
+                        source
+                            .as_primitive::<arrow::datatypes::Time32MillisecondType>()
+                            .value(i),
+                    ) * 1000
+                }
+                DataType::Utf8 => {
+                    let t = parse_time_with_time_zone_literal(source.as_string::<i32>().value(i))
+                        .ok_or_else(bad)?;
+                    zone_offset = parse_fixed_timezone(&t[t.len() - 6..]).map(|(_, v)| v);
+                    parse_time_literal(&t[..t.len() - 6]).ok_or_else(bad)?
+                }
+                DataType::Date64 => source
+                    .as_primitive::<arrow::datatypes::Date64Type>()
+                    .value(i)
+                    .checked_mul(1000)
+                    .ok_or_else(bad)?,
+                _ => {
+                    let instant = timestamp_value_micros(source, i)?.ok_or_else(bad)?;
+                    let offset = match &zone {
+                        Some((_, Some(tz), _)) => {
+                            let dt =
+                                chrono::DateTime::from_timestamp_micros(instant).ok_or_else(bad)?;
+                            i64::from(dt.with_timezone(tz).offset().fix().local_minus_utc())
+                                * 1_000_000
+                        }
+                        Some((_, None, offset)) => *offset,
+                        None => 0,
+                    };
+                    zone_offset = zone.as_ref().map(|_| offset);
+                    instant.checked_add(offset).ok_or_else(bad)?
+                }
+            };
+            if matches!(key, "TIMEZONE_HOUR" | "TIMEZONE_MINUTE") {
+                let minutes = zone_offset.ok_or_else(bad)? / 60_000_000;
+                return Ok(Some(if key == "TIMEZONE_HOUR" {
+                    minutes / 60
+                } else {
+                    minutes % 60
+                }));
+            }
+            let clock = matches!(key, "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND");
+            if (clock && matches!(source.data_type(), DataType::Date32 | DataType::Date64))
+                || (!clock
+                    && matches!(
+                        source.data_type(),
+                        DataType::Time32(_) | DataType::Time64(_) | DataType::Utf8
+                    ))
+            {
+                return Err(bad());
+            }
+            let days = micros.div_euclid(86_400_000_000);
+            let part = match key {
+                "YEAR" => DateField::Year,
+                "MONTH" => DateField::Month,
+                "DAY" | "DAY_OF_MONTH" => DateField::Day,
+                "DAY_OF_WEEK" | "DOW" => return Ok(Some((days + 3).rem_euclid(7) + 1)),
+                "YEAR_OF_WEEK" | "YOW" => {
+                    return Ok(Some(i64::from(
+                        days_to_ymd(days + 3 - (days + 3).rem_euclid(7)).0,
+                    )));
+                }
+                "WEEK" | "WEEK_OF_YEAR" => DateField::IsoWeek,
+                "DOY" | "DAY_OF_YEAR" => DateField::DayOfYear,
+                "QUARTER" => DateField::Quarter,
+                "HOUR" => DateField::Hour,
+                "MINUTE" => DateField::Minute,
+                "SECOND" => DateField::Second,
+                "MILLISECOND" => DateField::Millisecond,
+                _ => return Err(bad()),
+            };
+            Ok(Some(extract_from_micros(micros, part)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Arc::new(Int64Array::from(result)))
 }
 
 fn eval_date_part(field_arr: &StringArray, source: &ArrayRef, num_rows: usize) -> Result<ArrayRef> {
@@ -22107,6 +22242,43 @@ mod tests {
         assert!(
             error.to_string().contains("fixed timezone offset"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn scalar_parts_preserve_local_clock_iso_year_and_nulls() {
+        let times = Arc::new(
+            TimestampMicrosecondArray::from(vec![Some(-1), Some(0), None]).with_timezone("-03:30"),
+        ) as ArrayRef;
+        for (key, expected) in [
+            ("HOUR", 20),
+            ("TIMEZONE_MINUTE", -30),
+            ("DAY", 31),
+            ("YEAR", 1969),
+            ("YOW", 1970),
+            ("WEEK", 1),
+            ("DOW", 3),
+        ] {
+            let field = StringArray::from(vec![key; 3]);
+            let out = eval_scalar_part(&field, &times, 3).unwrap();
+            assert_eq!(
+                out.as_primitive::<arrow::datatypes::Int64Type>()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                vec![Some(expected), Some(expected), None]
+            );
+        }
+        let times = Arc::new(
+            TimestampMicrosecondArray::from(vec![0, 15_724_800_000_000])
+                .with_timezone("America/New_York"),
+        ) as ArrayRef;
+        let hours = eval_scalar_part(&StringArray::from(vec!["HOUR"; 2]), &times, 2).unwrap();
+        assert_eq!(
+            hours
+                .as_primitive::<arrow::datatypes::Int64Type>()
+                .values()
+                .as_ref(),
+            &[19, 20]
         );
     }
 
