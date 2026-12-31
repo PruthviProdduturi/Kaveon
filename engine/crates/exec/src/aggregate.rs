@@ -171,6 +171,9 @@ pub enum AggFunc {
     Count,
     Min,
     Max,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
     BoolAnd,
     BoolOr,
     Avg,
@@ -291,6 +294,9 @@ impl AggExpr {
             AggFunc::Count => "count",
             AggFunc::Min => "min",
             AggFunc::Max => "max",
+            AggFunc::BitwiseAnd => "bitwise_and_agg",
+            AggFunc::BitwiseOr => "bitwise_or_agg",
+            AggFunc::BitwiseXor => "bitwise_xor_agg",
             AggFunc::BoolAnd => "bool_and",
             AggFunc::BoolOr => "bool_or",
             AggFunc::Avg => "avg",
@@ -314,6 +320,9 @@ impl AggExpr {
     /// [`aggregate_output_types`].
     pub fn output_type(&self) -> DataType {
         match self.func {
+            AggFunc::BitwiseAnd => DataType::Int64,
+            AggFunc::BitwiseOr => DataType::Int64,
+            AggFunc::BitwiseXor => DataType::Int64,
             AggFunc::BoolAnd | AggFunc::BoolOr => DataType::Boolean,
             AggFunc::Count => DataType::Int64,
             // Trino exposes APPROX_DISTINCT as signed BIGINT. Keep the
@@ -395,6 +404,9 @@ pub enum AggregateState {
     Count(u64),
     Min(Option<f64>),
     Max(Option<f64>),
+    BitwiseAnd(Option<i64>),
+    BitwiseOr(Option<i64>),
+    BitwiseXor(Option<i64>),
     BoolAnd(Option<bool>),
     BoolOr(Option<bool>),
     Utf8Min(Option<String>),
@@ -528,6 +540,16 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     item.clone(),
                     true,
                 ))));
+            }
+            if matches!(
+                agg.func,
+                AggFunc::BitwiseAnd | AggFunc::BitwiseOr | AggFunc::BitwiseXor
+            ) {
+                let field = input.field_with_name(&agg.column)?;
+                if !logical_data_type(field.data_type()).is_signed_integer() {
+                    return Err(exec_err("bitwise aggregates require signed integers"));
+                }
+                return Ok(DataType::Int64);
             }
             if matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr) {
                 return Ok(DataType::Boolean);
@@ -868,6 +890,9 @@ impl AggregateState {
                     .checked_add(1)
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
+            Self::BitwiseAnd(current) => *current = Some(current.map_or(value, |old| old & value)),
+            Self::BitwiseOr(current) => *current = Some(current.map_or(value, |old| old | value)),
+            Self::BitwiseXor(current) => *current = Some(current.map_or(value, |old| old ^ value)),
             Self::IntegerMin(current) => {
                 *current = Some(current.map_or(value, |old| old.min(value)))
             }
@@ -897,6 +922,9 @@ impl AggregateState {
         match self {
             Self::Count(_) | Self::CountDistinct(_) => Ok(Some(i128::from(self.count_result()?))),
             Self::IntegerSum { sum, count } => Ok((*count > 0).then_some(*sum)),
+            Self::BitwiseAnd(value) => Ok(value.map(i128::from)),
+            Self::BitwiseOr(value) => Ok(value.map(i128::from)),
+            Self::BitwiseXor(value) => Ok(value.map(i128::from)),
             Self::IntegerMin(value) | Self::IntegerMax(value) => Ok(value.map(i128::from)),
             Self::IntegerSumDistinct(values) => {
                 let mut sum = 0i128;
@@ -921,6 +949,9 @@ impl AggregateState {
             (AggFunc::Count, false) => Self::Count(0),
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
+            (AggFunc::BitwiseAnd, false) => Self::BitwiseAnd(None),
+            (AggFunc::BitwiseOr, false) => Self::BitwiseOr(None),
+            (AggFunc::BitwiseXor, false) => Self::BitwiseXor(None),
             (AggFunc::BoolAnd, false) => Self::BoolAnd(None),
             (AggFunc::BoolOr, false) => Self::BoolOr(None),
             (AggFunc::Avg, false) => Self::Avg { sum: 0.0, count: 0 },
@@ -1613,6 +1644,21 @@ impl AggregateState {
                     .checked_add(*other_count)
                     .ok_or_else(|| exec_err("integer SUM count overflow"))?;
             }
+            (Self::BitwiseAnd(value), Self::BitwiseAnd(other)) => {
+                if let Some(n) = other {
+                    *value = Some(value.map_or(*n, |old| old & *n));
+                }
+            }
+            (Self::BitwiseOr(value), Self::BitwiseOr(other)) => {
+                if let Some(n) = other {
+                    *value = Some(value.map_or(*n, |old| old | *n));
+                }
+            }
+            (Self::BitwiseXor(value), Self::BitwiseXor(other)) => {
+                if let Some(n) = other {
+                    *value = Some(value.map_or(*n, |old| old ^ *n));
+                }
+            }
             (Self::IntegerMin(value), Self::IntegerMin(other)) => {
                 if let Some(n) = other {
                     *value = Some(value.map_or(*n, |old| old.min(*n)));
@@ -2284,6 +2330,9 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::DecimalAvg { scale, .. } if matches!(data_type, DataType::Decimal128(_, actual) if actual == scale) => {
                     data_type.clone()
                 }
+                AggregateState::BitwiseAnd(_) => DataType::Int64,
+                AggregateState::BitwiseOr(_) => DataType::Int64,
+                AggregateState::BitwiseXor(_) => DataType::Int64,
                 AggregateState::IntegerSum { .. } | AggregateState::IntegerSumDistinct(_) => {
                     DataType::Int64
                 }
@@ -2690,6 +2739,9 @@ fn statistical_result(function: AggFunc, count: u64, m2: f64) -> Result<Option<f
 
 const STATE_SUM_DISTINCT: u8 = 7;
 const STATE_AVG_DISTINCT: u8 = 8;
+const STATE_BITWISE_AND_AGG: u8 = 32;
+const STATE_BITWISE_OR_AGG: u8 = 33;
+const STATE_BITWISE_XOR_AGG: u8 = 34;
 const STATE_BOOL_AND: u8 = 23;
 const STATE_BOOL_OR: u8 = 24;
 const STATE_MOMENTS: u8 = 25;
@@ -2721,6 +2773,9 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                         } + u8::from(distinct.is_some()) * 4
                     }
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
+                    AggregateState::BitwiseAnd(_) => STATE_BITWISE_AND_AGG,
+                    AggregateState::BitwiseOr(_) => STATE_BITWISE_OR_AGG,
+                    AggregateState::BitwiseXor(_) => STATE_BITWISE_XOR_AGG,
                     AggregateState::IntegerMin(_) => STATE_INTEGER_MIN,
                     AggregateState::IntegerMax(_) => STATE_INTEGER_MAX,
                     AggregateState::IntegerSumDistinct(_) => STATE_INTEGER_SUM_DISTINCT,
@@ -2789,6 +2844,9 @@ pub fn finalize_grouped_aggregate_states(
                         ))
                     }
                     AggregateState::IntegerSum { .. }
+                    | AggregateState::BitwiseAnd(_)
+                    | AggregateState::BitwiseOr(_)
+                    | AggregateState::BitwiseXor(_)
                     | AggregateState::IntegerMin(_)
                     | AggregateState::IntegerMax(_)
                     | AggregateState::IntegerSumDistinct(_) => {
@@ -3135,11 +3193,17 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
                     *sum, 0,
                 ))?));
             }
-            AggregateState::IntegerMin(value) | AggregateState::IntegerMax(value) => {
-                kinds.push(if matches!(state, AggregateState::IntegerMin(_)) {
-                    STATE_INTEGER_MIN
-                } else {
-                    STATE_INTEGER_MAX
+            AggregateState::BitwiseAnd(value)
+            | AggregateState::BitwiseOr(value)
+            | AggregateState::BitwiseXor(value)
+            | AggregateState::IntegerMin(value)
+            | AggregateState::IntegerMax(value) => {
+                kinds.push(match state {
+                    AggregateState::BitwiseAnd(_) => STATE_BITWISE_AND_AGG,
+                    AggregateState::BitwiseOr(_) => STATE_BITWISE_OR_AGG,
+                    AggregateState::BitwiseXor(_) => STATE_BITWISE_XOR_AGG,
+                    AggregateState::IntegerMin(_) => STATE_INTEGER_MIN,
+                    _ => STATE_INTEGER_MAX,
                 });
                 sums.push(None);
                 counts.push(None);
@@ -3615,7 +3679,11 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         count: required_u64(counts, row, "count")?,
                     }
                 }
-                STATE_INTEGER_MIN | STATE_INTEGER_MAX => {
+                STATE_BITWISE_AND_AGG
+                | STATE_BITWISE_OR_AGG
+                | STATE_BITWISE_XOR_AGG
+                | STATE_INTEGER_MIN
+                | STATE_INTEGER_MAX => {
                     let value = if distinct.is_null(row) {
                         None
                     } else {
@@ -3626,10 +3694,12 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         };
                         Some(value)
                     };
-                    if kinds.value(row) == STATE_INTEGER_MIN {
-                        AggregateState::IntegerMin(value)
-                    } else {
-                        AggregateState::IntegerMax(value)
+                    match kinds.value(row) {
+                        STATE_BITWISE_AND_AGG => AggregateState::BitwiseAnd(value),
+                        STATE_BITWISE_OR_AGG => AggregateState::BitwiseOr(value),
+                        STATE_BITWISE_XOR_AGG => AggregateState::BitwiseXor(value),
+                        STATE_INTEGER_MIN => AggregateState::IntegerMin(value),
+                        _ => AggregateState::IntegerMax(value),
                     }
                 }
                 STATE_DECIMAL_SUM => {
@@ -4123,6 +4193,10 @@ impl HashAggregate {
                 }
                 if !matches!(agg.func, AggFunc::StringAgg | AggFunc::ArrayAgg)
                     && !matches!(agg.func, AggFunc::BoolAnd | AggFunc::BoolOr)
+                    && !matches!(
+                        agg.func,
+                        AggFunc::BitwiseAnd | AggFunc::BitwiseOr | AggFunc::BitwiseXor
+                    )
                     && !is_numeric_type(data_type)
                     && !(matches!(agg.func, AggFunc::Min | AggFunc::Max)
                         && matches!(
@@ -4796,8 +4870,19 @@ impl HashAggregate {
                             AggregateState::IntegerSum { .. }
                                 | AggregateState::IntegerMin(_)
                                 | AggregateState::IntegerMax(_)
+                                | AggregateState::BitwiseAnd(_)
+                                | AggregateState::BitwiseOr(_)
+                                | AggregateState::BitwiseXor(_)
                         ) {
-                            let value = if array.data_type() == &DataType::Int32 {
+                            let value = if array.data_type() == &DataType::Int8 {
+                                array
+                                    .as_primitive::<arrow::datatypes::Int8Type>()
+                                    .value(row) as i64
+                            } else if array.data_type() == &DataType::Int16 {
+                                array
+                                    .as_primitive::<arrow::datatypes::Int16Type>()
+                                    .value(row) as i64
+                            } else if array.data_type() == &DataType::Int32 {
                                 array.as_primitive::<Int32Type>().value(row) as i64
                             } else {
                                 array.as_primitive::<Int64Type>().value(row)
@@ -5327,8 +5412,19 @@ impl HashAggregate {
                             AggregateState::IntegerSum { .. }
                                 | AggregateState::IntegerMin(_)
                                 | AggregateState::IntegerMax(_)
+                                | AggregateState::BitwiseAnd(_)
+                                | AggregateState::BitwiseOr(_)
+                                | AggregateState::BitwiseXor(_)
                         ) {
-                            let value = if array.data_type() == &DataType::Int32 {
+                            let value = if array.data_type() == &DataType::Int8 {
+                                array
+                                    .as_primitive::<arrow::datatypes::Int8Type>()
+                                    .value(row) as i64
+                            } else if array.data_type() == &DataType::Int16 {
+                                array
+                                    .as_primitive::<arrow::datatypes::Int16Type>()
+                                    .value(row) as i64
+                            } else if array.data_type() == &DataType::Int32 {
                                 array.as_primitive::<Int32Type>().value(row) as i64
                             } else {
                                 array.as_primitive::<Int64Type>().value(row)
@@ -7073,6 +7169,63 @@ mod tests {
             .as_primitive::<Float64Type>()
             .value(0);
         assert_eq!(ordered_sum, 1.0);
+    }
+
+    #[test]
+    fn bitwise_partial_states_keep_high_bits_and_empty_identity() {
+        let a = i64::MIN | 13;
+        let b = i64::MIN | 6;
+        for (func, expected) in [
+            (AggFunc::BitwiseAnd, a & b),
+            (AggFunc::BitwiseOr, a | b),
+            (AggFunc::BitwiseXor, a ^ b),
+        ] {
+            let expr = AggExpr::new(func, "bits");
+            let mut left = AggregateState::new(&expr);
+            let empty = left.clone();
+            assert_eq!(left.integer_result().unwrap(), None);
+            left.update_integer(a).unwrap();
+            let mut right = empty.clone();
+            right.update_integer(b).unwrap();
+            let states = vec![left, right, empty];
+            let restored =
+                decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap();
+            assert_eq!(restored, states);
+            let mut merged = restored[2].clone();
+            for state in &restored {
+                merged.merge(state).unwrap();
+            }
+            assert_eq!(merged.integer_result().unwrap(), Some(i128::from(expected)));
+        }
+    }
+
+    #[test]
+    fn bitwise_aggregates_ignore_nulls_and_preserve_empty_input_nulls() {
+        for values in [vec![Some(13_i16), None, Some(6)], vec![None], vec![]] {
+            let present = values.iter().any(Option::is_some);
+            let batch = RecordBatch::try_from_iter(vec![(
+                "bits",
+                Arc::new(arrow::array::Int16Array::from(values)) as ArrayRef,
+            )])
+            .unwrap();
+            let mut operator = HashAggregate::new(
+                Box::new(Input::new(batch)),
+                vec![],
+                [AggFunc::BitwiseAnd, AggFunc::BitwiseOr, AggFunc::BitwiseXor]
+                    .into_iter()
+                    .map(|f| AggExpr::new(f, "bits"))
+                    .collect(),
+            )
+            .unwrap();
+            let result = operator.next_batch().unwrap().unwrap();
+            for (col, expected) in [4_i64, 15, 11].into_iter().enumerate() {
+                let out = result.column(col).as_primitive::<Int64Type>();
+                assert_eq!(
+                    out.iter().collect::<Vec<_>>(),
+                    vec![present.then_some(expected)]
+                );
+            }
+        }
     }
 
     #[test]

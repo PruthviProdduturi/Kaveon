@@ -1705,6 +1705,15 @@ impl Binder<'_> {
             },
             AggregateExpr::Min(expr) => AggregateExpr::Min(self.bind_expr(expr, scope, None)?),
             AggregateExpr::Max(expr) => AggregateExpr::Max(self.bind_expr(expr, scope, None)?),
+            AggregateExpr::BitwiseAnd(expr) => {
+                AggregateExpr::BitwiseAnd(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::BitwiseOr(expr) => {
+                AggregateExpr::BitwiseOr(self.bind_expr(expr, scope, None)?)
+            }
+            AggregateExpr::BitwiseXor(expr) => {
+                AggregateExpr::BitwiseXor(self.bind_expr(expr, scope, None)?)
+            }
             AggregateExpr::BoolAnd(expr) => {
                 AggregateExpr::BoolAnd(self.bind_expr(expr, scope, None)?)
             }

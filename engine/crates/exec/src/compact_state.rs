@@ -33,6 +33,9 @@ pub(crate) const TAG_DISTINCT_SKETCH: u8 = 19;
 pub(crate) const TAG_COLUMN_PROFILE: u8 = 20;
 pub(crate) const TAG_STRING_AGG: u8 = 21;
 pub(crate) const TAG_STRING_AGG_ORDERED: u8 = 22;
+pub(crate) const TAG_BITWISE_AND_AGG: u8 = 32;
+pub(crate) const TAG_BITWISE_OR_AGG: u8 = 33;
+pub(crate) const TAG_BITWISE_XOR_AGG: u8 = 34;
 pub(crate) const TAG_BOOL_AND: u8 = 23;
 pub(crate) const TAG_BOOL_OR: u8 = 24;
 pub(crate) const TAG_MOMENTS: u8 = 25;
@@ -307,11 +310,17 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
                 out.extend(sum.to_le_bytes());
                 out.extend(count.to_le_bytes());
             }
-            AggregateState::IntegerMin(value) | AggregateState::IntegerMax(value) => {
-                out.push(if matches!(state, AggregateState::IntegerMin(_)) {
-                    TAG_INTEGER_MIN
-                } else {
-                    TAG_INTEGER_MAX
+            AggregateState::BitwiseAnd(value)
+            | AggregateState::BitwiseOr(value)
+            | AggregateState::BitwiseXor(value)
+            | AggregateState::IntegerMin(value)
+            | AggregateState::IntegerMax(value) => {
+                out.push(match state {
+                    AggregateState::BitwiseAnd(_) => TAG_BITWISE_AND_AGG,
+                    AggregateState::BitwiseOr(_) => TAG_BITWISE_OR_AGG,
+                    AggregateState::BitwiseXor(_) => TAG_BITWISE_XOR_AGG,
+                    AggregateState::IntegerMin(_) => TAG_INTEGER_MIN,
+                    _ => TAG_INTEGER_MAX,
                 });
                 out.push(u8::from(value.is_some()));
                 if let Some(value) = value {
@@ -611,16 +620,19 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
                     AggregateState::IntegerSum { sum, count }
                 }
             }
-            TAG_INTEGER_MIN | TAG_INTEGER_MAX => {
+            TAG_BITWISE_AND_AGG | TAG_BITWISE_OR_AGG | TAG_BITWISE_XOR_AGG | TAG_INTEGER_MIN
+            | TAG_INTEGER_MAX => {
                 let value = if input.flag()? {
                     Some(i64::from_le_bytes(input.fixed()?))
                 } else {
                     None
                 };
-                if tag == TAG_INTEGER_MIN {
-                    AggregateState::IntegerMin(value)
-                } else {
-                    AggregateState::IntegerMax(value)
+                match tag {
+                    TAG_BITWISE_AND_AGG => AggregateState::BitwiseAnd(value),
+                    TAG_BITWISE_OR_AGG => AggregateState::BitwiseOr(value),
+                    TAG_BITWISE_XOR_AGG => AggregateState::BitwiseXor(value),
+                    TAG_INTEGER_MIN => AggregateState::IntegerMin(value),
+                    _ => AggregateState::IntegerMax(value),
                 }
             }
             TAG_APPROX_DISTINCT
@@ -830,6 +842,9 @@ mod tests {
                 sum: i128::MIN,
                 count: 2,
             },
+            AggregateState::BitwiseAnd(Some(i64::MIN + 9)),
+            AggregateState::BitwiseOr(Some(i64::MIN + 9)),
+            AggregateState::BitwiseXor(Some(i64::MIN + 9)),
             AggregateState::IntegerMin(Some(i64::MIN)),
             AggregateState::IntegerMax(None),
             AggregateState::Exact {

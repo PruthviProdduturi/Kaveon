@@ -109,6 +109,9 @@ pub enum AggregateExpr {
     },
     Min(Expr),
     Max(Expr),
+    BitwiseAnd(Expr),
+    BitwiseOr(Expr),
+    BitwiseXor(Expr),
     BoolAnd(Expr),
     BoolOr(Expr),
     Every(Expr),
@@ -153,6 +156,9 @@ impl AggregateExpr {
             Self::ArrayAgg { .. } => "ARRAY_AGG",
             Self::Min(_) => "MIN",
             Self::Max(_) => "MAX",
+            Self::BitwiseAnd(_) => "BITWISE_AND_AGG",
+            Self::BitwiseOr(_) => "BITWISE_OR_AGG",
+            Self::BitwiseXor(_) => "BITWISE_XOR_AGG",
             Self::BoolAnd(_) => "BOOL_AND",
             Self::BoolOr(_) => "BOOL_OR",
             Self::Every(_) => "EVERY",
@@ -178,6 +184,9 @@ impl AggregateExpr {
             | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BitwiseAnd(expr)
+            | Self::BitwiseOr(expr)
+            | Self::BitwiseXor(expr)
             | Self::BoolAnd(expr)
             | Self::BoolOr(expr)
             | Self::Every(expr)
@@ -202,6 +211,9 @@ impl AggregateExpr {
             | Self::ArrayAgg { expr, .. }
             | Self::Min(expr)
             | Self::Max(expr)
+            | Self::BitwiseAnd(expr)
+            | Self::BitwiseOr(expr)
+            | Self::BitwiseXor(expr)
             | Self::BoolAnd(expr)
             | Self::BoolOr(expr)
             | Self::Every(expr)
@@ -1538,11 +1550,15 @@ fn build_from_clause(select: &ast::Select, ctes: &Lowering) -> Result<LogicalPla
     }
     let mut inputs = select.from.iter();
     let first = inputs.next().expect("FROM was checked as non-empty");
-    let mut plan = table_factor_to_plan(&first.relation, ctes)?;
+    let mut plan = table_factor_to_plan(
+        &first.relation,
+        ctes,
+        !first.joins.is_empty() || select.from.len() > 1,
+    )?;
     plan = apply_joins(plan, &first.joins, ctes)?;
     for input in inputs {
         let right = apply_joins(
-            table_factor_to_plan(&input.relation, ctes)?,
+            table_factor_to_plan(&input.relation, ctes, true)?,
             &input.joins,
             ctes,
         )?;
@@ -1661,7 +1677,11 @@ fn normalize_unnest_expression_inner(expression: Expr) -> Expr {
     }
 }
 
-fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<LogicalPlan> {
+fn table_factor_to_plan(
+    factor: &ast::TableFactor,
+    ctes: &Lowering,
+    joining: bool,
+) -> Result<LogicalPlan> {
     match factor {
         ast::TableFactor::Table {
             name,
@@ -1886,16 +1906,21 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                             .collect(),
                     };
                 }
-                if let Some(alias) = alias {
-                    if alias.columns.is_empty()
+                // Inlining a CTE must preserve its relation name for join key resolution.
+                if let Some(qualifier) = alias_name
+                    .as_deref()
+                    .or(joining.then_some(table_name.as_str()))
+                {
+                    let aliases = alias.as_ref().map_or(&[][..], |a| a.columns.as_slice());
+                    if aliases.is_empty()
                         && let LogicalPlan::Scan {
                             alias: ref mut scan_alias,
                             ..
                         } = plan
                     {
-                        *scan_alias = Some(alias.name.value.clone());
+                        *scan_alias = Some(qualifier.to_owned());
                     } else if let Some(columns) = plan_output_columns(&plan) {
-                        let names = if alias.columns.is_empty() {
+                        let names = if aliases.is_empty() {
                             columns
                                 .iter()
                                 .map(|column| {
@@ -1903,8 +1928,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                                 })
                                 .collect::<Vec<_>>()
                         } else {
-                            alias
-                                .columns
+                            aliases
                                 .iter()
                                 .map(|column| column.name.value.clone())
                                 .collect::<Vec<_>>()
@@ -1919,7 +1943,7 @@ fn table_factor_to_plan(factor: &ast::TableFactor, ctes: &Lowering) -> Result<Lo
                                 .zip(names)
                                 .map(|(column, name)| Expr::Alias {
                                     expr: Box::new(Expr::Column(column)),
-                                    name: format!("{}.{}", alias.name.value, name),
+                                    name: format!("{qualifier}.{name}"),
                                 })
                                 .collect(),
                         };
@@ -2350,7 +2374,7 @@ fn plan_output_columns(plan: &LogicalPlan) -> Option<Vec<String>> {
 
 fn apply_joins(mut left: LogicalPlan, joins: &[ast::Join], ctes: &Lowering) -> Result<LogicalPlan> {
     for join in joins {
-        let right = table_factor_to_plan(&join.relation, ctes)?;
+        let right = table_factor_to_plan(&join.relation, ctes, true)?;
         let left_qualifier = join_relation_qualifier(&left);
         let right_qualifier = join_relation_qualifier(&right);
         let (join_type, constraint) = match &join.join_operator {
@@ -5016,7 +5040,13 @@ fn ast_expr_to_expr(expr: &ast::Expr) -> Result<Expr> {
         }
 
         ast::Expr::TypedString {
-            data_type: dt @ (ast::DataType::Real | ast::DataType::Double),
+            data_type:
+                dt @ (ast::DataType::Real
+                | ast::DataType::Double
+                | ast::DataType::TinyInt(_)
+                | ast::DataType::SmallInt(_)
+                | ast::DataType::Integer(_)
+                | ast::DataType::BigInt(_)),
             value,
         } => Ok(Expr::Cast {
             expr: Box::new(Expr::Literal(ScalarValue::Utf8(value.clone()))),
@@ -7878,6 +7908,21 @@ fn collect_grouping_columns_from_ast_expr(expr: &ast::Expr, out: &mut Vec<String
     }
 }
 
+fn argument_expressions(func: &ast::Function) -> impl Iterator<Item = &ast::Expr> {
+    let args = match &func.args {
+        ast::FunctionArguments::List(list) => list.args.as_slice(),
+        _ => &[],
+    };
+    args.iter().filter_map(|argument| match argument {
+        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(expr))
+        | ast::FunctionArg::Named {
+            arg: ast::FunctionArgExpr::Expr(expr),
+            ..
+        } => Some(expr),
+        _ => None,
+    })
+}
+
 fn contains_aggregate_expr(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Function(func) => {
@@ -7885,6 +7930,7 @@ fn contains_aggregate_expr(expr: &ast::Expr) -> bool {
                 return false;
             }
             is_aggregate_function(&canonical_function_name(func))
+                || argument_expressions(func).any(contains_aggregate_expr)
         }
         ast::Expr::BinaryOp { left, right, .. } => {
             contains_aggregate_expr(left) || contains_aggregate_expr(right)
@@ -8032,6 +8078,20 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                 }
                 if distinct && approximate {
                     return Err(sql_err(format!("DISTINCT is not supported for {name}")));
+                }
+                if matches!(
+                    name.as_str(),
+                    "BITWISE_AND_AGG" | "BITWISE_OR_AGG" | "BITWISE_XOR_AGG"
+                ) {
+                    if matches!(arg, Expr::Star)
+                        || !matches!(&func.args, ast::FunctionArguments::List(args) if args.args.len() == 1 && args.clauses.is_empty())
+                    {
+                        return Err(sql_err(format!("{name} requires one integer expression")));
+                    }
+                    // Repeated values do not affect AND/OR. XOR needs a global distinct set.
+                    if distinct && name == "BITWISE_XOR_AGG" {
+                        return Err(sql_err("DISTINCT is not supported for BITWISE_XOR_AGG"));
+                    }
                 }
                 let array_agg_order = if name == "ARRAY_AGG" {
                     let ast::FunctionArguments::List(args) = &func.args else {
@@ -8211,6 +8271,9 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     },
                     "MIN" => AggregateExpr::Min(arg),
                     "MAX" => AggregateExpr::Max(arg),
+                    "BITWISE_AND_AGG" => AggregateExpr::BitwiseAnd(arg),
+                    "BITWISE_OR_AGG" => AggregateExpr::BitwiseOr(arg),
+                    "BITWISE_XOR_AGG" => AggregateExpr::BitwiseXor(arg),
                     "BOOL_AND" => AggregateExpr::BoolAnd(arg),
                     "BOOL_OR" => AggregateExpr::BoolOr(arg),
                     "EVERY" => AggregateExpr::Every(arg),
@@ -8228,6 +8291,10 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                     _ => unreachable!(),
                 };
                 out.push(agg);
+            } else {
+                for argument in argument_expressions(func) {
+                    collect_aggregates_from_ast_expr(argument, out)?;
+                }
             }
             Ok(())
         }
@@ -8873,6 +8940,21 @@ mod tests {
         )
         .expect("an inner CTE may shadow an outer CTE without being recursive");
         assert!(!format!("{plan:?}").is_empty());
+    }
+
+    #[test]
+    fn joined_ctes_preserve_implicit_qualifiers() {
+        let query = "WITH a(k) AS (VALUES 1,1,2,3), b(k,v) AS (VALUES (1,5),(1,7),(2,NULL)) SELECT a.k, count(b.k), sum(b.v) FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k ORDER BY a.k";
+        let plan = sql_to_logical_plan(query).unwrap();
+        let mut current = &plan;
+        while let [input] = current.inputs().as_slice() {
+            current = *input;
+        }
+        let LogicalPlan::Join { left, right, .. } = current else {
+            panic!("expected join")
+        };
+        assert_eq!(join_relation_qualifier(left).as_deref(), Some("a"));
+        assert_eq!(join_relation_qualifier(right).as_deref(), Some("b"));
     }
 
     #[test]
@@ -9657,6 +9739,17 @@ mod tests {
             panic!("aggregate");
         };
         assert_eq!(group_by, vec![Expr::Column("URL".into())]);
+    }
+
+    #[test]
+    fn aggregate_discovery_descends_through_scalar_arguments() {
+        let plan = sql_to_logical_plan("SELECT NULLIF(SUM(qty), 0) AS divisor FROM t").unwrap();
+        assert_eq!(plan.aggregates().len(), 1);
+        let plan =
+            sql_to_logical_plan("SELECT SUM(price * qty) / NULLIF(SUM(qty), 0) AS weighted FROM t")
+                .unwrap();
+        assert_eq!(plan.aggregates().len(), 2);
+        assert!(sql_to_logical_plan("SELECT SUM(ABS(MAX(qty))) FROM t").is_err());
     }
 
     #[test]
