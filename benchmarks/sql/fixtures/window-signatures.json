@@ -1,0 +1,62 @@
+[
+  {
+    "name": "cume_dist() -> double",
+    "sql": "SELECT id, cume_dist() OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "dense_rank() -> bigint",
+    "sql": "SELECT id, dense_rank() OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "first_value(T) -> T",
+    "sql": "SELECT id, first_value(x) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lag(T) -> T",
+    "sql": "SELECT id, lag(x) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lag(T, bigint) -> T",
+    "sql": "SELECT id, lag(x, CAST(2 AS bigint)) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lag(T, bigint, T) -> T",
+    "sql": "SELECT id, lag(x, CAST(2 AS bigint), -1) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "last_value(T) -> T",
+    "sql": "SELECT id, last_value(x) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lead(T) -> T",
+    "sql": "SELECT id, lead(x) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lead(T, bigint) -> T",
+    "sql": "SELECT id, lead(x, CAST(2 AS bigint)) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "lead(T, bigint, T) -> T",
+    "sql": "SELECT id, lead(x, CAST(2 AS bigint), -1) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "nth_value(T, bigint) -> T",
+    "sql": "SELECT id, nth_value(x, CAST(2 AS bigint)) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "ntile(bigint) -> bigint",
+    "sql": "SELECT id, ntile(CAST(2 AS bigint)) OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "percent_rank() -> double",
+    "sql": "SELECT id, percent_rank() OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "rank() -> bigint",
+    "sql": "SELECT id, rank() OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  },
+  {
+    "name": "row_number() -> bigint",
+    "sql": "SELECT id, row_number() OVER (PARTITION BY g ORDER BY id) AS probe FROM (VALUES (1,1,11),(2,1,NULL),(3,1,33),(4,1,44),(5,2,55)) AS t(id,g,x) ORDER BY id"
+  }
+]

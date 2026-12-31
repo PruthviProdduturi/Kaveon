@@ -250,6 +250,34 @@ def load_fixture_set(paths):
     return cases, manifest
 
 
+def signature_coverage(rows, results, rounds):
+    """Count one checked-in example per distinct SHOW FUNCTIONS signature."""
+    catalog = {}
+    for name, result, arguments, kind, *_ in rows:
+        label = f"{name}({arguments}) -> {result}"
+        catalog.setdefault(label, set()).add(kind)
+    if not catalog:
+        raise ValueError("Empty reference function catalog")
+    probes = {case["name"]: case["sql"] for path in FIXTURE.parent.glob("*-signatures.json")
+              for case in load_cases(path)}
+    observed = {}
+    for item in results:
+        name = item["name"]
+        if name in probes and probes[name] == item["sql"]:
+            observed.setdefault(name, []).append(item)
+    groups = {"exact": [], "failed": [], "unprobed": []}
+    for name, kinds in sorted(catalog.items()):
+        runs = observed.get(name, [])
+        # Ambiguous labels cannot establish which function kind was called.
+        exact = (sorted(item["round"] for item in runs) == list(range(1, rounds + 1))
+                 and all(item["outcome"] == "exact" and item["reference_stable"]
+                         and item["reference"].get("rows")
+                         and compare_outcomes(item["reference"], item["kaveon"]) for item in runs))
+        status = "unprobed" if not runs or len(kinds) != 1 else "exact" if exact else "failed"
+        groups[status].extend(f"{kind} {name}" for kind in sorted(kinds))
+    return {"counts": {key: len(values) for key, values in groups.items()}, **groups}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kaveon", required=True, type=local_endpoint, help="Loopback Kaveon coordinator origin.")
@@ -280,6 +308,8 @@ def main(argv=None):
         help="Full immutable Docker image ID serving --kaveon, as returned by docker image inspect.",
     )
     parser.add_argument("--output", type=Path, help="Optional local JSON report path.")
+    parser.add_argument("--signature-coverage", action="store_true",
+                        help="Add all checked-in signature probes and report SHOW FUNCTIONS gaps.")
     args = parser.parse_args(argv)
     if args.rounds < 1:
         parser.error("--rounds must be positive")
@@ -292,6 +322,12 @@ def main(argv=None):
         parser.error(str(error))
 
     fixture_paths = args.fixtures or DEFAULT_FIXTURES
+    if args.signature_coverage:
+        catalog = run_query(args.trino, "SHOW FUNCTIONS", kaveon=False)
+        if not catalog.get("rows"):
+            parser.error("Could not read reference function catalog")
+        fixture_paths = list(dict.fromkeys(path.resolve() for path in
+                            [*fixture_paths, *sorted(FIXTURE.parent.glob("*-signatures.json"))]))
     try:
         cases, fixture_manifest = load_fixture_set(fixture_paths)
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
@@ -341,6 +377,10 @@ def main(argv=None):
             print(f"{'PASS' if exact else 'FAIL'}  {case['name']}")
 
     passed = sum(case["outcome"] == "exact" for case in report["cases"])
+    if args.signature_coverage:
+        coverage = signature_coverage(catalog["rows"], report["cases"], args.rounds)
+        report["signature_coverage"] = coverage
+        print("Signature examples:", coverage["counts"])
     report["passed"] = passed
     report["total"] = len(report["cases"])
     print(f"{passed}/{len(report['cases'])} exact against local Trino {reference_version}")
