@@ -1,0 +1,678 @@
+[
+  {
+    "name": "weighted 0 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 0 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,2),(2,3),(3,1),(4,1),(5,2),(6,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 1 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(10,2),(100,4)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 2 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1.5),(10,2.25),(100,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 3 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,10),(10,1),(100,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 4 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,NULL),(2,1),(NULL,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 BIGINT 0",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 BIGINT 1",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 BIGINT 2",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 DOUBLE 0",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 DOUBLE 1",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 DOUBLE 2",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 REAL 0",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),ARRAY[0,0.1,0.2,0.25,0.3,0.4,0.5,0.6,0.7,0.75,0.8,0.9,1]) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 REAL 1",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted 5 REAL 2",
+    "sql": "SELECT approx_percentile(CAST(x AS REAL),CAST(w AS DOUBLE),0.5,0.01) AS probe FROM (VALUES (1,1),(1,2),(3,5),(3,1),(9,3)) r(x,w)"
+  },
+  {
+    "name": "weighted bounds 0 0",
+    "sql": "SELECT approx_percentile(t,1,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 0 1",
+    "sql": "SELECT approx_percentile(t,1,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 1 0",
+    "sql": "SELECT approx_percentile(t,0,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 1 1",
+    "sql": "SELECT approx_percentile(t,0,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 2 0",
+    "sql": "SELECT approx_percentile(t,-1,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 2 1",
+    "sql": "SELECT approx_percentile(t,-1,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 3 0",
+    "sql": "SELECT approx_percentile(t,0.5,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 3 1",
+    "sql": "SELECT approx_percentile(t,0.5,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 4 0",
+    "sql": "SELECT approx_percentile(t,1.25,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 4 1",
+    "sql": "SELECT approx_percentile(t,1.25,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 5 0",
+    "sql": "SELECT approx_percentile(t,NULL,0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 5 1",
+    "sql": "SELECT approx_percentile(t,NULL,0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 6 0",
+    "sql": "SELECT approx_percentile(t,DOUBLE 'NaN',0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 6 1",
+    "sql": "SELECT approx_percentile(t,DOUBLE 'NaN',0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 7 0",
+    "sql": "SELECT approx_percentile(t,DOUBLE 'Infinity',0.5) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted bounds 7 1",
+    "sql": "SELECT approx_percentile(t,DOUBLE 'Infinity',0.5,0.01) AS probe FROM (VALUES (1),(2),(3),(4),(5),(6),(NULL)) r(t)"
+  },
+  {
+    "name": "weighted grouped 0",
+    "sql": "SELECT g,approx_percentile(t,w,0.5) FILTER (WHERE t<10) AS probe FROM (VALUES (1,1,2),(1,2,3),(2,3,1),(2,4,1),(1,5,2),(1,6,1),(3,NULL,1),(4,15,2)) r(g,t,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "weighted grouped 1",
+    "sql": "SELECT g,approx_percentile(t,w,ARRAY[0.9,0.2,0.5,0.5]) FILTER (WHERE t<10) AS probe FROM (VALUES (1,1,2),(1,2,3),(2,3,1),(2,4,1),(1,5,2),(1,6,1),(3,NULL,1),(4,15,2)) r(g,t,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "weighted grouped 2",
+    "sql": "SELECT g,approx_percentile(t,w,0.5,0.01) FILTER (WHERE t<10) AS probe FROM (VALUES (1,1,2),(1,2,3),(2,3,1),(2,4,1),(1,5,2),(1,6,1),(3,NULL,1),(4,15,2)) r(g,t,w) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "weighted random 0 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 0 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 1 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-18,1),(-13,2),(-6,3),(-12,1),(-18,3),(-17,1),(-6,2),(8,2),(6,1),(17,1),(-13,1),(5,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 1 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-18,1),(-13,2),(-6,3),(-12,1),(-18,3),(-17,1),(-6,2),(8,2),(6,1),(17,1),(-13,1),(5,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 2 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-7,1.25),(5,1.25),(18,1),(-7,3),(-7,1.5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 2 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-7,1.25),(5,1.25),(18,1),(-7,3),(-7,1.5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 3 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (15,1),(-17,5),(-9,1.25),(-12,1),(-11,5),(4,1),(-15,3),(13,5),(8,3),(-7,1),(7,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 3 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (15,1),(-17,5),(-9,1.25),(-12,1),(-11,5),(4,1),(-15,3),(13,5),(8,3),(-7,1),(7,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 4 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1.25),(-6,1.5),(-18,1.25),(1,1.25),(1,2),(5,1.5),(0,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 4 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1.25),(-6,1.5),(-18,1.25),(1,1.25),(1,2),(5,1.5),(0,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 5 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-14,5),(-1,1),(15,2),(14,5),(-2,1),(-9,1),(-19,5),(18,1.25),(-14,3),(5,1.25),(-1,3),(-8,1),(9,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 5 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-14,5),(-1,1),(15,2),(14,5),(-2,1),(-9,1),(-19,5),(18,1.25),(-14,3),(5,1.25),(-1,3),(-8,1),(9,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 6 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (8,1.5),(-17,2),(-13,1.25),(-14,5),(-13,1),(-8,1.25),(-10,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 6 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (8,1.5),(-17,2),(-13,1.25),(-14,5),(-13,1),(-8,1.25),(-10,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 7 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1),(11,2),(12,1.25),(3,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 7 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1),(11,2),(12,1.25),(3,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 8 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (17,1),(-13,1.5),(-12,5),(18,3),(11,5),(-19,1.25),(11,5),(10,1.25),(-5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 8 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (17,1),(-13,1.5),(-12,5),(18,3),(11,5),(-19,1.25),(11,5),(10,1.25),(-5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 9 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (4,2),(-2,1.5),(-9,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 9 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (4,2),(-2,1.5),(-9,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 10 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-13,2),(19,1),(19,1),(-8,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 10 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-13,2),(19,1),(19,1),(-8,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 11 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-9,2),(9,2),(12,2),(12,1.5),(-6,2),(-8,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 11 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-9,2),(9,2),(12,2),(12,1.5),(-6,2),(-8,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 12 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (9,1.25),(9,1.25),(-12,1.25),(-13,2),(2,3),(-8,1.25),(4,2),(-10,1),(-13,3),(7,1),(-11,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 12 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (9,1.25),(9,1.25),(-12,1.25),(-13,2),(2,3),(-8,1.25),(4,2),(-10,1),(-13,3),(7,1),(-11,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 13 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-1,1),(7,3),(-1,2),(17,1),(-3,3),(-18,1),(10,2),(-3,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 13 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-1,1),(7,3),(-1,2),(17,1),(-3,3),(-18,1),(10,2),(-3,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 14 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1.5),(3,1),(5,1),(8,1.5),(-8,1),(-7,1.25),(2,1.25),(3,1),(-7,1),(-5,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 14 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1.5),(3,1),(5,1),(8,1.5),(-8,1),(-7,1.25),(2,1.25),(3,1),(-7,1),(-5,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 15 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1.5),(8,3),(-3,3),(-9,1.5),(-18,1),(10,1),(-1,5),(10,5),(-20,1),(-3,1.5),(-3,5),(-2,1.25),(-5,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 15 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (10,1.5),(8,3),(-3,3),(-9,1.5),(-18,1),(10,1),(-1,5),(10,5),(-20,1),(-3,1.5),(-3,5),(-2,1.25),(-5,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 16 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,5),(-6,1),(18,1),(14,5),(0,5),(-14,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 16 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,5),(-6,1),(18,1),(14,5),(0,5),(-14,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 17 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1),(3,2),(11,1.25),(10,2),(-4,1.25),(4,1.5),(-7,2),(-6,5),(6,1),(16,1),(-5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 17 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-8,1),(3,2),(11,1.25),(10,2),(-4,1.25),(4,1.5),(-7,2),(-6,5),(6,1),(16,1),(-5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 18 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (0,1.25),(-14,5),(15,1),(0,1),(11,5),(7,1),(-17,1.25),(0,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 18 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (0,1.25),(-14,5),(15,1),(0,1),(11,5),(7,1),(-17,1.25),(0,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 19 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (6,1),(14,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 19 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (6,1),(14,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 20 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (14,1),(-16,1),(11,5),(10,1.5),(-3,1.5),(10,3),(-20,3),(1,1),(-10,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 20 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (14,1),(-16,1),(11,5),(10,1.5),(-3,1.5),(10,3),(-20,3),(1,1),(-10,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 21 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,1),(16,1.5),(0,2),(4,1),(6,1),(-17,3),(8,1),(6,1.5),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 21 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,1),(16,1.5),(0,2),(4,1),(6,1),(-17,3),(8,1),(6,1.5),(5,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 22 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (13,1.25),(7,1),(15,1.25),(-15,1.5),(-17,1),(17,1.25),(-8,1),(4,1.5),(-6,1.25),(1,1.25),(6,5),(0,5),(-3,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 22 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (13,1.25),(7,1),(15,1.25),(-15,1.5),(-17,1),(17,1.25),(-8,1),(4,1.5),(-6,1.25),(1,1.25),(6,5),(0,5),(-3,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 23 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (6,1.25),(-16,1),(-6,1.25),(-10,1),(-14,3),(-1,1.25),(8,1.5),(-8,1),(12,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 23 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (6,1.25),(-16,1),(-6,1.25),(-10,1),(-14,3),(-1,1.25),(8,1.5),(-8,1),(12,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 24 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (14,5),(11,1.5),(2,1),(7,1.5),(-11,1),(-4,2),(0,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 24 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (14,5),(11,1.5),(2,1),(7,1.5),(-11,1),(-4,2),(0,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 25 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (15,1),(0,1),(19,5),(-6,2),(12,2),(17,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 25 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (15,1),(0,1),(19,5),(-6,2),(12,2),(17,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 26 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-4,1),(14,1.25),(4,2),(8,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 26 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-4,1),(14,1.25),(4,2),(8,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 27 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (18,3),(-4,3),(-16,3),(19,1),(-11,3),(-11,1.5),(14,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 27 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (18,3),(-4,3),(-16,3),(19,1),(-11,3),(-11,1.5),(14,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 28 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-11,1.5),(9,1),(-9,1.5),(12,1),(17,1.25),(4,1.5),(-8,5),(10,1.25),(-20,1.5),(3,3),(-8,3),(-12,1.5),(-1,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 28 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-11,1.5),(9,1),(-9,1.5),(12,1),(17,1.25),(4,1.5),(-8,5),(10,1.25),(-20,1.5),(3,3),(-8,3),(-12,1.5),(-1,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 29 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-14,3),(9,2),(11,1.25),(-12,5),(-16,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 29 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-14,3),(9,2),(11,1.25),(-12,5),(-16,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 30 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (18,1.25),(-10,1),(-14,1),(-17,5),(2,2),(-9,1),(-16,1.25),(6,1.5),(-1,2),(-17,1.25),(5,5),(-14,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 30 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (18,1.25),(-10,1),(-14,1),(-17,5),(2,2),(-9,1),(-16,1.25),(6,1.5),(-1,2),(-17,1.25),(5,5),(-14,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 31 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,1),(12,1.25),(-10,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 31 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,1),(12,1.25),(-10,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 32 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,1),(14,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 32 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,1),(14,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 33 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-2,5),(-14,1.25),(-5,1),(18,1.5),(2,2),(6,1.5),(-10,1.25),(-20,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 33 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-2,5),(-14,1.25),(-5,1),(18,1.5),(2,2),(6,1.5),(-10,1.25),(-20,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 34 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-5,1),(16,1),(-11,3),(18,3),(-14,1.25),(-8,1.5),(-6,1.25),(9,1),(-2,1.5),(3,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 34 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-5,1),(16,1),(-11,3),(18,3),(-14,1.25),(-8,1.5),(-6,1.25),(9,1),(-2,1.5),(3,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 35 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,3),(-3,1.5),(1,3),(4,1),(7,1.5),(16,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 35 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (2,3),(-3,1.5),(1,3),(4,1),(7,1.5),(16,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 36 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-18,1),(9,2),(1,2),(17,5),(10,1.5),(-15,2),(18,3),(17,3),(9,1.5),(15,2),(15,1),(-20,1),(12,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 36 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-18,1),(9,2),(1,2),(17,5),(10,1.5),(-15,2),(18,3),(17,3),(9,1.5),(15,2),(15,1),(-20,1),(12,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 37 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,5),(-2,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 37 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,5),(-2,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 38 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-3,1),(8,1),(-10,1.5),(18,1),(5,1),(11,1),(-12,2),(18,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 38 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-3,1),(8,1),(-10,1.5),(18,1),(5,1),(11,1),(-12,2),(18,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 39 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (1,1),(-4,1.25),(-14,1),(5,1.5),(-18,1.5),(15,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 39 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (1,1),(-4,1.25),(-14,1),(5,1.5),(-18,1.5),(15,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 40 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-13,2),(9,3),(4,5),(-1,5),(-10,1),(1,1.25),(-10,2),(-2,1.25),(-3,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 40 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-13,2),(9,3),(4,5),(-1,5),(-10,1),(1,1.25),(-10,2),(-2,1.25),(-3,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 41 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-11,1.25),(16,1),(-16,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 41 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-11,1.25),(16,1),(-16,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 42 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (11,1),(-1,2),(8,1),(-4,1),(-17,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 42 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (11,1),(-1,2),(8,1),(-4,1),(-17,5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 43 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (4,2),(-17,1),(-18,2),(-8,1),(-4,1),(8,2),(-15,1),(-16,1),(-12,1.25),(4,5),(-2,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 43 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (4,2),(-17,1),(-18,2),(-8,1),(-4,1),(8,2),(-15,1),(-16,1),(-12,1.25),(4,5),(-2,1.25)) r(x,w)"
+  },
+  {
+    "name": "weighted random 44 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (3,5),(19,1),(-10,1.5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 44 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (3,5),(19,1),(-10,1.5)) r(x,w)"
+  },
+  {
+    "name": "weighted random 45 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (11,1),(10,5),(-6,2),(13,3),(-19,5),(-17,3),(16,5),(2,2),(13,1),(19,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 45 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (11,1),(10,5),(-6,2),(13,3),(-19,5),(-17,3),(16,5),(2,2),(13,1),(19,1)) r(x,w)"
+  },
+  {
+    "name": "weighted random 46 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-17,1.5),(-11,2),(16,2),(-13,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 46 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (-17,1.5),(-11,2),(16,2),(-13,3)) r(x,w)"
+  },
+  {
+    "name": "weighted random 47 DOUBLE",
+    "sql": "SELECT approx_percentile(CAST(x AS DOUBLE),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,3),(17,1.25),(-15,5),(-4,1.5),(1,2),(-2,3),(15,2),(5,2),(2,1),(4,2)) r(x,w)"
+  },
+  {
+    "name": "weighted random 47 BIGINT",
+    "sql": "SELECT approx_percentile(CAST(x AS BIGINT),CAST(w AS DOUBLE),ARRAY[0.01,0.1,0.25,0.5,0.9,0.99]) AS probe FROM (VALUES (5,3),(17,1.25),(-15,5),(-4,1.5),(1,2),(-2,3),(15,2),(5,2),(2,1),(4,2)) r(x,w)"
+  }
+]

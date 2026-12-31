@@ -2065,6 +2065,12 @@ const APPROXIMATE_CASES: &[(&str, &str, bool, f64)] = &[
         0.1,
     ),
     (
+        "weighted_percentile_grouped",
+        "SELECT platform, APPROX_PERCENTILE(actions, 2, 0.5) AS p50, APPROX_PERCENTILE(actions, 2, ARRAY[0.1, 0.9]) AS tail FROM {T} GROUP BY platform ORDER BY platform",
+        true,
+        0.1,
+    ),
+    (
         "approx_percentile_grouped",
         "SELECT platform, APPROX_PERCENTILE(latency_p75_ms, 0.5) AS p50, APPROX_PERCENTILE(latency_p75_ms, ARRAY[0.9, 0.99]) AS tail FROM {T} GROUP BY platform ORDER BY platform",
         true,

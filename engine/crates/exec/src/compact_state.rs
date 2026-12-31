@@ -88,7 +88,7 @@ pub(crate) fn sketch_state(tag: u8, bytes: &[u8]) -> Result<AggregateState> {
         )),
         TAG_APPROX_PERCENTILE => {
             let mut input = Input(bytes);
-            let sketch = KllSketch::from_bytes(input.payload()?)?;
+            let sketch = PercentileSketch::from_bytes(input.payload()?)?;
             let list = input.flag()?;
             let count = input.u32()? as usize;
             if count > input.0.len() / 8 {
@@ -935,7 +935,7 @@ mod tests {
                     for value in 0..10_000 {
                         sketch.update(f64::from(value));
                     }
-                    sketch
+                    PercentileSketch::Plain(sketch)
                 },
                 percentiles: Percentiles {
                     fractions: vec![0.5, 0.99],

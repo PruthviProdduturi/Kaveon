@@ -10629,6 +10629,27 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             }
             Ok(Arc::new(result.finish()))
         }
+        "__KAVEON_WEIGHTED_PERCENTILE" => {
+            if !(2..=3).contains(&args.len()) {
+                return Err(KaveonError::Execution(
+                    "expected a percentile value, weight and optional accuracy".into(),
+                ));
+            }
+            let mut columns = vec![args[0].clone()];
+            for arg in &args[1..] {
+                columns.push(compute::cast(arg, &DataType::Float64)?);
+            }
+            let fields = ["value", "weight", "accuracy"]
+                .into_iter()
+                .zip(&columns)
+                .map(|(name, column)| Arc::new(Field::new(name, column.data_type().clone(), true)))
+                .collect::<Vec<_>>();
+            Ok(Arc::new(StructArray::try_new(
+                fields.into(),
+                columns,
+                None,
+            )?))
+        }
         "__KAVEON_REGRESSION_PAIR"
         | "__KAVEON_EXTREME_PAIR"
         | "__KAVEON_ANY_PAIR"
