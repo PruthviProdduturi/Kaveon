@@ -1,0 +1,323 @@
+//! Two-dimensional measurements and point predicates. Z is not part of
+//! planar topology. Polygon rings are closed by the shape parser.
+use super::{Point, shapes::Shape};
+
+fn same(a: Point, b: Point) -> bool {
+    a.x == b.x && a.y == b.y
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+pub(super) fn length(line: &[Point]) -> f64 {
+    // A floating-point iterator sum starts with negative zero for an empty line.
+    line.windows(2)
+        .fold(0.0, |sum, s| sum + distance(s[0], s[1]))
+}
+
+// The signed double area of a triangle. Recover the rounding error in
+// the second product for points nearly collinear with a segment.
+fn orient(a: Point, b: Point, p: Point) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (px, py) = (p.x - a.x, p.y - a.y);
+    let product = dy * px;
+    dx.mul_add(py, -product) - dy.mul_add(px, -product)
+}
+
+fn ring_area2(ring: &[Point]) -> f64 {
+    ring.windows(2).map(|s| orient(ring[0], s[0], s[1])).sum()
+}
+
+pub(super) fn area(shape: &Shape) -> f64 {
+    let Shape::Polygon(rings, _) = shape else {
+        return 0.0;
+    };
+    let Some((shell, holes)) = rings.split_first() else {
+        return 0.0;
+    };
+    holes.iter().fold(ring_area2(shell).abs(), |a, hole| {
+        a - ring_area2(hole).abs()
+    }) * 0.5
+}
+
+// The centroid of a collapsed polygon is the length-weighted centroid of
+// its boundary. If every segment has zero length, use the remaining points.
+fn line_centroid<'a>(lines: impl Iterator<Item = &'a [Point]>, srid: i32) -> Option<Point> {
+    let (mut x, mut y, mut total) = (0., 0., 0.);
+    let (mut px, mut py, mut count) = (0., 0., 0.);
+    for line in lines {
+        let Some(first) = line.first() else { continue };
+        px += first.x;
+        py += first.y;
+        count += 1.;
+        for s in line.windows(2) {
+            let weight = distance(s[0], s[1]);
+            x += weight * ((s[0].x + s[1].x) * 0.5);
+            y += weight * ((s[0].y + s[1].y) * 0.5);
+            total += weight;
+        }
+    }
+    if count == 0. {
+        return None;
+    }
+    if total == 0. {
+        (x, y, total) = (px, py, count);
+    }
+    Some(Point {
+        x: x / total,
+        y: y / total,
+        srid,
+        ..Point::default()
+    })
+}
+
+pub(super) fn centroid(shape: &Shape) -> Option<Point> {
+    match shape {
+        Shape::Point(p) => (!p.empty).then_some(*p),
+        Shape::Line(points, srid) => line_centroid(std::iter::once(points.as_slice()), *srid),
+        Shape::Polygon(rings, srid) => {
+            let origin = *rings.first()?.first()?;
+            let (mut x, mut y, mut total) = (0., 0., 0.);
+            // Triangulate relative to the shell origin to keep small polygons
+            // accurate even when the coordinates have large common offsets.
+            for (i, ring) in rings.iter().enumerate() {
+                let sign = ring_area2(ring).signum() * if i == 0 { 1. } else { -1. };
+                for s in ring.windows(2) {
+                    let weight = sign * orient(origin, s[0], s[1]);
+                    x += weight * ((s[0].x - origin.x) + (s[1].x - origin.x));
+                    y += weight * ((s[0].y - origin.y) + (s[1].y - origin.y));
+                    total += weight;
+                }
+            }
+            if total == 0. {
+                return line_centroid(rings.iter().map(Vec::as_slice), *srid);
+            }
+            Some(Point {
+                x: origin.x + x / (3. * total),
+                y: origin.y + y / (3. * total),
+                srid: *srid,
+                ..Point::default()
+            })
+        }
+    }
+}
+
+fn in_bounds(a: Point, b: Point, p: Point) -> bool {
+    (a.x.min(b.x)..=a.x.max(b.x)).contains(&p.x) && (a.y.min(b.y)..=a.y.max(b.y)).contains(&p.y)
+}
+
+fn on_segment(a: Point, b: Point, p: Point) -> bool {
+    in_bounds(a, b, p) && orient(a, b, p) == 0.
+}
+
+fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let opposite = |x: f64, y: f64| (x > 0. && y < 0.) || (x < 0. && y > 0.);
+    on_segment(a, b, c)
+        || on_segment(a, b, d)
+        || on_segment(c, d, a)
+        || on_segment(c, d, b)
+        || (opposite(orient(a, b, c), orient(a, b, d))
+            && opposite(orient(c, d, a), orient(c, d, b)))
+}
+
+pub(super) fn is_simple(points: &[Point]) -> bool {
+    // Ignore repeated consecutive vertices. Adjacent segments may share
+    // their endpoint, but doubling back along the same edge is not simple.
+    let segments: Vec<_> = points.windows(2).filter(|s| !same(s[0], s[1])).collect();
+    let closed = points.len() > 1 && same(points[0], points[points.len() - 1]);
+    let mut order: Vec<_> = (0..segments.len()).collect();
+    let min_x = |i: usize| segments[i][0].x.min(segments[i][1].x);
+    order.sort_unstable_by(|&i, &j| min_x(i).total_cmp(&min_x(j)));
+    for (k, &i) in order.iter().enumerate() {
+        let (a, b) = (segments[i][0], segments[i][1]);
+        for &j in &order[k + 1..] {
+            if min_x(j) > a.x.max(b.x) {
+                break;
+            }
+            let (c, d) = (segments[j][0], segments[j][1]);
+            if a.y.max(b.y) < c.y.min(d.y) || c.y.max(d.y) < a.y.min(b.y) {
+                continue;
+            }
+            if i.abs_diff(j) == 1 || (closed && i.abs_diff(j) == segments.len() - 1) {
+                let (left, right) = if same(b, c) { (a, d) } else { (b, c) };
+                if on_segment(a, b, right) || on_segment(c, d, left) {
+                    return false;
+                }
+            } else if crosses(a, b, c, d) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[derive(PartialEq)]
+enum Location {
+    Outside,
+    Boundary,
+    Inside,
+}
+
+fn ring_location(ring: &[Point], p: Point) -> Location {
+    let mut inside = false;
+    for s in ring.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        if on_segment(a, b, p) {
+            return Location::Boundary;
+        }
+        // Half-open vertical intervals count a ray through a vertex once.
+        if (a.y > p.y) != (b.y > p.y) && (orient(a, b, p) > 0.) == (b.y > a.y) {
+            inside = !inside;
+        }
+    }
+    if inside {
+        Location::Inside
+    } else {
+        Location::Outside
+    }
+}
+
+fn locate(shape: &Shape, p: Point) -> Location {
+    use Location::*;
+    if p.empty {
+        return Outside;
+    }
+    match shape {
+        Shape::Point(q) => {
+            if !q.empty && same(*q, p) {
+                Inside
+            } else {
+                Outside
+            }
+        }
+        Shape::Line(line, _) => {
+            let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
+                return Outside;
+            };
+            if same(first, p) || same(last, p) {
+                return if same(first, last) { Inside } else { Boundary };
+            }
+            if line.windows(2).any(|s| on_segment(s[0], s[1], p)) {
+                Inside
+            } else {
+                Outside
+            }
+        }
+        Shape::Polygon(rings, _) => {
+            let Some((shell, holes)) = rings.split_first() else {
+                return Outside;
+            };
+            let shell_location = ring_location(shell, p);
+            if shell_location != Inside {
+                return shell_location;
+            }
+            for hole in holes {
+                match ring_location(hole, p) {
+                    Inside => return Outside,
+                    Boundary => return Boundary,
+                    Outside => {}
+                }
+            }
+            Inside
+        }
+    }
+}
+
+pub(super) fn contains_point(shape: &Shape, p: Point) -> bool {
+    locate(shape, p) == Location::Inside
+}
+
+pub(super) fn intersects_point(shape: &Shape, p: Point) -> bool {
+    locate(shape, p) != Location::Outside
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point {
+        Point {
+            x,
+            y,
+            ..Point::default()
+        }
+    }
+
+    #[test]
+    fn holes_subtract_in_either_direction_and_both_boundaries_intersect() {
+        let shell = vec![p(0., 0.), p(6., 0.), p(6., 6.), p(0., 6.), p(0., 0.)];
+        let mut hole = vec![p(1., 1.), p(3., 1.), p(3., 3.), p(1., 3.), p(1., 1.)];
+        for _ in 0..2 {
+            let polygon = Shape::Polygon(vec![shell.clone(), hole.clone()], 4326);
+            assert_eq!(area(&polygon), 32.);
+            assert_eq!(
+                centroid(&polygon),
+                Some(Point {
+                    srid: 4326,
+                    ..p(3.125, 3.125)
+                })
+            );
+            assert!(contains_point(&polygon, p(4., 1.)));
+            assert!(!intersects_point(&polygon, p(2., 2.)));
+            assert!(!intersects_point(&polygon, p(7., 1.)));
+            for pt in [p(0., 0.), p(0., 2.), p(1., 1.), p(1., 2.)] {
+                assert!(!contains_point(&polygon, pt));
+                assert!(intersects_point(&polygon, pt));
+            }
+            hole.reverse();
+        }
+    }
+
+    #[test]
+    fn line_centroid_and_endpoint_topology() {
+        let points = vec![p(0., 0.), p(2., 0.), p(2., 2.)];
+        assert_eq!(length(&points), 4.);
+        let line = Shape::Line(points.clone(), 0);
+        assert_eq!(centroid(&line), Some(p(1.5, 0.5)));
+        assert!(contains_point(&line, p(2., 0.)));
+        assert!(!contains_point(&line, p(0., 0.)));
+        assert!(intersects_point(&line, p(0., 0.)));
+        let mut ring = points;
+        ring.push(p(0., 0.));
+        assert!(is_simple(&ring));
+        assert!(contains_point(&Shape::Line(ring, 0), p(0., 0.)));
+    }
+
+    #[test]
+    fn line_simplicity_distinguishes_repeats_from_crossings_and_overlaps() {
+        let a = p(0., 0.);
+        let b = p(2., 0.);
+        assert!(is_simple(&[a, a, b, b, p(3., 0.)]));
+        assert!(!is_simple(&[a, b, a]));
+        assert!(!is_simple(&[a, b, p(1., 0.)]));
+        assert!(!is_simple(&[a, p(2., 2.), p(0., 2.), b]));
+        assert!(!is_simple(&[a, b, p(1., 1.), p(1., 0.)]));
+    }
+
+    #[test]
+    fn empty_and_collapsed_shapes() {
+        let empty = Point {
+            empty: true,
+            ..Point::default()
+        };
+        for shape in [
+            Shape::Line(vec![], 0),
+            Shape::Point(empty),
+            Shape::Polygon(vec![], 0),
+        ] {
+            assert_eq!(centroid(&shape), None);
+            assert_eq!(area(&shape), 0.);
+            assert!(!intersects_point(&shape, p(0., 0.)));
+        }
+        let a = p(1., 0.);
+        let zero = Shape::Line(vec![a, a], 0);
+        assert_eq!(centroid(&zero), Some(a));
+        assert!(contains_point(&zero, a));
+        assert!(!intersects_point(&zero, empty));
+        let flat = Shape::Polygon(vec![vec![p(0., 0.), a, p(2., 0.), p(0., 0.)]], 0);
+        assert_eq!(centroid(&flat), Some(a));
+        assert!(intersects_point(&flat, a));
+        assert!(!contains_point(&flat, a));
+    }
+}

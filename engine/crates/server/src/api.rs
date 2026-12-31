@@ -5326,7 +5326,17 @@ fn trino_geometry_result(name: &str, arity: usize) -> Option<&'static str> {
         ("TO_SPHERICAL_GEOGRAPHY" | "FROM_GEOJSON_GEOMETRY", 1) => "SphericalGeography",
         ("TO_GEOJSON_GEOMETRY", 1) => "varchar",
         ("GREAT_CIRCLE_DISTANCE", 4) | ("ST_AREA" | "ST_LENGTH", 1) => "double",
-        ("ST_POINT", 2..=4)
+        ("ST_POINTS" | "ST_INTERIORRINGS", 1) => "array(Geometry)",
+        ("ST_ISCLOSED" | "ST_ISRING", 1) => "boolean",
+        ("ST_NUMINTERIORRING", 1) => "bigint",
+        (
+            "ST_LINEFROMTEXT" | "ST_POLYGON" | "ST_STARTPOINT" | "ST_ENDPOINT" | "ST_EXTERIORRING"
+            | "ST_CENTROID" | "ST_LINESTRING" | "ST_MAKELINE",
+            1,
+        )
+        | ("ST_MAKEPOLYGON", 1 | 2)
+        | ("ST_POINTN" | "ST_INTERIORRINGN", 2)
+        | ("ST_POINT", 2..=4)
         | ("TO_GEOMETRY", 1)
         | ("ST_GEOMETRYFROMTEXT" | "ST_GEOMFROMEWKT" | "ST_GEOMFROMBINARY" | "ST_FORCE2D", 1)
         | ("ST_SETSRID", 2)

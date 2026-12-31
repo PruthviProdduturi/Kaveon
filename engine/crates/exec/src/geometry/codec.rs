@@ -14,12 +14,12 @@ fn empty(srid: i32) -> Point {
     }
 }
 
-fn strip_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn strip_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let (head, rest) = text.split_at_checked(tag.len())?;
     head.eq_ignore_ascii_case(tag).then_some(rest)
 }
 
-fn coordinate(text: &str) -> Option<f64> {
+pub(super) fn coordinate(text: &str) -> Option<f64> {
     if text.eq_ignore_ascii_case("NaN") {
         return Some(f64::NAN);
     }
@@ -80,11 +80,11 @@ pub(super) fn parse_text(input: &str, extended: bool) -> Result<Point> {
     })
 }
 
-fn invalid_wkb() -> KaveonError {
+pub(super) fn invalid_wkb() -> KaveonError {
     KaveonError::InvalidFunctionArgument("Invalid WKB".into())
 }
 
-fn read<const N: usize>(input: &mut &[u8], little: bool) -> Result<[u8; N]> {
+pub(super) fn read<const N: usize>(input: &mut &[u8], little: bool) -> Result<[u8; N]> {
     let (head, tail) = input.split_first_chunk::<N>().ok_or_else(invalid_wkb)?;
     *input = tail;
     let mut bytes = *head;
@@ -126,7 +126,7 @@ pub(super) fn parse_binary(input: &[u8]) -> Result<Point> {
     })
 }
 
-fn ordinate(value: f64) -> String {
+pub(super) fn ordinate(value: f64) -> String {
     if value.is_infinite() {
         return if value.is_sign_negative() {
             "-Inf"

@@ -1,0 +1,74 @@
+[
+  {
+    "name": "ST_Centroid(geometry) -> geometry",
+    "sql": "SELECT ST_Centroid(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "ST_EndPoint(geometry) -> geometry",
+    "sql": "SELECT ST_EndPoint(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "ST_ExteriorRing(geometry) -> geometry",
+    "sql": "SELECT ST_ExteriorRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "ST_InteriorRingN(geometry, integer) -> geometry",
+    "sql": "SELECT ST_InteriorRingN(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))'), CAST(1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_InteriorRings(geometry) -> array(geometry)",
+    "sql": "SELECT ST_InteriorRings(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "ST_IsClosed(geometry) -> boolean",
+    "sql": "SELECT ST_IsClosed(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)')) AS probe"
+  },
+  {
+    "name": "ST_IsRing(geometry) -> boolean",
+    "sql": "SELECT ST_IsRing(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)')) AS probe"
+  },
+  {
+    "name": "ST_Length(geometry) -> double",
+    "sql": "SELECT ST_Length(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "ST_LineFromText(varchar) -> geometry",
+    "sql": "SELECT ST_LineFromText('LINESTRING (0 0, 3 4, 6 4)') AS probe"
+  },
+  {
+    "name": "ST_LineString(array(geometry)) -> geometry",
+    "sql": "SELECT ST_LineString(ARRAY[ST_Point(0, 0), ST_Point(3, 4), ST_Point(6, 4)]) AS probe"
+  },
+  {
+    "name": "ST_MakeLine(array(geometry)) -> geometry",
+    "sql": "SELECT ST_MakeLine(ARRAY[ST_Point(0, 0), ST_Point(3, 4), ST_Point(6, 4)]) AS probe"
+  },
+  {
+    "name": "ST_MakePolygon(geometry) -> geometry",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)')) AS probe"
+  },
+  {
+    "name": "ST_MakePolygon(geometry, array(geometry)) -> geometry",
+    "sql": "SELECT ST_MakePolygon(ST_GeometryFromText('LINESTRING (0 0, 8 0, 8 8, 0 8, 0 0)'), ARRAY[ST_GeometryFromText('LINESTRING (2 2, 2 4, 4 4, 4 2, 2 2)')]) AS probe"
+  },
+  {
+    "name": "ST_NumInteriorRing(geometry) -> bigint",
+    "sql": "SELECT ST_NumInteriorRing(ST_GeometryFromText('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))')) AS probe"
+  },
+  {
+    "name": "ST_PointN(geometry, integer) -> geometry",
+    "sql": "SELECT ST_PointN(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)'), CAST(2 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "ST_Points(geometry) -> array(geometry)",
+    "sql": "SELECT ST_Points(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  },
+  {
+    "name": "ST_Polygon(varchar) -> geometry",
+    "sql": "SELECT ST_Polygon('POLYGON ((0 0, 8 0, 8 8, 0 8, 0 0))') AS probe"
+  },
+  {
+    "name": "ST_StartPoint(geometry) -> geometry",
+    "sql": "SELECT ST_StartPoint(ST_GeometryFromText('LINESTRING (0 0, 3 4, 6 4)')) AS probe"
+  }
+]
