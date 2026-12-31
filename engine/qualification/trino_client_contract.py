@@ -332,7 +332,15 @@ def json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return encode(value)
     if isinstance(value, dict):
-        return {key: json_safe(item) for key, item in value.items()}
+        # JSON object keys are strings, but Trino MAP keys may be any scalar
+        # type (including DECIMAL). Keeping such a map as a Python dict makes
+        # report serialization fail for Decimal keys and silently stringifies
+        # integer keys. Use an ordered entry representation whenever a key is
+        # not already a string so both the value and the key's type survive.
+        if all(isinstance(key, str) for key in value):
+            return {key: json_safe(item) for key, item in value.items()}
+        return {"map_entries": [[json_safe(key), json_safe(item)]
+                                 for key, item in value.items()]}
     if isinstance(value, (list, tuple)):
         return [json_safe(item) for item in value]
     return value

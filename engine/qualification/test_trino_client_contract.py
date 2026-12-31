@@ -409,6 +409,15 @@ class TrinoClientContractTests(unittest.TestCase):
         self.assertEqual(contract.encode(uuid.UUID("123e4567-e89b-12d3-a456-426614174000")),
                          {"uuid": "123e4567-e89b-12d3-a456-426614174000"})
 
+    def test_non_string_map_keys_keep_their_type_in_json_reports(self):
+        value = {Decimal("1.25"): "decimal", 7: "integer"}
+        safe = contract.json_safe(value)
+        self.assertEqual(safe, {"map_entries": [
+            [{"decimal": "1.25"}, "decimal"],
+            [7, "integer"],
+        ]})
+        self.assertEqual(json.loads(json.dumps(safe, allow_nan=False)), safe)
+
     def test_fixture_has_unique_read_only_contract_cases(self):
         cases = json.loads(contract.FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual(len({case["name"] for case in cases}), len(cases))
