@@ -1,0 +1,70 @@
+[
+  {
+    "name": "repeat 'xy', 2",
+    "sql": "SELECT repeat('xy', 2) AS probe"
+  },
+  {
+    "name": "repeat 1,2",
+    "sql": "SELECT repeat(1,2) AS probe"
+  },
+  {
+    "name": "repeat NULL,3",
+    "sql": "SELECT repeat(NULL,3) AS probe"
+  },
+  {
+    "name": "repeat true,2",
+    "sql": "SELECT repeat(true,2) AS probe"
+  },
+  {
+    "name": "repeat CAST(NULL AS INTEGER),2",
+    "sql": "SELECT repeat(CAST(NULL AS INTEGER),2) AS probe"
+  },
+  {
+    "name": "repeat 1,CAST(NULL AS INTEGER)",
+    "sql": "SELECT repeat(1,CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "repeat 1,0",
+    "sql": "SELECT repeat(1,0) AS probe"
+  },
+  {
+    "name": "repeat 1,-1",
+    "sql": "SELECT repeat(1,-1) AS probe"
+  },
+  {
+    "name": "repeat 1,100001",
+    "sql": "SELECT repeat(1,100001) AS probe"
+  },
+  {
+    "name": "repeat ROW(2,'a'),2",
+    "sql": "SELECT repeat(ROW(2,'a'),2) AS probe"
+  },
+  {
+    "name": "repeat CAST(1.23 AS DECIMAL(5,2)),3",
+    "sql": "SELECT repeat(CAST(1.23 AS DECIMAL(5,2)),3) AS probe"
+  },
+  {
+    "name": "repeat MAP(ARRAY[1],ARRAY[2]),2",
+    "sql": "SELECT repeat(MAP(ARRAY[1],ARRAY[2]),2) AS probe"
+  },
+  {
+    "name": "repeat ARRAY[1,NULL],2",
+    "sql": "SELECT repeat(ARRAY[1,NULL],2) AS probe"
+  },
+  {
+    "name": "repeat ARRAY[ARRAY[2]],2",
+    "sql": "SELECT repeat(ARRAY[ARRAY[2]],2) AS probe"
+  },
+  {
+    "name": "repeat 1,2.5",
+    "sql": "SELECT repeat(1,2.5) AS probe"
+  },
+  {
+    "name": "repeat 1,'3'",
+    "sql": "SELECT repeat(1,'3') AS probe"
+  },
+  {
+    "name": "repeat per row",
+    "sql": "SELECT id,repeat(x,n) AS probe FROM (VALUES (1,1,3),(2,NULL,2),(3,3,NULL),(4,4,0)) AS t(id,x,n) ORDER BY id"
+  }
+]

@@ -361,17 +361,21 @@ fn replace_text<O: OffsetSizeTrait>(args: &[ArrayRef], num_rows: usize) -> Resul
 }
 
 fn reserve_string_expansion(bytes: u64, rows: usize) -> Result<()> {
+    reserve_expansion("string", bytes, rows)
+}
+
+fn reserve_expansion(kind: &str, bytes: u64, rows: usize) -> Result<()> {
     const MAX_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
     if bytes > MAX_EXPANSION_BYTES {
         return Err(KaveonError::Execution(format!(
-            "string expression output exceeds {MAX_EXPANSION_BYTES} bytes per batch"
+            "{kind} expression output exceeds {MAX_EXPANSION_BYTES} bytes per batch"
         )));
     }
     let workspace = bytes
         .checked_mul(2)
         .and_then(|bytes| bytes.checked_add((rows as u64).saturating_mul(16)))
         .ok_or_else(|| {
-            KaveonError::Execution("string expression memory estimate overflow".into())
+            KaveonError::Execution(format!("{kind} expression memory estimate overflow"))
         })?;
     EXPRESSION_MEMORY.with(|slot| {
         if let Some(budget) = slot.borrow_mut().as_mut() {
@@ -379,6 +383,69 @@ fn reserve_string_expansion(bytes: u64, rows: usize) -> Result<()> {
         }
         Ok(())
     })
+}
+
+// Gather whole rows to preserve child types and nulls at every nesting level.
+// A null count produces a null list. A null input produces a list of nulls.
+fn repeat_value(values: &ArrayRef, counts: &ArrayRef) -> Result<ArrayRef> {
+    if values.len() != counts.len() || values.len() > u32::MAX as usize {
+        return Err(KaveonError::Execution(
+            "repeat input length mismatch or overflow".into(),
+        ));
+    }
+    if !matches!(
+        counts.data_type(),
+        DataType::Null | DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+    ) {
+        return Err(KaveonError::FunctionNotFound(
+            "repeat requires an integer count".into(),
+        ));
+    }
+    let counts = compute::cast(counts, &DataType::Int64)?;
+    let counts = counts.as_primitive::<Int64Type>();
+    let mut offsets = Vec::with_capacity(counts.len() + 1);
+    offsets.push(0i32);
+    let mut total = 0i32;
+    let mut largest = 0u64;
+    for count in counts.iter() {
+        let n = count.unwrap_or(0);
+        if !(0..=100_000).contains(&n) {
+            return Err(KaveonError::InvalidFunctionArgument(
+                "repeat count must be between 0 and 100000".into(),
+            ));
+        }
+        total = total
+            .checked_add(n as i32)
+            .ok_or_else(|| KaveonError::Execution("repeat list offset overflow".into()))?;
+        largest = largest.max(n as u64);
+        offsets.push(total);
+    }
+    // Bound the gather indices and repeated payload before allocating either.
+    let data = values.to_data();
+    let bytes = data
+        .get_slice_memory_size()
+        .unwrap_or_else(|_| values.get_buffer_memory_size()) as u64;
+    reserve_expansion(
+        "repeat",
+        bytes
+            .saturating_mul(largest)
+            .saturating_add(total as u64 * 4),
+        counts.len(),
+    )?;
+    let indices = UInt32Array::from_iter_values(
+        counts
+            .iter()
+            .enumerate()
+            .flat_map(|(row, count)| std::iter::repeat_n(row as u32, count.unwrap_or(0) as usize)),
+    );
+    let items = compute::take(values, &indices, None)?;
+    let field = Arc::new(Field::new("item", items.data_type().clone(), true));
+    Ok(Arc::new(ListArray::try_new(
+        field,
+        OffsetBuffer::new(ScalarBuffer::from(offsets)),
+        items,
+        counts.nulls().cloned(),
+    )?))
 }
 
 pub fn evaluate(expr: &Expr, batch: &RecordBatch) -> Result<ArrayRef> {
@@ -9094,6 +9161,10 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             "{upper} requires matching ARRAY/List values"
         )));
     }
+    if upper == "__KAVEON_REPEAT_VALUE" {
+        check_arity(name, args, 2)?;
+        return repeat_value(&args[0], &args[1]);
+    }
     if upper == "ARRAY_REPEAT" {
         check_arity(name, args, 2)?;
         let counts = compute::cast(&args[1], &DataType::Int64)?;
@@ -15177,7 +15248,8 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
             ) {
                 return eval_scalar_function("ARRAY_REPEAT", args, num_rows);
             }
-            let counts = args[1].as_primitive::<Int64Type>();
+            let counts = compute::cast(&args[1], &DataType::Int64)?;
+            let counts = counts.as_primitive::<Int64Type>();
             match args[0].data_type() {
                 DataType::Utf8 => {
                     let arr = as_string_array(&args[0])?;
@@ -23909,6 +23981,33 @@ mod tests {
         assert_eq!(
             value.as_primitive::<Int64Type>().iter().collect::<Vec<_>>(),
             vec![Some(2), Some(2)]
+        );
+    }
+
+    #[test]
+    fn repeat_value_preserves_null_elements_and_null_counts() {
+        let values = Arc::new(Int32Array::from(vec![None, Some(2), Some(3), Some(4)])) as ArrayRef;
+        let counts = Arc::new(Int32Array::from(vec![Some(2), None, Some(0), Some(1)])) as ArrayRef;
+        let out = repeat_value(&values, &counts).unwrap();
+        let out = out.as_list::<i32>();
+        assert_eq!(out.value_offsets(), &[0, 2, 2, 2, 3]);
+        assert!(out.is_null(1));
+        assert!(out.is_valid(2));
+        assert_eq!(
+            out.values().as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![None, None, Some(4)])
+        );
+    }
+
+    #[test]
+    fn repeat_value_checks_expansion_before_gathering() {
+        let values = Arc::new(StringArray::from(vec!["a".repeat(1024)])) as ArrayRef;
+        let counts = Arc::new(Int32Array::from(vec![100000])) as ArrayRef;
+        assert!(
+            repeat_value(&values, &counts)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds")
         );
     }
 
