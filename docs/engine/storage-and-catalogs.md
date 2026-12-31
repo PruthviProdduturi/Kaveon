@@ -16,13 +16,21 @@ so predicates, functions and group keys run once per dictionary value.
 | Format | Where | What is read | Refused by name |
 |---|---|---|---|
 | Parquet | local disk, ADLS Gen2 (`abfss://`), S3 (`s3://`, not qualified) | One object per table; projection, row-group pruning by statistics and Bloom filters, page skipping over the offset index, parallel decoder lanes for large ADLS objects (`KAVEON_SCAN_PARALLELISM`), full-object and decoded-batch caches under the pinned identity; written in the [clustered layout](#layout) by `OPTIMIZE` | — |
-| Delta Lake | local disk, ADLS Gen2 | The snapshot at one pinned version from the JSON commits and v1 checkpoints (classic and multipart); active files become deterministic scan partitions; the version is pinned per query so retries and joins read the same snapshot. This is the multi-file table on object storage today: TPC-H SF100 is generated as Delta for both engines | Reader protocol v2 (column mapping, deletion vectors, table features), v2 checkpoint sidecars, unsupported logical types |
+| Delta Lake | local disk, ADLS Gen2 | Pin one version per query across scans, joins and retries. Replay JSON commits with optional classic or multipart v1 checkpoints. Read protocol 1 and the protocol 3 subset described below. | Column mapping, deletion vectors, v2 checkpoint sidecars, partition reconstruction and unsupported logical types |
 | Iceberg | local disk, ADLS Gen2 | v1/v2 snapshots from an immutable metadata JSON pointer with field-ID projection and type promotion | Delete manifests, equality/position deletes, encrypted tables, name mapping |
 | Parquet directory | local disk, ADLS Gen2, S3 | A directory of Parquet files (the Hive/Spark layout) listed once per scan under one visibility rule, files spread over the scan partitions by size, one schema checked file by file; `key=value` directories are partition columns (Hive default partition is NULL, types inferred or declared) read as constant columns and pruned by the scan predicate before any file is opened | A mixed layout (files under different keys or depths), a key that is also a file column, a stray file of another extension |
 
 Telemetry measures file and row-group selection, compressed bytes, output,
 footer/read/snapshot time, lane count with the lightest and heaviest lane,
 and throughput.
+
+## Delta table versions
+
+The snapshot number counts commits from zero. Snapshot 1 is the second commit. Reader and writer protocol numbers describe which features a client must understand. A v1 checkpoint is a separate concept describing how the snapshot is stored.
+
+Kaveon reads protocol 1 tables without reader features. For reader protocol 3 and writer protocol 7, both feature lists must be present. The reader list can be empty or contain only `timestampNtz`. A table with `timestamp_ntz` columns must declare `timestampNtz` in both lists. Writer-only features do not grant Kaveon write support.
+
+A `timestamp_ntz` value preserves the wall clock down to microseconds without applying a time zone. A `timestamp` value denotes an instant in UTC. The Parquet schema must match the logical columns and types. Unsupported reader features cause an error before the scan. See the [Delta protocol](https://github.com/delta-io/delta/blob/master/PROTOCOL.md#timestamp-without-timezone-timestampntz).
 
 ## Directory Parquet tables
 
