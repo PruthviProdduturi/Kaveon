@@ -1,0 +1,510 @@
+[
+  {
+    "name": "bytes crc32(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT crc32(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes xxhash64(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT xxhash64(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes length(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT length(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes reverse(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT reverse(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes to_base32(CAST(NULL AS VARBINARY))",
+    "sql": "SELECT to_base32(CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(CAST(NULL AS VARBINARY)))",
+    "sql": "SELECT from_base32(to_base32(CAST(NULL AS VARBINARY))) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'')",
+    "sql": "SELECT crc32(X'') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'')",
+    "sql": "SELECT xxhash64(X'') AS probe"
+  },
+  {
+    "name": "bytes length(X'')",
+    "sql": "SELECT length(X'') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'')",
+    "sql": "SELECT reverse(X'') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'')",
+    "sql": "SELECT to_base32(X'') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X''))",
+    "sql": "SELECT from_base32(to_base32(X'')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'00')",
+    "sql": "SELECT crc32(X'00') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'00')",
+    "sql": "SELECT xxhash64(X'00') AS probe"
+  },
+  {
+    "name": "bytes length(X'00')",
+    "sql": "SELECT length(X'00') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'00')",
+    "sql": "SELECT reverse(X'00') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'00')",
+    "sql": "SELECT to_base32(X'00') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'00'))",
+    "sql": "SELECT from_base32(to_base32(X'00')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'fe00')",
+    "sql": "SELECT crc32(X'fe00') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'fe00')",
+    "sql": "SELECT xxhash64(X'fe00') AS probe"
+  },
+  {
+    "name": "bytes length(X'fe00')",
+    "sql": "SELECT length(X'fe00') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'fe00')",
+    "sql": "SELECT reverse(X'fe00') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'fe00')",
+    "sql": "SELECT to_base32(X'fe00') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'fe00'))",
+    "sql": "SELECT from_base32(to_base32(X'fe00')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'80ff61')",
+    "sql": "SELECT crc32(X'80ff61') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'80ff61')",
+    "sql": "SELECT xxhash64(X'80ff61') AS probe"
+  },
+  {
+    "name": "bytes length(X'80ff61')",
+    "sql": "SELECT length(X'80ff61') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'80ff61')",
+    "sql": "SELECT reverse(X'80ff61') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'80ff61')",
+    "sql": "SELECT to_base32(X'80ff61') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'80ff61'))",
+    "sql": "SELECT from_base32(to_base32(X'80ff61')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'f09f9982')",
+    "sql": "SELECT crc32(X'f09f9982') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'f09f9982')",
+    "sql": "SELECT xxhash64(X'f09f9982') AS probe"
+  },
+  {
+    "name": "bytes length(X'f09f9982')",
+    "sql": "SELECT length(X'f09f9982') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'f09f9982')",
+    "sql": "SELECT reverse(X'f09f9982') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'f09f9982')",
+    "sql": "SELECT to_base32(X'f09f9982') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'f09f9982'))",
+    "sql": "SELECT from_base32(to_base32(X'f09f9982')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'4142434445')",
+    "sql": "SELECT crc32(X'4142434445') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'4142434445')",
+    "sql": "SELECT xxhash64(X'4142434445') AS probe"
+  },
+  {
+    "name": "bytes length(X'4142434445')",
+    "sql": "SELECT length(X'4142434445') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'4142434445')",
+    "sql": "SELECT reverse(X'4142434445') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'4142434445')",
+    "sql": "SELECT to_base32(X'4142434445') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'4142434445'))",
+    "sql": "SELECT from_base32(to_base32(X'4142434445')) AS probe"
+  },
+  {
+    "name": "bytes crc32(X'6100620080ff')",
+    "sql": "SELECT crc32(X'6100620080ff') AS probe"
+  },
+  {
+    "name": "bytes xxhash64(X'6100620080ff')",
+    "sql": "SELECT xxhash64(X'6100620080ff') AS probe"
+  },
+  {
+    "name": "bytes length(X'6100620080ff')",
+    "sql": "SELECT length(X'6100620080ff') AS probe"
+  },
+  {
+    "name": "bytes reverse(X'6100620080ff')",
+    "sql": "SELECT reverse(X'6100620080ff') AS probe"
+  },
+  {
+    "name": "bytes to_base32(X'6100620080ff')",
+    "sql": "SELECT to_base32(X'6100620080ff') AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(X'6100620080ff'))",
+    "sql": "SELECT from_base32(to_base32(X'6100620080ff')) AS probe"
+  },
+  {
+    "name": "bytes crc32(to_utf8('123456789'))",
+    "sql": "SELECT crc32(to_utf8('123456789')) AS probe"
+  },
+  {
+    "name": "bytes xxhash64(to_utf8('123456789'))",
+    "sql": "SELECT xxhash64(to_utf8('123456789')) AS probe"
+  },
+  {
+    "name": "bytes length(to_utf8('123456789'))",
+    "sql": "SELECT length(to_utf8('123456789')) AS probe"
+  },
+  {
+    "name": "bytes reverse(to_utf8('123456789'))",
+    "sql": "SELECT reverse(to_utf8('123456789')) AS probe"
+  },
+  {
+    "name": "bytes to_base32(to_utf8('123456789'))",
+    "sql": "SELECT to_base32(to_utf8('123456789')) AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(to_utf8('123456789')))",
+    "sql": "SELECT from_base32(to_base32(to_utf8('123456789'))) AS probe"
+  },
+  {
+    "name": "bytes crc32(to_utf8('東京🙂'))",
+    "sql": "SELECT crc32(to_utf8('東京🙂')) AS probe"
+  },
+  {
+    "name": "bytes xxhash64(to_utf8('東京🙂'))",
+    "sql": "SELECT xxhash64(to_utf8('東京🙂')) AS probe"
+  },
+  {
+    "name": "bytes length(to_utf8('東京🙂'))",
+    "sql": "SELECT length(to_utf8('東京🙂')) AS probe"
+  },
+  {
+    "name": "bytes reverse(to_utf8('東京🙂'))",
+    "sql": "SELECT reverse(to_utf8('東京🙂')) AS probe"
+  },
+  {
+    "name": "bytes to_base32(to_utf8('東京🙂'))",
+    "sql": "SELECT to_base32(to_utf8('東京🙂')) AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(to_utf8('東京🙂')))",
+    "sql": "SELECT from_base32(to_base32(to_utf8('東京🙂'))) AS probe"
+  },
+  {
+    "name": "bytes crc32(to_utf8('The quick brown fox jumps over the lazy dog'))",
+    "sql": "SELECT crc32(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "bytes xxhash64(to_utf8('The quick brown fox jumps over the lazy dog'))",
+    "sql": "SELECT xxhash64(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "bytes length(to_utf8('The quick brown fox jumps over the lazy dog'))",
+    "sql": "SELECT length(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "bytes reverse(to_utf8('The quick brown fox jumps over the lazy dog'))",
+    "sql": "SELECT reverse(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "bytes to_base32(to_utf8('The quick brown fox jumps over the lazy dog'))",
+    "sql": "SELECT to_base32(to_utf8('The quick brown fox jumps over the lazy dog')) AS probe"
+  },
+  {
+    "name": "bytes from_base32(to_base32(to_utf8('The quick brown fox jumps over the lazy dog')))",
+    "sql": "SELECT from_base32(to_base32(to_utf8('The quick brown fox jumps over the lazy dog'))) AS probe"
+  },
+  {
+    "name": "bytes from_base32('')",
+    "sql": "SELECT from_base32('') AS probe"
+  },
+  {
+    "name": "bytes from_base32('A')",
+    "sql": "SELECT from_base32('A') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AA')",
+    "sql": "SELECT from_base32('AA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AAA')",
+    "sql": "SELECT from_base32('AAA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AAAA')",
+    "sql": "SELECT from_base32('AAAA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AAAAA')",
+    "sql": "SELECT from_base32('AAAAA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AAAAAA')",
+    "sql": "SELECT from_base32('AAAAAA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AAAAAAA')",
+    "sql": "SELECT from_base32('AAAAAAA') AS probe"
+  },
+  {
+    "name": "bytes from_base32('========')",
+    "sql": "SELECT from_base32('========') AS probe"
+  },
+  {
+    "name": "bytes from_base32('ME======')",
+    "sql": "SELECT from_base32('ME======') AS probe"
+  },
+  {
+    "name": "bytes from_base32('ME========')",
+    "sql": "SELECT from_base32('ME========') AS probe"
+  },
+  {
+    "name": "bytes from_base32('ME')",
+    "sql": "SELECT from_base32('ME') AS probe"
+  },
+  {
+    "name": "bytes from_base32('me')",
+    "sql": "SELECT from_base32('me') AS probe"
+  },
+  {
+    "name": "bytes from_base32('7P7Q')",
+    "sql": "SELECT from_base32('7P7Q') AS probe"
+  },
+  {
+    "name": "bytes from_base32('7P7Q=')",
+    "sql": "SELECT from_base32('7P7Q=') AS probe"
+  },
+  {
+    "name": "bytes from_base32('7P=Q')",
+    "sql": "SELECT from_base32('7P=Q') AS probe"
+  },
+  {
+    "name": "bytes from_base32('A1')",
+    "sql": "SELECT from_base32('A1') AS probe"
+  },
+  {
+    "name": "bytes from_base32('A!')",
+    "sql": "SELECT from_base32('A!') AS probe"
+  },
+  {
+    "name": "bytes from_base32('東京')",
+    "sql": "SELECT from_base32('東京') AS probe"
+  },
+  {
+    "name": "bytes from_base32('🙂')",
+    "sql": "SELECT from_base32('🙂') AS probe"
+  },
+  {
+    "name": "bytes from_base32('AB')",
+    "sql": "SELECT from_base32('AB') AS probe"
+  },
+  {
+    "name": "bytes from_base32('A ')",
+    "sql": "SELECT from_base32('A ') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', -1, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', -1, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 0, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 0, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 1, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 1, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 2, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 2, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 4, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 4, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 7, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 7, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'ff0081', 2147483648, X'11ee')",
+    "sql": "SELECT lpad(X'ff0081', 2147483648, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'11',0,X'')",
+    "sql": "SELECT lpad(X'11',0,X'') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'11',3,X'')",
+    "sql": "SELECT lpad(X'11',3,X'') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'11',NULL,X'22')",
+    "sql": "SELECT lpad(X'11',NULL,X'22') AS probe"
+  },
+  {
+    "name": "bytes lpad(CAST(NULL AS VARBINARY),2,X'00')",
+    "sql": "SELECT lpad(CAST(NULL AS VARBINARY),2,X'00') AS probe"
+  },
+  {
+    "name": "bytes lpad(X'aa',2,CAST(NULL AS VARBINARY))",
+    "sql": "SELECT lpad(X'aa',2,CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', -1, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', -1, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 0, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 0, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 1, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 1, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 2, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 2, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 4, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 4, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 7, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 7, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'ff0081', 2147483648, X'11ee')",
+    "sql": "SELECT rpad(X'ff0081', 2147483648, X'11ee') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'11',0,X'')",
+    "sql": "SELECT rpad(X'11',0,X'') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'11',3,X'')",
+    "sql": "SELECT rpad(X'11',3,X'') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'11',NULL,X'22')",
+    "sql": "SELECT rpad(X'11',NULL,X'22') AS probe"
+  },
+  {
+    "name": "bytes rpad(CAST(NULL AS VARBINARY),2,X'00')",
+    "sql": "SELECT rpad(CAST(NULL AS VARBINARY),2,X'00') AS probe"
+  },
+  {
+    "name": "bytes rpad(X'aa',2,CAST(NULL AS VARBINARY))",
+    "sql": "SELECT rpad(X'aa',2,CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes concat(X'00')",
+    "sql": "SELECT concat(X'00') AS probe"
+  },
+  {
+    "name": "bytes concat(X'aa',CAST(NULL AS VARBINARY))",
+    "sql": "SELECT concat(X'aa',CAST(NULL AS VARBINARY)) AS probe"
+  },
+  {
+    "name": "bytes concat(X'',X'00')",
+    "sql": "SELECT concat(X'',X'00') AS probe"
+  },
+  {
+    "name": "bytes X'fe' || X'00ff'",
+    "sql": "SELECT X'fe' || X'00ff' AS probe"
+  },
+  {
+    "name": "bytes to_hex(reverse(X'8020'))",
+    "sql": "SELECT to_hex(reverse(X'8020')) AS probe"
+  },
+  {
+    "name": "bytes from_base32(X'ffee')",
+    "sql": "SELECT from_base32(X'ffee') AS probe"
+  },
+  {
+    "name": "bytes column length(v)",
+    "sql": "SELECT n, length(v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column reverse(v)",
+    "sql": "SELECT n, reverse(v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column concat(v, v)",
+    "sql": "SELECT n, concat(v, v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column lpad(v, n, X'aabb')",
+    "sql": "SELECT n, lpad(v, n, X'aabb') AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column rpad(v,n,X'aabb')",
+    "sql": "SELECT n, rpad(v,n,X'aabb') AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column crc32(v)",
+    "sql": "SELECT n, crc32(v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column xxhash64(v)",
+    "sql": "SELECT n, xxhash64(v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column to_base32(v)",
+    "sql": "SELECT n, to_base32(v) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  },
+  {
+    "name": "bytes column from_base32(to_base32(v))",
+    "sql": "SELECT n, from_base32(to_base32(v)) AS probe FROM (VALUES (1,X'ff21'), (2,CAST(NULL AS VARBINARY)), (3,X''), (4,X'00')) AS t(n,v) ORDER BY n"
+  }
+]

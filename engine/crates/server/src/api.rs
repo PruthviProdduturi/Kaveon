@@ -5456,6 +5456,7 @@ fn trino_expr_type(expression: &Expr) -> String {
         Expr::Function { name, .. }
             if name.eq_ignore_ascii_case("TO_BASE64")
                 || name.eq_ignore_ascii_case("TO_BASE64URL")
+                || name.eq_ignore_ascii_case("TO_BASE32")
                 || name.eq_ignore_ascii_case("TO_HEX")
                 || name.eq_ignore_ascii_case("FROM_UTF8") =>
         {
@@ -5465,6 +5466,8 @@ fn trino_expr_type(expression: &Expr) -> String {
             if [
                 "FROM_BASE64",
                 "FROM_BASE64URL",
+                "FROM_BASE32",
+                "XXHASH64",
                 "KAVEON_CAST_VARBINARY",
                 "FROM_HEX",
                 "TO_UTF8",
@@ -5475,6 +5478,21 @@ fn trino_expr_type(expression: &Expr) -> String {
             ]
             .iter()
             .any(|candidate| name.eq_ignore_ascii_case(candidate)) =>
+        {
+            "varbinary".to_owned()
+        }
+        Expr::Function { name, .. }
+            if name.eq_ignore_ascii_case("LENGTH") || name.eq_ignore_ascii_case("CRC32") =>
+        {
+            "bigint".to_owned()
+        }
+        // Only select the binary overload when an input establishes its type.
+        // Other overloads include strings and arrays.
+        Expr::Function { name, args }
+            if ["REVERSE", "LPAD", "RPAD", "CONCAT"]
+                .iter()
+                .any(|function| name.eq_ignore_ascii_case(function))
+                && args.iter().any(|arg| trino_expr_type(arg) == "varbinary") =>
         {
             "varbinary".to_owned()
         }
@@ -5684,6 +5702,12 @@ fn trino_expr_type(expression: &Expr) -> String {
             | BinaryOp::Le
             | BinaryOp::Gt
             | BinaryOp::Ge => "boolean".to_owned(),
+            BinaryOp::StringConcat
+                if trino_expr_type(left) == "varbinary"
+                    || trino_expr_type(right) == "varbinary" =>
+            {
+                "varbinary".to_owned()
+            }
             BinaryOp::StringConcat => "varchar".to_owned(),
             BinaryOp::Plus
             | BinaryOp::Minus
@@ -32566,6 +32590,29 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_binary_functions_report_their_result_types() {
+        for (call, expected) in [
+            ("length(X'ff00')", "bigint"),
+            ("crc32(X'ff00')", "bigint"),
+            ("xxhash64(X'ff00')", "varbinary"),
+            ("to_base32(X'ff00')", "varchar"),
+            ("from_base32('MY======')", "varbinary"),
+            ("reverse(from_base32('MY======'))", "varbinary"),
+            ("lpad(X'ff', 2, X'00')", "varbinary"),
+            ("rpad(X'ff', 2, X'00')", "varbinary"),
+            ("concat(NULL, X'ff', X'00')", "varbinary"),
+            ("substr(concat(X'ff', X'00'), 1)", "varbinary"),
+        ] {
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_eq!(metadata[0].1, expected, "{call}");
+        }
+        for call in ["reverse('ab')", "lpad('a', 2, 'b')", "concat('a', 'b')"] {
+            let metadata = trino_output_metadata(&format!("SELECT {call} AS probe")).unwrap();
+            assert_ne!(metadata[0].1, "varbinary", "{call}");
+        }
     }
 
     #[test]
