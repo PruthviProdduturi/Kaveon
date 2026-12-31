@@ -1,0 +1,410 @@
+[
+  {
+    "name": "rand TINYINT unit bound",
+    "sql": "SELECT rand(CAST(1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT minimum singleton",
+    "sql": "SELECT rand(CAST(-128 AS TINYINT), CAST(-127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT maximum singleton",
+    "sql": "SELECT rand(CAST(126 AS TINYINT), CAST(127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT null bound",
+    "sql": "SELECT rand(CAST(NULL AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT null start",
+    "sql": "SELECT rand(CAST(NULL AS TINYINT), CAST(-1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT null stop",
+    "sql": "SELECT rand(CAST(1 AS TINYINT), CAST(NULL AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT zero bound",
+    "sql": "SELECT rand(CAST(0 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT negative bound",
+    "sql": "SELECT rand(CAST(-1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT equal bounds",
+    "sql": "SELECT rand(CAST(127 AS TINYINT), CAST(127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand TINYINT reversed extremes",
+    "sql": "SELECT rand(CAST(127 AS TINYINT), CAST(-128 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT unit bound",
+    "sql": "SELECT rand(CAST(1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT minimum singleton",
+    "sql": "SELECT rand(CAST(-32768 AS SMALLINT), CAST(-32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT maximum singleton",
+    "sql": "SELECT rand(CAST(32766 AS SMALLINT), CAST(32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT null bound",
+    "sql": "SELECT rand(CAST(NULL AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT null start",
+    "sql": "SELECT rand(CAST(NULL AS SMALLINT), CAST(-1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT null stop",
+    "sql": "SELECT rand(CAST(1 AS SMALLINT), CAST(NULL AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT zero bound",
+    "sql": "SELECT rand(CAST(0 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT negative bound",
+    "sql": "SELECT rand(CAST(-1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT equal bounds",
+    "sql": "SELECT rand(CAST(32767 AS SMALLINT), CAST(32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand SMALLINT reversed extremes",
+    "sql": "SELECT rand(CAST(32767 AS SMALLINT), CAST(-32768 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand INTEGER unit bound",
+    "sql": "SELECT rand(CAST(1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER minimum singleton",
+    "sql": "SELECT rand(CAST(-2147483648 AS INTEGER), CAST(-2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER maximum singleton",
+    "sql": "SELECT rand(CAST(2147483646 AS INTEGER), CAST(2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER null bound",
+    "sql": "SELECT rand(CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER null start",
+    "sql": "SELECT rand(CAST(NULL AS INTEGER), CAST(-1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER null stop",
+    "sql": "SELECT rand(CAST(1 AS INTEGER), CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER zero bound",
+    "sql": "SELECT rand(CAST(0 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER negative bound",
+    "sql": "SELECT rand(CAST(-1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER equal bounds",
+    "sql": "SELECT rand(CAST(2147483647 AS INTEGER), CAST(2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand INTEGER reversed extremes",
+    "sql": "SELECT rand(CAST(2147483647 AS INTEGER), CAST(-2147483648 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand BIGINT unit bound",
+    "sql": "SELECT rand(CAST(1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT minimum singleton",
+    "sql": "SELECT rand(CAST(-9223372036854775808 AS BIGINT), CAST(-9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT maximum singleton",
+    "sql": "SELECT rand(CAST(9223372036854775806 AS BIGINT), CAST(9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT null bound",
+    "sql": "SELECT rand(CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT null start",
+    "sql": "SELECT rand(CAST(NULL AS BIGINT), CAST(-1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT null stop",
+    "sql": "SELECT rand(CAST(1 AS BIGINT), CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT zero bound",
+    "sql": "SELECT rand(CAST(0 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT negative bound",
+    "sql": "SELECT rand(CAST(-1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT equal bounds",
+    "sql": "SELECT rand(CAST(9223372036854775807 AS BIGINT), CAST(9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand BIGINT reversed extremes",
+    "sql": "SELECT rand(CAST(9223372036854775807 AS BIGINT), CAST(-9223372036854775808 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand unknown bound",
+    "sql": "SELECT rand(NULL) AS probe"
+  },
+  {
+    "name": "rand unknown pair",
+    "sql": "SELECT rand(NULL, NULL) AS probe"
+  },
+  {
+    "name": "rand unknown start wider stop",
+    "sql": "SELECT rand(NULL, CAST(0 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand wider start unknown stop",
+    "sql": "SELECT rand(CAST(0 AS INTEGER), NULL) AS probe"
+  },
+  {
+    "name": "rand widening tinyint to smallint",
+    "sql": "SELECT rand(CAST(127 AS TINYINT), CAST(128 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "rand widening smallint to integer",
+    "sql": "SELECT rand(CAST(32767 AS SMALLINT), CAST(32768 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "rand widening integer to bigint",
+    "sql": "SELECT rand(CAST(2147483647 AS INTEGER), CAST(2147483648 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "rand bigint start and tinyint stop",
+    "sql": "SELECT rand(CAST(-129 AS BIGINT), CAST(-128 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "rand decimal bound",
+    "sql": "SELECT rand(DECIMAL '1.0') AS probe"
+  },
+  {
+    "name": "rand double stop",
+    "sql": "SELECT rand(1, CAST(2 AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "rand excess bounds",
+    "sql": "SELECT rand(1, 2, 3) AS probe"
+  },
+  {
+    "name": "random TINYINT unit bound",
+    "sql": "SELECT random(CAST(1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT minimum singleton",
+    "sql": "SELECT random(CAST(-128 AS TINYINT), CAST(-127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT maximum singleton",
+    "sql": "SELECT random(CAST(126 AS TINYINT), CAST(127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT null bound",
+    "sql": "SELECT random(CAST(NULL AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT null start",
+    "sql": "SELECT random(CAST(NULL AS TINYINT), CAST(-1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT null stop",
+    "sql": "SELECT random(CAST(1 AS TINYINT), CAST(NULL AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT zero bound",
+    "sql": "SELECT random(CAST(0 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT negative bound",
+    "sql": "SELECT random(CAST(-1 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT equal bounds",
+    "sql": "SELECT random(CAST(127 AS TINYINT), CAST(127 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random TINYINT reversed extremes",
+    "sql": "SELECT random(CAST(127 AS TINYINT), CAST(-128 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT unit bound",
+    "sql": "SELECT random(CAST(1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT minimum singleton",
+    "sql": "SELECT random(CAST(-32768 AS SMALLINT), CAST(-32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT maximum singleton",
+    "sql": "SELECT random(CAST(32766 AS SMALLINT), CAST(32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT null bound",
+    "sql": "SELECT random(CAST(NULL AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT null start",
+    "sql": "SELECT random(CAST(NULL AS SMALLINT), CAST(-1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT null stop",
+    "sql": "SELECT random(CAST(1 AS SMALLINT), CAST(NULL AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT zero bound",
+    "sql": "SELECT random(CAST(0 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT negative bound",
+    "sql": "SELECT random(CAST(-1 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT equal bounds",
+    "sql": "SELECT random(CAST(32767 AS SMALLINT), CAST(32767 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random SMALLINT reversed extremes",
+    "sql": "SELECT random(CAST(32767 AS SMALLINT), CAST(-32768 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random INTEGER unit bound",
+    "sql": "SELECT random(CAST(1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER minimum singleton",
+    "sql": "SELECT random(CAST(-2147483648 AS INTEGER), CAST(-2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER maximum singleton",
+    "sql": "SELECT random(CAST(2147483646 AS INTEGER), CAST(2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER null bound",
+    "sql": "SELECT random(CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER null start",
+    "sql": "SELECT random(CAST(NULL AS INTEGER), CAST(-1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER null stop",
+    "sql": "SELECT random(CAST(1 AS INTEGER), CAST(NULL AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER zero bound",
+    "sql": "SELECT random(CAST(0 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER negative bound",
+    "sql": "SELECT random(CAST(-1 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER equal bounds",
+    "sql": "SELECT random(CAST(2147483647 AS INTEGER), CAST(2147483647 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random INTEGER reversed extremes",
+    "sql": "SELECT random(CAST(2147483647 AS INTEGER), CAST(-2147483648 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random BIGINT unit bound",
+    "sql": "SELECT random(CAST(1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT minimum singleton",
+    "sql": "SELECT random(CAST(-9223372036854775808 AS BIGINT), CAST(-9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT maximum singleton",
+    "sql": "SELECT random(CAST(9223372036854775806 AS BIGINT), CAST(9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT null bound",
+    "sql": "SELECT random(CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT null start",
+    "sql": "SELECT random(CAST(NULL AS BIGINT), CAST(-1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT null stop",
+    "sql": "SELECT random(CAST(1 AS BIGINT), CAST(NULL AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT zero bound",
+    "sql": "SELECT random(CAST(0 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT negative bound",
+    "sql": "SELECT random(CAST(-1 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT equal bounds",
+    "sql": "SELECT random(CAST(9223372036854775807 AS BIGINT), CAST(9223372036854775807 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random BIGINT reversed extremes",
+    "sql": "SELECT random(CAST(9223372036854775807 AS BIGINT), CAST(-9223372036854775808 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random unknown bound",
+    "sql": "SELECT random(NULL) AS probe"
+  },
+  {
+    "name": "random unknown pair",
+    "sql": "SELECT random(NULL, NULL) AS probe"
+  },
+  {
+    "name": "random unknown start wider stop",
+    "sql": "SELECT random(NULL, CAST(0 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random wider start unknown stop",
+    "sql": "SELECT random(CAST(0 AS INTEGER), NULL) AS probe"
+  },
+  {
+    "name": "random widening tinyint to smallint",
+    "sql": "SELECT random(CAST(127 AS TINYINT), CAST(128 AS SMALLINT)) AS probe"
+  },
+  {
+    "name": "random widening smallint to integer",
+    "sql": "SELECT random(CAST(32767 AS SMALLINT), CAST(32768 AS INTEGER)) AS probe"
+  },
+  {
+    "name": "random widening integer to bigint",
+    "sql": "SELECT random(CAST(2147483647 AS INTEGER), CAST(2147483648 AS BIGINT)) AS probe"
+  },
+  {
+    "name": "random bigint start and tinyint stop",
+    "sql": "SELECT random(CAST(-129 AS BIGINT), CAST(-128 AS TINYINT)) AS probe"
+  },
+  {
+    "name": "random decimal bound",
+    "sql": "SELECT random(DECIMAL '1.0') AS probe"
+  },
+  {
+    "name": "random double stop",
+    "sql": "SELECT random(1, CAST(2 AS DOUBLE)) AS probe"
+  },
+  {
+    "name": "random excess bounds",
+    "sql": "SELECT random(1, 2, 3) AS probe"
+  }
+]

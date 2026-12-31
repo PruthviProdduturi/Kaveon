@@ -5318,6 +5318,29 @@ fn trino_concat_type(types: &[String]) -> String {
 
 fn trino_expr_type(expression: &Expr) -> String {
     match expression {
+        Expr::Function { name, args } if matches!(name.as_str(), "RAND" | "RANDOM") => {
+            if args.is_empty() {
+                return "double".into();
+            }
+            // Untyped NULL selects the narrowest signed overload. Mixed
+            // bounds widen to the common signed type, including explicit BIGINT.
+            let bounds = args
+                .iter()
+                .map(|arg| match arg {
+                    Expr::Literal(ScalarValue::Null) => "tinyint".into(),
+                    _ => trino_expr_type(arg),
+                })
+                .collect::<Vec<_>>();
+            if bounds.len() <= 2
+                && bounds
+                    .iter()
+                    .all(|ty| matches!(ty.as_str(), "tinyint" | "smallint" | "integer" | "bigint"))
+            {
+                trino_common_type(&bounds)
+            } else {
+                "unknown".into()
+            }
+        }
         Expr::Function { name, .. }
             if matches!(name.as_str(), "CAST_NUMBER" | "TRY_CAST_NUMBER") =>
         {
@@ -10000,8 +10023,7 @@ async fn run_statement_dialect(
     // without worker work. Bypassed by `settings.result_cache = false`.
     let cache_key = (settings.result_cache_enabled()
         && state.result_cache.enabled()
-        // A permutation is drawn on each execution, including nested calls.
-        && !sql.to_ascii_uppercase().contains("SHUFFLE")
+        && !kaveon_sql::parser::has_volatile_call(&sql)
         && !matches!(explain_kind, Some(ExplainPlanKind::Analyze)))
     .then(|| {
         let mut key = crate::result_cache::ResultCacheKey::new(
@@ -26073,6 +26095,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trino_volatile_calls_bypass_result_cache() {
+        let (state, directory) = analyze_test_state().await;
+        let analyst = crate::security::Identity {
+            principal: "analyst".into(),
+            catalog_claims: Vec::new(),
+            display_identity: None,
+            role: Role::Analyst,
+        };
+        for sql in [
+            "SELECT rand() AS r FROM orders",
+            "SELECT abs(random(10)) AS r FROM orders",
+        ] {
+            for _ in 0..2 {
+                let (status, body) = submit(&state, &analyst, sql, serde_json::Value::Null).await;
+                assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+                assert_eq!(body["data"].as_array().unwrap().len(), 3);
+            }
+        }
+        let stats = state.result_cache.stats();
+        assert_eq!((stats.hits, stats.misses, stats.entries), (0, 0, 0));
+        assert!(!kaveon_sql::parser::has_volatile_call(
+            "SELECT 'random()' AS brand"
+        ));
+        assert!(kaveon_sql::parser::has_volatile_call(
+            "SELECT * FROM (SELECT RaNd /* draw */ ()) AS t"
+        ));
+        assert!(kaveon_sql::parser::has_volatile_call(
+            "SELECT shuffle(array[1,2])"
+        ));
+        drop(state);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
     async fn a_repeated_statement_is_served_from_the_result_cache() {
         let (state, directory) = analyze_test_state().await;
         let analyst = crate::security::Identity {
@@ -32704,6 +32760,28 @@ mod streamed_root_tests {
                 ("labels".to_owned(), "array(varchar(2))".to_owned(), true),
             ]
         );
+    }
+
+    #[test]
+    fn trino_random_overloads_preserve_bound_widths() {
+        for (args, expected) in [
+            ("", "double"),
+            ("NULL", "tinyint"),
+            ("TINYINT '2'", "tinyint"),
+            ("SMALLINT '1', TINYINT '2'", "smallint"),
+            ("-1, 2", "integer"),
+            ("SMALLINT '1', 2", "integer"),
+            ("2147483647", "integer"),
+            ("2147483648", "bigint"),
+            ("CAST(3 AS BIGINT)", "bigint"),
+            ("1, BIGINT '2'", "bigint"),
+        ] {
+            for name in ["rand", "random"] {
+                let sql = format!("SELECT {name}({args}) AS probe");
+                let metadata = trino_output_metadata(&sql).unwrap();
+                assert_eq!(metadata[0].1, expected, "{sql}");
+            }
+        }
     }
 
     #[test]
