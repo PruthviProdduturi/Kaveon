@@ -1685,73 +1685,58 @@ fn trino_decimal_product(
     Ok(Arc::new(values.with_precision_and_scale(precision, scale)?))
 }
 
-fn trino_decimal_division_type(lp: u8, ls: i8, _rp: u8, rs: i8) -> (u8, i8) {
-    // Trino keeps at least six fractional digits for decimal division. The
-    // integral range follows the operand precisions/scales, with precision
-    // capped at DECIMAL's maximum of 38 digits.
-    let scale = i16::from(ls).max(i16::from(rs)).max(6);
-    let precision = (i16::from(lp) + i16::from(rs) - i16::from(ls)
-        + (i16::from(ls) - i16::from(rs)).max(0))
-    .max(scale)
-    .min(38);
-    (precision as u8, scale.min(38) as i8)
-}
-
-fn trino_decimal_rescale(
-    values: &Decimal128Array,
+fn decimal_quotient(
+    left: &Decimal128Array,
+    right: &Decimal128Array,
     precision: u8,
     scale: i8,
-) -> Result<Decimal128Array> {
-    let DataType::Decimal128(_, source_scale) = values.data_type() else {
-        return Err(KaveonError::Execution(
-            "decimal division produced a non-decimal result".into(),
-        ));
-    };
-    let reduction = i16::from(*source_scale) - i16::from(scale);
-    let mut output = Decimal128Builder::with_capacity(values.len());
-    for value in values.iter() {
-        let Some(value) = value else {
-            output.append_null();
+    shift: u32,
+) -> Result<ArrayRef> {
+    use arrow::datatypes::i256;
+    use arrow::error::ArrowError;
+    let overflow = || ArrowError::ArithmeticOverflow("decimal division overflow".into());
+    // Scale before dividing. Rescaling a truncated quotient loses digits.
+    let factor = i256::from_i128(10)
+        .checked_pow(shift)
+        .ok_or_else(overflow)?;
+    let small_factor = factor.to_i128();
+    let mut out = Decimal128Builder::with_capacity(left.len());
+    for (a, b) in left.iter().zip(right.iter()) {
+        let (Some(a), Some(b)) = (a, b) else {
+            out.append_null();
             continue;
         };
-        let value = if reduction > 0 {
-            let divisor = 10_i128.checked_pow(reduction as u32).ok_or_else(|| {
-                arrow::error::ArrowError::ArithmeticOverflow(
-                    "decimal division scale reduction overflow".into(),
-                )
-            })?;
-            let quotient = value / divisor;
-            let remainder = value % divisor;
-            if remainder.unsigned_abs() >= (divisor / 2) as u128 {
-                quotient.checked_add(value.signum()).ok_or_else(|| {
-                    arrow::error::ArrowError::ArithmeticOverflow(
-                        "decimal division rounding overflow".into(),
-                    )
-                })?
-            } else {
-                quotient
-            }
-        } else if reduction < 0 {
-            let factor = 10_i128
-                .checked_pow(reduction.unsigned_abs() as u32)
-                .ok_or_else(|| {
-                    arrow::error::ArrowError::ArithmeticOverflow(
-                        "decimal division scale increase overflow".into(),
-                    )
-                })?;
-            value.checked_mul(factor).ok_or_else(|| {
-                arrow::error::ArrowError::ArithmeticOverflow(
-                    "decimal division result overflow".into(),
-                )
-            })?
+        if b == 0 {
+            return Err(ArrowError::DivideByZero.into());
+        }
+        let (q, rem) = if let Some(n) = small_factor.and_then(|f| a.checked_mul(f)) {
+            (n.checked_div(b).ok_or_else(overflow)?, n % b)
         } else {
-            value
+            let n = i256::from_i128(a)
+                .checked_mul(factor)
+                .ok_or_else(overflow)?;
+            let d = i256::from_i128(b);
+            let q = n.checked_div(d).ok_or_else(overflow)?;
+            (
+                q.to_i128().ok_or_else(overflow)?,
+                (n % d).to_i128().ok_or_else(overflow)?,
+            )
         };
-        output.append_value(value);
+        let rounded = if rem.unsigned_abs() >= b.unsigned_abs().div_ceil(2) {
+            q.checked_add(a.signum() * b.signum())
+                .ok_or_else(overflow)?
+        } else {
+            q
+        };
+        out.append_value(rounded);
     }
-    let output = output.finish().with_precision_and_scale(precision, scale)?;
-    output.validate_decimal_precision(precision)?;
-    Ok(output)
+    let values = out.finish().with_precision_and_scale(precision, scale)?;
+    if precision < 38 {
+        values
+            .validate_decimal_precision(precision)
+            .map_err(|_| overflow())?;
+    }
+    Ok(Arc::new(values))
 }
 
 fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRef> {
@@ -1774,18 +1759,21 @@ fn arithmetic(left: &ArrayRef, op: BinaryOp, right: &ArrayRef) -> Result<ArrayRe
             let (precision, scale) = kaveon_core::expr::trino_product_type(*lp, *ls, *rp, *rs);
             trino_decimal_product(&left, &right, precision, scale, ls + rs - scale)?
         }
-        (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs)) if op == BinaryOp::Divide => {
-            let (precision, scale) = trino_decimal_division_type(*lp, *ls, *rp, *rs);
-            let quotient = compute::kernels::numeric::div(&left, &right)?;
-            let quotient = quotient
-                .as_any()
-                .downcast_ref::<Decimal128Array>()
-                .ok_or_else(|| {
-                    KaveonError::Execution("decimal division produced an unexpected array".into())
-                })?;
-            Arc::new(trino_decimal_rescale(quotient, precision, scale)?)
+        (DataType::Decimal128(lp, ls), DataType::Decimal128(rp, rs))
+            if op == BinaryOp::Divide && *ls >= 0 && *rs >= 0 =>
+        {
+            let (precision, scale) = kaveon_core::expr::trino_division_type(*lp, *ls, *rp, *rs);
+            decimal_quotient(
+                left.as_primitive(),
+                right.as_primitive(),
+                precision,
+                scale,
+                (scale + rs - ls) as u32,
+            )?
         }
-        (DataType::Int32, DataType::Int32)
+        (DataType::Int8, DataType::Int8)
+        | (DataType::Int16, DataType::Int16)
+        | (DataType::Int32, DataType::Int32)
         | (DataType::Int64, DataType::Int64)
         | (DataType::Float64, DataType::Float64)
         | (DataType::Decimal128(_, _), DataType::Decimal128(_, _)) => match op {

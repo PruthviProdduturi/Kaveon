@@ -364,6 +364,16 @@ pub fn trino_product_type(lp: u8, ls: i8, rp: u8, rs: i8) -> (u8, i8) {
     )
 }
 
+/// Trino 483 reserves the dividend's integral digits plus the divisor's
+/// scale. Trim fractional digits first, retaining at least six.
+pub fn trino_division_type(lp: u8, ls: i8, rp: u8, rs: i8) -> (u8, i8) {
+    let integral = i16::from(lp) - i16::from(ls) + i16::from(rs);
+    let scale = (i16::from(ls) + i16::from(rp) + 1)
+        .min(38 - integral)
+        .max(6);
+    ((integral + scale).min(38) as u8, scale as i8)
+}
+
 /// The aggregate functions the SQL front end recognises, by their
 /// canonical upper-case names. `APPROX_DISTINCT` is Trino's name for
 /// `APPROX_COUNT_DISTINCT` and is normalised to it when parsed.
