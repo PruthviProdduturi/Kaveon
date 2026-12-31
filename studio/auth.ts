@@ -146,6 +146,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         if (!identity || (managedEntra && (!identity.role || !identity.email))) return null;
         return {
           id: identity.id,
+          verifiedObjectId: identity.objectId,
           email: identity.email,
           name: identity.name,
           role: managedEntra ? identity.role : entraAdmins.has(identity.objectId) ? "Admin" : "Viewer",
@@ -209,7 +210,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       } | undefined;
       const email = (token.email as string | undefined) ?? identityProfile?.email ?? identityProfile?.preferred_username;
       if (email) token.email = email;
-      const username = identityProfile?.login ?? identityProfile?.preferred_username ?? (token.name as string | undefined);
+      const username = identityProfile?.login ?? identityProfile?.preferred_username;
       // An Entra object id is the stable identity of an account; an email claim
       // is not. A guest in the tenant signs in with a `#EXT#` UPN rather than
       // the address they are known by, so matching on email alone gave the one
@@ -241,10 +242,26 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         }
         // Reject sessions issued before the switch, including local or other providers.
         if (!token.entraPrincipal || !token.upstreamExpiresAt || !token.role) return null;
+      } else if (token.provider === "entra-public" || token.provider === "microsoft-entra-id") {
+        // Only capture claims from the verified sign-in. Session updates
+        // supply no identity. Re-evaluate membership on every JWT callback.
+        const popup = token.provider === "entra-public";
+        if (account) {
+          const oid = popup
+            ? (user && "verifiedObjectId" in user ? user.verifiedObjectId : undefined)
+            : entraObjectId;
+          token.verifiedObjectId = typeof oid === "string" && isEntraObjectId(oid)
+            ? oid.toLowerCase() : null;
+          token.verifiedUsername = popup ? null : identityProfile?.preferred_username ?? null;
+        }
+        // Old cookies have no verified identity to check against the list.
+        // A fresh sign-in distinguishes them from providers that omit oid.
+        if (token.verifiedObjectId === undefined && entraAdmins.size) return null;
+        const allowed = typeof token.verifiedObjectId === "string" && entraAdmins.has(token.verifiedObjectId);
+        token.role = allowed ? "Admin" : popup ? "Viewer"
+          : roleFor(email, typeof token.verifiedUsername === "string" ? token.verifiedUsername : undefined);
       } else if (profile) {
-        token.role = entraObjectId && entraAdmins.has(entraObjectId)
-          ? "Admin"
-          : roleFor(email, username);
+        token.role = roleFor(email, username);
       } else if (user && "role" in user) {
         token.role = user.role as string;
       }
