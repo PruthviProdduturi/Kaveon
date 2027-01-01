@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "title": "Sanitized local 504M-row qualification receipts",
-  "generated_utc": "2026-12-31T05:11:36Z",
+  "generated_utc": "2027-01-01T06:40:29Z",
   "evidence_scope": "Local Docker only. Guest page-cache eviction is recorded where enabled; host/filesystem/device caches remain uncontrolled. No cloud or engine-wide claim.",
   "reports": [
     {
@@ -774,6 +774,453 @@
         "tasks": 17,
         "active_workers": 4,
         "exact_result_equality_all_samples": true
+      }
+    },
+    {
+      "run_id": "e7113ac7f7a6",
+      "started_at_utc": "2027-01-01T06:29:00Z",
+      "finished_at_utc": "2027-01-01T06:30:26Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_surface",
+        "kaveon_sql": "SELECT surface, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT surface, SUM(actions) AS a FROM lake.dist504m_e7113ac7f7a6.events GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "rows": 6,
+        "schema": [
+          {
+            "name": "surface",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 886.3887999905273,
+          "trino": 1088.5380000108853
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            822.7250000054482,
+            886.3887999905273,
+            894.735399982892
+          ],
+          "trino": [
+            1163.3112999843433,
+            1085.944099992048,
+            1088.5380000108853
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled."
+    },
+    {
+      "run_id": "28b496c22366",
+      "started_at_utc": "2027-01-01T06:33:16Z",
+      "finished_at_utc": "2027-01-01T06:34:45Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_country",
+        "kaveon_sql": "SELECT country, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT country, SUM(actions) AS a FROM lake.dist504m_28b496c22366.events GROUP BY country ORDER BY a DESC LIMIT 50",
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 1008.9373999799136,
+          "trino": 1362.0154000236653
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            921.3220000092406,
+            1018.721500004176,
+            1008.9373999799136
+          ],
+          "trino": [
+            1507.3795999924187,
+            1354.1249000118114,
+            1362.0154000236653
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled."
+    },
+    {
+      "run_id": "fafa545b0e34",
+      "started_at_utc": "2027-01-01T06:34:53Z",
+      "finished_at_utc": "2027-01-01T06:36:54Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_pair",
+        "kaveon_sql": "SELECT country, industry, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT country, industry, SUM(actions) AS a FROM lake.dist504m_fafa545b0e34.events GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "industry",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 2911.5708000026643,
+          "trino": 5836.962699977448
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            2911.5708000026643,
+            2883.8484000007156,
+            2928.908900008537
+          ],
+          "trino": [
+            5836.962699977448,
+            5841.898699989542,
+            5664.725199982058
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled."
+    },
+    {
+      "run_id": "fe12842d7b69",
+      "started_at_utc": "2027-01-01T06:37:02Z",
+      "finished_at_utc": "2027-01-01T06:38:17Z",
+      "state": "complete",
+      "query": {
+        "id": "one_day",
+        "kaveon_sql": "SELECT SUM(actions) FROM Kaveon.usage.kaveon_events_enriched WHERE event_date = DATE '2026-07-10'",
+        "trino_sql": "SELECT SUM(actions) FROM lake.dist504m_fe12842d7b69.events WHERE event_date = DATE '2026-07-10'",
+        "rows": 1,
+        "schema": [
+          {
+            "name": "_col0",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "75876cc0a94705f6a627ccddee3d00f1970287b362c6f9b932dc7339eaa6bf9d",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 117.22200000076555,
+          "trino": 216.22949998709373
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            117.22200000076555,
+            117.10799997672439,
+            133.75320000341162
+          ],
+          "trino": [
+            287.40589998778887,
+            216.22949998709373,
+            199.27179999649525
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 2,
+        "tasks": 5,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled."
+    },
+    {
+      "run_id": "43b067a09adc",
+      "started_at_utc": "2027-01-01T06:38:25Z",
+      "finished_at_utc": "2027-01-01T06:40:29Z",
+      "state": "complete",
+      "query": {
+        "id": "count_distinct_user_id",
+        "kaveon_sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM Kaveon.usage.kaveon_events_enriched",
+        "trino_sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM lake.dist504m_43b067a09adc.events",
+        "rows": 1,
+        "schema": [
+          {
+            "name": "distinct_users",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "f5e2814bc2324fd65a3124ed5669c3acd88f798eee5058aedbf0dc9eda92c656",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 946.2585000146646,
+          "trino": 8350.640299991937
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            946.2585000146646,
+            819.562999997288,
+            990.686499979347
+          ],
+          "trino": [
+            8487.90849998477,
+            8350.640299991937,
+            8266.674100013915
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled."
+    },
+    {
+      "run_id": "90644013a9ee",
+      "started_at_utc": "2027-01-01T06:31:06Z",
+      "finished_at_utc": "2027-01-01T06:33:01Z",
+      "state": "complete",
+      "query": {
+        "id": "sum_by_surface",
+        "kaveon_sql": "SELECT surface, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "trino_sql": "SELECT surface, SUM(actions) AS a FROM lake.dist504m_90644013a9ee.events GROUP BY surface ORDER BY a DESC LIMIT 50",
+        "rows": 6,
+        "schema": [
+          {
+            "name": "surface",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+        "exact_result_and_schema_match": true,
+        "warm_median_ms": {
+          "kaveon": 937.8251000016462,
+          "trino": 1131.5509999985807
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            937.8251000016462,
+            914.7590999782551,
+            970.7685000030324
+          ],
+          "trino": [
+            1206.3016999745741,
+            1131.5509999985807,
+            1125.017200014554
+          ]
+        }
+      },
+      "source": {
+        "git_head": "6781d3e1332f1d7a46a77d1bc63b9cef9afbaf95",
+        "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+      },
+      "fixture": {
+        "delta_version": 1,
+        "active_files": 126,
+        "rows": 504000000,
+        "compressed_bytes": 6003049757,
+        "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+        "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+      },
+      "candidate": {
+        "kaveon_image": "kaveon-engine:trino-qual-6781d3e",
+        "kaveon_image_digest": "sha256:e8dc755312d7e3ec02073af28068803a7685e28fe51a0b2a4148af446667595d",
+        "trino_version": "483",
+        "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+      },
+      "resources": {
+        "kaveon_total_cpu": 8,
+        "kaveon_total_memory_bytes": 17179869184,
+        "trino_cpu": 8,
+        "trino_memory_bytes": 17179869184,
+        "fair_total_resource_comparison": true
+      },
+      "validation": {
+        "distributed_mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "exact_result_equality_all_samples": true
+      },
+      "cache_policy": "Engine result cache disabled. One initial run, 1 warmup runs, and 3 measured runs per engine. Host page-cache state is uncontrolled.",
+      "concurrency": {
+        "clients": 4,
+        "repetitions": 3,
+        "mode": "same query per client",
+        "kaveon_exact_requests": 12,
+        "trino_exact_requests": 12,
+        "kaveon_failures": 0,
+        "trino_failures": 0,
+        "kaveon_end_to_end_exact_qps": 1.1373601081445857,
+        "trino_end_to_end_exact_qps": 0.8367498177020013,
+        "kaveon_p95_ms": 3531.4677999995183,
+        "trino_p95_ms": 5023.104299994884
       }
     }
   ]
