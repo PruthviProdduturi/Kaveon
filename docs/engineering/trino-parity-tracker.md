@@ -459,14 +459,15 @@ default off; any future adaptive path needs cardinality-aware dispatch and its
 own exactness and concurrency qualification. See the
 [query-shape receipt](evidence/engine-504m-utf8view-query-shapes-2027-01-01.json).
 
-The two-text-key `SUM(BIGINT)` path now has a bounded fused route for pairs of
-Int32 dictionary keys whose code-domain product is at most 4,096. It maps a
-batch's repeated code pairs to group slots and keeps the general packed-key
-path for larger domains. Local tests cover NULL keys and values, dictionary
-codebook changes, and the large-domain fallback. This is an implementation
-candidate, not a measured speedup: the current Linux Docker image build could
-not fetch a crate because the crates.io TLS handshake failed, so the matched
-504M benchmark against Trino remains pending. No performance claim is made.
+The bounded two-text-key `SUM(BIGINT)` candidate was removed after a matched
+504M test found no meaningful improvement over the pre-change image. Candidate
+and baseline four-client Kaveon throughput were 0.08299 and 0.08266 exact QPS,
+with p95 48.56 s and 48.77 s. Both were exact 12/12; Kaveon remained behind
+Trino at 0.1125 QPS and 35.67 s p95. Serial medians were 11.79 s for the
+candidate and 11.99 s for baseline, within uncontrolled cache/run-order
+variation. The extra implementation complexity did not earn a measurable
+benefit, so the general packed-key path remains in use. See the
+[paired dictionary SUM receipt](evidence/engine-504m-paired-dictionary-sum-2027-01-01.json).
 
 | Capability | State | Current contract | Acceptance evidence still required |
 |---|---|---|---|

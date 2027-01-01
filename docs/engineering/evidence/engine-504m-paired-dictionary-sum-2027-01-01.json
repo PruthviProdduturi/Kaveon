@@ -1,0 +1,61 @@
+{
+  "date": "2027-01-01",
+  "scope": "Local matched-resource comparison of the bounded paired-dictionary SUM candidate against its pre-change image and Trino 483. Fixed 504M-row Delta snapshot; not cloud or broad engine qualification.",
+  "workload": {
+    "id": "sum_by_pair",
+    "sql": "SELECT country, industry, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+    "snapshot_rows": 504000000,
+    "snapshot_files": 126,
+    "delta_version": 1,
+    "manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c",
+    "result_rows": 50,
+    "exact_rows_and_schema": true
+  },
+  "method": {
+    "resource_budget_per_engine": "4 CPU / 8 GiB",
+    "kaveon_topology": "one coordinator and two workers",
+    "trino_version": "483",
+    "reader_cap": 4,
+    "local_parallelism": 2,
+    "delta_batch_rows": 32768,
+    "utf8_view": "on for both Kaveon images",
+    "result_cache": "disabled",
+    "serial": "one warmup and three measured repetitions",
+    "concurrency": "four same-query clients, three repetitions",
+    "page_cache": "shared host page cache; uncontrolled"
+  },
+  "images": {
+    "pre_change_kaveon": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+    "candidate_kaveon": "sha256:1e5987c02d637e16c5047fa8fdc38414300c169ee8fe547d50aebae775af52fd",
+    "trino_483": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "candidate_serial_median_ms": {
+    "kaveon": 11788.0,
+    "trino": 9139.6,
+    "kaveon_over_trino": 1.2898
+  },
+  "pre_change_serial_median_ms": {
+    "kaveon": 11985.6,
+    "trino": 9047.1,
+    "kaveon_over_trino": 1.3248
+  },
+  "candidate_concurrency": {
+    "kaveon": {"requests": 12, "exact": 12, "failures": 0, "pooled_exact_qps": 0.08299, "p95_ms": 48557.1},
+    "trino": {"requests": 12, "exact": 12, "failures": 0, "pooled_exact_qps": 0.11253, "p95_ms": 35674.8},
+    "median_response_throughput_ratio_kaveon_over_trino": 0.7368,
+    "median_p95_ratio_kaveon_over_trino": 1.3574
+  },
+  "pre_change_concurrency": {
+    "kaveon": {"requests": 12, "exact": 12, "failures": 0, "pooled_exact_qps": 0.08266, "p95_ms": 48770.9},
+    "trino": {"requests": 12, "exact": 12, "failures": 0, "pooled_exact_qps": 0.11271, "p95_ms": 35528.4},
+    "median_response_throughput_ratio_kaveon_over_trino": 0.7369,
+    "median_p95_ratio_kaveon_over_trino": 1.3570
+  },
+  "raw_reports": {
+    "candidate_local_ignored_path": "tmp/goal-pair-concurrency4-utf8view-pair-slot-2027-01-01/report.json",
+    "candidate_sha256": "fa6bf17ca7a43fbda076273381ecbaf9edbbddfee2fd508ed9d6b3284d6160dd",
+    "pre_change_local_ignored_path": "tmp/goal-pair-concurrency4-utf8view-baseline-2027-01-01/report.json",
+    "pre_change_sha256": "63c2cb97f574d4fc3d28e105d80607dceb3aaa0fffaf8a79c89f773fc1caf3c2"
+  },
+  "decision": "The two images are effectively tied in concurrent throughput and p95; the small serial difference is within uncontrolled host-cache/run-order variation. The new route did not demonstrate a meaningful improvement on its target workload. The candidate implementation was removed because the extra implementation complexity did not earn a measurable benefit. The general packed-key path remains in use. Both images matched all rows/schema and completed all 12 concurrent requests without failures."
+}
