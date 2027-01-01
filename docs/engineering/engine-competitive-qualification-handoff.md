@@ -51,6 +51,17 @@ Two reader-size checks did not improve this workload. With the same build and 4-
 
 One additional CPU-time diagnostic used the same six-row query, fixture, and 4-CPU/8-GiB limits, with full client fetch. Kaveon used 34.56 process CPU seconds over 17.95 wall seconds (about 1.93 average cores). Trino used 34.32 container CPU seconds over 8.74 wall seconds (about 3.93 average cores). The rows matched exactly. This is one diagnostic sample, not a repeated CPU benchmark; it indicates that total CPU work was similar while Trino used the available cores more fully. Together with the four observed Kaveon reader calls, this points the next investigation toward Kaveon's scan/aggregate scheduling and pipeline overlap. It does not establish a cause or an optimization yet. The Kaveon process was stopped after the diagnostic.
 
+### Round-robin partial dispatch screening — 2026-12-31
+
+The per-thread profile showed the Kaveon query caller accounting for about 15.9 CPU seconds. `ParallelPartials` was hashing and taking each input batch on that caller before the grouped aggregate workers could consume it. Expanded the existing opt-in `KAVEON_PARTIAL_ROUND_ROBIN=1` path to allow one-key, non-distinct integer `COUNT`/`SUM`; partial states are merged by the final aggregate, so the worker inputs need not have disjoint keys. Floating-point sums and order-sensitive aggregates retain the existing dispatch path. No default changed. The comparison used the same newly built Kaveon binary and the same physical Parquet file (Trino's fixture file was a hard link to Kaveon's source), full six-row fetch, 4-CPU/8-GiB limits, and two warmups per engine. Candidate and control were separate three-round blocks because the setting is process-scoped; all results and schemas matched Trino each time.
+
+| Setting | Kaveon samples | Kaveon median | Trino samples | Trino median |
+|---|---|---:|---|---:|
+| `KAVEON_PARTIAL_ROUND_ROBIN=1` | 14.668, 14.388, 14.701 s | 14.668 s | 9.504, 9.457, 9.527 s | 9.504 s |
+| Unset (control) | 16.680, 15.958, 15.944 s | 15.958 s | 8.768, 9.144, 9.455 s | 9.144 s |
+
+The candidate reduced Kaveon's median wall time by about 8% relative to this short control block, while remaining about 1.54× slower than Trino in its own block. Process CPU samples were 26.56, 26.08, and 27.34 s for the candidate and 39.89, 40.19, and 40.38 s for the control. This supports keeping the setting as an opt-in screening control; it is not enough evidence to enable it by default or call the scan competitive. The setting may increase duplicate partial groups for high-cardinality keys, so broader cardinality, float exactness, spill, and mixed-load qualification is still required.
+
 ### Replay on a new machine
 
 Follow the [SQL harness setup](../../benchmarks/sql/README.md) to start the local servers. From the repository root, supply the two local endpoints and the path to the exact server binary in the environment variables below. The known-gaps file is metadata and the T-SQL bit tests use a separate dialect.

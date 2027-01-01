@@ -15,7 +15,7 @@
 //! gave memory up since the attempt. No thread waits with a lock held.
 use crate::{
     aggregate::{
-        AggExpr, HashAggregate, aggregate_output_types, exchanged_group_key_type,
+        AggExpr, AggFunc, HashAggregate, aggregate_output_types, exchanged_group_key_type,
         grouped_aggregate_states_to_schema_batch,
     },
     distinct::DistinctOperator,
@@ -666,6 +666,36 @@ impl SourcePartitioner {
     }
 }
 
+/// Round-robin slices can change the input order seen by a partial aggregate.
+/// Keep the newly enabled one-key path to mergeable integer COUNT/SUM states;
+/// floating-point sums and order-sensitive aggregates stay on their existing
+/// dispatch path even when the opt-in setting is present.
+fn one_key_integer_count_sum_is_exact(aggregates: &[AggExpr], schema: &SchemaRef) -> bool {
+    !aggregates.is_empty()
+        && aggregates.iter().all(|aggregate| match aggregate.func {
+            AggFunc::Count => !aggregate.distinct,
+            AggFunc::Sum => {
+                !aggregate.distinct
+                    && schema
+                        .field_with_name(&aggregate.column)
+                        .is_ok_and(|field| {
+                            matches!(
+                                field.data_type(),
+                                DataType::Int8
+                                    | DataType::Int16
+                                    | DataType::Int32
+                                    | DataType::Int64
+                                    | DataType::UInt8
+                                    | DataType::UInt16
+                                    | DataType::UInt32
+                                    | DataType::UInt64
+                            )
+                        })
+            }
+            _ => false,
+        })
+}
+
 impl ParallelPartials {
     /// Grouped partial aggregation: every thread produces the typed partial
     /// batch the final merger takes.
@@ -695,6 +725,9 @@ impl ParallelPartials {
             aggregates.clone(),
         )?;
         let thread_groups = groups.clone();
+        let round_robin_safe = groups.len() >= 2
+            || (groups.len() == 1
+                && one_key_integer_count_sum_is_exact(&aggregates, source.schema()));
         let operator: ThreadOperator = Arc::new(move |source, pool, context| {
             partial_aggregate_operator(
                 source,
@@ -705,10 +738,9 @@ impl ParallelPartials {
             )
         });
         // Partial states are merged by the final stage, so local lanes do
-        // not need disjoint keys.  For the high-cardinality multi-key shape,
-        // optional round-robin slices avoid hashing and taking every input
-        // column before the partial aggregate sees it.
-        let dispatch = if groups.len() >= 2
+        // not need disjoint keys. Optional round-robin slices avoid hashing
+        // and taking every input column before the partial aggregate sees it.
+        let dispatch = if round_robin_safe
             && matches!(
                 std::env::var("KAVEON_PARTIAL_ROUND_ROBIN").as_deref(),
                 Ok("1") | Ok("true") | Ok("on")
@@ -2103,6 +2135,33 @@ mod tests {
         datatypes::{DataType, Field, Int32Type, Schema},
     };
     use std::collections::VecDeque;
+
+    #[test]
+    fn one_key_round_robin_only_accepts_integer_count_and_sum() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("region", DataType::Utf8, true),
+            Field::new("actions", DataType::Int64, true),
+            Field::new("ratio", DataType::Float64, true),
+        ]));
+        let integer_count_sum = vec![
+            AggExpr::new(AggFunc::Count, "*"),
+            AggExpr::new(AggFunc::Sum, "actions"),
+        ];
+        assert!(one_key_integer_count_sum_is_exact(
+            &integer_count_sum,
+            &schema
+        ));
+
+        let floating_sum = vec![AggExpr::new(AggFunc::Sum, "ratio")];
+        assert!(!one_key_integer_count_sum_is_exact(&floating_sum, &schema));
+
+        let order_sensitive = vec![AggExpr::new(AggFunc::Avg, "actions")];
+        assert!(!one_key_integer_count_sum_is_exact(
+            &order_sensitive,
+            &schema
+        ));
+    }
+
     struct Input {
         schema: SchemaRef,
         batches: VecDeque<RecordBatch>,
