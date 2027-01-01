@@ -1,0 +1,22 @@
+[
+  {
+    "name": "current_date signature and stability",
+    "sql": "SELECT typeof(current_date) AS type_ok, current_date IS NOT NULL AS present, current_date = current_date AS stable"
+  },
+  {
+    "name": "now signature and statement stability",
+    "sql": "SELECT typeof(now()) AS type_ok, now() IS NOT NULL AS present, now() = now() AS stable, now() = current_timestamp AS same_statement_clock"
+  },
+  {
+    "name": "clock date agreement",
+    "sql": "SELECT CAST(now() AS DATE) = current_date AS same_date"
+  },
+  {
+    "name": "current_date signature schema",
+    "sql": "SELECT current_date AS probe WHERE false"
+  },
+  {
+    "name": "now signature schema",
+    "sql": "SELECT now() AS probe WHERE false"
+  }
+]
