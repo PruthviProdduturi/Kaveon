@@ -1,6 +1,7 @@
 """Local nondeterministic checks. These never contribute to exact row parity."""
 import argparse
 import json
+import os
 from pathlib import Path
 
 if __package__:
@@ -33,29 +34,70 @@ def valid(result, kind, low, high):
             and len({row[0] for row in rows}) > 1)
 
 
+def failure_reason(result, kind, low, high):
+    """Return a sanitized reason when a random-value contract does not hold."""
+    for key in ("error", "client_http_error", "client_protocol_error", "client_failure"):
+        if key in result:
+            error = result[key]
+            if isinstance(error, dict):
+                name = error.get("name", key)
+                status = error.get("status")
+                code = error.get("code")
+                suffix = f" HTTP {status}" if status is not None else ""
+                suffix += f" code {code}" if code is not None else ""
+                return f"{name}{suffix}"
+            return key
+    if valid(result, kind, low, high):
+        return None
+    columns = result.get("columns", [])
+    rows = result.get("rows", [])
+    if len(columns) != 1:
+        return f"expected one result column, received {len(columns)}"
+    if columns[0].get("type") != kind:
+        return f"expected {kind} result type, received {columns[0].get('type')}"
+    if len(rows) != COUNT:
+        return f"expected {COUNT} rows, received {len(rows)}"
+    if any(len(row) != 1 or type(row[0]) is not (float if kind == "double" else int)
+           or not low <= row[0] < high for row in rows):
+        return f"value outside expected [{low}, {high}) contract"
+    return "sample did not contain more than one distinct value"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kaveon", required=True, type=compare.local_endpoint)
     parser.add_argument("--trino", required=True, type=compare.local_endpoint)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
     args = parser.parse_args()
+    token = os.environ.get(args.kaveon_token_env)
     version = compare.verify_reference_version(args.trino)
     catalog = compare.run_query(args.trino, "SHOW FUNCTIONS", kaveon=False)
     found = {tuple(row[:3]) for row in catalog["rows"] if row[0] in ("rand", "random")}
     if found != {signature for signature, *_ in probes()}:
         raise ValueError("Reference overloads changed")
     checks = {}
+    failures = {}
     values = ",".join(f"({i})" for i in range(COUNT))
     for (name, kind, inputs), expr, low, high in probes():
         sql = f"SELECT {expr} AS probe FROM (VALUES {values}) AS t(k)"
         ref = compare.run_query(args.trino, sql, kaveon=False)
-        actual = compare.run_query(args.kaveon, sql, kaveon=True)
-        checks[f"{name}({inputs}) -> {kind}"] = (
+        actual = compare.run_query(args.kaveon, sql, kaveon=True, token=token)
+        signature = f"{name}({inputs}) -> {kind}"
+        checks[signature] = (
             valid(ref, kind, low, high) and valid(actual, kind, low, high)
             and ref["columns"] == actual["columns"])
-    report = {"reference": version, "samples_per_signature": COUNT, "invariants": checks}
+        if not checks[signature]:
+            failures[signature] = {
+                "reference": failure_reason(ref, kind, low, high),
+                "kaveon": failure_reason(actual, kind, low, high),
+            }
+    report = {"reference": version, "samples_per_signature": COUNT,
+              "invariants": checks, "failures": failures}
     args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"{sum(checks.values())}/{len(checks)} random contracts passed")
+    for signature, reasons in failures.items():
+        print(f"FAIL {signature}: Trino: {reasons['reference']}; Kaveon: {reasons['kaveon']}")
     return int(not all(checks.values()))
 
 

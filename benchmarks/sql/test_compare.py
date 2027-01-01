@@ -292,6 +292,57 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertEqual(captured["catalog"], "KaveonDB")
         self.assertEqual(captured["schema"], "system")
 
+    def test_loopback_bearer_token_uses_local_http_transport(self):
+        captured = {}
+
+        class Cursor:
+            _query = type("Query", (), {"columns": []})()
+
+            def execute(self, _sql):
+                return None
+
+            def fetchall(self):
+                return []
+
+            def close(self):
+                return None
+
+        class Connection:
+            def cursor(self):
+                return Cursor()
+
+            def close(self):
+                return None
+
+        transport = mock.Mock()
+        transport.headers = {}
+
+        def fake_connect(**options):
+            captured.update(options)
+            return Connection()
+
+        with mock.patch.object(parity, "connect", side_effect=fake_connect):
+            parity.run_query(
+                parity.local_endpoint("http://127.0.0.1:18081"),
+                "SELECT 1",
+                kaveon=True,
+                token="local-test-token",
+                transport=transport,
+            )
+
+        self.assertEqual(transport.headers["Authorization"], "Bearer local-test-token")
+        self.assertIs(captured["http_session"], transport)
+        self.assertNotIn("auth", captured)
+
+    def test_bearer_token_is_not_sent_over_non_loopback_http(self):
+        with self.assertRaisesRegex(ValueError, "limited to loopback"):
+            parity.run_query(
+                urlsplit("http://example.invalid:8081"),
+                "SELECT 1",
+                kaveon=True,
+                token="local-test-token",
+            )
+
     def test_frozen_fixture_has_unique_read_only_cases(self):
         cases = parity.load_cases()
         self.assertGreaterEqual(len(cases), 12)

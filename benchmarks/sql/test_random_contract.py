@@ -1,9 +1,9 @@
 import unittest
 
 if __package__:
-    from .random_contract import COUNT, valid
+    from .random_contract import COUNT, failure_reason, valid
 else:
-    from random_contract import COUNT, valid
+    from random_contract import COUNT, failure_reason, valid
 
 
 class RandomContractTests(unittest.TestCase):
@@ -19,3 +19,15 @@ class RandomContractTests(unittest.TestCase):
         self.assertFalse(check(draws[:-1]))
         self.assertFalse(check([0] * COUNT))
         self.assertFalse(valid({"error": {}}, "integer", -2, 2))
+
+    def test_failure_reason_reports_http_and_type_errors_without_payloads(self):
+        self.assertEqual(
+            failure_reason({"client_http_error": {"name": "HttpError", "status": 401}},
+                           "double", 0, 1),
+            "HttpError HTTP 401",
+        )
+        self.assertEqual(
+            failure_reason({"columns": [{"type": "varchar"}], "rows": [["x"]]},
+                           "double", 0, 1),
+            "expected double result type, received varchar",
+        )

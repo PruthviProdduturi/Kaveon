@@ -190,7 +190,22 @@ def run_query(origin, sql, *, kaveon, token=None, ordered=True, catalog=None, sc
         if schema:
             options["schema"] = schema
         if token:
-            options["auth"] = JWTAuthentication(token)
+            if scheme == "https":
+                options["auth"] = JWTAuthentication(token)
+            else:
+                # JWTAuthentication refuses HTTP even for the harness's
+                # loopback-only development endpoint. Send the same bearer
+                # credential through the pinned local transport. Enforce the
+                # loopback boundary here too for direct run_query() callers.
+                try:
+                    loopback = host.lower() == "localhost" or ipaddress.ip_address(host).is_loopback
+                except ValueError:
+                    loopback = False
+                if not loopback:
+                    raise ValueError("Bearer credentials over HTTP are limited to loopback endpoints")
+                local_transport = transport if transport is not None else requests.Session()
+                local_transport.headers["Authorization"] = f"Bearer {token}"
+                options["http_session"] = local_transport
     # Connection.close closes its underlying requests.Session. Batch transports
     # belong to run_batch and must survive individual autocommit statements.
     if transport is not None:
