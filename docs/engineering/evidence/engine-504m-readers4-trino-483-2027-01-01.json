@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta reader-count experiment, readers=4 versus Trino 483",
+  "qualified_at_utc": "2027-01-01",
+  "scope": "Local Docker only. Delta v1, one serial warm query and one deterministic four-query concurrency profile. Shared host page-cache state is uncontrolled; no broad superiority claim follows.",
+  "source": {
+    "git_head": "d0ee71bcc058f9b5ca76afc8eff3bd2daa493195",
+    "worktree_clean_at_run": true,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "configuration": {
+    "kaveon_image": "kaveon-engine:trino-type-mismatch-fix-dc63d4d88",
+    "trino_version": "483",
+    "kaveon_topology": "one coordinator and two workers",
+    "total_cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "storage": "same temporary Docker volume; result cache disabled",
+    "delta_batch_rows": 32768,
+    "local_delta_parallel_readers": 4,
+    "warmups": 1,
+    "measured_repetitions": 3
+  },
+  "single_query": {
+    "query_id": "sum_by_surface",
+    "exact_results_and_schemas": true,
+    "kaveon_warm_median_ms": 1443.9225,
+    "trino_warm_median_ms": 1381.0177,
+    "kaveon_over_trino_latency_ratio": 1.04555
+  },
+  "mixed_concurrency": {
+    "concurrency": 4,
+    "repetitions": 3,
+    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "requests_per_engine": 12,
+    "exact_results_and_schemas": true,
+    "failures_or_mismatches": 0,
+    "kaveon_end_to_end_exact_qps": 0.47509368,
+    "trino_end_to_end_exact_qps": 0.31758979,
+    "pooled_end_to_end_exact_throughput_ratio": 1.49656,
+    "kaveon_p95_ms": 8541.4038,
+    "trino_p95_ms": 13197.3264,
+    "pooled_p95_latency_ratio": 0.6472
+  },
+  "conclusion": "Four readers preserved exact results and improved mixed-load throughput over the measured Trino run, but did not improve over the previously recorded two-reader mixed-load result (0.479227 exact QPS). The serial warm median was 4.6% slower than Trino. This evidence does not justify changing the runtime default or claiming a general win.",
+  "raw_report": {
+    "local_ignored_path": "tmp/goal-mixed-four-shape-504m-readers4-2027-01-01/report.json",
+    "sha256": "0123192a0ce66c90698180382524170842e1da295d97ac28ed84db151e964aa6",
+    "checked_in": false
+  }
+}
