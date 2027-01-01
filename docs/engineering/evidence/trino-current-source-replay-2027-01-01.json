@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "qualified_at_utc": "2027-01-01T23:36:00Z",
+  "scope": "Local loopback SQL and function differential against Trino 483 using a release binary built from the current pushed source. Correctness replay only; not a complete compatibility, performance, reliability, cloud, or superiority claim.",
+  "source_commit": "d70b355bedec3c10ee7834f68eaf6a474b401584",
+  "kaveon_release_binary_sha256": "4dab82a581159f5c076ed29fc5dcb456c5b955980a445b8f0525fd6c7be7867e",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client_version": "0.339.0",
+  "fixture_manifest_sha256": "3b9390c7f98241770aa0c43c14b1d5c93a18203cd1857604b31a9fa727228056",
+  "populated_fixture_files": 138,
+  "fixture_cases_per_round": 5251,
+  "rounds": 3,
+  "clients": 8,
+  "comparisons": {
+    "exact": 15675,
+    "declared_extensions": 45,
+    "unexpected_mismatch_comparisons": 33,
+    "total": 15753
+  },
+  "distinct_unexpected_mismatch_cases": 11,
+  "remaining_mismatch_classes": {
+    "malformed_input_error_behavior": {
+      "cases_per_round": 10,
+      "comparisons": 30,
+      "families": {
+        "UTF-8 decode": 1,
+        "IP network parsing": 3,
+        "encoded polyline parsing": 6
+      },
+      "observed_difference": "Trino 483 returns GENERIC_INTERNAL_ERROR; Kaveon returns INVALID_FUNCTION_ARGUMENT."
+    },
+    "geography_precision": {
+      "cases_per_round": 1,
+      "comparisons": 3,
+      "batch": "987654/6",
+      "observed_difference": "The existing one-ULP result difference remains; independent high-precision analysis records Kaveon's value as correctly rounded for this fixture."
+    }
+  },
+  "signature_coverage": {
+    "exact": 701,
+    "contracted": 22,
+    "failed": 0,
+    "unprobed": 85
+  },
+  "raw_report_local_ignored_path": "tmp/full-sql-current-d70b355be-20270101/report.json",
+  "raw_report_sha256": "664365e96ab13472595d0964074bcd3a3f9ba297894c4d181add6f4a52e70955"
+}

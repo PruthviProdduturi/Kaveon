@@ -431,6 +431,15 @@ loopback evidence. See the [competitive qualification handoff](engine-competitiv
 [SQL differential receipt](evidence/engine-sql-trino-483-2027-01-01.json), and
 [post-fix signature replay](evidence/trino-arithmetic-type-mismatch-fix-2027-01-01.json).
 
+A fresh three-round replay of the full corpus was built from current pushed
+source commit `d70b355b`. It reconfirmed 15,675 exact comparisons, 45 declared
+extensions, 33 unexpected mismatch comparisons across 11 cases, and 85
+unprobed signatures. The remaining 10 error cases are invalid UTF-8, IP
+network, and encoded-polyline inputs where Trino 483 returns a generic internal
+error and Kaveon returns a typed argument error; the eleventh is the recorded
+geography precision divergence. This current-source run is retained in the
+[current-source replay receipt](evidence/trino-current-source-replay-2027-01-01.json).
+
 The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
 batches, mmap, and two or four scan partitions per worker each regressed the
 measured warm median on `sum_by_surface`. The exact output remained stable.
