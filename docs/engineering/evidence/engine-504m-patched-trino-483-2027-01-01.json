@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "title": "Patched-source distributed 504M mixed-load comparison against Trino 483",
+  "qualified_at_utc": "2027-01-01",
+  "scope": "Local Docker comparison only. One Delta v1 snapshot, one serial query, and one four-query concurrency profile. Shared host page-cache state is uncontrolled; this is not general engine-superiority evidence.",
+  "source": {
+    "harness_git_head": "9652eea844dc5932320da9027bd2c3fe571ea063",
+    "worktree_clean": true,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "kaveon_image_source_commit": "dc63d4d88"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "engines": {
+    "kaveon": {
+      "image": "kaveon-engine:trino-type-mismatch-fix-dc63d4d88",
+      "image_id": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+      "topology": "one coordinator and two workers"
+    },
+    "trino": {
+      "version": "483",
+      "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+      "topology": "one node"
+    }
+  },
+  "resources": {
+    "matched_total_cpu_cores_per_engine": 4,
+    "matched_total_memory_bytes_per_engine": 8589934592,
+    "same_temporary_docker_volume": true,
+    "result_cache": "disabled",
+    "host_page_cache": "shared and uncontrolled"
+  },
+  "single_query": {
+    "query_id": "sum_by_surface",
+    "warmups_per_engine": 1,
+    "measured_repetitions_per_engine": 3,
+    "exact_results_and_schemas": true,
+    "kaveon_warm_median_ms": 1485.447,
+    "trino_warm_median_ms": 1384.6369,
+    "kaveon_over_trino_latency_ratio": 1.07280616
+  },
+  "mixed_concurrency": {
+    "concurrency": 4,
+    "repetitions": 3,
+    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "requests_per_engine": 12,
+    "exact_results_and_schemas": true,
+    "failures_or_mismatches": 0,
+    "kaveon_end_to_end_exact_qps": 0.47922712,
+    "trino_end_to_end_exact_qps": 0.31694014,
+    "pooled_end_to_end_exact_throughput_ratio": 1.512,
+    "kaveon_p95_ms": 8349.792,
+    "trino_p95_ms": 12847.804,
+    "pooled_p95_latency_ratio": 0.6503
+  },
+  "raw_report": {
+    "local_ignored_path": "tmp/goal-mixed-four-shape-504m-patched-2027-01-01/report.json",
+    "sha256": "74b1aa5c5e0a85c9571b671c9bb7310ca75f8436e592302531d17a400d61c7f5",
+    "checked_in": false
+  }
+}
