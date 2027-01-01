@@ -277,5 +277,25 @@
       "expected_json_null_contract_matches": true,
       "raw_report_local_only": "tmp/json-negative-index-extension-replay-20270101.json"
     }
+  },
+  "geography_precision_followup": {
+    "scope": "Independent high-precision mathematical check of the one exact-output mismatch at seed 987654, batch 6, row 30. This does not make the Trino comparison exact.",
+    "input_double_values": {
+      "latitude1": -85.5648,
+      "longitude1": -48.414,
+      "latitude2": 21.0056,
+      "longitude2": -155.2275
+    },
+    "method": "Evaluate exact binary64 input values as high-precision decimals, then compute spherical distance with radius 6371.01 km using both cross/dot/atan2 and haversine/atan2 formulations. Sine, cosine and atan use 140-digit Decimal series/range reduction; PI is retained to 132 decimal digits.",
+    "independent_formulas_agree_within_km": "1.3520073002e-125",
+    "high_precision_distance_km": "12479.030197233321820217737880614685162100580434140781402211102114142859331272421566066632047586844027548958033907725276522104944751882470993",
+    "nearest_binary64": "12479.030197233322",
+    "kaveon_km_result": "12479.030197233322",
+    "trino_483_km_result": "12479.030197233324",
+    "absolute_error_km": {
+      "kaveon": "5.652749863532470806631830434140781402211102114142859331272421566066632047586844027548958033907725276522104944751882470993e-15",
+      "trino_483": "1.813336653682324005023446294565859218597788897885857140668727578433933367952413155972451041966092274723477895055248117529007e-12"
+    },
+    "conclusion": "Kaveon returns the correctly rounded binary64 value for this input; Trino is about 321 times farther from the high-precision result. Preserve this as a numeric compatibility divergence with stronger mathematical accuracy, not as a Kaveon correctness defect or an exact Trino match."
   }
 }
