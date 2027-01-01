@@ -2,6 +2,8 @@
 
 - **504M worker-loss recovery — January 1, 2027 local.** After fixing the qualification runner so its statement POST uses the full query timeout independently of the 60-second live-query discovery window, three consecutive runs on a pinned current-source image completed the grouped 504M Delta query after `worker-1` was stopped. Every result and schema matched exactly (50 rows); stage 0 partition 0 retried once on `worker-2`; the restarted cluster returned both workers healthy; exchange activity was observed and no exchange/spill files remained. Receipt: `docs/engineering/evidence/worker-loss-504m-current-source-2027-01-01.json`. This is repeated local fault-injection evidence, not broad endurance or production reliability qualification.
 
+- **Full Trino SQL replay — January 1, 2027 local.** Three rounds against local Trino 483 compared 859 deterministic cases per round (2,577 comparisons): 2,574 exact and three mismatches. The same single case failed each round: `SELECT 1 + 'text' AS value`; Trino returned `TYPE_MISMATCH` / `USER_ERROR` / 58 while Kaveon returned `GENERIC_INTERNAL_ERROR` / `INTERNAL_ERROR` / 65536. Signature probes reported 701 exact examples, 22 contracted invariants, zero failed probes, and 85 unprobed signatures. This is a bounded local replay, not 100% SQL compatibility. Compact receipt: `docs/engineering/evidence/trino-sql-full-replay-current-source-2027-01-01.json`; raw report remains local under ignored `tmp/`.
+
 Updated January 1, 2027
 
 ## Resume from dev

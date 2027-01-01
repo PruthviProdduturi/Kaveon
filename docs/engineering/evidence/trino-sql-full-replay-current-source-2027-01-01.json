@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "title": "Current-source Trino SQL differential replay",
+  "date": "2027-01-01",
+  "scope": "Local differential correctness only; not broad SQL compatibility, performance, reliability, or cloud qualification.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483"
+  },
+  "kaveon": {
+    "image_id": "sha256:17f4b6a9ce35afe0ffa4b2ddefc43066037d0aa5f1a2a5078b6072a2c53f4edd",
+    "endpoint": "http://127.0.0.1:18087"
+  },
+  "harness": {
+    "commit": "d6839bab0f8df89c614b994648a12a2691289035",
+    "fixture_manifest_sha256": "15a5f8ad5f03b7f7f82d25e16aadbb0f97b78016b79882c9d393f4b7e96ad4a1",
+    "clients": 1,
+    "rounds": 3,
+    "comparisons": 2577,
+    "exact": 2574,
+    "declared_extensions": 0,
+    "mismatches": 3
+  },
+  "mismatch": {
+    "distinct_cases": 1,
+    "repeated_each_round": true,
+    "name": "operator type mismatch error",
+    "sql": "SELECT 1 + 'text' AS value",
+    "trino_error": {
+      "name": "TYPE_MISMATCH",
+      "type": "USER_ERROR",
+      "code": 58
+    },
+    "kaveon_error": {
+      "name": "GENERIC_INTERNAL_ERROR",
+      "type": "INTERNAL_ERROR",
+      "code": 65536
+    }
+  },
+  "signature_coverage": {
+    "exact_examples": 701,
+    "contracted_invariants": 22,
+    "failed": 0,
+    "unprobed": 85
+  },
+  "raw_report": {
+    "local_ignored_path": "tmp/full-sql-current-source-2027-01-01-3rounds.json",
+    "sha256": "de97301a96fd80bc49a8d4c336691bf1e0fb570cd100bab606a6c702e0770c06",
+    "checked_in": false
+  }
+}
