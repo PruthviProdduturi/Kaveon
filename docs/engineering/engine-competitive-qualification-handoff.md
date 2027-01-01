@@ -12,6 +12,21 @@ Use the personal repository and local Docker. The active comparison is Trino 483
 - **Delta.** Snapshot 1 is the second table commit. The personal storage inventory recorded 17 Delta tables and 142 active files with none missing. Recheck current manifests on the target installation. Reader protocol 3 support is limited to the [documented subset](../engine/storage-and-catalogs.md#delta-table-versions).
 - **Performance.** PR #155 ran the 504M grouped checksum with 2 and 4 workers, matching aggregate limits at 4 CPU / 8 GiB and 8 CPU / 16 GiB respectively. Both configurations passed all 12 mixed requests with exact schemas and rows. At four workers Kaveon and Trino handled 1.93 and 1.14 queries/s respectively. Warm medians were 1.029 and 1.042 seconds. Guest-cache-evicted medians were 1.096 and 0.984 seconds. Repeat cold reads, concurrency, spill, worker loss and resource-cost measurements before generalizing.
 
+### Current merged-build distributed comparison — January 1, 2027 UTC
+
+Ran the exact `sum_by_surface` query through Kaveon's distributed coordinator and two workers, against Trino 483, on the same 504,000,000-row Delta v1 snapshot (126 active Parquet files). Both read the same temporary Docker named volume and file set. Kaveon and Trino had equal aggregate limits of 4 CPU / 8 GiB; Kaveon's coordinator used 1 CPU / 2 GiB and each worker 1.5 CPU / 3 GiB. Kaveon image was built from merged commit `cbc0cf91dbd553aa1fe266b9c66e34173a0676a6`; Trino image digest was `sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534`.
+
+| Run | Kaveon warm median | Trino 483 warm median | Correctness | Result |
+|---|---:|---:|---|---|
+| Default distributed scan | 2.024 s | 1.469 s | Exact rows and schema in all samples | Kaveon 1.38× slower |
+| 4 scan partitions per worker, 4 local readers | 1.800 s | 1.519 s | Exact rows and schema in all samples | Kaveon 1.18× slower |
+| Same plus projected read-ahead | 1.772 s | 1.458 s | Exact rows and schema in all samples | Kaveon 1.21× slower |
+| Four concurrent clients, mixed `sum_by_surface`, `sum_by_country`, `sum_by_pair` | 0.333 exact QPS | 0.247 exact QPS | 12/12 exact requests per engine; no failures | Kaveon 1.27× pooled exact QPS; pooled p95 14.37 s vs 21.31 s |
+
+The concurrency result is one mixed-load run with three batches, four clients per batch, after serial warmups. Query order was rotated and engine order alternated. It is a narrow concurrency win on this workload; it does not cancel the slower serial median or establish an engine-wide win. The host page cache was shared and uncontrolled. Cold-cache, spill, worker-loss, federation, and end-to-end client latency are not covered by this run. Memory mapping regressed the serial median to 1.858 s, and eight scan partitions regressed it to 2.468 s, so neither is a current tuning candidate. Raw receipts remain in ignored local `engine/audit/` and are not part of the repository.
+
+The comparison does not close the compatibility gate: the current function-signature audit has 692 exact overload probes and 22 invariant-contract signatures out of 808, with 94 signatures still unprobed and identified as missing implementation families. The broader exact corpus remains 15,633/15,693, including three repeated one-ULP geography differences. Live SQL Server/T-SQL differential results and broader reliability qualification are also outstanding. Do not call SQL coverage complete or claim overall Trino superiority.
+
 ### 504M single-node follow-up — 2026-12-31
 
 This is a separate warm-cache, single-node comparison on the same 6,428,640,299-byte Parquet file (504,000,000 rows). Kaveon was built from source commit `14454b25ffcc6ff282179c640093e4bbf0b7ad05`; Trino was pinned to 483, image digest `sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534`. Both were limited to 4 CPUs and 8 GiB. Kaveon's temporary coordinator ran on the host with affinity to four logical CPUs and an 8 GiB process cap; Trino ran in the pinned container. Both clients fetched the complete result. Kaveon sent `result_cache=false` and `use_statistics=false` on every statement. The engines ran in alternating order after two or three warmups per query, with five timed rounds. Host and Docker cache layers were not controlled and may differ; cold-cache behavior was not measured.
