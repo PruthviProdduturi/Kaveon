@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "title": "Current-source Trino Python DB-API client result contract",
+  "started_at_utc": "2027-01-01T11:22:04.749273Z",
+  "completed_at_utc": "2027-01-01T11:22:11Z",
+  "scope": "Local loopback client contract only. This does not qualify distributed execution, query performance, cloud deployment, JDBC, or ODBC.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client": {
+    "implementation": "stock Trino Python DB-API client",
+    "version": "0.339.0",
+    "python_version": "3.11.9"
+  },
+  "kaveon": {
+    "engine_source_commit": "8572c468617358ae986463a6bfb60a4f4199450a",
+    "image_id": "sha256:17f4b6a9ce35afe0ffa4b2ddefc43066037d0aa5f1a2a5078b6072a2c53f4edd",
+    "server_binary_sha256": "c62bd327d4da82985b68d12bb9be49d74fe180ff886c1d5f7b52953b0724d08f",
+    "topology": "one local coordinator; no workers",
+    "http_boundary": "explicit insecure-development mode, published to loopback only",
+    "client_result_origin": "http://127.0.0.1:18086"
+  },
+  "harness": {
+    "git_commit": "526595427a2ec94791832abc1f96476182f01c8c",
+    "worktree_clean": true,
+    "fixture_sha256": "de88ba2065a0ce23766ca2a0972e195a2bfe09ebb1f4ff80ca3bb18197ddf73a",
+    "cases": 101,
+    "passed": 101,
+    "failed": 0
+  },
+  "raw_report": {
+    "local_ignored_path": "tmp/current-source-trino-client-contract/report.json",
+    "sha256": "7b9f41dde20de224b5767a99bbc33765c4e618a317f39b43ebcd1e3d23d15146",
+    "checked_in": false
+  }
+}
