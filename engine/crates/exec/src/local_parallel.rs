@@ -705,10 +705,9 @@ impl ParallelPartials {
             )
         });
         // Partial states are merged by the final stage, so local lanes do
-        // not need disjoint keys.  For the high-cardinality multi-key shape,
-        // optional round-robin slices avoid hashing and taking every input
-        // column before the partial aggregate sees it.
-        let dispatch = if groups.len() >= 2
+        // not need disjoint keys. Optional round-robin slices avoid hashing
+        // and taking every input column before the partial aggregate sees it.
+        let dispatch = if !groups.is_empty()
             && matches!(
                 std::env::var("KAVEON_PARTIAL_ROUND_ROBIN").as_deref(),
                 Ok("1") | Ok("true") | Ok("on")
