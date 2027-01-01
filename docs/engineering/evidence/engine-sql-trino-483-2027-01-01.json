@@ -34,6 +34,17 @@
       "current_differences": 0
     }
   },
+  "geography_linux_runtime_validation": {
+    "source_commit": "971ecfa9d6692695751011b4859fd5b23f8aed53",
+    "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "current_source_kaveon_image_id": "sha256:7a31dc7ebc19f76a7021de2d7f19462f453e4ddb1a1efa4f4194e8dedc41d854",
+    "current_source_kaveon_binary_sha256": "7174607c97bb507d0d63cf346df5860339240be59d51da644fab1cf70f674d0c",
+    "isolation_comparisons_passed": 0,
+    "isolation_comparisons_total": 1,
+    "result": "The existing geography precision mismatch reproduces in a current-source Linux image. Native Rust trig and portable libm trig candidates leave the result unchanged; neither candidate was retained.",
+    "intermediate_finding": "Radian conversions and the other base trigonometric values match. Trino and Kaveon differ by one ULP at sin(latitude2); the derived dot product and angle also differ.",
+    "source_changes_retained": false
+  },
   "signature_coverage": {
     "exact": 701,
     "contracted": 22,
