@@ -2323,12 +2323,8 @@ pub(crate) fn compile_final_aggregate_parallel(
     // states. Keep an explicit opt-out for staged rollback and comparison;
     // `off` restores the Arrow fallback and malformed values fail closed.
     let direct_grouped_exchange = match std::env::var("KAVEON_DIRECT_GROUPED_EXCHANGE") {
-        Ok(value) if matches!(value.as_str(), "off" | "0" | "false") => false,
-        Ok(value) if matches!(value.as_str(), "on" | "1" | "true") => true,
-        Ok(_) => {
-            return Err(exec_err("KAVEON_DIRECT_GROUPED_EXCHANGE must be on or off"));
-        }
-        Err(std::env::VarError::NotPresent) => true,
+        Ok(value) => parse_direct_grouped_exchange(Some(&value))?,
+        Err(std::env::VarError::NotPresent) => parse_direct_grouped_exchange(None)?,
         Err(_) => {
             return Err(exec_err(
                 "KAVEON_DIRECT_GROUPED_EXCHANGE must contain valid Unicode",
@@ -3303,6 +3299,27 @@ fn exec_err(message: impl Into<String>) -> KaveonError {
     KaveonError::Execution(message.into())
 }
 
+fn parse_direct_grouped_exchange(value: Option<&str>) -> Result<bool> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        // Container manifests commonly render an unset optional variable as
+        // an empty string. Keep the documented default in that case.
+        return Ok(true);
+    };
+    if ["off", "0", "false"]
+        .iter()
+        .any(|disabled| value.eq_ignore_ascii_case(disabled))
+    {
+        return Ok(false);
+    }
+    if ["on", "1", "true"]
+        .iter()
+        .any(|enabled| value.eq_ignore_ascii_case(enabled))
+    {
+        return Ok(true);
+    }
+    Err(exec_err("KAVEON_DIRECT_GROUPED_EXCHANGE must be on or off"))
+}
+
 #[cfg(test)]
 mod tests {
     use kaveon_exec::aggregate::AggregateValue;
@@ -3319,6 +3336,30 @@ mod tests {
     use parquet::file::properties::WriterProperties;
 
     use super::*;
+
+    #[test]
+    fn direct_grouped_exchange_defaults_on_for_unset_and_empty_values() {
+        for value in [None, Some(""), Some("  ")] {
+            assert!(parse_direct_grouped_exchange(value).unwrap());
+        }
+    }
+
+    #[test]
+    fn direct_grouped_exchange_accepts_explicit_case_insensitive_switches() {
+        for value in ["on", "ON", "true", "True", "1"] {
+            assert!(
+                parse_direct_grouped_exchange(Some(value)).unwrap(),
+                "{value}"
+            );
+        }
+        for value in ["off", "OFF", "false", "False", "0"] {
+            assert!(
+                !parse_direct_grouped_exchange(Some(value)).unwrap(),
+                "{value}"
+            );
+        }
+        assert!(parse_direct_grouped_exchange(Some(" enabled ")).is_err());
+    }
 
     #[test]
     fn delta_parallel_reader_limits_are_bounded_and_default_to_serial() {
