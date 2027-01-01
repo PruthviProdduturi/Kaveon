@@ -138,6 +138,24 @@ def compare_outcomes(reference, candidate):
     return canonical_json(reference) == canonical_json(candidate)
 
 
+def matches_expected_extension(case, reference, candidate):
+    """Recognize a declared Kaveon-only overload without calling it parity."""
+    reference_error = case.get("expected_reference_error")
+    if reference_error is None or canonical_json(reference) != canonical_json({"error": reference_error}):
+        return False
+    expected_type = case.get("expected_kaveon_type")
+    if expected_type is None or "error" in candidate:
+        return False
+    columns = candidate.get("columns", [])
+    rows = candidate.get("rows", [])
+    return (
+        len(columns) == 1
+        and columns[0].get("name") == "probe"
+        and columns[0].get("type") == expected_type
+        and rows == [[case.get("expected")]]
+    )
+
+
 def run_batch(origin, cases, clients, **options):
     """Reuse one HTTP transport per thread while isolating SQL sessions."""
     local = threading.local()
@@ -436,18 +454,31 @@ def main(argv=None):
             expected = baseline.setdefault(case["name"], reference)
             stable = compare_outcomes(expected, reference)
             exact = stable and compare_outcomes(reference, candidate)
-            report["cases"].append({
+            extension = stable and matches_expected_extension(case, reference, candidate)
+            outcome = "exact" if exact else "extension" if extension else "mismatch"
+            recorded_case = {
                 "name": case["name"],
                 "sql": case["sql"],
                 "round": iteration,
                 "reference_stable": stable,
-                "outcome": "exact" if exact else "mismatch",
+                "outcome": outcome,
                 "reference": reference,
                 "kaveon": candidate,
-            })
-            print_case(exact, case["name"])
+            }
+            if "expected_reference_error" in case:
+                recorded_case["extension_expectation"] = {
+                    key: case[key] for key in (
+                        "expected_reference_error", "expected_kaveon_type", "expected",
+                    ) if key in case
+                }
+            report["cases"].append(recorded_case)
+            if extension:
+                print(f"EXTENSION  {case['name']}")
+            else:
+                print_case(exact, case["name"])
 
     passed = sum(case["outcome"] == "exact" for case in report["cases"])
+    extensions = sum(case["outcome"] == "extension" for case in report["cases"])
     if args.signature_coverage:
         if __package__:
             from . import random_contract
@@ -465,12 +496,15 @@ def main(argv=None):
         report["signature_coverage"] = coverage
         print("Signature examples:", coverage["counts"])
     report["passed"] = passed
+    report["extensions"] = extensions
     report["total"] = len(report["cases"])
-    print(f"{passed}/{len(report['cases'])} exact against local Trino {reference_version}")
+    mismatches = len(report["cases"]) - passed - extensions
+    print(f"{passed} exact, {extensions} declared Kaveon extensions, {mismatches} mismatches "
+          f"against local Trino {reference_version}")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return 0 if passed == len(report["cases"]) else 1
+    return 0 if mismatches == 0 else 1
 
 
 if __name__ == "__main__":

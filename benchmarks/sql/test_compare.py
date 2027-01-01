@@ -130,6 +130,25 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertFalse(parity.compare_outcomes({"columns": [], "rows": [[True]]},
                                                  {"columns": [], "rows": [[1]]}))
 
+    def test_declared_integer_overload_is_reported_as_extension(self):
+        case = {
+            "expected_reference_error": {
+                "name": "FUNCTION_NOT_FOUND", "type": "USER_ERROR", "code": 6,
+            },
+            "expected_kaveon_type": "integer",
+            "expected": 8,
+        }
+        reference = {"error": dict(case["expected_reference_error"])}
+        candidate = {"columns": [{"name": "probe", "type": "integer"}], "rows": [[8]]}
+        self.assertFalse(parity.compare_outcomes(reference, candidate))
+        self.assertTrue(parity.matches_expected_extension(case, reference, candidate))
+        self.assertFalse(parity.matches_expected_extension(
+            case, reference, {"columns": [{"name": "probe", "type": "bigint"}], "rows": [[8]]},
+        ))
+        self.assertFalse(parity.matches_expected_extension(
+            case, {"error": {"name": "INVALID_FUNCTION_ARGUMENT", "type": "USER_ERROR", "code": 7}}, candidate,
+        ))
+
     def test_parallel_batch_keeps_order_and_failure_without_sensitive_details(self):
         def execute(origin, sql, **options):
             if sql == "second":

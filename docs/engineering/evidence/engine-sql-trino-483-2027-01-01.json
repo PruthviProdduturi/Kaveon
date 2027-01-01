@@ -35,7 +35,7 @@
     }
   },
   "windows_current_source_release_replay": {
-    "qualified_at_utc": "2027-01-01T08:55:30Z",
+    "qualified_at_utc": "2027-01-01T09:02:24Z",
     "source_commit": "989eff350aad13bfa616422acaa9c1fdf9f31dff",
     "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
     "kaveon_binary_sha256": "f738f52e066887715723f36cd265d4262b9b6b167e2f2910903231043dbcae74",
@@ -72,7 +72,7 @@
           "left_shift(integer, integer)",
           "right_shift(integer, integer)"
         ],
-        "description": "Trino returns FUNCTION_NOT_FOUND and Kaveon evaluates the integer overload. These are Kaveon extensions, but the exact differential runner correctly records them as compatibility divergences."
+        "description": "Trino returns FUNCTION_NOT_FOUND and Kaveon evaluates the integer overload. The exact result comparison remains divergent; a separate explicit extension classification was added and requalified below."
       }
     },
     "signature_probe_run": {
@@ -88,6 +88,20 @@
         "unprobed": 85
       },
       "kaveon_binary_sha256": "f738f52e066887715723f36cd265d4262b9b6b167e2f2910903231043dbcae74"
+    },
+    "declared_extension_classification_run": {
+      "qualified_at_utc": "2027-01-01T09:03:29Z",
+      "kaveon_binary_sha256": "f738f52e066887715723f36cd265d4262b9b6b167e2f2910903231043dbcae74",
+      "fixture_manifest_sha256": "23c88b1cc8ce3a6e2b628959c9a448a4e214dbdf78e5faa807eee66f1c64a831",
+      "rounds": 3,
+      "clients": 8,
+      "exact_comparisons": 15675,
+      "declared_extension_comparisons": 18,
+      "unexpected_mismatches": 60,
+      "extension_validation": "All six INTEGER overload cases matched their expected Kaveon scalar type and value, while the Trino 483 FUNCTION_NOT_FOUND name, type and code matched in every round.",
+      "comparison_unit_tests_passed": 45,
+      "comparison_unit_tests_total": 45,
+      "raw_report_local_only": "tmp/full-current-source-extension-classified-20270101.json"
     },
     "raw_reports_local_only": [
       "tmp/full-current-source-windows-release-20270101.json",

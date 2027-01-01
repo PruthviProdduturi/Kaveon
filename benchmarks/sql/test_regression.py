@@ -14,6 +14,25 @@ def report():
 
 
 class RegressionTests(unittest.TestCase):
+    def test_expected_extension_is_separate_from_exact_parity(self):
+        before = report()
+        before["passed"] = 0
+        before["cases"][0].update({
+            "reference": {"error": {"name": "FUNCTION_NOT_FOUND", "type": "USER_ERROR", "code": 6}},
+            "kaveon": {"columns": [{"name": "probe", "type": "integer"}], "rows": [[8]]},
+            "sql": "SELECT extension_probe",
+            "outcome": "mismatch",
+        })
+        after = deepcopy(before)
+        after["cases"][0]["outcome"] = "extension"
+        after["cases"][0]["extension_expectation"] = {
+            "expected_reference_error": {"name": "FUNCTION_NOT_FOUND", "type": "USER_ERROR", "code": 6},
+            "expected_kaveon_type": "integer",
+            "expected": 8,
+        }
+        self.assertEqual(compare_reports(before, after)["fixed"], [("probe", 1)])
+        self.assertEqual(compare_reports(after, after)["regressed"], [])
+
     def test_signed_zero_is_a_regression(self):
         other = report()
         other["cases"][0]["kaveon"]["rows"] = [[-0.0]]

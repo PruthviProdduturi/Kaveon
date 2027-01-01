@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .compare import canonical_json, compare_outcomes
+    from .compare import canonical_json, compare_outcomes, matches_expected_extension
 else:
-    from compare import canonical_json, compare_outcomes
+    from compare import canonical_json, compare_outcomes, matches_expected_extension
 
 
 def index(report):
@@ -30,7 +30,11 @@ def index(report):
         exact = case["reference_stable"] is True and compare_outcomes(
             case["reference"], case["kaveon"]
         )
-        if case["outcome"] != ("exact" if exact else "mismatch"):
+        extension = case["reference_stable"] is True and matches_expected_extension(
+            case.get("extension_expectation", {}), case["reference"], case["kaveon"]
+        )
+        expected_outcome = "exact" if exact else "extension" if extension else "mismatch"
+        if case["outcome"] != expected_outcome:
             raise ValueError(f"Inconsistent result for {name}")
         passed += exact
         rows[key] = case
@@ -46,7 +50,7 @@ def compare_reports(before, after):
     old, new = index(before), index(after)
     changes = {key: [] for key in (
         "missing", "sql_changed", "reference_changed", "regressed", "fixed",
-        "still_different", "added_exact", "added_different",
+        "still_different", "added_exact", "added_extension", "added_different",
     )}
     for key, prior in old.items():
         current = new.get(key)
@@ -60,11 +64,18 @@ def compare_reports(before, after):
             if current["outcome"] == "exact":
                 continue
             category = "regressed"
+        elif prior["outcome"] == "extension":
+            if current["outcome"] in ("extension", "exact"):
+                continue
+            category = "regressed"
         else:
-            category = "fixed" if current["outcome"] == "exact" else "still_different"
+            category = ("fixed" if current["outcome"] in ("exact", "extension")
+                        else "still_different")
         changes[category].append(key)
     for key in sorted(new.keys() - old.keys()):
-        category = "added_exact" if new[key]["outcome"] == "exact" else "added_different"
+        category = {"exact": "added_exact", "extension": "added_extension"}.get(
+            new[key]["outcome"], "added_different"
+        )
         changes[category].append(key)
     return changes
 

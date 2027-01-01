@@ -20,6 +20,13 @@ python benchmarks/sql/compare.py @endpoints @fixtures --clients 8 --rounds 3 --s
 
 A matching signature example covers one expression. It does not establish complete SQL semantics, scalability or a latency advantage. Inspect every difference, including internal errors from the reference.
 
+An explicitly declared Kaveon-only overload may use `expected_reference_error`,
+`expected_kaveon_type` and `expected` in its fixture. The runner checks the
+reference error identity and Kaveon's result type/value on every round, then
+reports it as an extension instead of an exact match. Extensions remain
+separate from exact parity counts; an undeclared difference still fails the
+comparison command.
+
 ## Compare runs
 
 Keep the earlier JSON file when you expand the fixtures. To check two runs with the same reference version, client version, concurrency and round count, run
