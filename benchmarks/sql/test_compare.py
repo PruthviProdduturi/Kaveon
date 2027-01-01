@@ -87,7 +87,9 @@ class TrinoSqlParityTests(unittest.TestCase):
         def counts(*runs):
             return parity.signature_coverage([row, row, other], runs, 2)["counts"]
         second = dict(run, round=2)
-        self.assertEqual(counts(run, second), {"exact": 1, "failed": 0, "unprobed": 1})
+        self.assertEqual(counts(run, second), {
+            "exact": 1, "contracted": 0, "failed": 0, "unprobed": 1,
+        })
         self.assertEqual(counts(run, run)["failed"], 1)
         self.assertEqual(counts(run)["failed"], 1)
         self.assertEqual(counts(dict(run, sql="SELECT 1"))["unprobed"], 2)
@@ -95,6 +97,22 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertEqual(counts(run, dict(second, kaveon={}))["failed"], 1)
         error = {"error": {"type": "USER_ERROR"}}
         self.assertEqual(counts(run, dict(second, reference=error, kaveon=error))["failed"], 1)
+
+    def test_invariant_probe_qualifies_nonstable_function_output_signature(self):
+        signature = "now() -> timestamp(3) with time zone"
+        probe = next(
+            case for case in parity.load_cases(parity.FIXTURE.parent / "clock-signatures.json")
+            if signature in case.get("covers_signatures", [])
+        )
+        result = {"columns": [{"type": "boolean"}], "rows": [[True]]}
+        run = dict(probe, round=1, outcome="exact", reference_stable=True,
+                   reference=result, kaveon=result)
+        coverage = parity.signature_coverage(
+            [["now", "timestamp(3) with time zone", "", "scalar"]], [run], 1,
+        )
+        self.assertEqual(coverage["counts"], {
+            "exact": 0, "contracted": 1, "failed": 0, "unprobed": 0,
+        })
 
     def test_shared_failures_are_not_parity(self):
         for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},

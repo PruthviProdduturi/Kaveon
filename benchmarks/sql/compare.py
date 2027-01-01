@@ -305,14 +305,25 @@ def signature_coverage(rows, results, rounds):
         catalog.setdefault(label, set()).add(kind)
     if not catalog:
         raise ValueError("Empty reference function catalog")
-    probes = {case["name"]: case["sql"] for path in FIXTURE.parent.glob("*-signatures.json")
+    probes = {case["name"]: case for path in FIXTURE.parent.glob("*-signatures.json")
               for case in load_cases(path)}
     observed = {}
     for item in results:
         name = item["name"]
-        if name in probes and probes[name] == item["sql"]:
+        if name in probes and probes[name]["sql"] == item["sql"]:
             observed.setdefault(name, []).append(item)
-    groups = {"exact": [], "failed": [], "unprobed": []}
+    contracted = {}
+    for probe_name, probe in probes.items():
+        for signature in probe.get("covers_signatures", []):
+            runs = observed.get(probe_name, [])
+            qualifies = (
+                sorted(item["round"] for item in runs) == list(range(1, rounds + 1))
+                and all(item["outcome"] == "exact" and item["reference_stable"]
+                        and item["reference"].get("rows")
+                        and compare_outcomes(item["reference"], item["kaveon"]) for item in runs)
+            )
+            contracted[signature] = contracted.get(signature, False) or qualifies
+    groups = {"exact": [], "contracted": [], "failed": [], "unprobed": []}
     for name, kinds in sorted(catalog.items()):
         runs = observed.get(name, [])
         # Ambiguous labels cannot establish which function kind was called.
@@ -320,7 +331,10 @@ def signature_coverage(rows, results, rounds):
                  and all(item["outcome"] == "exact" and item["reference_stable"]
                          and item["reference"].get("rows")
                          and compare_outcomes(item["reference"], item["kaveon"]) for item in runs))
-        status = "unprobed" if not runs or len(kinds) != 1 else "exact" if exact else "failed"
+        status = ("unprobed" if not runs and not contracted.get(name) else
+                  "exact" if exact else "contracted" if contracted.get(name) else "failed")
+        if len(kinds) != 1:
+            status = "unprobed"
         groups[status].extend(f"{kind} {name}" for kind in sorted(kinds))
     return {"counts": {key: len(values) for key, values in groups.items()}, **groups}
 

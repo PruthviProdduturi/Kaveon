@@ -1,22 +1,29 @@
 [
   {
     "name": "current_date signature and stability",
+    "covers_signatures": ["current_date() -> date"],
+    "qualification_only": true,
     "sql": "SELECT typeof(current_date) AS type_ok, current_date IS NOT NULL AS present, current_date = current_date AS stable"
   },
   {
     "name": "now signature and statement stability",
+    "covers_signatures": ["now() -> timestamp(3) with time zone"],
+    "qualification_only": true,
     "sql": "SELECT typeof(now()) AS type_ok, now() IS NOT NULL AS present, now() = now() AS stable, now() = current_timestamp AS same_statement_clock"
   },
   {
     "name": "clock date agreement",
+    "qualification_only": true,
     "sql": "SELECT CAST(now() AS DATE) = current_date AS same_date"
   },
   {
     "name": "current_date signature schema",
+    "qualification_only": true,
     "sql": "SELECT current_date AS probe WHERE false"
   },
   {
     "name": "now signature schema",
+    "qualification_only": true,
     "sql": "SELECT now() AS probe WHERE false"
   }
 ]

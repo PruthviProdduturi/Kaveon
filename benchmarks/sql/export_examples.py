@@ -35,6 +35,8 @@ def render():
     fixtures = HERE / "fixtures"
     for path in [*sorted(fixtures.glob("*-signatures.json")), fixtures / "bit-fields-tsql.json"]:
         for case in json.loads(path.read_text(encoding="utf-8")):
+            if case.get("qualification_only"):
+                continue
             name, sql = case["name"], case["sql"]
             if name in entries or not sql.startswith("SELECT "):
                 raise ValueError(f"Review {name} in {path.name}")
