@@ -8690,6 +8690,7 @@ fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Resul
                 | "FROM_ENCODED_POLYLINE"
                 | "FROM_GEOJSON_GEOMETRY"
                 | "TO_GEOJSON_GEOMETRY"
+                | "SIMPLIFY_GEOMETRY"
         )
     {
         return crate::geometry::evaluate(&upper, args, num_rows);

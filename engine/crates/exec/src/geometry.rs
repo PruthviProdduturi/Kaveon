@@ -162,6 +162,9 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             "Geometry argument length mismatch".into(),
         ));
     }
+    if name == "SIMPLIFY_GEOMETRY" {
+        return operations::evaluate(name, args, n);
+    }
     match name {
         "ST_NORMALIZE" | "ST_CONVEXHULL" | "ST_ENVELOPE" | "ST_ENVELOPEASPTS" => {
             return envelope::evaluate(name, args, n);

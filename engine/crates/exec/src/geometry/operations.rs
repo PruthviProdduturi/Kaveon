@@ -68,11 +68,19 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
         name,
         "ST_INTERSECTS" | "ST_CONTAINS" | "ST_WITHIN" | "ST_DISJOINT"
     );
-    let binary = predicate || name == "ST_SETSRID" || (name == "ST_FORCE3D" && args.len() == 2);
+    let binary = predicate
+        || name == "ST_SETSRID"
+        || name == "SIMPLIFY_GEOMETRY"
+        || (name == "ST_FORCE3D" && args.len() == 2);
     if args.len() != 1 + usize::from(binary)
         || args[..1 + usize::from(predicate)]
             .iter()
             .any(|a| !is_geometry(a.data_type()) && a.data_type() != &DataType::Null)
+    {
+        return Err(invalid());
+    }
+    if name == "SIMPLIFY_GEOMETRY"
+        && (!args[1].data_type().is_numeric() && args[1].data_type() != &DataType::Null)
     {
         return Err(invalid());
     }
@@ -83,6 +91,34 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
     let rows = (0..n)
         .map(|i| valid(i).then(|| read_shape(&args[0], i)).transpose())
         .collect::<Result<Vec<_>>>()?;
+    if name == "SIMPLIFY_GEOMETRY" {
+        let tolerance = compute::cast(&args[1], &DataType::Float64)?;
+        let tolerance = tolerance.as_primitive::<Float64Type>();
+        let mut out = Vec::with_capacity(n);
+        for (i, shape) in rows.into_iter().enumerate() {
+            let Some(shape) = shape else {
+                out.push(None);
+                continue;
+            };
+            if tolerance.is_null(i) {
+                out.push(None);
+                continue;
+            }
+            let distance = tolerance.value(i);
+            if distance.is_nan() {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "distanceTolerance is NaN".into(),
+                ));
+            }
+            if distance < 0.0 {
+                return Err(KaveonError::InvalidFunctionArgument(
+                    "distanceTolerance is negative".into(),
+                ));
+            }
+            out.push(Some(simplify_shape(shape, distance)));
+        }
+        return shape_column(out);
+    }
     if predicate {
         let mut out = Vec::with_capacity(n);
         for (i, a) in rows.iter().enumerate() {
@@ -245,5 +281,149 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
             "Expected a point".into(),
         )),
         _ => Err(invalid()),
+    }
+}
+
+fn point_segment_distance(point: Point, start: Point, end: Point) -> f64 {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let length_squared = dx * dx + dy * dy;
+    if length_squared == 0.0 {
+        return (point.x - start.x).hypot(point.y - start.y);
+    }
+    let projection =
+        (((point.x - start.x) * dx + (point.y - start.y) * dy) / length_squared).clamp(0.0, 1.0);
+    (point.x - (start.x + projection * dx)).hypot(point.y - (start.y + projection * dy))
+}
+
+fn douglas_peucker(points: &[Point], tolerance: f64) -> Vec<Point> {
+    if points.len() <= 2 || tolerance == 0.0 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut pending = vec![(0usize, points.len() - 1)];
+    while let Some((start, end)) = pending.pop() {
+        let mut greatest = tolerance;
+        let mut selected = None;
+        for index in start + 1..end {
+            let distance = point_segment_distance(points[index], points[start], points[end]);
+            if distance > greatest {
+                greatest = distance;
+                selected = Some(index);
+            }
+        }
+        if let Some(index) = selected {
+            keep[index] = true;
+            pending.push((start, index));
+            pending.push((index, end));
+        }
+    }
+    points
+        .iter()
+        .zip(keep)
+        .filter_map(|(&point, keep)| keep.then_some(point))
+        .collect()
+}
+
+fn ring_area2(ring: &[Point]) -> f64 {
+    ring.windows(2)
+        .map(|edge| edge[0].x * edge[1].y - edge[1].x * edge[0].y)
+        .sum()
+}
+
+fn valid_simplified_ring(ring: &[Point]) -> bool {
+    ring.len() >= 4 && planar::is_simple(ring) && ring_area2(ring) != 0.0
+}
+
+fn simplify_shape(shape: Shape, tolerance: f64) -> Shape {
+    if tolerance == 0.0 {
+        return shape;
+    }
+    match shape {
+        Shape::Line(points, srid) => Shape::Line(douglas_peucker(&points, tolerance), srid),
+        // Until ring-to-ring validity checks are available, keep polygons
+        // containing holes intact rather than risk moving a hole outside its
+        // shell or across another hole.
+        Shape::Polygon(rings, srid) if rings.len() > 1 => Shape::Polygon(rings, srid),
+        Shape::Polygon(rings, srid) => {
+            let simplified: Vec<_> = rings
+                .iter()
+                .map(|ring| douglas_peucker(ring, tolerance))
+                .collect();
+            if simplified.iter().all(|ring| valid_simplified_ring(ring)) {
+                Shape::Polygon(simplified, srid)
+            } else {
+                Shape::Polygon(rings, srid)
+            }
+        }
+        unchanged => unchanged,
+    }
+}
+
+#[cfg(test)]
+mod simplify_tests {
+    use super::*;
+
+    fn geometry(wkt: &str) -> ArrayRef {
+        shape_column(vec![Some(shapes::parse_text(wkt, false).unwrap())]).unwrap()
+    }
+
+    fn simplified(input: ArrayRef, tolerance: Option<f64>) -> ArrayRef {
+        let tolerance: ArrayRef = Arc::new(Float64Array::from(vec![tolerance]));
+        evaluate("SIMPLIFY_GEOMETRY", &[input, tolerance], 1).unwrap()
+    }
+
+    #[test]
+    fn simplify_geometry_uses_douglas_peucker_for_line_and_polygon() {
+        let line = geometry("LINESTRING (0 0, 1 0.1, 2 0)");
+        assert_eq!(
+            text(&simplified(line.clone(), Some(0.2)), 0),
+            "LINESTRING (0 0, 2 0)"
+        );
+        assert_eq!(
+            text(&simplified(line, Some(0.0)), 0),
+            "LINESTRING (0 0, 1 0.1, 2 0)"
+        );
+
+        let polygon = geometry("POLYGON ((0 0, 1 0.1, 2 0, 2 2, 0 2, 0 0))");
+        assert_eq!(
+            text(&simplified(polygon, Some(0.2)), 0),
+            "POLYGON ((0 0, 2 0, 2 2, 0 2, 0 0))"
+        );
+    }
+
+    #[test]
+    fn simplify_geometry_preserves_point_and_propagates_nulls() {
+        let point = geometry("POINT (1 2)");
+        assert_eq!(text(&simplified(point, Some(5.0)), 0), "POINT (1 2)");
+
+        let multipoint = geometry("MULTIPOINT (0 0, 1 2, 3 4)");
+        assert_eq!(
+            text(&simplified(multipoint, Some(5.0)), 0),
+            "MULTIPOINT ((0 0), (1 2), (3 4))"
+        );
+
+        let line = geometry("LINESTRING (0 0, 1 0.1, 2 0)");
+        assert!(simplified(line.clone(), None).is_null(0));
+        let null_geometry = shape_column(vec![None]).unwrap();
+        assert!(simplified(null_geometry, Some(0.1)).is_null(0));
+    }
+
+    #[test]
+    fn simplify_geometry_rejects_negative_and_nan_tolerances() {
+        let line = geometry("LINESTRING (0 0, 1 0.1, 2 0)");
+        for tolerance in [-0.1, f64::NAN] {
+            let tolerance: ArrayRef = Arc::new(Float64Array::from(vec![Some(tolerance)]));
+            assert!(matches!(
+                evaluate("SIMPLIFY_GEOMETRY", &[line.clone(), tolerance], 1),
+                Err(KaveonError::InvalidFunctionArgument(_))
+            ));
+        }
+        assert_eq!(
+            text(&simplified(line, Some(f64::INFINITY)), 0),
+            "LINESTRING (0 0, 2 0)"
+        );
     }
 }
