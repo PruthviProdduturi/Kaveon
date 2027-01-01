@@ -12,6 +12,22 @@ Use the personal repository and local Docker. The active comparison is Trino 483
 - **Delta.** Snapshot 1 is the second table commit. The personal storage inventory recorded 17 Delta tables and 142 active files with none missing. Recheck current manifests on the target installation. Reader protocol 3 support is limited to the [documented subset](../engine/storage-and-catalogs.md#delta-table-versions).
 - **Performance.** PR #155 ran the 504M grouped checksum with 2 and 4 workers, matching aggregate limits at 4 CPU / 8 GiB and 8 CPU / 16 GiB respectively. Both configurations passed all 12 mixed requests with exact schemas and rows. At four workers Kaveon and Trino handled 1.93 and 1.14 queries/s respectively. Warm medians were 1.029 and 1.042 seconds. Guest-cache-evicted medians were 1.096 and 0.984 seconds. Repeat cold reads, concurrency, spill, worker loss and resource-cost measurements before generalizing.
 
+### 504M single-node follow-up — 2026-12-31
+
+This is a separate warm-cache, single-node comparison on the same 6,428,640,299-byte Parquet file (504,000,000 rows). Kaveon was built from source commit `14454b25ffcc6ff282179c640093e4bbf0b7ad05`; Trino was pinned to 483, image digest `sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534`. Both were limited to 4 CPUs and 8 GiB. Kaveon's temporary coordinator ran on the host with affinity to four logical CPUs and an 8 GiB process cap; Trino ran in the pinned container. Both clients fetched the complete result. Kaveon sent `result_cache=false` and `use_statistics=false` on every statement. The engines ran in alternating order after two or three warmups per query, with five timed rounds. Host and Docker cache layers were not controlled and may differ; cold-cache behavior was not measured.
+
+| Query shape | Kaveon median | Trino 483 median | Exact result/schema |
+|---|---:|---:|---|
+| Full scan `SUM(actions)` | 0.703 s | 0.913 s | Match in 5/5 rounds; result `6078000539` |
+| Full scan grouped by `region`, `COUNT(*)`, `SUM(actions)` | 28.879 s | 8.700 s | Match in 5/5 rounds; six groups |
+| Same grouped query, Kaveon configured for four local Parquet readers against a direct file table | 17.309 s | 8.634 s | Match in 5/5 rounds; six groups |
+
+The five measured wall-time samples (seconds) were: scalar sum, Kaveon `[0.594, 0.728, 0.598, 0.703, 0.728]`, Trino `[0.913, 0.995, 0.954, 0.817, 0.845]`; directory group, Kaveon `[27.818, 28.788, 29.778, 28.879, 30.128]`, Trino `[8.732, 8.614, 8.702, 8.700, 8.580]`; direct-file group with four readers, Kaveon `[16.411, 17.369, 17.309, 18.696, 15.770]`, Trino `[8.588, 8.518, 8.865, 8.895, 8.634]`.
+
+The four-reader Kaveon case used the same physical file as the directory-table case and the Trino table. It is a tuned local-file path, not a different dataset. Kaveon telemetry for this path showed four concurrent reader calls, 654–656 MB of compressed columns read, about 13 seconds in Parquet iteration, and about 17 seconds end-to-end. The default directory-table path did not activate local row-group lanes. This is a concrete string-key scan/aggregation performance gap to investigate; the scalar aggregate result does not offset it. A first four-reader run without CPU affinity was discarded; the reported four-reader samples were collected after pinning Kaveon to the same four-CPU allowance as Trino.
+
+Scope is deliberately narrow: two query shapes on one local fixture, one node per engine, warm shared caches, no concurrent workload, and no failure or spill test. This does not replace the distributed, cold-read, mixed-load, federation, or recovery qualification above and does not establish a general performance win. Full Trino SQL parity also remains open at 15,633/15,693 exact corpus executions; the three explained geography one-ULP differences still prevent a 100% exact-value claim.
+
 ### Replay on a new machine
 
 Follow the [SQL harness setup](../../benchmarks/sql/README.md) to start the local servers. From the repository root, supply the two local endpoints and the path to the exact server binary in the environment variables below. The known-gaps file is metadata and the T-SQL bit tests use a separate dialect.
