@@ -1,18 +1,30 @@
 [
   {
-    "name": "digest hmac_md5 empty key discrepancy",
-    "sql": "SELECT hmac_md5(X'616263', X'') AS probe"
+    "name": "hmac_md5 valid empty-key extension",
+    "sql": "SELECT hmac_md5(X'616263', X'') AS probe",
+    "expected": {"binary_hex": "dd2701993d29fdd0b032c233cec63403"},
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "varbinary"
   },
   {
-    "name": "digest hmac_sha1 empty key discrepancy",
-    "sql": "SELECT hmac_sha1(X'616263', X'') AS probe"
+    "name": "hmac_sha1 valid empty-key extension",
+    "sql": "SELECT hmac_sha1(X'616263', X'') AS probe",
+    "expected": {"binary_hex": "9b4a918f398d74d3e367970aba3cbe54e4d2b5d9"},
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "varbinary"
   },
   {
-    "name": "digest hmac_sha256 empty key discrepancy",
-    "sql": "SELECT hmac_sha256(X'616263', X'') AS probe"
+    "name": "hmac_sha256 valid empty-key extension",
+    "sql": "SELECT hmac_sha256(X'616263', X'') AS probe",
+    "expected": {"binary_hex": "fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351"},
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "varbinary"
   },
   {
-    "name": "digest hmac_sha512 empty key discrepancy",
-    "sql": "SELECT hmac_sha512(X'616263', X'') AS probe"
+    "name": "hmac_sha512 valid empty-key extension",
+    "sql": "SELECT hmac_sha512(X'616263', X'') AS probe",
+    "expected": {"binary_hex": "29689f6b79a8dd686068c2eeae97fd8769ad3ba65cb5381f838358a8045a358ee3ba1739c689c7805e31734fb6072f87261d1256995370d55725cba00d10bdd0"},
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "varbinary"
   }
 ]

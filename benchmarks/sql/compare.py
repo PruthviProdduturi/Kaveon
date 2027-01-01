@@ -138,6 +138,11 @@ def compare_outcomes(reference, candidate):
     return canonical_json(reference) == canonical_json(candidate)
 
 
+def stable_reference_result(previous, current):
+    """Check repeatability separately from whether an error counts as parity."""
+    return canonical_json(previous) == canonical_json(current)
+
+
 def matches_expected_extension(case, reference, candidate):
     """Recognize a declared Kaveon-only overload without calling it parity."""
     reference_error = case.get("expected_reference_error")
@@ -452,7 +457,7 @@ def main(argv=None):
                                catalog=args.kaveon_catalog, schema=args.kaveon_schema)
         for case, reference, candidate in zip(cases, references, candidates, strict=True):
             expected = baseline.setdefault(case["name"], reference)
-            stable = compare_outcomes(expected, reference)
+            stable = stable_reference_result(expected, reference)
             exact = stable and compare_outcomes(reference, candidate)
             extension = stable and matches_expected_extension(case, reference, candidate)
             outcome = "exact" if exact else "extension" if extension else "mismatch"

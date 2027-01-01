@@ -176,5 +176,48 @@
   },
   "kaveon_server_binary_sha256": "52bb89e7a0979a04951cb525f1a92deb6a738a1fd0e3509eeab60f2a6d2bb773",
   "includes_query_results": false,
-  "contains_machine_local_absolute_paths": false
+  "contains_machine_local_absolute_paths": false,
+  "post_hmac_full_replay": {
+    "qualified_at_utc": "2027-01-01T10:36:00Z",
+    "source_commit": "8938fec3ede2c5c236f176ae2be23575b9a9b16c",
+    "reference": {
+      "engine": "Trino",
+      "version": "483",
+      "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+    },
+    "client_version": "0.339.0",
+    "kaveon_server_binary_sha256": "9ccc499279038252da09a9581271237733ad703e96909ad3a183851dded60535",
+    "fixture_manifest_sha256": "c22e71a95b3774311529df3b1fdef3a4bb8d7e21106592021a971148c953df2d",
+    "populated_fixture_files": 138,
+    "fixture_cases_per_round": 5251,
+    "rounds": 3,
+    "clients": 8,
+    "exact_comparisons_passed": 15675,
+    "declared_extension_comparisons": 30,
+    "unexpected_mismatches": 48,
+    "unexpected_mismatch_cases_per_round": 16,
+    "mismatch_classes_per_round": {
+      "malformed_input_error_behavior": 10,
+      "fixed_char_reverse_padding": 4,
+      "geography_precision": 1,
+      "json_negative_array_index": 1
+    },
+    "extension_classes": {
+      "integer_bit_function_overloads": 6,
+      "hmac_empty_key_validity": 4
+    },
+    "signature_coverage": {
+      "exact": 701,
+      "contracted": 22,
+      "failed": 0,
+      "unprobed": 85
+    },
+    "random_function_contracts": {
+      "passed": 20,
+      "total": 20,
+      "samples_per_signature": 256
+    },
+    "raw_report": "tmp/full-sql-after-hmac-20270101/report.json (local, ignored)",
+    "scope": "Local loopback correctness comparison; exact comparisons, declared extensions, and unresolved mismatches are separate. Not a complete SQL or T-SQL compatibility, performance, reliability, cloud, or general superiority claim."
+  }
 }

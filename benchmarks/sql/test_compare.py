@@ -255,6 +255,13 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertFalse(parity.compare_outcomes(error, {"columns": [], "rows": []}))
         self.assertFalse(parity.compare_outcomes(error, {"error": {"name": "OTHER", "type": "USER_ERROR", "code": 9}}))
 
+    def test_internal_reference_errors_can_be_stable_without_counting_as_parity(self):
+        error = {"error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536}}
+        changed = {"error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65537}}
+        self.assertTrue(parity.stable_reference_result(error, dict(error)))
+        self.assertFalse(parity.stable_reference_result(error, changed))
+        self.assertFalse(parity.compare_outcomes(error, dict(error)))
+
     def test_malformed_protocol_metadata_is_reported_and_cursor_cleanup_failure_is_contained(self):
         class Cursor:
             def execute(self, _sql):
