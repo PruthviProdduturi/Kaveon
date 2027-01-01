@@ -27,9 +27,9 @@
     "harness": "benchmarks/sql/compare.py",
     "fixture_manifest_sha256": "15a5f8ad5f03b7f7f82d25e16aadbb0f97b78016b79882c9d393f4b7e96ad4a1",
     "clients": 1,
-    "rounds": 1,
-    "comparisons": 859,
-    "exact": 859,
+    "rounds": 3,
+    "comparisons": 2577,
+    "exact": 2577,
     "declared_extensions": 0,
     "mismatches": 0,
     "signature_coverage": {
@@ -39,8 +39,8 @@
       "unprobed": 85
     },
     "raw_report": {
-      "local_ignored_path": "tmp/full-sql-patched-signatures-2027-01-01.json",
-      "sha256": "e3aa6a31e8b89653afe93a9293d21bc2a3381d08d3eeb734bc96744823572b56",
+      "local_ignored_path": "tmp/full-sql-patched-signatures-3rounds-2027-01-01.json",
+      "sha256": "b3ac3179eee3b26b109ab4df124e4db4c47edf78c3ffb4a4192cdf683b50efd1",
       "checked_in": false
     }
   },
