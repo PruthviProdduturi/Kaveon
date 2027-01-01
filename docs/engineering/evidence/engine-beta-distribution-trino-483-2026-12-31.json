@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "title": "Focused beta distribution parity against Trino 483",
+  "qualified_at_utc": "2027-01-01T07:15:30Z",
+  "scope": "Local differential for the distribution function fixtures only. Not a full SQL corpus or workload comparison.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483"
+  },
+  "client_version": "0.339.0",
+  "fixture_manifest_sha256": "2cc6d525b84b1db046d44183e5a120abb3ee26669dd62d4e7eb132b1fbfcab3b",
+  "fixtures": [
+    {
+      "name": "distribution-signatures.json",
+      "sha256": "aabf1bef64e5c592d188463f0d57166d8abebea8172b2884cf48dc453b3a1da1",
+      "cases": 9
+    },
+    {
+      "name": "distribution-edges.json",
+      "sha256": "52d2302412c454d05ea01eca00fc329b78fabbf99fc19f2071c6a6b82bc74f10",
+      "cases": 166
+    },
+    {
+      "name": "distribution-precision.json",
+      "sha256": "13a43f7c860c850a5660ae8abf0243793fa3be3a6e18017785deb1b9b617f33c",
+      "cases": 16
+    }
+  ],
+  "kaveon_server_binary_sha256": "52bb89e7a0979a04951cb525f1a92de6b738a1fd0e3509eeab60f2a6d2bb773",
+  "clients": 1,
+  "rounds": 3,
+  "exact_comparisons_passed": 573,
+  "exact_comparisons_total": 573,
+  "failures": 0,
+  "includes_results_or_sensitive_paths": false
+}

@@ -283,7 +283,7 @@ fn tiles_around(
         }
         return Ok(result);
     };
-    if !(radius >= 0.0) {
+    if radius.is_nan() || radius < 0.0 {
         return Err(KaveonError::InvalidFunctionArgument(
             "Radius must be >= 0".into(),
         ));
@@ -586,20 +586,20 @@ mod tests {
         assert_eq!(read_tiles(&xy).unwrap(), read_tiles(&quad).unwrap());
         assert!(is_bing_tile(xy.data_type()));
         assert_eq!(
-            evaluate("BING_TILE_QUADKEY", &[xy.clone()], 1)
+            evaluate("BING_TILE_QUADKEY", std::slice::from_ref(&xy), 1)
                 .unwrap()
                 .as_string::<i32>()
                 .value(0),
             "213"
         );
         assert_eq!(
-            evaluate("BING_TILE_ZOOM_LEVEL", &[xy.clone()], 1)
+            evaluate("BING_TILE_ZOOM_LEVEL", std::slice::from_ref(&xy), 1)
                 .unwrap()
                 .as_primitive::<arrow::datatypes::Int8Type>()
                 .value(0),
             3
         );
-        let coordinates = evaluate("BING_TILE_COORDINATES", &[xy.clone()], 1).unwrap();
+        let coordinates = evaluate("BING_TILE_COORDINATES", std::slice::from_ref(&xy), 1).unwrap();
         let coordinates = coordinates.as_struct();
         assert_eq!(
             coordinates

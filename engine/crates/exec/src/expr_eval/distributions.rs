@@ -48,16 +48,6 @@ fn log_gamma(x: f64) -> f64 {
     (x + 0.5) * t.ln() - t + 0.9189385332046727 + ((sum + SERIES[0]) / x).ln()
 }
 
-// Remainder after the leading terms of Stirling's series, used only for x >= 10.
-fn correction(x: f64) -> f64 {
-    let z = 1. / (x * x);
-    (1. / 12.
-        + z * (-1. / 360.
-            + z * (1. / 1260.
-                + z * (-1. / 1680. + z * (1. / 1188. + z * (-691. / 360360. + z / 156.))))))
-        / x
-}
-
 // Reduce t to n ln(2) + x, |x| <= ln(2)/2. Keep the low part
 // of x for the final sum to avoid rounding errors near powers of two.
 fn distribution_exp(t: f64) -> f64 {
@@ -187,50 +177,142 @@ fn log_one_plus(x: f64) -> f64 {
     hi + (lo + 2. * z * zz * poly)
 }
 
-// Apply B(x+1,y) = x/(x+y) B(x,y) before taking logarithms.
-// For large shapes, subtract Stirling corrections instead of large log-gammas.
+// Ported and adapted from Apache Commons Math 3.6.1 Beta.logBeta, used by
+// Trino 483's BetaDistribution. Kaveon changes: Rust implementation integrated
+// with the existing helpers and API. Keeping the reduction order matters for
+// parity at the last few bits; see the adjacent Apache license and NOTICE.
+// Source: https://github.com/apache/commons-math/blob/MATH_3_6_1/src/main/java/org/apache/commons/math3/special/Beta.java
+const BETA_DELTA: [f64; 15] = [
+    0.08333333333333333,
+    -2.7777777777777776e-5,
+    7.936507936507937e-8,
+    -5.952380952380952e-10,
+    8.417508417508329e-12,
+    -1.917526917518546e-13,
+    6.410256405103255e-15,
+    -2.955_065_141_253_382e-16,
+    1.7964371635940224e-17,
+    -1.392289646616278e-18,
+    1.338028550140209e-19,
+    -1.542460098679661e-20,
+    1.9770199298095743e-21,
+    -2.3406566479399706e-22,
+    1.713_480_149_663_986e-23,
+];
+
+fn beta_delta_minus_delta_sum(a: f64, b: f64) -> f64 {
+    let h = a / b;
+    let p = h / (1. + h);
+    let q = 1. / (1. + h);
+    let q2 = q * q;
+    let mut sums = [0.; BETA_DELTA.len()];
+    sums[0] = 1.;
+    for i in 1..sums.len() {
+        sums[i] = 1. + (q + q2 * sums[i - 1]);
+    }
+    let sqrt_t = 10. / b;
+    let t = sqrt_t * sqrt_t;
+    let mut w = BETA_DELTA[BETA_DELTA.len() - 1] * sums[sums.len() - 1];
+    for i in (0..BETA_DELTA.len() - 1).rev() {
+        w = t * w + BETA_DELTA[i] * sums[i];
+    }
+    w * p / b
+}
+
+fn beta_log_gamma_ratio(a: f64, b: f64) -> f64 {
+    let (d, w) = if a <= b {
+        (b + (a - 0.5), beta_delta_minus_delta_sum(a, b))
+    } else {
+        (a + (b - 0.5), beta_delta_minus_delta_sum(b, a))
+    };
+    let u = d * log_one_plus(a / b);
+    let v = a * (b.ln() - 1.);
+    if u <= v { (w - u) - v } else { (w - v) - u }
+}
+
+fn beta_sum_delta_minus_delta_sum(p: f64, q: f64) -> f64 {
+    let (a, b) = (p.min(q), p.max(q));
+    let sqrt_t = 10. / a;
+    let t = sqrt_t * sqrt_t;
+    let mut z = BETA_DELTA[BETA_DELTA.len() - 1];
+    for i in (0..BETA_DELTA.len() - 1).rev() {
+        z = t * z + BETA_DELTA[i];
+    }
+    z / a + beta_delta_minus_delta_sum(a, b)
+}
+
 fn log_beta(a: f64, b: f64) -> f64 {
     let (a, b) = (a.min(b), a.max(b));
-    if a < 10. {
-        if a < 1. && b < 10. {
-            let beta = small_gamma(a) * small_gamma(b) / small_gamma(a + b);
-            return if beta.is_finite() {
-                beta.ln()
-            } else {
-                libm::lgamma(a) + libm::lgamma(b) - libm::lgamma(a + b)
-            };
-        }
-        let (mut x, mut y) = (a, b);
-        let mut px = 1.;
-        while x > 2. {
-            x -= 1.;
-            let t = x / b;
-            px *= t / (1. + t);
-        }
-        if b >= 10. {
-            if px < f64::MIN_POSITIVE {
-                x = a;
-                px = 1.;
-            }
-            let w = correction(b) - correction(b + x);
-            let u = (b + (x - 0.5)) * log_one_plus(x / b);
-            let v = x * (b.ln() - 1.);
-            let ratio = (w - u.min(v)) - u.max(v);
-            return (px.ln() + log_gamma(x)) + ratio;
-        }
-        let mut py = 1.;
-        while y > 2. {
-            y -= 1.;
-            py *= y / (x + y);
-        }
-        return px.ln() + py.ln() + (log_gamma(x) + (log_gamma(y) - log_gamma_sum(x, y)));
+    if a >= 10. {
+        let w = beta_sum_delta_minus_delta_sum(a, b);
+        let h = a / b;
+        let c = h / (1. + h);
+        let u = -(a - 0.5) * c.ln();
+        let v = b * log_one_plus(h);
+        return if u <= v {
+            ((-0.5 * b.ln() + 0.9189385332046727) + w - u) - v
+        } else {
+            ((-0.5 * b.ln() + 0.9189385332046727) + w - v) - u
+        };
     }
-    let h = a / b;
-    let r = correction(b) - correction(a + b);
-    let base = 0.9189385332046727 - 0.5 * f64::ln(b) + (correction(a) + r);
-    let x = (a - 0.5) * f64::ln(h / (1. + h));
-    let y = -b * log_one_plus(h);
-    (base + x.max(y)) + x.min(y)
+
+    if a > 2. {
+        if b > 1000. {
+            let n = (a - 1.).floor() as usize;
+            let mut product = 1.;
+            let mut reduced = a;
+            for _ in 0..n {
+                reduced -= 1.;
+                product *= reduced / (1. + reduced / b);
+            }
+            return (product.ln() - n as f64 * b.ln())
+                + (log_gamma(reduced) + beta_log_gamma_ratio(reduced, b));
+        }
+
+        let mut product_a = 1.;
+        let mut reduced_a = a;
+        while reduced_a > 2. {
+            reduced_a -= 1.;
+            let h = reduced_a / b;
+            product_a *= h / (1. + h);
+        }
+        if b < 10. {
+            let mut product_b = 1.;
+            let mut reduced_b = b;
+            while reduced_b > 2. {
+                reduced_b -= 1.;
+                product_b *= reduced_b / (reduced_a + reduced_b);
+            }
+            return product_a.ln()
+                + product_b.ln()
+                + (log_gamma(reduced_a)
+                    + (log_gamma(reduced_b) - log_gamma_sum(reduced_a, reduced_b)));
+        }
+        return product_a.ln() + log_gamma(reduced_a) + beta_log_gamma_ratio(reduced_a, b);
+    }
+
+    if a >= 1. {
+        if b > 2. {
+            if b < 10. {
+                let mut product = 1.;
+                let mut reduced_b = b;
+                while reduced_b > 2. {
+                    reduced_b -= 1.;
+                    product *= reduced_b / (a + reduced_b);
+                }
+                return product.ln()
+                    + (log_gamma(a) + (log_gamma(reduced_b) - log_gamma_sum(a, reduced_b)));
+            }
+            return log_gamma(a) + beta_log_gamma_ratio(a, b);
+        }
+        return log_gamma(a) + log_gamma(b) - log_gamma_sum(a, b);
+    }
+
+    if b >= 10. {
+        log_gamma(a) + beta_log_gamma_ratio(a, b)
+    } else {
+        (small_gamma(a) * small_gamma(b) / small_gamma(a + b)).ln()
+    }
 }
 
 fn fraction(a: f64, b: f64, x: f64) -> Result<f64> {
@@ -453,6 +535,12 @@ mod tests {
             assert_eq!(beta_cdf(a, b, p).unwrap(), cdf);
             assert_eq!(quantile(a, b, p).unwrap(), q);
         }
+    }
+
+    #[test]
+    fn commons_math_beta_precision_regressions() {
+        assert_eq!(beta_cdf(37.1, 5.7, 0.8288).unwrap(), 0.21574747182476037);
+        assert_eq!(quantile(32.3, 11.9, 0.0033).unwrap(), 0.5342833587848798);
     }
 
     #[test]
