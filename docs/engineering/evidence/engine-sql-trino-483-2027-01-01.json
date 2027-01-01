@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "title": "Full deterministic SQL differential against Trino 483",
+  "qualified_at_utc": "2027-01-01T07:24:15Z",
+  "scope": "Local loopback correctness comparison only. Not a performance, reliability, cloud, or general superiority claim.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483"
+  },
+  "client_version": "0.339.0",
+  "fixture_manifest_sha256": "161fca5248fe4dfe673392e94fe1837956d885a9e314a2abaad61b97ef43b67b",
+  "populated_fixture_files": 137,
+  "fixture_cases_per_round": 5245,
+  "rounds": 3,
+  "clients": 8,
+  "exact_comparisons_passed": 15675,
+  "exact_comparisons_total": 15735,
+  "mismatching_comparisons": 60,
+  "distinct_mismatch_cases_per_round": 20,
+  "mismatch_summary": {
+    "malformed_input_error_behavior": {
+      "distinct_cases": 19,
+      "comparisons": 57
+    },
+    "geography_precision": {
+      "distinct_batches": 1,
+      "comparisons": 3,
+      "batch": "987654/6",
+      "row": 30,
+      "unequal_values_per_batch": 2
+    },
+    "beta_distribution": {
+      "previously_different_cases": 2,
+      "current_differences": 0
+    }
+  },
+  "signature_coverage": {
+    "exact": 701,
+    "contracted": 22,
+    "failed": 0,
+    "unprobed": 85
+  },
+  "random_function_contracts": {
+    "passed": 20,
+    "total": 20,
+    "samples_per_signature": 256
+  },
+  "kaveon_server_binary_sha256": "52bb89e7a0979a04951cb525f1a92deb6a738a1fd0e3509eeab60f2a6d2bb773",
+  "includes_query_results_or_local_paths": false
+}
