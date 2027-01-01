@@ -431,7 +431,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         },
         "exchange_compression": args.exchange_compression,
         "scan_configuration": {
-            "local_parallelism_per_node": args.local_parallelism,
+            "local_parallelism_requested": args.local_parallelism,
+            "local_parallelism_per_node": (
+                None if args.local_parallelism == "auto" else int(args.local_parallelism)
+            ),
+            "local_parallelism_source": (
+                "Engine runtime cgroup detection"
+                if args.local_parallelism == "auto" else "qualification override"
+            ),
             "scan_partitions_per_worker_override": args.scan_partitions_per_worker,
             "delta_batch_size_rows": args.delta_batch_size,
             "local_parquet_buffer_capacity_bytes": (
@@ -560,7 +567,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "KAVEON_CATALOG_DIR": "/tmp/catalogs",
                 "KAVEON_CATALOG_DATABASE_PATH": "/tmp/catalog.db",
                 "KAVEON_EXCHANGE_TOKEN": exchange_token,
-                "KAVEON_LOCAL_PARALLELISM": str(args.local_parallelism),
                 "KAVEON_PARTIAL_ROUND_ROBIN": "1" if args.partial_round_robin else "0",
                 "KAVEON_LOCAL_DELTA_PARALLEL_READERS": str(args.local_delta_parallel_readers),
                 "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY": (
@@ -577,6 +583,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "KAVEON_MEMORY_ADMISSION_LIMIT_BYTES": str(int(node["memory_bytes"] * 0.82)),
             }
             env["KAVEON_EXCHANGE_COMPRESSION"] = args.exchange_compression
+            if args.local_parallelism != "auto":
+                env["KAVEON_LOCAL_PARALLELISM"] = str(args.local_parallelism)
             if args.scan_partitions_per_worker is not None:
                 env["KAVEON_SCAN_PARTITIONS_PER_WORKER"] = str(args.scan_partitions_per_worker)
             if args.use_utf8_view:
@@ -1038,7 +1046,8 @@ def main() -> int:
                         help="Coordinator share of the total Engine CPU budget.")
     parser.add_argument("--coordinator-memory-gib", type=float, choices=(0.5, 1.0, 2.0), default=2.0,
                         help="Coordinator share of the total Engine memory budget.")
-    parser.add_argument("--local-parallelism", type=int, choices=(1, 2, 4), default=2)
+    parser.add_argument("--local-parallelism", choices=("auto", "1", "2", "4"), default="auto",
+                        help="Use the Engine's cgroup-aware default, or override aggregate threads per task for qualification.")
     parser.add_argument("--partial-round-robin", action="store_true",
                         help="Opt in to round-robin partial dispatch for safe aggregate shapes; qualification only, not a runtime default.")
     parser.add_argument("--scan-partitions-per-worker", type=int, choices=(1, 2, 4, 8, 16),
