@@ -63,17 +63,13 @@ def failure_reason(result, kind, low, high):
     return "sample did not contain more than one distinct value"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kaveon", required=True, type=compare.local_endpoint)
-    parser.add_argument("--trino", required=True, type=compare.local_endpoint)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
-    args = parser.parse_args()
-    token = os.environ.get(args.kaveon_token_env)
-    version = compare.verify_reference_version(args.trino)
-    catalog = compare.run_query(args.trino, "SHOW FUNCTIONS", kaveon=False)
-    found = {tuple(row[:3]) for row in catalog["rows"] if row[0] in ("rand", "random")}
+def run_contracts(kaveon, trino, token=None, reference_version=None, catalog_rows=None):
+    """Run all supported nondeterministic overload contracts and return evidence."""
+    version = reference_version or compare.verify_reference_version(trino)
+    if catalog_rows is None:
+        catalog = compare.run_query(trino, "SHOW FUNCTIONS", kaveon=False)
+        catalog_rows = catalog.get("rows", [])
+    found = {tuple(row[:3]) for row in catalog_rows if row[0] in ("rand", "random")}
     if found != {signature for signature, *_ in probes()}:
         raise ValueError("Reference overloads changed")
     checks = {}
@@ -81,8 +77,8 @@ def main():
     values = ",".join(f"({i})" for i in range(COUNT))
     for (name, kind, inputs), expr, low, high in probes():
         sql = f"SELECT {expr} AS probe FROM (VALUES {values}) AS t(k)"
-        ref = compare.run_query(args.trino, sql, kaveon=False)
-        actual = compare.run_query(args.kaveon, sql, kaveon=True, token=token)
+        ref = compare.run_query(trino, sql, kaveon=False)
+        actual = compare.run_query(kaveon, sql, kaveon=True, token=token)
         signature = f"{name}({inputs}) -> {kind}"
         checks[signature] = (
             valid(ref, kind, low, high) and valid(actual, kind, low, high)
@@ -92,9 +88,21 @@ def main():
                 "reference": failure_reason(ref, kind, low, high),
                 "kaveon": failure_reason(actual, kind, low, high),
             }
-    report = {"reference": version, "samples_per_signature": COUNT,
-              "invariants": checks, "failures": failures}
+    return {"reference": version, "samples_per_signature": COUNT,
+            "invariants": checks, "failures": failures}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kaveon", required=True, type=compare.local_endpoint)
+    parser.add_argument("--trino", required=True, type=compare.local_endpoint)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--kaveon-token-env", default="KAVEON_TRINO_CLIENT_TOKEN")
+    args = parser.parse_args()
+    token = os.environ.get(args.kaveon_token_env)
+    report = run_contracts(args.kaveon, args.trino, token=token)
     args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    checks, failures = report["invariants"], report["failures"]
     print(f"{sum(checks.values())}/{len(checks)} random contracts passed")
     for signature, reasons in failures.items():
         print(f"FAIL {signature}: Trino: {reasons['reference']}; Kaveon: {reasons['kaveon']}")

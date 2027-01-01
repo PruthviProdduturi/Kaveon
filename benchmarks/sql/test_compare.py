@@ -114,6 +114,15 @@ class TrinoSqlParityTests(unittest.TestCase):
             "exact": 0, "contracted": 1, "failed": 0, "unprobed": 0,
         })
 
+    def test_nondeterministic_function_contract_is_counted_separately(self):
+        coverage = parity.signature_coverage(
+            [["random", "double", "", "scalar"]], [], 1,
+            contracted_signatures={"random() -> double": True},
+        )
+        self.assertEqual(coverage["counts"], {
+            "exact": 0, "contracted": 1, "failed": 0, "unprobed": 0,
+        })
+
     def test_shared_failures_are_not_parity(self):
         for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},
                         {"client_failure": {"name": "TimeoutError"}}, {"client_protocol_error": {}}):

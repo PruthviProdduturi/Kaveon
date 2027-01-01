@@ -297,7 +297,7 @@ def load_fixture_set(paths):
     return cases, manifest
 
 
-def signature_coverage(rows, results, rounds):
+def signature_coverage(rows, results, rounds, contracted_signatures=None):
     """Count one checked-in example per distinct SHOW FUNCTIONS signature."""
     catalog = {}
     for name, result, arguments, kind, *_ in rows:
@@ -312,7 +312,7 @@ def signature_coverage(rows, results, rounds):
         name = item["name"]
         if name in probes and probes[name]["sql"] == item["sql"]:
             observed.setdefault(name, []).append(item)
-    contracted = {}
+    contracted = dict(contracted_signatures or {})
     for probe_name, probe in probes.items():
         for signature in probe.get("covers_signatures", []):
             runs = observed.get(probe_name, [])
@@ -380,7 +380,7 @@ def main(argv=None):
     )
     parser.add_argument("--output", type=Path, help="Optional local JSON report path.")
     parser.add_argument("--signature-coverage", action="store_true",
-                        help="Add all checked-in signature probes and report SHOW FUNCTIONS gaps.")
+                        help="Run checked-in probes and invariant contracts; report SHOW FUNCTIONS gaps.")
     args = parser.parse_args(argv)
     if args.rounds < 1:
         parser.error("--rounds must be positive")
@@ -449,7 +449,19 @@ def main(argv=None):
 
     passed = sum(case["outcome"] == "exact" for case in report["cases"])
     if args.signature_coverage:
-        coverage = signature_coverage(catalog["rows"], report["cases"], args.rounds)
+        if __package__:
+            from . import random_contract
+        else:
+            import random_contract
+        random_report = random_contract.run_contracts(
+            args.kaveon, args.trino, token=token, reference_version=reference_version,
+            catalog_rows=catalog["rows"],
+        )
+        report["random_contracts"] = random_report
+        coverage = signature_coverage(
+            catalog["rows"], report["cases"], args.rounds,
+            contracted_signatures=random_report["invariants"],
+        )
         report["signature_coverage"] = coverage
         print("Signature examples:", coverage["counts"])
     report["passed"] = passed
