@@ -87,7 +87,9 @@ class TrinoSqlParityTests(unittest.TestCase):
         def counts(*runs):
             return parity.signature_coverage([row, row, other], runs, 2)["counts"]
         second = dict(run, round=2)
-        self.assertEqual(counts(run, second), {"exact": 1, "failed": 0, "unprobed": 1})
+        self.assertEqual(counts(run, second), {
+            "exact": 1, "contracted": 0, "failed": 0, "unprobed": 1,
+        })
         self.assertEqual(counts(run, run)["failed"], 1)
         self.assertEqual(counts(run)["failed"], 1)
         self.assertEqual(counts(dict(run, sql="SELECT 1"))["unprobed"], 2)
@@ -95,6 +97,31 @@ class TrinoSqlParityTests(unittest.TestCase):
         self.assertEqual(counts(run, dict(second, kaveon={}))["failed"], 1)
         error = {"error": {"type": "USER_ERROR"}}
         self.assertEqual(counts(run, dict(second, reference=error, kaveon=error))["failed"], 1)
+
+    def test_invariant_probe_qualifies_nonstable_function_output_signature(self):
+        signature = "now() -> timestamp(3) with time zone"
+        probe = next(
+            case for case in parity.load_cases(parity.FIXTURE.parent / "clock-signatures.json")
+            if signature in case.get("covers_signatures", [])
+        )
+        result = {"columns": [{"type": "boolean"}], "rows": [[True]]}
+        run = dict(probe, round=1, outcome="exact", reference_stable=True,
+                   reference=result, kaveon=result)
+        coverage = parity.signature_coverage(
+            [["now", "timestamp(3) with time zone", "", "scalar"]], [run], 1,
+        )
+        self.assertEqual(coverage["counts"], {
+            "exact": 0, "contracted": 1, "failed": 0, "unprobed": 0,
+        })
+
+    def test_nondeterministic_function_contract_is_counted_separately(self):
+        coverage = parity.signature_coverage(
+            [["random", "double", "", "scalar"]], [], 1,
+            contracted_signatures={"random() -> double": True},
+        )
+        self.assertEqual(coverage["counts"], {
+            "exact": 0, "contracted": 1, "failed": 0, "unprobed": 0,
+        })
 
     def test_shared_failures_are_not_parity(self):
         for failure in ({"error": {"type": "INTERNAL_ERROR"}}, {"client_http_error": {"status": 500}},
@@ -291,6 +318,57 @@ class TrinoSqlParityTests(unittest.TestCase):
 
         self.assertEqual(captured["catalog"], "KaveonDB")
         self.assertEqual(captured["schema"], "system")
+
+    def test_loopback_bearer_token_uses_local_http_transport(self):
+        captured = {}
+
+        class Cursor:
+            _query = type("Query", (), {"columns": []})()
+
+            def execute(self, _sql):
+                return None
+
+            def fetchall(self):
+                return []
+
+            def close(self):
+                return None
+
+        class Connection:
+            def cursor(self):
+                return Cursor()
+
+            def close(self):
+                return None
+
+        transport = mock.Mock()
+        transport.headers = {}
+
+        def fake_connect(**options):
+            captured.update(options)
+            return Connection()
+
+        with mock.patch.object(parity, "connect", side_effect=fake_connect):
+            parity.run_query(
+                parity.local_endpoint("http://127.0.0.1:18081"),
+                "SELECT 1",
+                kaveon=True,
+                token="local-test-token",
+                transport=transport,
+            )
+
+        self.assertEqual(transport.headers["Authorization"], "Bearer local-test-token")
+        self.assertIs(captured["http_session"], transport)
+        self.assertNotIn("auth", captured)
+
+    def test_bearer_token_is_not_sent_over_non_loopback_http(self):
+        with self.assertRaisesRegex(ValueError, "limited to loopback"):
+            parity.run_query(
+                urlsplit("http://example.invalid:8081"),
+                "SELECT 1",
+                kaveon=True,
+                token="local-test-token",
+            )
 
     def test_frozen_fixture_has_unique_read_only_cases(self):
         cases = parity.load_cases()
