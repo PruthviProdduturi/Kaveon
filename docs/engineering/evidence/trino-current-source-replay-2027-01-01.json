@@ -37,7 +37,15 @@
       "cases_per_round": 1,
       "comparisons": 3,
       "batch": "987654/6",
-      "observed_difference": "The existing one-ULP result difference remains; independent high-precision analysis records Kaveon's value as correctly rounded for this fixture."
+      "observed_difference": "The existing one-ULP result difference remains; independent high-precision analysis records Kaveon's value as correctly rounded for this fixture.",
+      "case_row": {
+        "id": 30,
+        "coordinates_lon_lat": [-48.414, -85.5648, -155.2275, 21.0056],
+        "trino_st_distance_m": 12479030.197233323,
+        "kaveon_st_distance_m": 12479030.197233321,
+        "difference_ulps": 1
+      },
+      "implementation_boundary": "Trino 483 GeoFunctions.greatCircleDistance uses Java Math sin/cos/atan2. Kaveon geometry/sphere.rs uses compensated sin_cos_radians to reduce platform-dependent transcendental variation. The different last bit is still counted as a mismatch; no compatibility workaround is qualified."
     }
   },
   "signature_coverage": {
