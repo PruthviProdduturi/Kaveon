@@ -3,6 +3,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+from uuid import UUID
 
 if __package__:
     from . import compare
@@ -63,6 +65,35 @@ def failure_reason(result, kind, low, high):
     return "sample did not contain more than one distinct value"
 
 
+def valid_identifier(result, kind):
+    """Check native UUID/ObjectId output types, encoding, and uniqueness."""
+    expected_type = "uuid" if kind == "uuid" else "ObjectId"
+    columns = result.get("columns", [])
+    rows = result.get("rows", [])
+    if len(columns) != 1 or columns[0].get("type") != expected_type or len(rows) != COUNT:
+        return False
+    values = []
+    for row in rows:
+        if len(row) != 1:
+            return False
+        value = row[0]
+        if kind == "uuid":
+            if not isinstance(value, dict) or set(value) != {"uuid"}:
+                return False
+            value = value["uuid"]
+            try:
+                parsed = UUID(value)
+            except (TypeError, ValueError):
+                return False
+            if str(parsed) != value or parsed.version != 4:
+                return False
+        else:
+            if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9+/]{16}", value):
+                return False
+        values.append(value)
+    return len(set(values)) == COUNT
+
+
 def run_contracts(kaveon, trino, token=None, reference_version=None, catalog_rows=None):
     """Run all supported nondeterministic overload contracts and return evidence."""
     version = reference_version or compare.verify_reference_version(trino)
@@ -88,6 +119,20 @@ def run_contracts(kaveon, trino, token=None, reference_version=None, catalog_row
                 "reference": failure_reason(ref, kind, low, high),
                 "kaveon": failure_reason(actual, kind, low, high),
             }
+    values = ",".join(f"({i})" for i in range(COUNT))
+    for name, kind in (("uuid", "uuid"), ("objectid", "objectid")):
+        sql = f"SELECT {name}() AS probe FROM (VALUES {values}) AS t(k)"
+        ref = compare.run_query(trino, sql, kaveon=False)
+        actual = compare.run_query(kaveon, sql, kaveon=True, token=token)
+        signature = f"{name}() -> {kind}"
+        checks[signature] = valid_identifier(ref, kind) and valid_identifier(actual, kind)
+        if not checks[signature]:
+            failures[signature] = {
+                "reference": "identifier type/format/uniqueness contract failed"
+                if "columns" in ref else failure_reason(ref, "double", 0, 1),
+                "kaveon": "identifier type/format/uniqueness contract failed"
+                if "columns" in actual else failure_reason(actual, "double", 0, 1),
+            }
     return {"reference": version, "samples_per_signature": COUNT,
             "invariants": checks, "failures": failures}
 
@@ -103,7 +148,7 @@ def main():
     report = run_contracts(args.kaveon, args.trino, token=token)
     args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     checks, failures = report["invariants"], report["failures"]
-    print(f"{sum(checks.values())}/{len(checks)} random contracts passed")
+    print(f"{sum(checks.values())}/{len(checks)} nondeterministic/identifier contracts passed")
     for signature, reasons in failures.items():
         print(f"FAIL {signature}: Trino: {reasons['reference']}; Kaveon: {reasons['kaveon']}")
     return int(not all(checks.values()))

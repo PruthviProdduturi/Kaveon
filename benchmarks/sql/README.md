@@ -58,9 +58,9 @@ python benchmarks/sql/compare.py @endpoints --fixture benchmarks/sql/fixtures/sp
 
 The third argument of `ST_Point` selects an overload. An integer supplies a spatial reference identifier (SRID). A double supplies elevation. The four-argument form carries both. This query makes the distinction visible.
 
-Nondeterministic `rand` and `random` overloads use range and result-type contracts rather than exact row parity. For a loopback HTTP Engine, pass its local bearer token through `KAVEON_TRINO_CLIENT_TOKEN`; the harness sends it only to a loopback endpoint. HTTPS endpoints use the Trino client JWT authentication path.
+Nondeterministic `rand` and `random` overloads, `uuid()`, and `objectid()` use type, format, range, and uniqueness contracts rather than exact row parity. For a loopback HTTP Engine, pass its local bearer token through `KAVEON_TRINO_CLIENT_TOKEN`; the harness sends it only to a loopback endpoint. HTTPS endpoints use the Trino client JWT authentication path.
 
-`--signature-coverage` runs those nondeterministic contracts automatically and counts them as invariant-qualified signatures alongside the checked-in exact and invariant probes. Run the separate command below when you only need the random overload checks.
+`--signature-coverage` runs those contracts automatically and counts them as invariant-qualified signatures alongside the checked-in exact and invariant probes. Run the separate command below when you only need these checks.
 
 ```powershell
 $env:KAVEON_TRINO_CLIENT_TOKEN = '<local Engine bearer token>'
