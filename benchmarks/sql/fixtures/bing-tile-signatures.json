@@ -1,0 +1,38 @@
+[
+  {
+    "name": "bing_tile(integer, integer, integer) -> bingtile",
+    "sql": "SELECT bing_tile(3, 5, 3) AS probe"
+  },
+  {
+    "name": "bing_tile(varchar) -> bingtile",
+    "sql": "SELECT bing_tile('213') AS probe"
+  },
+  {
+    "name": "bing_tile_at(double, double, integer) -> bingtile",
+    "sql": "SELECT bing_tile_at(DOUBLE '30', DOUBLE '60', 3) AS probe"
+  },
+  {
+    "name": "bing_tile_coordinates(bingtile) -> row(\"x\" integer,\"y\" integer)",
+    "sql": "SELECT bing_tile_coordinates(bing_tile('213')) AS probe"
+  },
+  {
+    "name": "bing_tile_polygon(bingtile) -> geometry",
+    "sql": "SELECT bing_tile_polygon(bing_tile('213')) AS probe"
+  },
+  {
+    "name": "bing_tile_quadkey(bingtile) -> varchar",
+    "sql": "SELECT bing_tile_quadkey(bing_tile('213')) AS probe"
+  },
+  {
+    "name": "bing_tile_zoom_level(bingtile) -> tinyint",
+    "sql": "SELECT bing_tile_zoom_level(bing_tile('213')) AS probe"
+  },
+  {
+    "name": "bing_tiles_around(double, double, integer) -> array(bingtile)",
+    "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3) AS probe"
+  },
+  {
+    "name": "bing_tiles_around(double, double, integer, double) -> array(bingtile)",
+    "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3, DOUBLE '0.5') AS probe"
+  }
+]
