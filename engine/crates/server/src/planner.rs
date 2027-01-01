@@ -3344,7 +3344,7 @@ fn local_parquet_scan_readers(
     let requested = match std::env::var("KAVEON_LOCAL_PARQUET_SCAN_READERS") {
         Ok(value) => parse_local_parquet_scan_readers(Some(&value))?,
         Err(std::env::VarError::NotPresent) => {
-            if memory.is_some() && local_scan_projection_wants_parallel_readers(columns, schema) {
+            if local_scan_auto_parallelism_eligible(memory, columns, schema) {
                 kaveon_exec::local_parallel::configured_parallelism()?
             } else {
                 1
@@ -3364,6 +3364,19 @@ fn local_parquet_scan_readers(
             memory,
         ))?),
     )
+}
+
+const LOCAL_PARQUET_AUTO_PARALLEL_MIN_QUERY_BYTES: u64 = 128 * 1024 * 1024;
+
+fn local_scan_auto_parallelism_eligible(
+    memory: Option<&QueryMemoryPool>,
+    columns: Option<&[String]>,
+    schema: &arrow::datatypes::Schema,
+) -> bool {
+    memory.is_some_and(|pool| {
+        pool.snapshot().limit_bytes >= LOCAL_PARQUET_AUTO_PARALLEL_MIN_QUERY_BYTES
+            && local_scan_projection_wants_parallel_readers(columns, schema)
+    })
 }
 
 /// Parallel local readers help wider scans and variable-width text scans.
@@ -4365,6 +4378,28 @@ mod tests {
             &schema,
         ));
         assert!(local_scan_projection_wants_parallel_readers(None, &schema));
+    }
+
+    #[test]
+    fn local_parquet_auto_readers_respect_small_query_memory_limits() {
+        let schema = Schema::new(vec![
+            Field::new("actions", DataType::Int64, true),
+            Field::new("region", DataType::Utf8, true),
+        ]);
+        let columns = ["region".to_owned(), "actions".to_owned()];
+        let small = QueryMemoryPool::new("parquet-auto-reader-small", 32 << 20).unwrap();
+        let eligible = QueryMemoryPool::new("parquet-auto-reader-eligible", 128 << 20).unwrap();
+
+        assert!(!local_scan_auto_parallelism_eligible(
+            Some(&small),
+            Some(&columns),
+            &schema,
+        ));
+        assert!(local_scan_auto_parallelism_eligible(
+            Some(&eligible),
+            Some(&columns),
+            &schema,
+        ));
     }
 
     #[test]
