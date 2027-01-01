@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "qualification": "distributed Trino error-contract regression",
+  "date": "2027-01-01",
+  "scope": "One deterministic error-contract regression plus one round of the checked-in full SQL/signature differential corpus, through a local two-worker Kaveon cluster. This does not establish unprobed SQL compatibility or performance.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "endpoint": "http://127.0.0.1:18080"
+  },
+  "kaveon": {
+    "source_commit": "dc63d4d88",
+    "image_id": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+    "endpoint": "http://127.0.0.1:18087",
+    "topology": "one coordinator and two workers; all three containers use the recorded image"
+  },
+  "harness": {
+    "client": "benchmarks/sql/compare.py run_query",
+    "query": "SELECT 1 + 'text' AS value",
+    "catalog": "local",
+    "schema": "default",
+    "rounds": 3,
+    "exact_error_contract_matches": 3,
+    "failures": 0
+  },
+  "full_corpus_replay": {
+    "harness": "benchmarks/sql/compare.py",
+    "fixture_manifest_sha256": "15a5f8ad5f03b7f7f82d25e16aadbb0f97b78016b79882c9d393f4b7e96ad4a1",
+    "clients": 1,
+    "rounds": 1,
+    "comparisons": 859,
+    "exact": 859,
+    "declared_extensions": 0,
+    "mismatches": 0,
+    "signature_coverage": {
+      "exact_examples": 701,
+      "contracted_invariants": 22,
+      "failed": 0,
+      "unprobed": 85
+    },
+    "raw_report": {
+      "local_ignored_path": "tmp/full-sql-patched-signatures-2027-01-01.json",
+      "sha256": "e3aa6a31e8b89653afe93a9293d21bc2a3381d08d3eeb734bc96744823572b56",
+      "checked_in": false
+    }
+  },
+  "expected_error": {
+    "name": "TYPE_MISMATCH",
+    "type": "USER_ERROR",
+    "code": 58
+  },
+  "validation": {
+    "cargo_fmt_check": "passed",
+    "focused_server_regression_test": "passed"
+  }
+}
