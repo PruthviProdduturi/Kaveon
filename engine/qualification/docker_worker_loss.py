@@ -1139,6 +1139,11 @@ def execute_worker_loss(
             poll_interval_seconds=poll_interval_seconds,
         )
         query_id = accepted["id"]
+        # Keep the discovered ID in the report before any later step can
+        # fail. In particular, worker loss can make the blocking statement
+        # POST time out even though query-history discovery and live task
+        # placement already succeeded.
+        main_query = {"query_id": query_id, "state": "RUNNING", "exact_rows": False}
         selected_task = wait_for_target_task(
             base_url, query_id, target_worker, token,
             timeout_seconds=task_wait_seconds,
