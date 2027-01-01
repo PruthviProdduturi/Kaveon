@@ -457,6 +457,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             ),
             "query_memory_limit_fraction_of_node": args.query_memory_limit_fraction,
             "utf8_view_enabled": args.use_utf8_view,
+            "partial_round_robin_enabled": args.partial_round_robin,
             "scan_cpu_timing_enabled": args.scan_cpu_timing,
             "parquet_range_diagnostics_enabled": args.parquet_range_diagnostics,
         },
@@ -560,6 +561,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "KAVEON_CATALOG_DATABASE_PATH": "/tmp/catalog.db",
                 "KAVEON_EXCHANGE_TOKEN": exchange_token,
                 "KAVEON_LOCAL_PARALLELISM": str(args.local_parallelism),
+                "KAVEON_PARTIAL_ROUND_ROBIN": "1" if args.partial_round_robin else "0",
                 "KAVEON_LOCAL_DELTA_PARALLEL_READERS": str(args.local_delta_parallel_readers),
                 "KAVEON_LOCAL_PARQUET_BUFFER_CAPACITY": (
                     "auto" if args.adaptive_local_parquet_buffer
@@ -1037,6 +1039,8 @@ def main() -> int:
     parser.add_argument("--coordinator-memory-gib", type=float, choices=(0.5, 1.0, 2.0), default=2.0,
                         help="Coordinator share of the total Engine memory budget.")
     parser.add_argument("--local-parallelism", type=int, choices=(1, 2, 4), default=2)
+    parser.add_argument("--partial-round-robin", action="store_true",
+                        help="Opt in to round-robin partial dispatch for safe aggregate shapes; qualification only, not a runtime default.")
     parser.add_argument("--scan-partitions-per-worker", type=int, choices=(1, 2, 4, 8, 16),
                         help="Override distributed scan fan-out; omit to use work-unit based planning.")
     parser.add_argument("--local-delta-parallel-readers", type=int, choices=(1, 2, 3, 4), default=1,
