@@ -1,0 +1,48 @@
+{
+  "date": "2027-01-01",
+  "scope": "Local matched-resource query-shape experiment on the 504,000,000-row, 126-file Delta snapshot. This is workload-specific evidence, not a general engine claim.",
+  "source": {
+    "git_commit": "ec56e319a7e77206608b83860f200f0c21b8c70f",
+    "worktree_clean": true,
+    "kaveon_image": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+    "trino_version": "483",
+    "trino_image": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "raw_pair_run_sha256": "e72f15363a60a69dfa5c6e4a31831fde88e0f2c81d446ef4dd60486c3f8f2f62"
+  },
+  "method": {
+    "resources": "4 total CPU and 8 GiB per engine; Kaveon used one coordinator and two workers; Trino used one node.",
+    "result_cache": "disabled",
+    "warmups": 1,
+    "serial_repetitions": 3,
+    "concurrency": 4,
+    "concurrent_repetitions": 3,
+    "page_cache": "shared host page cache; uncontrolled",
+    "utf8_view": "enabled only for the opt-in runs; default remains disabled"
+  },
+  "findings": {
+    "sum_by_surface": {
+      "serial": "Utf8View-on Kaveon median 1126.8 ms versus Utf8View-off 1445.1 ms; exact result and schema.",
+      "concurrency_4": "On: Kaveon 0.914 QPS versus Trino 0.696, p95 4.47 s versus 5.94 s. Off: Kaveon 0.708 QPS versus Trino 0.723, p95 5.74 s versus 5.69 s. Each engine returned 12/12 exact responses with no failures."
+    },
+    "sum_by_country": {
+      "concurrency_4": "On: Kaveon 0.193 QPS versus Trino 0.490, p95 20.97 s versus 8.44 s. Off: Kaveon 0.607 QPS versus Trino 0.509, p95 6.62 s versus 8.14 s. Each engine returned 12/12 exact responses with no failures."
+    },
+    "sum_by_pair": {
+      "sql": "SELECT country, industry, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY country, industry ORDER BY a DESC LIMIT 50",
+      "result_rows": 50,
+      "result_schema": ["country varchar", "industry varchar", "a bigint"],
+      "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+      "utf8_view_on_serial_median_ms": 10669.3,
+      "trino_serial_median_ms": 8395.0,
+      "utf8_view_on_serial_latency_ratio": 1.2709,
+      "concurrency_4": "Utf8View-on: Kaveon and Trino each returned 12/12 exact results with no failures. Median-of-three response-throughput ratio Kaveon/Trino was 0.8143; median p95 ratio was 1.2281. Pooled Kaveon exact QPS was 0.0948 versus Trino 0.1169; pooled p95 was 43.32 s versus 34.98 s."
+    },
+    "one_day": "Serial Utf8View-on Kaveon median 122.3 ms versus off 130.6 ms; both exact and effectively close relative to this run."
+  },
+  "decision": "Do not enable Utf8View globally. The representation helps the low-cardinality surface grouping but materially hurts country grouping and does not rescue the higher-cardinality country/industry grouping. All measured outputs were exact; performance is query-shape dependent. Keep the default off until a query-scoped/cardinality-aware strategy is implemented and separately qualified.",
+  "limitations": [
+    "The new sum_by_pair control with Utf8View disabled was not run, so this receipt makes no on/off causal comparison for that query.",
+    "This is a local Docker comparison with shared, uncontrolled host page cache, not cloud evidence.",
+    "The result covers this fixed snapshot, resource allocation, engine image, and Trino 483 only."
+  ]
+}
