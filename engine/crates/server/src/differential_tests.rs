@@ -4524,7 +4524,7 @@ fn distributed_partitioned_lag_ignore_nulls_matches_local() {
     let manager = events_catalog(&directory);
     let statement = "SELECT country, user_id, actions, LAG(industry) IGNORE NULLS OVER (PARTITION BY country ORDER BY actions, industry NULLS LAST, user_id) AS previous_industry FROM events WHERE event_date = '2026-07-04' ORDER BY country, actions, industry NULLS LAST, user_id LIMIT 12";
     let plan = bound_plan(statement, &manager);
-    let pool = QueryMemoryPool::new("distributed-partitioned-lag-ignore-nulls", 32 << 20).unwrap();
+    let pool = QueryMemoryPool::new("distributed-partitioned-lag-ignore-nulls", 128 << 20).unwrap();
     let mut local = crate::planner::plan_query_with_memory(&plan, &manager, &pool)
         .unwrap_or_else(|error| panic!("{statement} local: {error}"));
     let expected = canonical_rows(&drain(local.operator.as_mut()), true);

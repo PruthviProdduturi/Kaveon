@@ -2635,14 +2635,17 @@ fn plan_query_with_predicate(
                     // The catalog's schema types the partition columns of a
                     // directory table; every Parquet reader takes it.
                     let catalog_schema = Arc::clone(&resolved.table.arrow_schema);
-                    if partition.is_none()
-                        && matches!(resolved.storage, StorageType::Local { .. })
-                        && std::path::Path::new(&path).is_file()
+                    if partition.is_none() && matches!(resolved.storage, StorageType::Local { .. })
                     {
-                        let readers = local_parquet_scan_readers(memory)?;
+                        let readers = local_parquet_scan_readers(
+                            columns.as_deref(),
+                            &catalog_schema,
+                            memory,
+                        )?;
                         if readers > 1
+                            && let Some(scan_path) = local_single_parquet_scan_path(&path)?
                             && let Some((source, metrics)) = plan_local_parquet_parallel_scan(
-                                &path,
+                                &scan_path,
                                 Arc::clone(&catalog_schema),
                                 columns.as_deref(),
                                 storage_predicate,
@@ -3329,13 +3332,24 @@ fn parallel_partial_aggregate(
     ))
 }
 
-/// Opt-in local Parquet decoder lanes. One stays on the established serial
-/// path; multiple lanes require a query memory pool and honor the query's
-/// local-parallelism ceiling.
-fn local_parquet_scan_readers(memory: Option<&QueryMemoryPool>) -> Result<usize> {
+/// Local Parquet decoder lanes. By default, parallelize wider or variable-width
+/// projections while retaining the serial path for narrow fixed-width reads.
+/// Multiple lanes require a query memory pool and honor the query's
+/// local-parallelism ceiling; an environment override takes precedence.
+fn local_parquet_scan_readers(
+    columns: Option<&[String]>,
+    schema: &arrow::datatypes::Schema,
+    memory: Option<&QueryMemoryPool>,
+) -> Result<usize> {
     let requested = match std::env::var("KAVEON_LOCAL_PARQUET_SCAN_READERS") {
         Ok(value) => parse_local_parquet_scan_readers(Some(&value))?,
-        Err(std::env::VarError::NotPresent) => parse_local_parquet_scan_readers(None)?,
+        Err(std::env::VarError::NotPresent) => {
+            if memory.is_some() && local_scan_projection_wants_parallel_readers(columns, schema) {
+                kaveon_exec::local_parallel::configured_parallelism()?
+            } else {
+                1
+            }
+        }
         Err(_) => return Err(local_parquet_scan_readers_error("must contain Unicode")),
     };
     if requested == 1 {
@@ -3350,6 +3364,91 @@ fn local_parquet_scan_readers(memory: Option<&QueryMemoryPool>) -> Result<usize>
             memory,
         ))?),
     )
+}
+
+/// Parallel local readers help wider scans and variable-width text scans.
+/// A single fixed-width projection keeps the serial path, whose columnar
+/// decoder is measurably cheaper on narrow aggregates.
+fn local_scan_projection_wants_parallel_readers(
+    columns: Option<&[String]>,
+    schema: &arrow::datatypes::Schema,
+) -> bool {
+    let is_variable_width_text = |data_type: &arrow::datatypes::DataType| {
+        matches!(
+            data_type,
+            arrow::datatypes::DataType::Utf8
+                | arrow::datatypes::DataType::LargeUtf8
+                | arrow::datatypes::DataType::Utf8View
+        )
+    };
+    match columns {
+        Some(columns) => {
+            columns.len() > 1
+                || columns.iter().any(|name| {
+                    schema
+                        .field_with_name(name)
+                        .is_ok_and(|field| is_variable_width_text(field.data_type()))
+                })
+        }
+        None => {
+            schema.fields().len() > 1
+                || schema
+                    .fields()
+                    .iter()
+                    .any(|field| is_variable_width_text(field.data_type()))
+        }
+    }
+}
+
+/// The local row-group reader can split a direct Parquet file. Resolve the
+/// common directory-table case only when it contains one top-level Parquet
+/// file; multiple files or nested directories retain the directory reader.
+fn local_single_parquet_scan_path(path: &str) -> Result<Option<String>> {
+    let path = std::path::Path::new(path);
+    if path.is_file() {
+        return Ok(Some(path.to_string_lossy().into_owned()));
+    }
+    if !path.is_dir() {
+        return Ok(None);
+    }
+
+    let entries = std::fs::read_dir(path).map_err(|error| {
+        KaveonError::Execution(format!(
+            "failed to inspect local Parquet directory '{}': {error}",
+            path.display()
+        ))
+    })?;
+    let mut parquet_file = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            KaveonError::Execution(format!(
+                "failed to inspect local Parquet directory '{}': {error}",
+                path.display()
+            ))
+        })?;
+        let file_type = entry.file_type().map_err(|error| {
+            KaveonError::Execution(format!(
+                "failed to inspect local Parquet entry '{}': {error}",
+                entry.path().display()
+            ))
+        })?;
+        if file_type.is_dir() || file_type.is_symlink() {
+            return Ok(None);
+        }
+        if !file_type.is_file()
+            || !entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("parquet"))
+        {
+            continue;
+        }
+        if parquet_file.replace(entry.path()).is_some() {
+            return Ok(None);
+        }
+    }
+
+    Ok(parquet_file.map(|path| path.to_string_lossy().into_owned()))
 }
 
 fn parse_local_parquet_scan_readers(value: Option<&str>) -> Result<usize> {
@@ -4246,6 +4345,29 @@ mod tests {
     }
 
     #[test]
+    fn local_parquet_reader_heuristic_keeps_narrow_fixed_width_scans_serial() {
+        let schema = Schema::new(vec![
+            Field::new("actions", DataType::Int64, true),
+            Field::new("region", DataType::Utf8, true),
+            Field::new("event_date", DataType::Date32, true),
+        ]);
+
+        assert!(!local_scan_projection_wants_parallel_readers(
+            Some(&["actions".to_owned()]),
+            &schema,
+        ));
+        assert!(local_scan_projection_wants_parallel_readers(
+            Some(&["region".to_owned()]),
+            &schema,
+        ));
+        assert!(local_scan_projection_wants_parallel_readers(
+            Some(&["actions".to_owned(), "event_date".to_owned()]),
+            &schema,
+        ));
+        assert!(local_scan_projection_wants_parallel_readers(None, &schema));
+    }
+
+    #[test]
     fn direct_delta_aggregate_projection_drops_only_unneeded_scan_columns() {
         let schema = Arc::new(Schema::new(vec![
             Field::new("country", DataType::Utf8, true),
@@ -4416,7 +4538,9 @@ mod tests {
     #[test]
     fn local_parquet_row_group_lanes_preserve_order_and_reserve_batches() {
         let fixture = fixture();
-        let path = fixture.directory.join("ordered-row-groups.parquet");
+        let table_directory = fixture.directory.join("single-file-table");
+        fs::create_dir_all(&table_directory).unwrap();
+        let path = table_directory.join("ordered-row-groups.parquet");
         let schema = Arc::new(Schema::new(vec![Field::new(
             "value",
             DataType::Int64,
@@ -4442,8 +4566,11 @@ mod tests {
 
         let memory =
             QueryMemoryPool::new("local-parquet-row-group-order", 16 * 1024 * 1024).unwrap();
+        let scan_path = local_single_parquet_scan_path(table_directory.to_str().unwrap())
+            .unwrap()
+            .unwrap();
         let (mut source, metrics) = plan_local_parquet_parallel_scan(
-            path.to_str().unwrap(),
+            &scan_path,
             Arc::clone(&schema),
             Some(&["value".to_owned()]),
             None,
@@ -4473,6 +4600,20 @@ mod tests {
         assert_eq!(metrics.snapshot().row_groups_selected, 8);
         drop(source);
         assert_eq!(memory.snapshot().current_bytes, 0);
+
+        fs::write(table_directory.join("part-00001.parquet"), b"second file").unwrap();
+        assert!(
+            local_single_parquet_scan_path(table_directory.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        fs::remove_file(table_directory.join("part-00001.parquet")).unwrap();
+        fs::create_dir(table_directory.join("nested")).unwrap();
+        assert!(
+            local_single_parquet_scan_path(table_directory.to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

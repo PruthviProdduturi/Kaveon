@@ -26,6 +26,19 @@ The five measured wall-time samples (seconds) were: scalar sum, Kaveon `[0.594, 
 
 The four-reader Kaveon case used the same physical file as the directory-table case and the Trino table. It is a tuned local-file path, not a different dataset. Kaveon telemetry for this path showed four concurrent reader calls, 654–656 MB of compressed columns read, about 13 seconds in Parquet iteration, and about 17 seconds end-to-end. The default directory-table path did not activate local row-group lanes. This is a concrete string-key scan/aggregation performance gap to investigate; the scalar aggregate result does not offset it. A first four-reader run without CPU affinity was discarded; the reported four-reader samples were collected after pinning Kaveon to the same four-CPU allowance as Trino.
 
+### Shape-aware local Parquet reader follow-up — 2026-12-31
+
+The server now dispatches a local directory table containing exactly one top-level Parquet file through the existing memory-bounded row-group reader. With no `KAVEON_LOCAL_PARQUET_SCAN_READERS` override, a single fixed-width projection stays serial; projections with multiple columns or variable-width text use process parallelism capped at four and at the query's `local_parallelism`. Directories with multiple files, nested directories, and remote objects keep their previous scan path. The focused planner tests cover the one-file directory resolution and projection heuristic.
+
+The code was rebuilt from the working tree based on `82e1e432bf498652ad317203d96658197044ac9e`, with the same local 4-CPU/8-GiB Kaveon process and pinned Trino 483 container described above. Kaveon and Trino fetched complete results for five alternating timed rounds after two alternating warmups. Kaveon's result cache and statistics were disabled. The grouped query used the same 6,428,640,299-byte Parquet file: Kaveon registered its containing directory, and Trino read that directory through the same read-only bind mount.
+
+| Query shape | Kaveon median | Trino 483 median | Exact result/schema |
+|---|---:|---:|---|
+| Full scan `SUM(actions)`; narrow fixed-width projection | 0.692 s | 0.770 s | Match in 5/5 rounds; result `6078000539`; both `bigint` |
+| Full scan grouped by `region`, `COUNT(*)`, `SUM(actions)`; Kaveon one-file directory table | 16.489 s | 9.491 s | Match in 5/5 rounds; six groups; schemas match |
+
+Timed grouped samples (seconds): Kaveon `[21.964, 16.361, 16.434, 16.489, 16.940]`; Trino `[8.829, 9.205, 9.491, 9.523, 9.556]`. Kaveon telemetry confirmed four concurrent reader lanes, all 504,000,000 rows read, and about 12.5 seconds in Parquet iteration for a representative sample. The directory dispatch worked and preserved the narrow-sum result, but the grouped string-key workload remains about 1.74× slower than Trino by median. This heuristic is a measured improvement path for the one-file-directory shape, not broad workload qualification. Cache layers were not controlled, and cold reads, concurrent load, spills, failure recovery, multi-file directories, and cloud storage were not tested.
+
 Scope is deliberately narrow: two query shapes on one local fixture, one node per engine, warm shared caches, no concurrent workload, and no failure or spill test. This does not replace the distributed, cold-read, mixed-load, federation, or recovery qualification above and does not establish a general performance win. Full Trino SQL parity also remains open at 15,633/15,693 exact corpus executions; the three explained geography one-ULP differences still prevent a 100% exact-value claim.
 
 ### Replay on a new machine
