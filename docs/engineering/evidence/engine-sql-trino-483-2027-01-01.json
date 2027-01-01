@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "title": "Full deterministic SQL differential against Trino 483",
-  "qualified_at_utc": "2027-01-01T07:24:15Z",
+  "qualified_at_utc": "2027-01-01T08:38:38Z",
   "scope": "Local loopback correctness comparison only. Not a performance, reliability, cloud, or general superiority claim.",
   "reference": {
     "engine": "Trino",
@@ -30,9 +30,52 @@
       "unequal_values_per_batch": 2
     },
     "beta_distribution": {
-      "previously_different_cases": 2,
-      "current_differences": 0
+      "windows_debug_replay_previous_differences": 2,
+      "windows_debug_replay_current_differences": 0
     }
+  },
+  "linux_current_source_replay": {
+    "source_commit": "971ecfa9d6692695751011b4859fd5b23f8aed53",
+    "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "kaveon_image_id": "sha256:249064312531b41b2c0f3f7c4b221a7d579a779fed7c18a8a7f81218e3d72e78",
+    "kaveon_server_binary_sha256": "7174607c97bb507d0d63cf346df5860339240be59d51da644fab1cf70f674d0c",
+    "exact_comparisons_passed": 15667,
+    "exact_comparisons_total": 15735,
+    "mismatching_comparisons": 68,
+    "stable_mismatch_cases_per_round": 22,
+    "stable_mismatching_comparisons": 66,
+    "stable_mismatch_summary": {
+      "malformed_input_error_behavior": {
+        "distinct_cases": 19,
+        "comparisons": 57
+      },
+      "geography_precision": {
+        "distinct_batches": 1,
+        "comparisons": 3,
+        "batch": "987654/6",
+        "row": 30,
+        "unequal_values_per_batch": 2
+      },
+      "beta_distribution_precision": {
+        "distinct_cases": 2,
+        "comparisons": 6,
+        "difference": "one to four ULPs in BETA_CDF or INVERSE_BETA_CDF results"
+      }
+    },
+    "transient_client_http_404_comparisons": 2,
+    "isolated_followup": {
+      "cases": 4,
+      "clients": 8,
+      "rounds": 10,
+      "exact_comparisons_passed": 20,
+      "exact_comparisons_total": 40,
+      "transient_client_http_404_comparisons": 0,
+      "result": "Both planar/weighted edge cases matched in every round; both beta distribution cases differed in every round. The two 404 responses from the full replay were not reproduced in this focused run."
+    },
+    "raw_reports_local_only": [
+      "tmp/full-sql-parity-linux-20270101.json",
+      "tmp/repro-linux-20270101.json"
+    ]
   },
   "geography_linux_runtime_validation": {
     "source_commit": "971ecfa9d6692695751011b4859fd5b23f8aed53",
@@ -57,5 +100,6 @@
     "samples_per_signature": 256
   },
   "kaveon_server_binary_sha256": "52bb89e7a0979a04951cb525f1a92deb6a738a1fd0e3509eeab60f2a6d2bb773",
-  "includes_query_results_or_local_paths": false
+  "includes_query_results": false,
+  "contains_machine_local_absolute_paths": false
 }
