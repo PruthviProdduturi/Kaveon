@@ -1,6 +1,6 @@
 # Engine competitive qualification handoff
 
-- **504M worker-loss recovery — January 1, 2027 local.** After fixing the qualification runner so its statement POST uses the full query timeout independently of the 60-second live-query discovery window, a pinned current-source image completed the grouped 504M Delta query after `worker-1` was stopped. The result and schema matched exactly (50 rows); stage 0 partition 0 retried once on `worker-2`; the restarted cluster returned both workers healthy; exchange activity was observed and no exchange/spill files remained. Receipt: `docs/engineering/evidence/worker-loss-504m-current-source-2027-01-01.json`. This is one local fault-injection pass, not repeated endurance qualification.
+- **504M worker-loss recovery — January 1, 2027 local.** After fixing the qualification runner so its statement POST uses the full query timeout independently of the 60-second live-query discovery window, three consecutive runs on a pinned current-source image completed the grouped 504M Delta query after `worker-1` was stopped. Every result and schema matched exactly (50 rows); stage 0 partition 0 retried once on `worker-2`; the restarted cluster returned both workers healthy; exchange activity was observed and no exchange/spill files remained. Receipt: `docs/engineering/evidence/worker-loss-504m-current-source-2027-01-01.json`. This is repeated local fault-injection evidence, not broad endurance or production reliability qualification.
 
 Updated January 1, 2027
 

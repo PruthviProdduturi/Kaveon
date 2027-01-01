@@ -44,6 +44,35 @@
     "retained_exchange_or_spill_files": 0,
     "cleanup_complete": true
   },
+  "repeated_runs": [
+    {
+      "query_id": "f1af20ad-7306-4f55-87d0-f8de53e27083",
+      "result": "passed",
+      "exact_rows": true,
+      "exact_schema": true,
+      "retry_count": 1,
+      "retry_from": "worker-1",
+      "retry_to": "worker-2"
+    },
+    {
+      "query_id": "1e3aa51e-1fb3-490d-8d62-0f346c8f0fa3",
+      "result": "passed",
+      "exact_rows": true,
+      "exact_schema": true,
+      "retry_count": 1,
+      "retry_from": "worker-1",
+      "retry_to": "worker-2"
+    },
+    {
+      "query_id": "069321fd-29ad-428d-b20b-b38a268f6b2e",
+      "result": "passed",
+      "exact_rows": true,
+      "exact_schema": true,
+      "retry_count": 1,
+      "retry_from": "worker-1",
+      "retry_to": "worker-2"
+    }
+  ],
   "result": "passed",
-  "scope_note": "Single local 504M worker-loss run; this is recovery evidence, not a repeated endurance or broad reliability qualification."
+  "scope_note": "Three consecutive local 504M worker-loss runs passed. This is repeated fault-injection evidence, not broad endurance or production reliability qualification."
 }
