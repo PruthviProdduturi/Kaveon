@@ -41,6 +41,14 @@ Timed grouped samples (seconds): Kaveon `[21.964, 16.361, 16.434, 16.489, 16.940
 
 Scope is deliberately narrow: two query shapes on one local fixture, one node per engine, warm shared caches, no concurrent workload, and no failure or spill test. This does not replace the distributed, cold-read, mixed-load, federation, or recovery qualification above and does not establish a general performance win. Full Trino SQL parity also remains open at 15,633/15,693 exact corpus executions; the three explained geography one-ULP differences still prevent a 100% exact-value claim.
 
+### 504M grouped-scan profile and tuning check — 2026-12-31
+
+Replayed the grouped `region, COUNT(*), SUM(actions)` query against the same 6,428,640,299-byte file with the Kaveon coordinator and Trino 483 each limited to four CPUs and 8 GiB. Both clients fetched the complete six-row result and matched the full schema exactly in every run. The current Kaveon text-key count/sum specialization measured a 16.970 s median over five timed rounds (samples 16.413, 18.164, 18.274, 16.683, 16.970 s); Trino measured 9.408 s (9.006, 9.404, 9.408, 9.474, 9.526 s). A three-round run with that specialization disabled measured Kaveon at 17.816 s median (15.937, 17.816, 17.995 s) and Trino at 9.396 s (9.368, 9.471, 9.396 s). The overlap and short baseline sample do not establish a repeatable end-to-end gain from the specialization.
+
+The Kaveon scan record for this query shows all 504,000,000 rows selected across 168 row groups and 655,520,876 compressed bytes read for the two projected columns. It reports four concurrent reader calls and 12.42–12.92 s in Parquet batch iteration; local file-read time was about 0.26 s. This puts the dominant measured interval in Parquet iteration/decode rather than request planning, result serialization, or physical file-read waiting.
+
+Two reader-size checks did not improve this workload. With the same build and 4-CPU limit, a 32,768-row default measured 16.793 s median over three rounds versus Trino's 9.383 s; a 131,072-row default measured 22.006 s versus 9.378 s. A two-reader override measured 17.958 s versus 9.432 s. These are short local warm-cache probes, not general batch-size qualification. Keep the existing 65,536-row default and four-reader auto selection. Treat the grouped query as an open scan/decode performance gap; do not claim that the aggregate specialization or these settings close it.
+
 ### Replay on a new machine
 
 Follow the [SQL harness setup](../../benchmarks/sql/README.md) to start the local servers. From the repository root, supply the two local endpoints and the path to the exact server binary in the environment variables below. The known-gaps file is metadata and the T-SQL bit tests use a separate dialect.
