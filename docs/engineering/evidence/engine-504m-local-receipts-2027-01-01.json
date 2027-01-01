@@ -81,6 +81,48 @@
     "trino_warm_median_wins": 0,
     "median_of_per_query_latency_ratios": 0.5426574432711211
   },
+  "profile_followups": [
+    {
+      "run_id": "b57baa5476bc",
+      "qualified_at_utc": "2027-01-01T09:34:36Z",
+      "source_commit": "fb6f34517245b9e0d94da51e81521e9927db6161",
+      "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+      "engine_image_digest": "sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81",
+      "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+      "query_id": "sum_by_surface",
+      "rows_returned": 6,
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "distributed_tasks": 9,
+      "active_workers": 4,
+      "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+      "storage": "same isolated temporary Linux Docker named volume",
+      "resources_per_engine": {
+        "cpu_cores": 4,
+        "memory_bytes": 8589934592
+      },
+      "kaveon_topology": "one coordinator and four workers",
+      "local_delta_parallel_readers": 2,
+      "warm_samples_ms": {
+        "kaveon": [
+          1605.805600003805,
+          1614.8118000128306,
+          1572.275600017747
+        ],
+        "trino": [
+          1466.692400019383,
+          1438.9151000068523,
+          1436.467299994547
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 1605.805600003805,
+        "trino": 1438.9151000068523
+      },
+      "kaveon_over_trino_latency_ratio": 1.1159835628913464,
+      "exact_result_and_schema_all_samples": true,
+      "scope": "Single query, serial warm local comparison. It shows this four-core profile trails Trino; it is not cold-cache, concurrency, cloud, or engine-wide evidence."
+    }
+  ],
   "runs": [
     {
       "run_id": "caf73abc1c1c",
