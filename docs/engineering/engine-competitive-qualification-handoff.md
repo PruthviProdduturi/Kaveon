@@ -38,6 +38,17 @@ Repeated the tuned two-worker 4 CPU / 8 GiB profile on the same Delta v1 snapsho
 
 The serial sample and concurrency screen do not reproduce the earlier five-query serial profile’s `sum_by_surface` win. This profile is therefore variable and slightly behind Trino on this repeated query and concurrent batch; do not present the earlier result as a stable surface-query win. The test covers only same-query concurrency at four clients on this local profile. Host page-cache state was shared and uncontrolled, and the concurrency batch is only three rounds. Receipt: [mixed-load JSON](evidence/engine-504m-local-mixed-load-2027-01-01.json). This is not broad concurrency, cold-cache, cloud, reliability, or engine-wide qualification.
 
+### Four-query mixed 504M screen — January 1, 2027 local
+
+A four-client batch rotated `sum_by_surface`, `sum_by_country`, `sum_by_pair`, and `one_day` over the same Delta v1 snapshot. Both engines had equal 4 CPU / 8 GiB budgets; Kaveon used two workers and the tuned two-reader profile. Across three batches, all 12 requests per engine matched exact results and schemas with zero failures.
+
+| Measure | Kaveon | Trino 483 | Kaveon / Trino |
+|---|---:|---:|---:|
+| Four-query pooled exact throughput | 0.478 QPS | 0.311 QPS | 1.575× throughput |
+| Four-query pooled p95 | 8.514 s | 13.194 s | 0.635× latency |
+
+This screen used the previously identified Kaveon image digest `sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81`, not a fresh build of the latest source. The attempted current-source Docker build failed fetching crates.io dependencies after TLS handshake errors. The exact image/runtime provenance caveat and each batch are in the [mixed-shape receipt](evidence/engine-504m-local-mixed-shapes-2027-01-01.json). Host cache state was shared and uncontrolled. Treat this as a positive four-query, four-client result on that image/profile only, not current-source, cold-cache, cloud, or engine-wide proof.
+
 ### Earlier merged-build distributed comparison — December 31, 2026 UTC (superseded above)
 
 Ran the exact `sum_by_surface` query through Kaveon's distributed coordinator and two workers, against Trino 483, on the same 504,000,000-row Delta v1 snapshot (126 active Parquet files). Both read the same temporary Docker named volume and file set. Kaveon and Trino had equal aggregate limits of 4 CPU / 8 GiB; Kaveon's coordinator used 1 CPU / 2 GiB and each worker 1.5 CPU / 3 GiB. Kaveon image was built from merged commit `cbc0cf91dbd553aa1fe266b9c66e34173a0676a6`; Trino image digest was `sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534`.

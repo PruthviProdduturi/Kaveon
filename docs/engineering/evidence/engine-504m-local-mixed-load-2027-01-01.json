@@ -4,9 +4,12 @@
   "qualified_at_utc": "2027-01-01T10:06:09Z",
   "scope": "Local Docker screening only: one grouped query, four simultaneous clients, one snapshot and one 4 CPU / 8 GiB profile. Not broad concurrency, cold-cache, cloud, reliability, or engine-wide evidence.",
   "source": {
-    "git_head": "4b2212d6d6103dd3d82c7fe85d73830db5190f1e",
     "dirty_worktree": false,
-    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "qualification_runner_git_head": "4b2212d6d6103dd3d82c7fe85d73830db5190f1e",
+    "runtime_image_id": "sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81",
+    "runtime_image_build_source_commit_verified": false,
+    "runtime_image_provenance_note": "Reused the image digest in the earlier local 504M receipt. Runner HEAD is not a binary build-provenance claim."
   },
   "reference": {
     "engine": "Trino",
