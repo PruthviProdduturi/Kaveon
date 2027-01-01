@@ -59,11 +59,6 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                 out.append_null();
                 continue;
             };
-            if key.is_empty() {
-                return Err(KaveonError::InvalidFunctionArgument(
-                    "HMAC key must not be empty".into(),
-                ));
-            }
             Some(key)
         } else {
             None
@@ -90,6 +85,19 @@ pub(super) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
 mod tests {
     use super::*;
     use arrow::array::{AsArray, BinaryArray, BinaryViewArray, NullArray, StringArray};
+
+    fn decode_hex(value: &str) -> Vec<u8> {
+        let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty());
+        pairs
+            .iter()
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).unwrap();
+                u8::from_str_radix(pair, 16).unwrap()
+            })
+            .collect()
+    }
+
     #[test]
     fn sliced_bytes_nulls_and_row_keys() {
         let input = Arc::new(BinaryViewArray::from(vec![
@@ -124,5 +132,32 @@ mod tests {
                 .null_count(),
             2
         );
+    }
+
+    #[test]
+    fn empty_hmac_keys_match_standard_vectors() {
+        let input = Arc::new(BinaryArray::from(vec![Some(&b"abc"[..])])) as ArrayRef;
+        let key = Arc::new(BinaryArray::from(vec![Some(&b""[..])])) as ArrayRef;
+
+        for (algorithm, expected) in [
+            ("MD5", "dd2701993d29fdd0b032c233cec63403"),
+            ("SHA1", "9b4a918f398d74d3e367970aba3cbe54e4d2b5d9"),
+            (
+                "SHA256",
+                "fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351",
+            ),
+            (
+                "SHA512",
+                "29689f6b79a8dd686068c2eeae97fd8769ad3ba65cb5381f838358a8045a358ee3ba1739c689c7805e31734fb6072f87261d1256995370d55725cba00d10bdd0",
+            ),
+        ] {
+            let result = evaluate(
+                &format!("HMAC_{algorithm}"),
+                &[input.clone(), key.clone()],
+                1,
+            )
+            .unwrap();
+            assert_eq!(result.as_binary::<i32>().value(0), decode_hex(expected));
+        }
     }
 }
