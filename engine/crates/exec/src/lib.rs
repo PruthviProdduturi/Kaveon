@@ -1,4 +1,5 @@
 pub mod aggregate;
+pub mod bing_tile;
 pub mod columnar_aggregate;
 pub mod distinct;
 pub mod exchange;

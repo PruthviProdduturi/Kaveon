@@ -151,6 +151,25 @@ Other constraint values remain explicitly rejected.
 
 `ST_Normalize(geometry)` returns a geometry in canonical coordinate order. It accepts points, multipoints, linestrings and polygons. It preserves duplicate points and the spatial reference. Multipoints sort by X then Y. Lines use the lexicographically smaller direction. Polygon rings start at their smallest coordinate, with clockwise shells, counterclockwise holes and sorted holes. Use valid rings. Normalization does not repair invalid geometry or reproject coordinates.
 
+## Bing map tiles
+
+The Engine implements the following Bing tile functions with Trino 483 result
+types and values: `bing_tile(x, y, zoom)`, `bing_tile(quadkey)`,
+`bing_tile_at(latitude, longitude, zoom)`, `bing_tile_coordinates(tile)`,
+`bing_tile_polygon(tile)`, `bing_tile_quadkey(tile)`,
+`bing_tile_zoom_level(tile)`, `bing_tiles_around(latitude, longitude, zoom)`,
+and `bing_tiles_around(latitude, longitude, zoom, radius_km)`. `BingTile` is a
+distinct SQL result type; its Trino JSON value is an object with `x`, `y`, and
+`zoom` integer fields. Coordinates return `row(x integer, y integer)`, polygons
+return `Geometry`, quadkeys return `varchar`, zoom levels return `tinyint`,
+and both neighborhood overloads return `array(BingTile)`. Constructor,
+coordinate, quadkey, polygon, zoom, and neighborhood behavior is covered by
+focused Trino 483 vectors and local-versus-two-worker execution tests.
+
+`geometry_to_bing_tiles(geometry, zoom)` is not implemented. Covering an
+arbitrary geometry requires exact spatial intersection semantics and is outside
+the qualified Bing tile surface.
+
 ## Compare grouped results
 
 `checksum(value)` returns eight bytes (VARBINARY). Row order does not affect the result. Duplicates count, each NULL contributes a fixed value, and an empty input returns NULL. Workers sum signed contributions using decimal partial states. The final step emits the low 64 bits in little-endian order.

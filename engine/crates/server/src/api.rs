@@ -5186,6 +5186,7 @@ fn trino_signature_for_sql_type(value: &str) -> Option<serde_json::Value> {
             "ObjectId" | "objectid" => "ObjectId",
             "Geometry" | "geometry" => "Geometry",
             "SphericalGeography" | "sphericalgeography" => "SphericalGeography",
+            "BingTile" | "bingtile" => "BingTile",
             "varchar" => "varchar",
             _ => return None,
         };
@@ -5485,6 +5486,12 @@ fn trino_concat_type(types: &[String]) -> String {
 
 fn trino_fixed_function_result(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
+        ("BING_TILE", 1 | 3) | ("BING_TILE_AT", 3) => "BingTile",
+        ("BING_TILE_COORDINATES", 1) => "row(x integer,y integer)",
+        ("BING_TILE_POLYGON", 1) => "Geometry",
+        ("BING_TILE_QUADKEY", 1) => "varchar",
+        ("BING_TILE_ZOOM_LEVEL", 1) => "tinyint",
+        ("BING_TILES_AROUND", 3 | 4) => "array(BingTile)",
         (
             "NORMAL_CDF"
             | "INVERSE_NORMAL_CDF"
@@ -8423,6 +8430,7 @@ fn trino_type_signature_from_presented_type(value: &str) -> Option<(String, serd
             "Varbinary" | "Binary" | "LargeBinary" | "BinaryView" => "varbinary",
             "Geometry" => "Geometry",
             "SphericalGeography" => "SphericalGeography",
+            "BingTile" => "BingTile",
             "Date32" | "Date64" => "date",
             "Interval(YearMonth)" => "interval year to month",
             "Duration(Microsecond)" => "interval day to second",
@@ -8471,6 +8479,9 @@ fn trino_format_type(data_type: &str) -> String {
     }
     if data_type.eq_ignore_ascii_case("SphericalGeography") {
         return "SphericalGeography".to_owned();
+    }
+    if data_type.eq_ignore_ascii_case("BingTile") {
+        return "BingTile".to_owned();
     }
     if let Some(body) = data_type
         .strip_prefix("array(")
@@ -20282,6 +20293,7 @@ fn compare_json_scalars(
 /// The type a client sees: a dictionary-encoded column is its value type.
 fn presented_type(data_type: &arrow::datatypes::DataType) -> String {
     match data_type {
+        ty if kaveon_exec::bing_tile::is_bing_tile(ty) => "BingTile".into(),
         ty if kaveon_exec::geometry::is_geography(ty) => "SphericalGeography".into(),
         ty if kaveon_exec::geometry::is_geometry(ty) => "Geometry".into(),
         ty if kaveon_exec::number::is_number(ty) => "number".into(),
@@ -31231,6 +31243,70 @@ mod streamed_root_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn bing_tile_family_matches_local_results_across_two_http_workers() {
+        let directory =
+            std::env::temp_dir().join(format!("kaveon-bing-tile-http-exchange-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (state, servers, workers) = cluster_with_stage_retry_limit(
+            &directory,
+            crate::orchestrator::DEFAULT_STAGE_RETRY_LIMIT,
+        )
+        .await;
+        let manager = table(&directory);
+        let statement = "SELECT \
+            bing_tile(CAST(v % 8 AS INTEGER), CAST((v / 8) % 8 AS INTEGER), 3) AS tile, \
+            bing_tile_at(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3) AS at_tile, \
+            bing_tile_coordinates(bing_tile('213')) AS coordinates, \
+            bing_tile_polygon(bing_tile('213')) AS polygon, \
+            bing_tile_quadkey(bing_tile('213')) AS quadkey, \
+            bing_tile_zoom_level(bing_tile('213')) AS zoom, \
+            bing_tiles_around(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3) AS around, \
+            bing_tiles_around(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3, 0.5) AS nearby \
+            FROM numbers ORDER BY v LIMIT 2";
+
+        let plan = plan(statement, &manager);
+        let mut local = crate::planner::plan_query(&plan, &manager).unwrap();
+        let local = collect_batches(&mut *local.operator).unwrap();
+        let expected = batches_to_json(&local);
+
+        let (response, stages, _, recovery) =
+            run_inline_statement(&state, "q-bing-tile-http", statement)
+                .await
+                .expect("the two-worker query completes");
+        assert!(recovery.is_none());
+        assert_eq!(
+            response.data, expected,
+            "HTTP worker result equals local result"
+        );
+        assert_eq!(response.columns.len(), 8);
+        assert_eq!(response.columns[0].data_type, "BingTile");
+        assert_eq!(response.columns[1].data_type, "BingTile");
+        assert_eq!(response.columns[2].data_type, "Row(x Int32, y Int32)");
+        assert_eq!(response.columns[3].data_type, "Geometry");
+        assert_eq!(response.columns[4].data_type, "Utf8");
+        assert_eq!(response.columns[5].data_type, "Int8");
+        assert_eq!(response.columns[6].data_type, "List(BingTile)");
+        assert_eq!(response.columns[7].data_type, "List(BingTile)");
+        assert_eq!(response.data.len(), 2);
+        assert!(response.data.iter().all(|row| row[0].get("x").is_some()));
+        assert!(stages.len() >= 1);
+        assert_eq!(workers.len(), 2);
+        let participating_workers = stages
+            .iter()
+            .flat_map(|stage| stage.tasks.iter().map(|task| task.node_id.as_str()))
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            participating_workers.len(),
+            2,
+            "both HTTP workers executed tasks"
+        );
+        for server in servers {
+            server.abort();
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ordered_array_agg_matches_local_execution_across_two_http_workers() {
         let directory =
             std::env::temp_dir().join(format!("kaveon-array-agg-http-exchange-{}", Uuid::new_v4()));
@@ -35661,6 +35737,122 @@ mod streamed_root_tests {
 mod trino_result_serialization_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn bing_tile_keeps_its_custom_signature_and_trino_json_object_shape() {
+        use arrow::array::{ArrayRef, Int32Array, ListArray, StructArray};
+        use arrow::buffer::OffsetBuffer;
+        use arrow::datatypes::{DataType, Field};
+
+        let tile_type = DataType::Struct(
+            vec![
+                Field::new("x", DataType::Int32, false)
+                    .with_metadata([("kaveon.logical_type".into(), "bing_tile.v1".into())].into()),
+                Field::new("y", DataType::Int32, false),
+                Field::new("zoom", DataType::Int32, false),
+            ]
+            .into(),
+        );
+        let tile = Arc::new(
+            StructArray::try_new(
+                match &tile_type {
+                    DataType::Struct(fields) => fields.clone(),
+                    _ => unreachable!(),
+                },
+                vec![
+                    Arc::new(Int32Array::from(vec![3])),
+                    Arc::new(Int32Array::from(vec![5])),
+                    Arc::new(Int32Array::from(vec![3])),
+                ],
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(presented_type(&tile_type), "BingTile");
+        assert_eq!(
+            trino_type_signature_from_presented_type("BingTile").unwrap(),
+            (
+                "BingTile".to_owned(),
+                serde_json::json!({"rawType":"BingTile", "arguments":[]})
+            )
+        );
+        assert_eq!(
+            array_value_to_json(tile.clone()),
+            serde_json::json!({"x":3, "y":5, "zoom":3})
+        );
+
+        let nested: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", tile_type.clone(), true)),
+            OffsetBuffer::new(vec![0_i32, 1].into()),
+            tile,
+            None,
+        ));
+        assert_eq!(presented_type(nested.data_type()), "List(BingTile)");
+        assert_eq!(
+            trino_type_signature_from_presented_type(&presented_type(nested.data_type()))
+                .unwrap()
+                .1,
+            serde_json::json!({"rawType":"array", "arguments":[{"kind":"TYPE", "value":{"rawType":"BingTile", "arguments":[]}}]})
+        );
+        assert_eq!(
+            array_value_to_json(nested),
+            serde_json::json!([{"x":3, "y":5, "zoom":3}])
+        );
+
+        let coordinates_type = DataType::Struct(
+            vec![
+                Field::new("x", DataType::Int32, false),
+                Field::new("y", DataType::Int32, false),
+            ]
+            .into(),
+        );
+        let coordinates = Arc::new(
+            StructArray::try_new(
+                match &coordinates_type {
+                    DataType::Struct(fields) => fields.clone(),
+                    _ => unreachable!(),
+                },
+                vec![
+                    Arc::new(Int32Array::from(vec![3])),
+                    Arc::new(Int32Array::from(vec![5])),
+                ],
+                None,
+            )
+            .unwrap(),
+        );
+        let row_type = presented_type(&coordinates_type);
+        assert_eq!(row_type, "Row(x Int32, y Int32)");
+        assert_eq!(
+            trino_value_from_presented_type(array_value_to_json(coordinates), &row_type),
+            serde_json::json!([3, 5])
+        );
+    }
+
+    #[test]
+    fn bing_tile_functions_report_trino_483_result_signatures() {
+        let columns = trino_output_metadata(
+            "SELECT bing_tile(3, 5, 3), bing_tile('213'), bing_tile_at(30, 60, 3), bing_tile_coordinates(bing_tile('213')), bing_tile_polygon(bing_tile('213')), bing_tile_quadkey(bing_tile('213')), bing_tile_zoom_level(bing_tile('213')), bing_tiles_around(30, 60, 3), bing_tiles_around(30, 60, 3, 0.5)",
+        )
+        .unwrap();
+        let types = columns
+            .into_iter()
+            .map(|(_, data_type, _)| data_type)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            types,
+            [
+                "BingTile",
+                "BingTile",
+                "BingTile",
+                "row(x integer, y integer)",
+                "Geometry",
+                "varchar",
+                "tinyint",
+                "array(BingTile)",
+                "array(BingTile)",
+            ]
+        );
+    }
 
     #[test]
     fn duplicate_arrow_row_names_keep_positional_values_for_trino_clients() {
