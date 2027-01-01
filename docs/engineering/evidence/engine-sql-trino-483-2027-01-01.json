@@ -34,6 +34,67 @@
       "windows_debug_replay_current_differences": 0
     }
   },
+  "windows_current_source_release_replay": {
+    "qualified_at_utc": "2027-01-01T08:55:30Z",
+    "source_commit": "989eff350aad13bfa616422acaa9c1fdf9f31dff",
+    "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "kaveon_binary_sha256": "f738f52e066887715723f36cd265d4262b9b6b167e2f2910903231043dbcae74",
+    "fixture_manifest_sha256": "23c88b1cc8ce3a6e2b628959c9a448a4e214dbdf78e5faa807eee66f1c64a831",
+    "populated_fixture_files": 138,
+    "fixture_cases_per_round": 5251,
+    "rounds": 3,
+    "clients": 8,
+    "exact_comparisons_passed": 15675,
+    "exact_comparisons_total": 15753,
+    "mismatching_comparisons": 78,
+    "stable_mismatch_cases_per_round": 26,
+    "stable_mismatch_summary": {
+      "malformed_input_error_behavior": {
+        "distinct_cases": 19,
+        "comparisons": 57,
+        "description": "Trino returns GENERIC_INTERNAL_ERROR; Kaveon returns a value or INVALID_FUNCTION_ARGUMENT."
+      },
+      "geography_precision": {
+        "distinct_cases": 1,
+        "comparisons": 3,
+        "batch": "987654/6",
+        "row": 30,
+        "unequal_values_per_batch": 2
+      },
+      "kaveon_only_integer_bit_function_overloads": {
+        "distinct_cases": 6,
+        "comparisons": 18,
+        "functions": [
+          "bit_count(integer)",
+          "get_bit(integer, integer)",
+          "set_bit(integer, integer)",
+          "set_bit(integer, integer, integer)",
+          "left_shift(integer, integer)",
+          "right_shift(integer, integer)"
+        ],
+        "description": "Trino returns FUNCTION_NOT_FOUND and Kaveon evaluates the integer overload. These are Kaveon extensions, but the exact differential runner correctly records them as compatibility divergences."
+      }
+    },
+    "signature_probe_run": {
+      "fixture_manifest_sha256": "15a5f8ad5f03b7f7f82d25e16aadbb0f97b78016b79882c9d393f4b7e96ad4a1",
+      "rounds": 3,
+      "clients": 8,
+      "exact_comparisons_passed": 2577,
+      "exact_comparisons_total": 2577,
+      "signature_coverage": {
+        "exact": 701,
+        "contracted": 22,
+        "failed": 0,
+        "unprobed": 85
+      },
+      "kaveon_binary_sha256": "f738f52e066887715723f36cd265d4262b9b6b167e2f2910903231043dbcae74"
+    },
+    "raw_reports_local_only": [
+      "tmp/full-current-source-windows-release-20270101.json",
+      "tmp/full-signature-coverage-current-source-20270101.json"
+    ],
+    "scope": "Current-source Windows release binary, local loopback correctness only; not a full compatibility or performance claim."
+  },
   "linux_current_source_replay": {
     "source_commit": "971ecfa9d6692695751011b4859fd5b23f8aed53",
     "trino_image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
