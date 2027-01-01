@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "qualification": "local Docker worker-loss recovery",
+  "date": "2027-01-01",
+  "engine_image_id": "sha256:17f4b6a9ce35afe0ffa4b2ddefc43066037d0aa5f1a2a5078b6072a2c53f4edd",
+  "dataset": {
+    "format": "Delta v1",
+    "rows": 504000000,
+    "files": 126,
+    "active_bytes": 6003049757,
+    "manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92"
+  },
+  "fault": {
+    "worker": "worker-1",
+    "task_id": "f1af20ad-7306-4f55-87d0-f8de53e27083.0.0.0",
+    "stage": 0,
+    "partition": 0,
+    "retry_count": 1,
+    "retry_to": "worker-2"
+  },
+  "query": {
+    "id": "f1af20ad-7306-4f55-87d0-f8de53e27083",
+    "sql_sha256": "deece697a04f6bcb767a3fd42cc72aa9874033a933894a622c5152199b6dfb59",
+    "state": "FINISHED",
+    "row_count": 50,
+    "exact_rows": true,
+    "exact_schema": true,
+    "columns": ["country varchar", "industry varchar", "total bigint"]
+  },
+  "post_restart_probe": {
+    "state": "FINISHED",
+    "exact_rows": true,
+    "exact_schema": true,
+    "active_workers": 2,
+    "compatible_workers": 2
+  },
+  "runtime": {
+    "limits_enforced": true,
+    "mounts_verified": true,
+    "worker_restarted": true,
+    "worker_healthy_after_restart": true,
+    "exchange_observed": true,
+    "spill_observed": false,
+    "retained_exchange_or_spill_files": 0,
+    "cleanup_complete": true
+  },
+  "result": "passed",
+  "scope_note": "Single local 504M worker-loss run; this is recovery evidence, not a repeated endurance or broad reliability qualification."
+}

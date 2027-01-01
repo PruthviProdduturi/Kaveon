@@ -780,6 +780,7 @@ def _submit_query_with_live_discovery(
     catalog: str | None,
     schema: str | None,
     discovery_timeout_seconds: float,
+    statement_timeout_seconds: float,
     poll_interval_seconds: float,
 ) -> dict[str, Any]:
     """Submit in the background and discover its ID before POST completes."""
@@ -791,7 +792,7 @@ def _submit_query_with_live_discovery(
         try:
             result["response"] = _submit_query(
                 base_url, sql, token, user=user, catalog=catalog, schema=schema,
-                timeout_seconds=max(discovery_timeout_seconds, 8.0),
+                timeout_seconds=max(statement_timeout_seconds, 8.0),
             )
         except BaseException as exc:  # transfer to the caller after joining
             error.append(exc)
@@ -1136,6 +1137,7 @@ def execute_worker_loss(
             catalog=catalog,
             schema=schema,
             discovery_timeout_seconds=min(max(query_timeout_seconds, 8.0), 60.0),
+            statement_timeout_seconds=query_timeout_seconds,
             poll_interval_seconds=poll_interval_seconds,
         )
         query_id = accepted["id"]

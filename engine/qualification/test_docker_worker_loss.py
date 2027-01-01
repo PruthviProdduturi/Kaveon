@@ -56,7 +56,7 @@ class EndpointAndTaskTests(unittest.TestCase):
 
         with (
             mock.patch.object(gate.threading, "Thread", InlineThread),
-            mock.patch.object(gate, "_submit_query", return_value=terminal),
+            mock.patch.object(gate, "_submit_query", return_value=terminal) as submit,
             mock.patch.object(
                 gate, "_discover_submitted_query",
                 side_effect=gate.GateRefused("No fresh active query-history record appeared"),
@@ -70,8 +70,10 @@ class EndpointAndTaskTests(unittest.TestCase):
             gate._submit_query_with_live_discovery(
                 "http://127.0.0.1:8080", "SELECT 1", None,
                 user="test", catalog=None, schema=None,
-                discovery_timeout_seconds=0.1, poll_interval_seconds=0.01,
+                discovery_timeout_seconds=0.1, statement_timeout_seconds=900.0,
+                poll_interval_seconds=0.01,
             )
+        self.assertEqual(submit.call_args.kwargs["timeout_seconds"], 900.0)
 
     @mock.patch.object(gate, "_request_json")
     def test_discovery_requires_fresh_sql_owner_and_active_state(self, request):
