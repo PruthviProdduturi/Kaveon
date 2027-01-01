@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "title": "504M serial scan follow-up: Delta batch size, mmap, and scan partitions",
+  "qualified_at_utc": "2027-01-01",
+  "scope": "Exploratory local Docker measurements only: one 504M-row Delta v1 snapshot, one grouped scan query, equal 4 CPU/8 GiB total budgets, Trino 483, and three measured warm runs per configuration. Host page-cache state is uncontrolled. No performance-superiority claim follows.",
+  "source": {
+    "kaveon_image": "kaveon-engine:trino-type-mismatch-fix-dc63d4d88",
+    "kaveon_image_id": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+    "trino_version": "483",
+    "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "query_id": "sum_by_surface",
+    "result_rows": 6,
+    "result_sha256_all_runs": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+    "exact_result_and_schema_all_runs": true
+  },
+  "resource_and_storage_controls": {
+    "total_cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "same_temporary_docker_volume_for_each_engine": true,
+    "result_cache": "disabled",
+    "warmups": 1,
+    "measured_repetitions": 3,
+    "base_delta_batch_rows": 32768,
+    "base_parquet_buffer_bytes": 32768,
+    "base_delta_reader_cap": 4,
+    "base_local_parallelism_per_worker": 2
+  },
+  "experiments": [
+    {
+      "configuration": "32K rows, four readers, mmap off, default scan partitioning",
+      "kaveon_warm_median_ms": 1397.1852,
+      "trino_warm_median_ms": 1405.4895,
+      "kaveon_over_trino_latency_ratio": 0.9941,
+      "raw_report_local_ignored": "tmp/goal-sum-by-surface-readers4-volume-2027-01-01/report.json",
+      "raw_report_sha256": "f754ecbb25cd8f8b1aaec52880b7d1420edb7a95e34b2e863e2fe351e1742c74"
+    },
+    {
+      "configuration": "64K rows, four readers, mmap off, default scan partitioning",
+      "kaveon_warm_median_ms": 1441.0661,
+      "trino_warm_median_ms": 1402.7792,
+      "kaveon_over_trino_latency_ratio": 1.0273,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-batch64k-readers4-volume-2027-01-01/report.json",
+      "raw_report_sha256": "642238dec538c7be961efa199f59a9b896ad8ccb15ba0c7bcecca0822ec7fb5e"
+    },
+    {
+      "configuration": "32K rows, four readers, mmap on, default scan partitioning",
+      "kaveon_warm_median_ms": 1460.7781,
+      "trino_warm_median_ms": 1447.9449,
+      "kaveon_over_trino_latency_ratio": 1.0089,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-mmap-readers4-2027-01-01/report.json",
+      "raw_report_sha256": "8717e8bf05858844c7b25a00c57023e587d4a1c11e09ca6647f79f113288fd12"
+    },
+    {
+      "configuration": "32K rows, four readers, mmap off, two scan partitions per worker",
+      "kaveon_warm_median_ms": 1491.0335,
+      "trino_warm_median_ms": 1354.8916,
+      "kaveon_over_trino_latency_ratio": 1.1005,
+      "kaveon_task_count": 9,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-scanpart2-2027-01-01/report.json",
+      "raw_report_sha256": "79610453d21f0a64fab7f181916c3d44b80b11db292e8d216174465d81ee9d69"
+    },
+    {
+      "configuration": "32K rows, four readers, mmap off, four scan partitions per worker",
+      "kaveon_warm_median_ms": 1659.3071,
+      "trino_warm_median_ms": 1414.9249,
+      "kaveon_over_trino_latency_ratio": 1.1727,
+      "kaveon_task_count": 17,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-scanpart4-2027-01-01/report.json",
+      "raw_report_sha256": "c6c8a77b08bfdbd815550e1b53ea51601cf4f4351a93a1cc3a8b172f97912821"
+    },
+    {
+      "configuration": "32K rows, four readers, mmap off, CPU timing enabled",
+      "kaveon_warm_median_ms": 1457.3238,
+      "trino_warm_median_ms": 1366.5463,
+      "kaveon_over_trino_latency_ratio": 1.0664,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-cpu-profile-readers4-2027-01-01/report.json",
+      "raw_report_sha256": "a5314638093e1ace6547ecf338815c3527c7eacb1c821945f34e8007f9c47054"
+    }
+  ],
+  "profile": {
+    "scan_stage0_task_count": 2,
+    "rows_per_scan_task": 252000000,
+    "batches_per_scan_task": 7714,
+    "parquet_next_wall_ms_by_worker": [1209.1, 1143.2],
+    "parquet_next_cpu_ms_by_worker": [1202.5, 1140.2],
+    "local_file_read_cpu_ms_by_worker": [64.4, 64.1],
+    "interpretation": "Parquet next_batch CPU dominates local file-read CPU in this profile. Per-task wall counters overlap and must not be summed as query latency."
+  },
+  "decision": "Keep 32K batches, mmap disabled, and the current scan partition default. Larger batches, mmap, and increased scan partition counts did not improve this workload. The next optimization should target projected Parquet decode/next_batch CPU; this measurement alone does not identify a safe implementation change."
+}

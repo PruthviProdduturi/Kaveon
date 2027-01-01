@@ -421,12 +421,23 @@ populated fixtures over three rounds. After a focused three-round replay and
 explicit classification of four fixed-width `reverse(CHAR)` behaviors and one
 JSON negative-array-index behavior, its stored results reclassify to 15,675
 exact comparisons, 45 declared Kaveon extensions, and 33 unresolved
-mismatches. The full corpus has not been rerun with the updated extension
-expectations. Signature probing found 701 exact examples and 22 invariant
-contracts; 85 signatures remain unprobed. This is local loopback evidence, not
-complete SQL/T-SQL compatibility or an engine-wide performance claim. See the
-[competitive qualification handoff](engine-competitive-qualification-handoff.md)
-and [SQL differential receipt](evidence/engine-sql-trino-483-2027-01-01.json).
+mismatches. The full 138-fixture corpus has not been rerun with those updated
+extension expectations. Separately, the later distributed replay of the
+signature-focused corpus matched 2,577/2,577 comparisons after the worker
+arithmetic-error fix; its 701 exact examples, 22 invariant contracts, and 85
+unprobed signatures remain a distinct coverage count, not proof that the
+138-fixture gaps or full Trino function surface are closed. Both are local
+loopback evidence. See the [competitive qualification handoff](engine-competitive-qualification-handoff.md),
+[SQL differential receipt](evidence/engine-sql-trino-483-2027-01-01.json), and
+[post-fix signature replay](evidence/trino-arithmetic-type-mismatch-fix-2027-01-01.json).
+
+The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
+batches, mmap, and two or four scan partitions per worker each regressed the
+measured warm median on `sum_by_surface`. The exact output remained stable.
+CPU timing attributed about 1.14–1.20 s per worker to Parquet `next_batch`
+CPU and about 64 ms to local file-read CPU, directing the next scan work toward
+decode CPU rather than more read-ahead or task fan-out. See the
+[serial scan follow-up receipt](evidence/engine-504m-serial-scan-followup-2027-01-01.json).
 
 | Capability | State | Current contract | Acceptance evidence still required |
 |---|---|---|---|
