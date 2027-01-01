@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "title": "Current-source distributed 504M mixed-load comparison against Trino 483",
+  "qualified_at_utc": "2027-01-01T11:13:40Z",
+  "scope": "Local Docker qualification only. One matched 504M-row Delta v1 snapshot and one four-query mixed-concurrency profile; not cloud, general SQL parity, reliability, scalability, or overall engine superiority evidence.",
+  "source": {
+    "git_commit": "8572c468617358ae986463a6bfb60a4f4199450a",
+    "worktree_clean_at_run_start": true,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "rust_toolchain": "1.98.1",
+    "kaveon_server_sha256": "c62bd327d4da82985b68d12bb9be49d74fe180ff886c1d5f7b52953b0724d08f",
+    "kaveon_cli_sha256": "89b2f9984a2629f34dbd3d66a82ef420a559fc9ff18c0fc43eb9ad11d4187123"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "engines": {
+    "kaveon": {
+      "image": "kaveon-engine-parity:current-source-8572c468",
+      "image_id": "sha256:17f4b6a9ce35afe0ffa4b2ddefc43066037d0aa5f1a2a5078b6072a2c53f4edd",
+      "note": "Release binaries compiled from the recorded source commit and placed in a runtime image; no image was published."
+    },
+    "trino": {
+      "version": "483",
+      "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+    }
+  },
+  "resources": {
+    "matched_total_cpu_cores_per_engine": 4,
+    "matched_total_memory_bytes_per_engine": 8589934592,
+    "kaveon_coordinator_workers": "1 coordinator + 2 workers",
+    "trino_nodes": 1,
+    "same_temporary_docker_named_volume": true,
+    "result_cache": "disabled",
+    "page_cache": "shared and uncontrolled"
+  },
+  "single_query": {
+    "query_id": "sum_by_surface",
+    "warmups_per_engine": 1,
+    "measured_repetitions_per_engine": 3,
+    "exact_result_and_schema_all_samples": true,
+    "kaveon_warm_median_ms": 1482.8014000086114,
+    "trino_warm_median_ms": 1456.030000001192,
+    "kaveon_over_trino_latency_ratio": 1.0183865717103338
+  },
+  "mixed_concurrency": {
+    "concurrency": 4,
+    "repetitions_per_engine": 3,
+    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "requests_per_engine": 12,
+    "exact_result_and_schema_matches": 12,
+    "failures_or_mismatches": 0,
+    "kaveon_end_to_end_exact_qps": 0.48038844786358675,
+    "trino_end_to_end_exact_qps": 0.3021920177943331,
+    "kaveon_over_trino_throughput_ratio": 1.589911226146213,
+    "kaveon_p95_ms": 8413.533499988262,
+    "trino_p95_ms": 13714.947899978142,
+    "kaveon_over_trino_p95_latency_ratio": 0.6134907938260204,
+    "median_response_throughput_ratio_from_runner": 1.5551912182535474,
+    "median_p95_latency_ratio_from_runner": 0.6429388026939233
+  },
+  "raw_report": {
+    "local_ignored_path": "tmp/goal-mixed-four-shape-504m-current-source-8572c468/report.json",
+    "sha256": "c63c4f7eea3b134c3649eb5ed9943994b955d1bb87677bb00eb832c45f3f6510",
+    "checked_in": false
+  }
+}
