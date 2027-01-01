@@ -4,6 +4,8 @@
 
 - **Full Trino SQL replay — January 1, 2027 local.** Three rounds against local Trino 483 compared 859 deterministic cases per round (2,577 comparisons): 2,574 exact and three mismatches. The same single case failed each round: `SELECT 1 + 'text' AS value`; Trino returned `TYPE_MISMATCH` / `USER_ERROR` / 58 while Kaveon returned `GENERIC_INTERNAL_ERROR` / `INTERNAL_ERROR` / 65536. Signature probes reported 701 exact examples, 22 contracted invariants, zero failed probes, and 85 unprobed signatures. This is a bounded local replay, not 100% SQL compatibility. Compact receipt: `docs/engineering/evidence/trino-sql-full-replay-current-source-2027-01-01.json`; raw report remains local under ignored `tmp/`.
 
+- **Type-mismatch fix — January 1, 2027 local.** The distributed worker classifier now recognizes the actual `execution:` wrapper emitted for arithmetic operand mismatches, in addition to the legacy `execution error:` envelope. Formatting and the focused server regression test pass. End-to-end differential confirmation is pending: both Docker image build attempts stopped at Cargo dependency downloads because `static.crates.io` TLS handshakes failed inside the builder.
+
 Updated January 1, 2027
 
 ## Resume from dev

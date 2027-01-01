@@ -3655,7 +3655,10 @@ fn lifecycle_error_response(message: String) -> Response {
 fn task_execution_user_error_code(message: &str) -> Option<&'static str> {
     // Worker task errors preserve KaveonError's Display wrapper, while some
     // older task responses carry the underlying Arrow diagnostic directly.
-    let message = message.strip_prefix("execution error: ").unwrap_or(message);
+    let message = message
+        .strip_prefix("execution error: ")
+        .or_else(|| message.strip_prefix("execution: "))
+        .unwrap_or(message);
     if message == "Scalar sub-query has returned multiple rows" {
         Some("SUBQUERY_MULTIPLE_ROWS")
     } else if message.starts_with("arrow: Arithmetic overflow: ") {
@@ -36488,7 +36491,10 @@ mod execution_user_error_tests {
 
     #[tokio::test]
     async fn worker_arithmetic_type_mismatch_keeps_trino_user_error_identity() {
-        let message = "execution error: arithmetic not supported between Int64 and Utf8";
+        // KaveonError::Execution uses this exact Display wrapper on worker
+        // responses. Classify the wrapped diagnostic just like the older
+        // "execution error:" task envelope.
+        let message = "execution: arithmetic not supported between Int64 and Utf8";
         let worker_response = task_failure_response(StatusCode::INTERNAL_SERVER_ERROR, message);
         assert_eq!(worker_response.status(), StatusCode::BAD_REQUEST);
         let worker_body = response_json(worker_response).await;
@@ -36515,6 +36521,14 @@ mod execution_user_error_tests {
         assert_eq!(trino["error"]["errorCode"], 58);
         assert_eq!(trino["error"]["errorName"], "TYPE_MISMATCH");
         assert_eq!(trino["error"]["errorType"], "USER_ERROR");
+
+        assert_eq!(
+            task_execution_user_error_code(
+                "execution error: arithmetic not supported between Int64 and Utf8"
+            ),
+            Some("TYPE_MISMATCH"),
+            "legacy worker envelope remains supported"
+        );
     }
 
     #[tokio::test]
