@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta UTF-8 view serial and mixed-concurrency trade-off",
+  "qualified_at_utc": "2027-01-01",
+  "scope": "Local Docker candidate comparison only. One 504M-row Delta v1 snapshot, one grouped scan query, and one deterministic four-query mixed workload. Three or five measured warm repetitions per run. Shared host page-cache state is uncontrolled; no general performance claim follows.",
+  "source": {
+    "git_head": "f8cd7e180dac4e0558b9971984aa12dc8d98fb6c",
+    "worktree_clean_at_runs": true,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "kaveon_image": "kaveon-engine:trino-type-mismatch-fix-dc63d4d88",
+    "kaveon_image_id": "sha256:b5b3c354ea6f24d799062055d4e164d69756e39d9343ec0c4826700cbab83bd2",
+    "trino_version": "483",
+    "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "resources_per_engine": {
+      "cpu_cores": 4,
+      "memory_bytes": 8589934592
+    },
+    "storage": "same temporary Docker volume within each run; result cache disabled"
+  },
+  "serial_query": {
+    "id": "sum_by_surface",
+    "warmups": 2,
+    "repetitions": 5,
+    "exact_results_and_schemas": true,
+    "utf8_view_on": {
+      "kaveon_median_ms": 1126.8427,
+      "trino_median_ms": 1387.4576,
+      "kaveon_over_trino_latency_ratio": 0.8122,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-utf8view-5rep-2027-01-01/report.json",
+      "raw_report_sha256": "39d6035d812b9755c9a6c3781748f18b69cbe615c57508f96cd14a5f8b632380"
+    },
+    "utf8_view_off": {
+      "kaveon_median_ms": 1445.0563,
+      "trino_median_ms": 1371.2766,
+      "kaveon_over_trino_latency_ratio": 1.0538,
+      "raw_report_local_ignored": "tmp/goal-sum-surface-utf8view-off-5rep-2027-01-01/report.json",
+      "raw_report_sha256": "5661eafea4504c5f62bbb6ceb82d66962f08e982dc699959df1d87771fba09e9"
+    }
+  },
+  "mixed_concurrency": {
+    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "concurrency": 4,
+    "repetitions": 3,
+    "exact_results_and_schemas": true,
+    "failures_or_mismatches_per_engine": 0,
+    "utf8_view_on_before_control": {
+      "kaveon_qps": 0.2326348,
+      "trino_qps": 0.3182746,
+      "kaveon_p95_ms": 17300.2915,
+      "trino_p95_ms": 12979.4093,
+      "raw_report_local_ignored": "tmp/goal-mixed-504m-utf8view-2027-01-01/report.json",
+      "raw_report_sha256": "d419ddb9cee911de5fa24e04fa867a544196f5cc5008acf7d9d72f341f2c827b"
+    },
+    "utf8_view_off_control": {
+      "kaveon_qps": 0.486825,
+      "trino_qps": 0.3206234,
+      "kaveon_p95_ms": 8286.2022,
+      "trino_p95_ms": 12567.1024,
+      "raw_report_local_ignored": "tmp/goal-mixed-504m-utf8view-off-readers4-2027-01-01/report.json",
+      "raw_report_sha256": "91325ff2c1bf4b2cdedc0aa11d8d3ce7bc477d1f6e40d4c44d711f48b9514fd0"
+    },
+    "utf8_view_on_repeated_after_control": {
+      "kaveon_qps": 0.2422333,
+      "trino_qps": 0.3187914,
+      "kaveon_p95_ms": 17123.3047,
+      "trino_p95_ms": 12888.8175,
+      "raw_report_local_ignored": "tmp/goal-mixed-504m-utf8view-repeat-after-off-2027-01-01/report.json",
+      "raw_report_sha256": "2bb91b89c7c88f59c40a4f9b5c3d7e58024f6a7ff02e79dc5898f6e442a65e0f"
+    }
+  },
+  "decision": "Keep KAVEON_USE_UTF8_VIEW opt-in and disabled by default. It improved the measured serial sum_by_surface median by about 22%, but two mixed-concurrency runs after and before the off control were about half the off-control throughput with materially worse p95. This setting is not a safe cluster-wide performance default. A future query-scoped strategy would need separate qualification; no such adaptive behavior is claimed here."
+}
