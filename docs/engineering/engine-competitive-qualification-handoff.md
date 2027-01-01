@@ -49,6 +49,8 @@ The Kaveon scan record for this query shows all 504,000,000 rows selected across
 
 Two reader-size checks did not improve this workload. With the same build and 4-CPU limit, a 32,768-row default measured 16.793 s median over three rounds versus Trino's 9.383 s; a 131,072-row default measured 22.006 s versus 9.378 s. A two-reader override measured 17.958 s versus 9.432 s. These are short local warm-cache probes, not general batch-size qualification. Keep the existing 65,536-row default and four-reader auto selection. Treat the grouped query as an open scan/decode performance gap; do not claim that the aggregate specialization or these settings close it.
 
+One additional CPU-time diagnostic used the same six-row query, fixture, and 4-CPU/8-GiB limits, with full client fetch. Kaveon used 34.56 process CPU seconds over 17.95 wall seconds (about 1.93 average cores). Trino used 34.32 container CPU seconds over 8.74 wall seconds (about 3.93 average cores). The rows matched exactly. This is one diagnostic sample, not a repeated CPU benchmark; it indicates that total CPU work was similar while Trino used the available cores more fully. Together with the four observed Kaveon reader calls, this points the next investigation toward Kaveon's scan/aggregate scheduling and pipeline overlap. It does not establish a cause or an optimization yet. The Kaveon process was stopped after the diagnostic.
+
 ### Replay on a new machine
 
 Follow the [SQL harness setup](../../benchmarks/sql/README.md) to start the local servers. From the repository root, supply the two local endpoints and the path to the exact server binary in the environment variables below. The known-gaps file is metadata and the T-SQL bit tests use a separate dialect.
