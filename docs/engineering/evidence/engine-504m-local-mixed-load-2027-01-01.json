@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta four-client same-query concurrency screen",
+  "qualified_at_utc": "2027-01-01T10:06:09Z",
+  "scope": "Local Docker screening only: one grouped query, four simultaneous clients, one snapshot and one 4 CPU / 8 GiB profile. Not broad concurrency, cold-cache, cloud, reliability, or engine-wide evidence.",
+  "source": {
+    "git_head": "4b2212d6d6103dd3d82c7fe85d73830db5190f1e",
+    "dirty_worktree": false,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "data_snapshot": {
+    "format": "Delta Lake protocol version 1",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "workload": {
+    "query_id": "sum_by_surface",
+    "concurrency": 4,
+    "repetitions": 3,
+    "warmups": 1,
+    "same_query_per_client": true,
+    "query_result_rows": 6,
+    "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+    "cache_note": "Runs follow serial warmups; host page-cache state is shared and uncontrolled.",
+    "engine_order": "Alternates which engine runs first each round."
+  },
+  "resources": {
+    "equal_budget_per_engine": true,
+    "cpu_cores": 4,
+    "memory_bytes": 8589934592,
+    "kaveon_topology": "one coordinator plus two workers; coordinator 0.25 CPU; local parallelism 2; Delta readers 2"
+  },
+  "serial_warm_medians_ms": {
+    "kaveon": 1502.6001000078395,
+    "trino": 1422.9038000048604
+  },
+  "pooled_concurrency": {
+    "kaveon": {
+      "requests": 12,
+      "exact_requests": 12,
+      "failed_or_mismatched": 0,
+      "end_to_end_exact_qps": 0.6784895506336408,
+      "p95_ms": 5926.026299974183,
+      "p99_ms": 5926.026299974183
+    },
+    "trino": {
+      "requests": 12,
+      "exact_requests": 12,
+      "failed_or_mismatched": 0,
+      "end_to_end_exact_qps": 0.7030136602123944,
+      "p95_ms": 5883.7719000002835,
+      "p99_ms": 5883.7719000002835
+    }
+  },
+  "ratios_kaveon_over_trino": {
+    "end_to_end_exact_qps": 0.9628021614066077,
+    "p95_latency": 1.0386011794517984
+  },
+  "rounds": {
+    "kaveon": [
+      {
+        "repetition": 1,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          1416.9404999993276,
+          5926.026299974183,
+          4486.68109998107,
+          2994.7920000122394
+        ],
+        "p95_ms": 5926.026299974183,
+        "end_to_end_qps": 0.672020768129143
+      },
+      {
+        "repetition": 2,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          2905.428900005063,
+          4356.799799978035,
+          5880.751499993494,
+          1429.4284000061452
+        ],
+        "p95_ms": 5880.751499993494,
+        "end_to_end_qps": 0.6780615934558722
+      },
+      {
+        "repetition": 3,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          4324.466299993219,
+          2921.337300009327,
+          1461.9085000013001,
+          5810.697400011122
+        ],
+        "p95_ms": 5810.697400011122,
+        "end_to_end_qps": 0.6855209492199682
+      }
+    ],
+    "trino": [
+      {
+        "repetition": 1,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          5883.284200011985,
+          5883.7719000002835,
+          5799.501900008181,
+          5860.0143999792635
+        ],
+        "p95_ms": 5883.7719000002835,
+        "end_to_end_qps": 0.6796572386599831
+      },
+      {
+        "repetition": 2,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          5633.070299983956,
+          5648.25299999211,
+          5640.772600017954,
+          5662.184500019066
+        ],
+        "p95_ms": 5662.184500019066,
+        "end_to_end_qps": 0.7062165221375256
+      },
+      {
+        "repetition": 3,
+        "exact_requests": 4,
+        "failures": [],
+        "exact_result_and_schema": true,
+        "request_latency_ms": [
+          5517.985200014664,
+          5477.688200015109,
+          5478.529399988474,
+          5484.877000009874
+        ],
+        "p95_ms": 5517.985200014664,
+        "end_to_end_qps": 0.7246291746445743
+      }
+    ]
+  },
+  "validation": {
+    "exact_result_and_schema_all_rounds": true,
+    "failed_or_mismatched_requests": 0
+  }
+}
