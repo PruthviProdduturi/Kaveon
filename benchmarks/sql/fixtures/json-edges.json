@@ -189,6 +189,9 @@
   },
   {
     "name": "JSON array negative null",
-    "sql": "SELECT json_array_get('[null]',-1) AS probe"
+    "sql": "SELECT json_array_get('[null]',-1) AS probe",
+    "expected": null,
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "json"
   }
 ]

@@ -109,7 +109,10 @@
   },
   {
     "name": "conversion reverse(CAST('' AS CHAR(6)))",
-    "sql": "SELECT reverse(CAST('' AS CHAR(6))) AS probe"
+    "sql": "SELECT reverse(CAST('' AS CHAR(6))) AS probe",
+    "expected": "      ",
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "char(6)"
   },
   {
     "name": "conversion title_case(CAST('' AS CHAR(6)))",
@@ -157,7 +160,10 @@
   },
   {
     "name": "conversion reverse(CAST('   ' AS CHAR(6)))",
-    "sql": "SELECT reverse(CAST('   ' AS CHAR(6))) AS probe"
+    "sql": "SELECT reverse(CAST('   ' AS CHAR(6))) AS probe",
+    "expected": "      ",
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "char(6)"
   },
   {
     "name": "conversion title_case(CAST('   ' AS CHAR(6)))",
@@ -205,7 +211,10 @@
   },
   {
     "name": "conversion reverse(CAST('  a a' AS CHAR(6)))",
-    "sql": "SELECT reverse(CAST('  a a' AS CHAR(6))) AS probe"
+    "sql": "SELECT reverse(CAST('  a a' AS CHAR(6))) AS probe",
+    "expected": " a a  ",
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "char(6)"
   },
   {
     "name": "conversion title_case(CAST('  a a' AS CHAR(6)))",
@@ -717,7 +726,10 @@
   },
   {
     "name": "conversion reverse leading space",
-    "sql": "SELECT reverse(CAST(' aBé' AS CHAR(7))) AS probe"
+    "sql": "SELECT reverse(CAST(' aBé' AS CHAR(7))) AS probe",
+    "expected": "   éBa ",
+    "expected_reference_error": {"name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536},
+    "expected_kaveon_type": "char(7)"
   },
   {
     "name": "conversion trim(BOTH 'a' FROM CAST('a a' AS CHAR(6)))",

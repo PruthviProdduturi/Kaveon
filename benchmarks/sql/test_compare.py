@@ -149,6 +149,35 @@ class TrinoSqlParityTests(unittest.TestCase):
             case, {"error": {"name": "INVALID_FUNCTION_ARGUMENT", "type": "USER_ERROR", "code": 7}}, candidate,
         ))
 
+    def test_declared_char_reverse_result_is_reported_as_extension(self):
+        case = {
+            "expected_reference_error": {
+                "name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536,
+            },
+            "expected_kaveon_type": "char(6)",
+            "expected": " a a  ",
+        }
+        reference = {"error": dict(case["expected_reference_error"])}
+        candidate = {"columns": [{"name": "probe", "type": "char(6)"}], "rows": [[" a a  "]]}
+        self.assertFalse(parity.compare_outcomes(reference, candidate))
+        self.assertTrue(parity.matches_expected_extension(case, reference, candidate))
+        self.assertFalse(parity.matches_expected_extension(
+            case, reference, {"columns": [{"name": "probe", "type": "char(6)"}], "rows": [["  a a "]]}
+        ))
+
+    def test_declared_json_negative_index_null_is_reported_as_extension(self):
+        case = {
+            "expected_reference_error": {
+                "name": "GENERIC_INTERNAL_ERROR", "type": "INTERNAL_ERROR", "code": 65536,
+            },
+            "expected_kaveon_type": "json",
+            "expected": None,
+        }
+        reference = {"error": dict(case["expected_reference_error"])}
+        candidate = {"columns": [{"name": "probe", "type": "json"}], "rows": [[None]]}
+        self.assertFalse(parity.compare_outcomes(reference, candidate))
+        self.assertTrue(parity.matches_expected_extension(case, reference, candidate))
+
     def test_parallel_batch_keeps_order_and_failure_without_sensitive_details(self):
         def execute(origin, sql, **options):
             if sql == "second":

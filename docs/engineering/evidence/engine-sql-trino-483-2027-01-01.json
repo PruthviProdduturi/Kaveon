@@ -219,5 +219,63 @@
     },
     "raw_report": "tmp/full-sql-after-hmac-20270101/report.json (local, ignored)",
     "scope": "Local loopback correctness comparison; exact comparisons, declared extensions, and unresolved mismatches are separate. Not a complete SQL or T-SQL compatibility, performance, reliability, cloud, or general superiority claim."
+  },
+  "declared_extension_followups": {
+    "classification_scope": "The four reverse(CHAR) rows and one JSON negative-index row in the stored post-HMAC three-round full replay were reclassified using explicit fixture expectations; the full corpus was not rerun.",
+    "stored_full_replay_reclassification": {
+      "raw_report_sha256": "c1362159c99201003e7ef060416410a2cdecd43bb55ab5928b29a3f6bb62d216",
+      "stored_source_commit": "8938fec3ede2c5c236f176ae2be23575b9a9b16c",
+      "stored_server_binary_sha256": "9ccc499279038252da09a9581271237733ad703e96909ad3a183851dded60535",
+      "exact_comparisons": 15675,
+      "declared_extension_comparisons": 45,
+      "unexpected_mismatches": 33,
+      "unexpected_mismatch_cases_per_round": 11,
+      "remaining_mismatch_classes_per_round": {
+        "malformed_input_error_behavior": 10,
+        "geography_precision": 1
+      },
+      "reverse_char_cases": [
+        "conversion reverse leading space",
+        "conversion reverse(CAST('   ' AS CHAR(6)))",
+        "conversion reverse(CAST('  a a' AS CHAR(6)))",
+        "conversion reverse(CAST('' AS CHAR(6)))"
+      ],
+      "reverse_char_observations": 12,
+      "json_negative_array_index_extension_observations": 3
+    },
+    "focused_live_replay": {
+      "reference": {
+        "engine": "Trino",
+        "version": "483"
+      },
+      "fixture_sha256": "5dd6d55e4547b8e017b5427a7dfc25d40c105928c5c2e4cf6406f90cb1074772",
+      "kaveon_image_id": "sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81",
+      "kaveon_image_build_source_commit_verified": false,
+      "rounds": 3,
+      "clients": 1,
+      "exact_comparisons": 0,
+      "declared_extension_comparisons": 12,
+      "unexpected_mismatches": 0,
+      "all_reference_results_stable": true,
+      "all_four_exact_char_type_and_value_contracts_match": true
+    },
+    "raw_report_local_only": "tmp/reverse-char-extension-replay-20270101.json",
+    "focused_json_negative_index_replay": {
+      "reference": {
+        "engine": "Trino",
+        "version": "483"
+      },
+      "fixture_sha256": "174bf7f19dc7ea0d2570239cca68d0633be76ec36968240aaa10b09deb734df8",
+      "kaveon_image_id": "sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81",
+      "kaveon_image_build_source_commit_verified": false,
+      "rounds": 3,
+      "clients": 1,
+      "exact_comparisons": 0,
+      "declared_extension_comparisons": 3,
+      "unexpected_mismatches": 0,
+      "all_reference_results_stable": true,
+      "expected_json_null_contract_matches": true,
+      "raw_report_local_only": "tmp/json-negative-index-extension-replay-20270101.json"
+    }
   }
 }

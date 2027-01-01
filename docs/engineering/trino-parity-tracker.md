@@ -416,12 +416,15 @@ multi-key hot buckets, preserving the same salt and fanout on both inputs;
 local alignment and depth-cap evidence is recorded in
 `docs/qualification/track1-adaptive-join-fanout-2026-11-03.md`.
 
-The current January 1, 2027 SQL differential against Trino 483 covers 138
-populated fixtures over three rounds: 15,675 exact comparisons, 30 declared
-Kaveon extensions, and 48 unresolved mismatches. Signature probing found 701
-exact examples and 22 invariant contracts; 85 signatures remain unprobed.
-This is local loopback evidence, not complete SQL/T-SQL compatibility or an
-engine-wide performance claim. See the
+The stored January 1, 2027 SQL differential against Trino 483 covers 138
+populated fixtures over three rounds. After a focused three-round replay and
+explicit classification of four fixed-width `reverse(CHAR)` behaviors and one
+JSON negative-array-index behavior, its stored results reclassify to 15,675
+exact comparisons, 45 declared Kaveon extensions, and 33 unresolved
+mismatches. The full corpus has not been rerun with the updated extension
+expectations. Signature probing found 701 exact examples and 22 invariant
+contracts; 85 signatures remain unprobed. This is local loopback evidence, not
+complete SQL/T-SQL compatibility or an engine-wide performance claim. See the
 [competitive qualification handoff](engine-competitive-qualification-handoff.md)
 and [SQL differential receipt](evidence/engine-sql-trino-483-2027-01-01.json).
 
