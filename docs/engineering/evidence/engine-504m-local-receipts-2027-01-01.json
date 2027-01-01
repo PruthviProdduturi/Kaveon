@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "title": "Matched local 504M Delta query comparison against Trino 483",
+  "qualified_at_utc": "2027-01-01T09:28:00Z",
+  "scope": "Local Docker warm-latency comparison on the declared five-query workload only. Results are workload/profile-specific; not cold-cache, concurrency, reliability, cloud/ADLS, or engine-wide evidence.",
+  "source": {
+    "git_head": "201e5eb3a9bcf2fedc33f3797506c0a1360e6584",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "dirty_worktree": false
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "kaveon": {
+    "image": "kaveon-engine-parity:deterministic-ln",
+    "image_digest": "sha256:76fab27e138c534750da3847d7549618d2f7a08d110fa2d0a62e8d39817b9d81",
+    "topology": "one coordinator and four workers",
+    "local_parallelism": "cgroup auto",
+    "local_delta_parallel_readers": 4,
+    "delta_batch_rows": 32768,
+    "local_parquet_buffer_bytes": 32768
+  },
+  "data_snapshot": {
+    "format": "Delta Lake protocol version 1",
+    "version": 1,
+    "rows_from_parquet_footers": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c",
+    "both_engines_used_same_staged_snapshot": true
+  },
+  "resources": {
+    "equal_budget_per_engine": true,
+    "cpu_cores": 8,
+    "memory_bytes": 17179869184,
+    "kaveon_split": [
+      {
+        "node": "coordinator",
+        "cpus": 1.0,
+        "memory_bytes": 2147483648
+      },
+      {
+        "node": "worker-1",
+        "cpus": 1.75,
+        "memory_bytes": 3758096384
+      },
+      {
+        "node": "worker-2",
+        "cpus": 1.75,
+        "memory_bytes": 3758096384
+      },
+      {
+        "node": "worker-3",
+        "cpus": 1.75,
+        "memory_bytes": 3758096384
+      },
+      {
+        "node": "worker-4",
+        "cpus": 1.75,
+        "memory_bytes": 3758096384
+      }
+    ],
+    "trino_nodes": 1
+  },
+  "method": {
+    "engine_result_cache": "disabled",
+    "warmups_per_engine": 1,
+    "measured_repetitions_per_engine": 3,
+    "storage": "same isolated temporary Linux Docker named volume; same active Delta files",
+    "guest_page_cache_eviction": "not performed",
+    "host_filesystem_and_device_cache": "uncontrolled",
+    "concurrency": "serial, one client; no throughput or reliability claim"
+  },
+  "summary": {
+    "query_count": 5,
+    "exact_result_and_schema_all_samples": true,
+    "kaveon_warm_median_wins": 5,
+    "trino_warm_median_wins": 0,
+    "median_of_per_query_latency_ratios": 0.5426574432711211
+  },
+  "runs": [
+    {
+      "run_id": "caf73abc1c1c",
+      "started_at_utc": "2027-01-01T09:18:48Z",
+      "finished_at_utc": "2027-01-01T09:20:18Z",
+      "query_id": "sum_by_surface",
+      "rows_returned": 6,
+      "schema": [
+        {
+          "name": "surface",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "exact_result_and_schema_match_all_samples": true,
+      "warm_samples_ms": {
+        "kaveon": [
+          904.3844999978319,
+          899.3641000124626,
+          943.7122999806888
+        ],
+        "trino": [
+          1248.713000008138,
+          1025.3538999822922,
+          1062.470500008203
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 904.3844999978319,
+        "trino": 1062.470500008203
+      },
+      "kaveon_over_trino_latency_ratio": 0.8512090453248813,
+      "kaveon_execution": {
+        "mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "local_delta_parallel_readers": 4
+      }
+    },
+    {
+      "run_id": "af9e08a3f0fe",
+      "started_at_utc": "2027-01-01T09:20:32Z",
+      "finished_at_utc": "2027-01-01T09:22:02Z",
+      "query_id": "sum_by_country",
+      "rows_returned": 50,
+      "schema": [
+        {
+          "name": "country",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+      "exact_result_and_schema_match_all_samples": true,
+      "warm_samples_ms": {
+        "kaveon": [
+          968.1973000115249,
+          1016.9647000147961,
+          960.0969000020996
+        ],
+        "trino": [
+          1444.7438000061084,
+          1369.477599975653,
+          1404.8037999891676
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 968.1973000115249,
+        "trino": 1404.8037999891676
+      },
+      "kaveon_over_trino_latency_ratio": 0.6892046419713491,
+      "kaveon_execution": {
+        "mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "local_delta_parallel_readers": 4
+      }
+    },
+    {
+      "run_id": "e8caffa30488",
+      "started_at_utc": "2027-01-01T09:22:03Z",
+      "finished_at_utc": "2027-01-01T09:24:07Z",
+      "query_id": "sum_by_pair",
+      "rows_returned": 50,
+      "schema": [
+        {
+          "name": "country",
+          "type": "varchar"
+        },
+        {
+          "name": "industry",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+      "exact_result_and_schema_match_all_samples": true,
+      "warm_samples_ms": {
+        "kaveon": [
+          2922.57470000186,
+          2997.8580999886617,
+          2821.823400008725
+        ],
+        "trino": [
+          5985.088700021151,
+          5993.909999990137,
+          5842.3890999984
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 2922.57470000186,
+        "trino": 5985.088700021151
+      },
+      "kaveon_over_trino_latency_ratio": 0.4883093378368029,
+      "kaveon_execution": {
+        "mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "local_delta_parallel_readers": 4
+      }
+    },
+    {
+      "run_id": "4677119afeb7",
+      "started_at_utc": "2027-01-01T09:24:07Z",
+      "finished_at_utc": "2027-01-01T09:25:24Z",
+      "query_id": "one_day",
+      "rows_returned": 1,
+      "schema": [
+        {
+          "name": "_col0",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "75876cc0a94705f6a627ccddee3d00f1970287b362c6f9b932dc7339eaa6bf9d",
+      "exact_result_and_schema_match_all_samples": true,
+      "warm_samples_ms": {
+        "kaveon": [
+          128.64800001261756,
+          112.25069998181425,
+          108.6885999829974
+        ],
+        "trino": [
+          206.85370001592673,
+          201.55649998923764,
+          243.68590000085533
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 112.25069998181425,
+        "trino": 206.85370001592673
+      },
+      "kaveon_over_trino_latency_ratio": 0.5426574432711211,
+      "kaveon_execution": {
+        "mode": "distributed",
+        "stages": 2,
+        "tasks": 5,
+        "active_workers": 4,
+        "local_delta_parallel_readers": 4
+      }
+    },
+    {
+      "run_id": "84f3117064ce",
+      "started_at_utc": "2027-01-01T09:25:25Z",
+      "finished_at_utc": "2027-01-01T09:27:31Z",
+      "query_id": "count_distinct_user_id",
+      "rows_returned": 1,
+      "schema": [
+        {
+          "name": "distinct_users",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "f5e2814bc2324fd65a3124ed5669c3acd88f798eee5058aedbf0dc9eda92c656",
+      "exact_result_and_schema_match_all_samples": true,
+      "warm_samples_ms": {
+        "kaveon": [
+          1084.7956000070553,
+          997.2516000270844,
+          1007.9448000178672
+        ],
+        "trino": [
+          8519.435900001554,
+          8187.194500002079,
+          8444.970500015188
+        ]
+      },
+      "warm_median_ms": {
+        "kaveon": 1007.9448000178672,
+        "trino": 8444.970500015188
+      },
+      "kaveon_over_trino_latency_ratio": 0.11935444890139693,
+      "kaveon_execution": {
+        "mode": "distributed",
+        "stages": 3,
+        "tasks": 9,
+        "active_workers": 4,
+        "local_delta_parallel_readers": 4
+      }
+    }
+  ]
+}
