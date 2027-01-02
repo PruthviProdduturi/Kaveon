@@ -2746,6 +2746,7 @@ fn validate_state_output_types(states: &[AggregateState], output_types: &[DataTy
                 AggregateState::MapAgg(_)
                 | AggregateState::MultimapAgg(_)
                 | AggregateState::Histogram(_)
+                | AggregateState::ApproxMostFrequent(_)
                     if matches!(data_type, DataType::Map(_, false)) =>
                 {
                     data_type.clone()
@@ -6086,6 +6087,7 @@ impl HashAggregate {
                     && !matches!(
                         agg.func,
                         AggFunc::Histogram
+                            | AggFunc::ApproxMostFrequent
                             | AggFunc::MapAgg
                             | AggFunc::MapUnion
                             | AggFunc::MultimapAgg

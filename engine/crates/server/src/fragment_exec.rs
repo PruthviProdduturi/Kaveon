@@ -2965,7 +2965,10 @@ fn finalized_aggregate_batch(
             columns.push(Arc::new(arrow::array::BooleanArray::from(values)) as ArrayRef);
         } else if matches!(
             aggregate.func,
-            AggFunc::MapAgg | AggFunc::MapUnion | AggFunc::MultimapAgg
+            AggFunc::MapAgg
+                | AggFunc::MapUnion
+                | AggFunc::MultimapAgg
+                | AggFunc::ApproxMostFrequent
         ) {
             let values = groups
                 .iter()

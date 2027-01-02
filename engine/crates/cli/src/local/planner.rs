@@ -407,6 +407,9 @@ fn logical_agg_to_exec(
         AggregateExpr::VarianceSamp { expr, distinct } => (AggFunc::VarianceSamp, expr, *distinct),
         AggregateExpr::ApproxDistinct { expr, .. } => (AggFunc::ApproxDistinct, expr, false),
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
+        AggregateExpr::ApproxMostFrequent { expr, .. } => {
+            (AggFunc::ApproxMostFrequent, expr, false)
+        }
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
         AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
         AggregateExpr::MergeHll(e) => (AggFunc::MergeHll, e, false),
@@ -472,6 +475,8 @@ fn logical_agg_to_exec(
     }
     if let AggregateExpr::ApproxPercentile { percentiles, .. } = agg {
         expression.percentiles = Some(percentiles.clone());
+    } else if let AggregateExpr::ApproxMostFrequent { config, .. } = agg {
+        expression.approx_most_frequent = Some(*config);
     } else if let AggregateExpr::ApproxDistinct {
         max_error: Some(error),
         ..

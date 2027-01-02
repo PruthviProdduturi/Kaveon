@@ -336,11 +336,17 @@ impl AggregateExpr {
         } else if let Self::ApproxMostFrequent { config, .. } = self {
             args.insert(
                 0,
-                Expr::Literal(ScalarValue::Int64(i64::from(config.buckets))),
+                Expr::Cast {
+                    expr: Box::new(Expr::Literal(ScalarValue::Int64(i64::from(config.buckets)))),
+                    data_type: CastTarget::Int32,
+                },
             );
-            args.push(Expr::Literal(ScalarValue::Int64(i64::from(
-                config.capacity,
-            ))));
+            args.push(Expr::Cast {
+                expr: Box::new(Expr::Literal(ScalarValue::Int64(i64::from(
+                    config.capacity,
+                )))),
+                data_type: CastTarget::Int32,
+            });
         }
         args
     }
@@ -8507,6 +8513,15 @@ fn ast_function_to_expr(func: &ast::Function) -> Result<Expr> {
                 "FILTER is only supported on aggregate functions, not {name}"
             )));
         }
+        if name == "APPROX_MOST_FREQUENT" {
+            let Some(value) = args.get(1).cloned() else {
+                return Err(sql_err(
+                    "APPROX_MOST_FREQUENT requires buckets, a value, and capacity",
+                ));
+            };
+            args[1] = aggregate_filter_expr(&name, value, filter)?;
+            return Ok(Expr::Function { name, args });
+        }
         let argument = args.first().cloned().unwrap_or(Expr::Star);
         // FILTER qualifies the value argument only.  Preserve ordered-set
         // parameters such as APPROX_PERCENTILE's percentile (or percentile
@@ -10068,7 +10083,10 @@ fn approx_most_frequent_call(func: &ast::Function) -> Result<AggregateExpr> {
         })
     };
     let buckets = integer_constant(expression(0)?, "bucket count")?;
-    let expr = ast_expr_to_expr(expression(1)?)?;
+    let mut expr = ast_expr_to_expr(expression(1)?)?;
+    if let Some(filter) = &func.filter {
+        expr = aggregate_filter_expr("APPROX_MOST_FREQUENT", expr, filter)?;
+    }
     let capacity = integer_constant(expression(2)?, "capacity")?;
     let config = ApproxMostFrequentConfig { buckets, capacity };
     config.validate()?;
@@ -10615,6 +10633,35 @@ mod tests {
                     capacity: 4
                 }
             }] if matches!(expr, Expr::Column(name) if name == "v")
+        ));
+    }
+
+    #[test]
+    fn lowers_approx_most_frequent_filter_into_its_value_expression() {
+        let plan = trino_logical_plan(
+            "SELECT approx_most_frequent(2, v, 4) FILTER (WHERE v > 1) FROM input",
+            &[],
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        let LogicalPlan::Project { input, columns } = plan else {
+            panic!("expected projection over aggregate");
+        };
+        let LogicalPlan::Aggregate {
+            input, aggregates, ..
+        } = *input
+        else {
+            panic!("expected aggregate plan");
+        };
+        let output_name = aggregates[0].output_name();
+        assert!(matches!(columns.as_slice(), [Expr::Column(name)] if name == &output_name));
+        let LogicalPlan::Project { columns, .. } = *input else {
+            panic!("expected filtered aggregate input projection");
+        };
+        assert!(matches!(
+            columns.as_slice(),
+            [Expr::Alias { expr, .. }] if matches!(expr.as_ref(), Expr::Case { .. })
         ));
     }
 

@@ -1680,6 +1680,9 @@ fn bind_aggregate_references_as(
 /// — the fractions as the node-local rule labels them, so two percentiles
 /// of one column stay distinct.
 fn fragment_aggregate_output_name(function: &str, arguments: &[Expr]) -> String {
+    if function.eq_ignore_ascii_case("APPROX_MOST_FREQUENT") {
+        return kaveon_core::aggregate_output_name(function, arguments);
+    }
     let suffix = arguments.first().map_or("star".to_owned(), |argument| {
         if matches!(argument, Expr::Star) {
             "star".to_owned()
@@ -1800,6 +1803,7 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                         output_alias: Some(name),
                         ..
                     } => name.clone(),
+                    AggregateExpr::ApproxMostFrequent { .. } => aggregate.output_name(),
                     _ => fragment_aggregate_output_name(
                         aggregate.written_name(),
                         &aggregate.arguments(),
