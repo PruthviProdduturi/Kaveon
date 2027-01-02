@@ -1,0 +1,77 @@
+{
+  "qualification": "504M Delta exact-result performance screen",
+  "date_utc": "2027-01-02",
+  "scope": "One serial COUNT(DISTINCT user_id) workload. Local Docker named volume only; not cloud evidence or an engine-wide claim.",
+  "run_id": "8a9a8fb7d0e3",
+  "source_head": "fe3c40bf7da78c449b04586f462097691dcf701c",
+  "raw_report_sha256": "AA529926B094966A01FAF4F4E4036F7B690A5483115FF4BB22D4324A5A1B3328",
+  "snapshot": {
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92"
+  },
+  "query": {
+    "id": "count_distinct_user_id",
+    "sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users",
+    "result_rows": 1,
+    "result_schema": [
+      {
+        "type": "bigint",
+        "name": "distinct_users"
+      }
+    ],
+    "result_sha256": "f5e2814bc2324fd65a3124ed5669c3acd88f798eee5058aedbf0dc9eda92c656",
+    "exact_result_and_schema_match": true
+  },
+  "resources": {
+    "same_temporary_docker_volume": true,
+    "kaveon_total_cpu": 4,
+    "trino_cpu": 4,
+    "kaveon_memory_bytes": 8589934592,
+    "trino_memory_bytes": 8589934592,
+    "kaveon_workers": 4,
+    "coordinator_cpu": 0.5,
+    "local_delta_reader_cap": 4,
+    "host_page_cache": "uncontrolled"
+  },
+  "images": {
+    "kaveon": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+    "trino": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "timings_ms": {
+    "kaveon_initial": 1958.8,
+    "kaveon_warmup": 1676.2,
+    "kaveon_measured": [
+      1533.3,
+      1626.2,
+      1535.3
+    ],
+    "kaveon_measured_median": 1535.3,
+    "trino_initial": 17902.8,
+    "trino_warmup": 13830.4,
+    "trino_measured": [
+      13137.9,
+      13114.0,
+      12632.5
+    ],
+    "trino_measured_median": 13114.0,
+    "kaveon_latency_ratio": 0.117,
+    "kaveon_speedup_ratio": 8.54
+  },
+  "resource_observations": {
+    "kaveon_average_cluster_cpu_cores_measured": [
+      1.2455,
+      1.2653,
+      1.2307
+    ],
+    "trino_average_cpu_cores_measured": [
+      3.9688,
+      3.9706,
+      3.9775
+    ],
+    "kaveon_sum_container_memory_peak_bytes_latest": 857104384,
+    "trino_peak_memory_bytes_latest": 4330684416
+  },
+  "conclusion": "All measured outputs and schemas matched exactly. The three measured samples repeat the earlier local result pattern for this distinct-count workload: Kaveon median 1.535 s, Trino median 13.114 s. This supports a workload-specific local advantage only; cache state was not controlled, and no broad superiority claim follows."
+}
