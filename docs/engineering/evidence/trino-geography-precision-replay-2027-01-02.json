@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "qualification": "Targeted exact-result replay of the geography precision fixture; not a broad parity or performance claim.",
+  "source_commit": "6ee33d637f2fe5c18d61aa50e22c7dd00f7f625d",
+  "kaveon_binary_sha256": "6ad4e874ebf2dae86bb30e2fdf88990b88382430137dee491e2ffba1bb2da86c",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image": "trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+    "runtime": "Temurin OpenJDK 25.0.3+9"
+  },
+  "client_version": "0.339.0",
+  "fixture": {
+    "path": "benchmarks/sql/fixtures/geography-precision.json",
+    "sha256": "bc6c89bb4a7ef84eea9278d1ab5b6f5f199835e695d5ee261596a620d42d3820",
+    "cases": 12
+  },
+  "execution": {
+    "clients": 1,
+    "rounds": 3,
+    "comparisons": 36,
+    "exact": 33,
+    "declared_extensions": 0,
+    "mismatches": 3,
+    "note": "The same geography precision case mismatched in all three rounds; all other fixture cases matched exactly. The run used a fresh release build from the recorded source commit because the pre-existing local Docker Engine image rejected the fixture's typed DOUBLE literals as syntax errors."
+  },
+  "mismatch": {
+    "case": "geography precision seed 987654 batch 6",
+    "row_index": 30,
+    "input": {
+      "latitude1": -85.5648,
+      "longitude1": -48.414,
+      "latitude2": 21.0056,
+      "longitude2": -155.2275
+    },
+    "trino483": {
+      "great_circle_distance_km": 12479.030197233324,
+      "st_distance_metres": 12479030.197233323
+    },
+    "kaveon": {
+      "great_circle_distance_km": 12479.030197233322,
+      "st_distance_metres": 12479030.197233321
+    }
+  }
+}

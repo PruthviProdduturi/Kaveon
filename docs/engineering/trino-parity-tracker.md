@@ -449,6 +449,13 @@ fixed at `0.9256961350201628` and `-0.3782679812100579`: Trino returned
 Trino 483 container reports Temurin OpenJDK `25.0.3+9`; this result is evidence
 for that runtime, not a portable Java result. Keep the exact-result gate open
 until the great-circle batch matches under the pinned Trino 483 runtime.
+An isolated current-source Windows release replay of all 12 geography
+precision fixture cases over three rounds produced 33 exact results and the
+same row-30 mismatch in each round. It used source commit
+`6ee33d637f2fe5c18d61aa50e22c7dd00f7f625d` and binary SHA-256
+`6ad4e874ebf2dae86bb30e2fdf88990b88382430137dee491e2ffba1bb2da86c`. The
+pre-existing local Docker Engine image rejected typed `DOUBLE` literals, so
+it was not used for this receipt. See the [targeted replay receipt](evidence/trino-geography-precision-replay-2027-01-02.json).
 
 The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
 batches, mmap, and two or four scan partitions per worker each regressed the
