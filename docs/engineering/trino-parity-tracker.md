@@ -435,6 +435,14 @@ compatibility or a performance/reliability claim. See the [current-dev full
 replay receipt](evidence/trino-current-dev-full-replay-2027-01-02.json) and
 [competitive qualification handoff](engine-competitive-qualification-handoff.md).
 
+Since that replay, `geometry_to_bing_tiles(geometry, integer)` was implemented
+for the native Point, MultiPoint, LineString and Polygon shapes. Focused vectors
+cover point, line, polygon-with-hole, tile-boundary, empty and NULL behavior;
+a two-worker server test verifies `array(BingTile)` serialization. The full
+808-signature census above predates this change and has not been rerun. Native
+MultiLineString, MultiPolygon and GeometryCollection remain unsupported; this
+slice does not establish general geospatial parity.
+
 The geography mismatch is narrowed to transcendental evaluation as a concrete
 candidate. Trino 483's `greatCircleDistance` calls `java.lang.Math.sin` and
 `Math.cos` in its [pinned source](https://github.com/trinodb/trino/blob/483/plugin/trino-geospatial/src/main/java/io/trino/plugin/geospatial/GeoFunctions.java#L1913-L1940).
