@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "title": "Current-source host-binary Trino SQL differential replay",
+  "date": "2027-01-01",
+  "scope": "Local correctness replay only; this does not establish full SQL compatibility, performance superiority, reliability, scalability, or cloud qualification.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "endpoint": "http://127.0.0.1:18080"
+  },
+  "kaveon": {
+    "topology": "one local coordinator and two local workers",
+    "endpoint": "http://127.0.0.1:18083",
+    "binary_sha256": "80745a8db7bc4a575c7adfe7d8e96c68d4e4a183d6a97354ce728d42d1240fc9",
+    "source_tree_commit": "6b6a5755b4413aa6ca0747236a37846961fd5e35"
+  },
+  "harness": {
+    "command": "python benchmarks/sql/compare.py --kaveon http://127.0.0.1:18083 --trino http://127.0.0.1:18080 --rounds 3 --signature-coverage --kaveon-binary <release-binary> --output <temporary-report>",
+    "fixture_manifest_sha256": "15a5f8ad5f03b7f7f82d25e16aadbb0f97b78016b79882c9d393f4b7e96ad4a1",
+    "clients": 1,
+    "rounds": 3,
+    "comparisons": 2577,
+    "exact": 2577,
+    "declared_extensions": 0,
+    "mismatches": 0
+  },
+  "signature_coverage": {
+    "exact_examples": 701,
+    "contracted_invariants": 22,
+    "failed_probes": 0,
+    "unprobed_signatures": 85
+  },
+  "raw_report": {
+    "local_ignored_path": "%TEMP%/kaveon-current-source-6b6a5755b/full-sql-replay.json",
+    "sha256": "bc3085125ca9ba71a0557cd8ec12ceba17ad44411de79c2bbdfb91259a34847c",
+    "checked_in": false
+  }
+}
