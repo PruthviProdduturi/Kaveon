@@ -351,6 +351,14 @@ pub(crate) fn bounded_ordered_sources(
                             .map(ScanMetrics::reader_call_started);
                         let next = reader.next_batch();
                         drop(activity);
+                        // A source call can block while cancellation is raised.
+                        // Recheck before reserving or publishing its completed
+                        // batch so a canceled query cannot leak one more batch
+                        // into the downstream operator.
+                        if let Err(error) = memory.check_cancelled() {
+                            let _ = sender.send(Err(error));
+                            return;
+                        }
                         match next {
                             Ok(Some(batch)) => {
                                 let reservation =
@@ -6512,6 +6520,82 @@ mod tests {
         assert!(source.next_batch().unwrap().is_some());
         assert!(source.next_batch().unwrap().is_none());
         drop(source);
+        assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn bounded_local_source_discards_batch_when_cancelled_during_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct BlockingSource {
+            schema: SchemaRef,
+            batch: Option<RecordBatch>,
+            started: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+
+        impl BatchSource for BlockingSource {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                let Some(batch) = self.batch.take() else {
+                    return Ok(None);
+                };
+                self.started.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(Some(batch))
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![42_i64]))],
+        )
+        .unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let memory = QueryMemoryPool::new("cancel-during-local-read", 1024).unwrap();
+        let cancellation_probe = Arc::clone(&cancelled);
+        memory
+            .set_cancellation_probe(move || cancellation_probe.load(Ordering::Acquire))
+            .unwrap();
+        let reader_schema = Arc::clone(&schema);
+        let reader: Vec<Box<dyn BatchSource + Send>> = vec![
+            Box::new(BlockingSource {
+                schema: reader_schema,
+                batch: Some(batch),
+                started: started_tx,
+                release: release_rx,
+            }),
+            Box::new(BlockingSource {
+                schema,
+                batch: None,
+                started: mpsc::channel().0,
+                release: mpsc::channel().1,
+            }),
+        ];
+        let mut source =
+            bounded_ordered_sources(reader, 2, &memory, "test-cancel-during-local-read", None)
+                .unwrap();
+
+        let cancellation = Arc::clone(&cancelled);
+        let controller = thread::spawn(move || {
+            started_rx.recv().unwrap();
+            cancellation.store(true, Ordering::Release);
+            release_tx.send(()).unwrap();
+        });
+        assert!(
+            matches!(source.next_batch(), Err(KaveonError::Execution(message)) if message == "query canceled")
+        );
+        controller.join().unwrap();
         assert_eq!(memory.snapshot().current_bytes, 0);
     }
 
