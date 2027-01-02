@@ -9125,12 +9125,6 @@ async fn shape_trino_response(
     .await
 }
 
-fn trino_483_internal_function_error(message: &str) -> bool {
-    message.contains("Invalid replacement character")
-        || message.contains("invalid CIDR")
-        || message.contains("encoded polyline coordinate")
-}
-
 async fn shape_trino_response_with_metadata(
     response: Response,
     submitted_id: Option<&str>,
@@ -9164,26 +9158,7 @@ async fn shape_trino_response_with_metadata(
         value["error"].as_str(),
         value["code"].as_str(),
     ) {
-        // Trino 483 reports these malformed scalar inputs as a generic internal
-        // error. Preserve Kaveon's typed error in the native API, but mirror the
-        // reference identity at the Trino protocol boundary for differential and
-        // client compatibility. Match the narrow diagnostics emitted by these
-        // implementations so unrelated INVALID_FUNCTION_ARGUMENT failures keep
-        // their normal user-error identity.
-        let reference_internal_error = status == StatusCode::BAD_REQUEST
-            && code == "INVALID_FUNCTION_ARGUMENT"
-            && trino_483_internal_function_error(message);
-        let wire_status = if reference_internal_error {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            status
-        };
-        let wire_code = if reference_internal_error {
-            "EXECUTION_ERROR"
-        } else {
-            code
-        };
-        let wire_error = match (wire_status, wire_code) {
+        let wire_error = match (status, code) {
             (StatusCode::BAD_REQUEST, "INVALID_CAST_ARGUMENT") => {
                 Some((9, "INVALID_CAST_ARGUMENT", "USER_ERROR"))
             }
@@ -35207,45 +35182,6 @@ mod streamed_root_tests {
             let response = shape_trino_response(native, id, None, None, None).await;
             assert_eq!(response.status(), expected);
         }
-    }
-
-    #[tokio::test]
-    async fn trino_483_malformed_function_errors_keep_reference_identity_on_wire() {
-        for message in [
-            "execution error: invalid function argument: Invalid replacement character",
-            "execution error: invalid function argument: invalid CIDR",
-            "execution error: invalid function argument: Truncated encoded polyline coordinate",
-        ] {
-            let native = (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "code": "INVALID_FUNCTION_ARGUMENT",
-                    "error": message
-                })),
-            )
-                .into_response();
-            let response = shape_trino_response(native, Some("q1"), None, None, None).await;
-            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(value["error"]["errorCode"], 65536);
-            assert_eq!(value["error"]["errorName"], "GENERIC_INTERNAL_ERROR");
-            assert_eq!(value["error"]["errorType"], "INTERNAL_ERROR");
-        }
-
-        let native = (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": "INVALID_FUNCTION_ARGUMENT",
-                "error": "execution error: invalid function argument: value is out of range"
-            })),
-        )
-            .into_response();
-        let response = shape_trino_response(native, Some("q1"), None, None, None).await;
-        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["error"]["errorCode"], 7);
-        assert_eq!(value["error"]["errorName"], "INVALID_FUNCTION_ARGUMENT");
-        assert_eq!(value["error"]["errorType"], "USER_ERROR");
     }
 
     #[tokio::test]
