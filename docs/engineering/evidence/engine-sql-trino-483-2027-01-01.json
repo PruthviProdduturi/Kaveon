@@ -234,6 +234,38 @@
         "malformed_input_error_behavior": 10,
         "geography_precision": 1
       },
+      "remaining_malformed_input_cases": [
+        {
+          "case": "codec from_utf8(X'ff', -1)",
+          "trino_error": "GENERIC_INTERNAL_ERROR",
+          "kaveon_error": "INVALID_FUNCTION_ARGUMENT"
+        },
+        {
+          "cases": [
+            "network 192.0.2.0/ 192.0.2.1",
+            "network 192.0.2.0/x 192.0.2.1",
+            "network 192.0.2.0/24/7 192.0.2.1"
+          ],
+          "trino_error": "GENERIC_INTERNAL_ERROR",
+          "kaveon_error": "INVALID_FUNCTION_ARGUMENT"
+        },
+        {
+          "cases": [
+            "polyline malformed missing longitude",
+            "polyline malformed unterminated latitude",
+            "polyline malformed unterminated longitude",
+            "polyline malformed partial second point",
+            "polyline malformed truncated classic",
+            "polyline malformed unterminated text"
+          ],
+          "trino_error": "GENERIC_INTERNAL_ERROR",
+          "kaveon_error": "INVALID_FUNCTION_ARGUMENT"
+        }
+      ],
+      "geography_precision_case": {
+        "case": "geography precision seed 987654 batch 6",
+        "observation": "The stored binary64 results differ; the independent high-precision follow-up below supports Kaveon's result as correctly rounded."
+      },
       "reverse_char_cases": [
         "conversion reverse leading space",
         "conversion reverse(CAST('   ' AS CHAR(6)))",
