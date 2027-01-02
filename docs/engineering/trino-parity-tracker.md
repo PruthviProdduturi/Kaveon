@@ -465,6 +465,15 @@ CPU and about 64 ms to local file-read CPU, directing the next scan work toward
 decode CPU rather than more read-ahead or task fan-out. See the
 [serial scan follow-up receipt](evidence/engine-504m-serial-scan-followup-2027-01-01.json).
 
+A clean immutable dev image (commit `191cbab`) now confirms a distinct local
+single-coordinator profile: on `surface_chat_sum`, read-only mmap improved
+Kaveon's warm median from 2.66 s to 1.67 s (1.59x), with exact rows and schema.
+Trino 483 measured 0.484 s and 0.463 s in the corresponding runs, so Kaveon
+remains 3.60x slower with mmap. This does not overturn the prior distributed
+`sum_by_surface` result: the SQL shape, node topology, and resource split differ.
+Keep mmap opt-in; cold-cache, concurrency, distributed, and ADLS qualification
+remain open. See the [clean-image mmap receipt](evidence/engine-504m-clean-image-mmap-surface-filter-2027-01-02.json).
+
 A current pinned-image local comparison also passed exact full-table
 `COUNT(DISTINCT user_id)` on the same 504M-row Delta snapshot. With equal
 single-node 4 CPU/8 GiB budgets and one warmup plus three measured samples,

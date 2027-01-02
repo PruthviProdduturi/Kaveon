@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "title": "Clean release image: 504M local filtered SUM with read-only mmap",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Warm, single-node local Docker comparison for one selective aggregate shape. This records an opt-in mmap improvement over the same Kaveon image's buffered profile; Kaveon remains slower than Trino. It is not distributed, cold-cache, concurrent, cloud, or engine-wide qualification.",
+  "source": {
+    "commit": "191cbab105822efdddbd0aa8402d2a0496cdae0e",
+    "engine_image_digest": "sha256:9ae087706c48014a44dd62dc005ce04b23ff613b8b89a834a3e728e00d946dd2",
+    "qualification_runner_sha256": "fd3f09612c13b77f6d5f58c006dc4d9cb6388d947311c325814a4f4ed61f5ebf"
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "workload": {
+    "query_id": "surface_chat_sum",
+    "sql": "SELECT SUM(actions) FROM usage.kaveon_events_enriched WHERE surface = 'Chat'",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "matched_resources": {
+    "cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "single coordinator; no exchange token or workers",
+    "trino_active_nodes": 1,
+    "same_local_snapshot_and_payload": true
+  },
+  "method": {
+    "warmups_per_engine": 1,
+    "measured_warm_samples_per_engine": 5,
+    "result_cache": "disabled by the local qualification harness",
+    "kaveon_common_settings": {
+      "delta_batch_rows": 32768,
+      "local_parquet_buffer_bytes": 32768,
+      "local_delta_parallel_readers": 1,
+      "local_delta_parallel_aggregation": false
+    },
+    "profiles": {
+      "buffered": "read-only mmap off",
+      "mmap": "read-only mmap on"
+    }
+  },
+  "results": {
+    "exact_rows_and_schema_match_for_all_samples": true,
+    "buffered": {
+      "kaveon_warm_samples_ms": [
+        2727.6991000035196,
+        2442.7164000007906,
+        2656.472399998165,
+        2717.750200004957,
+        2544.3382000012207
+      ],
+      "trino_warm_samples_ms": [
+        484.9166999993031,
+        486.0329000002821,
+        483.6786000014399,
+        469.29999999701977,
+        460.1392000040505
+      ],
+      "kaveon_median_ms": 2656.472399998165,
+      "trino_median_ms": 483.6786000014399
+    },
+    "mmap": {
+      "kaveon_warm_samples_ms": [
+        1668.3150999961072,
+        1755.689199999324,
+        1663.120600002003,
+        1617.4271999989287,
+        1739.6959000034258
+      ],
+      "trino_warm_samples_ms": [
+        462.85539999371395,
+        485.32020000129705,
+        469.87700000318,
+        450.6510999999591,
+        454.84859999851324
+      ],
+      "kaveon_median_ms": 1668.3150999961072,
+      "trino_median_ms": 462.85539999371395
+    },
+    "mmap_over_buffered_kaveon_speedup": 1.592,
+    "mmap_kaveon_vs_trino_ratio": 3.603,
+    "scan_rows_emitted": 84000000,
+    "scan_row_groups_read": 126,
+    "scan_row_groups_pruned": 630
+  },
+  "raw_reports": [
+    {
+      "run_id": "28340fdeaa71",
+      "sha256": "2ea63154d1147dbe60b14b10f7d50521c0acb5e207ca4ee9f25d3b182f1436cc"
+    },
+    {
+      "run_id": "2161873c6da0",
+      "sha256": "ae028e938450afa86dac1cac9c8a6cbd00d6d4d73bba372207ea404a082b3551"
+    }
+  ],
+  "interpretation": "The clean immutable dev image confirms a 1.59x warm improvement from opt-in mmap on this filtered aggregate, with exact result and schema. Even with mmap, Kaveon is 3.60x slower than Trino. Keep mmap opt-in: this comparison does not test cold-cache behavior, simultaneous workload, multi-worker execution, or ADLS, and it does not justify a platform default."
+}
