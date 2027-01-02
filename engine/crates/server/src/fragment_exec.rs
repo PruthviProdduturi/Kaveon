@@ -3305,13 +3305,13 @@ fn parse_direct_grouped_exchange(value: Option<&str>) -> Result<bool> {
         // an empty string. Keep the documented default in that case.
         return Ok(true);
     };
-    if ["off", "0", "false"]
+    if ["off", "0", "false", "no", "disabled"]
         .iter()
         .any(|disabled| value.eq_ignore_ascii_case(disabled))
     {
         return Ok(false);
     }
-    if ["on", "1", "true"]
+    if ["on", "1", "true", "yes", "enabled"]
         .iter()
         .any(|enabled| value.eq_ignore_ascii_case(enabled))
     {
@@ -3346,19 +3346,23 @@ mod tests {
 
     #[test]
     fn direct_grouped_exchange_accepts_explicit_case_insensitive_switches() {
-        for value in ["on", "ON", "true", "True", "1"] {
+        for value in [
+            "on", "ON", "true", "True", "1", "yes", "YES", "enabled", "Enabled",
+        ] {
             assert!(
                 parse_direct_grouped_exchange(Some(value)).unwrap(),
                 "{value}"
             );
         }
-        for value in ["off", "OFF", "false", "False", "0"] {
+        for value in [
+            "off", "OFF", "false", "False", "0", "no", "NO", "disabled", "Disabled",
+        ] {
             assert!(
                 !parse_direct_grouped_exchange(Some(value)).unwrap(),
                 "{value}"
             );
         }
-        assert!(parse_direct_grouped_exchange(Some(" enabled ")).is_err());
+        assert!(parse_direct_grouped_exchange(Some("sometimes")).is_err());
     }
 
     #[test]
