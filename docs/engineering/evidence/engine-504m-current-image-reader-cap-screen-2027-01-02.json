@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "title": "Current immutable Engine image: 504M Delta reader-cap and mixed-load screen",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Local Docker screening on one Delta v1 snapshot and one immutable Engine image. Exact results were checked. Host page-cache state is shared and uncontrolled; results do not qualify cloud storage or a general default.",
+  "source": {
+    "git_head": "a8170ea6244a2591209f1e97a292a7a92ece06a1",
+    "worktree_clean": false,
+    "note": "Only pre-existing untracked audit/ and engine/candidate-bin/ were present; no tracked code edits were made during these runs.",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "engines": {
+    "kaveon": {
+      "image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+      "image_id": "sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+      "topology": "one coordinator and two workers"
+    },
+    "trino": {
+      "version": "483",
+      "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+      "topology": "one node"
+    }
+  },
+  "resources": {
+    "matched_total_cpu_cores_per_engine": 4,
+    "matched_total_memory_bytes_per_engine": 8589934592,
+    "same_temporary_docker_named_volume_and_payload": true,
+    "result_cache": "disabled",
+    "host_page_cache": "shared and uncontrolled"
+  },
+  "serial_sum_by_surface": {
+    "exact_results_and_schemas": true,
+    "rows": 6,
+    "default_reader_cap_1": {
+      "kaveon_warm_samples_ms": [2036.5937, 2014.8083, 1966.5892],
+      "trino_warm_samples_ms": [1483.2697, 1487.1035, 1481.8602],
+      "kaveon_median_ms": 2014.8083,
+      "trino_median_ms": 1483.2697,
+      "kaveon_over_trino_ratio": 1.3584
+    },
+    "reader_cap_4": {
+      "kaveon_warm_samples_ms": [1628.1494, 1559.5045, 1620.6584],
+      "trino_warm_samples_ms": [1584.4545, 1371.2997, 1389.5556],
+      "kaveon_median_ms": 1620.6584,
+      "trino_median_ms": 1389.5556,
+      "kaveon_over_trino_ratio": 1.1663,
+      "max_concurrent_reader_calls_observed": 4
+    },
+    "reader_cap_4_with_scan_partitions_per_worker_4": {
+      "kaveon_median_ms": 1816.1163,
+      "trino_median_ms": 1376.2233,
+      "kaveon_over_trino_ratio": 1.3196,
+      "exact_results_and_schemas": true,
+      "kaveon_task_count": 17
+    }
+  },
+  "mixed_concurrency": {
+    "concurrency": 4,
+    "repetitions": 3,
+    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "requests_per_engine": 12,
+    "results_and_schemas_exact": true,
+    "failures_or_mismatches": 0,
+    "reader_cap_1": {
+      "kaveon_pooled_exact_qps": 0.35956371,
+      "trino_pooled_exact_qps": 0.31039211,
+      "kaveon_p95_ms": 11204.3607,
+      "trino_p95_ms": 13230.4855,
+      "median_response_throughput_ratio": 1.1644,
+      "median_p95_latency_ratio": 0.8589
+    },
+    "reader_cap_4": {
+      "kaveon_pooled_exact_qps": 0.47375243,
+      "trino_pooled_exact_qps": 0.30561446,
+      "kaveon_p95_ms": 8518.0788,
+      "trino_p95_ms": 13454.139,
+      "median_response_throughput_ratio": 1.5892,
+      "median_p95_latency_ratio": 0.6292
+    }
+  },
+  "raw_reports": [
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-matched-volume/report.json",
+      "sha256": "11f853a5f2f9e14d5f97032519549325a03a7f6425423f2bca86f94520f2c0a6",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-readers4/report.json",
+      "sha256": "1e16fc5ece569e4259c01441b2533df943eb9e286e2a7b70d330cc40746664c5",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-readers4-partitions4/report.json",
+      "sha256": "a6c9b418f971e7cfdf1e82ea933507c389cc5748b3e46a99f3f65f5c2b620276",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-readers4-mixedload/report.json",
+      "sha256": "add449f3ef968a1f9e7f72b1d185b0b41f56aa8c7481640b735d6f77425a01a5",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-readers1-mixedload/report.json",
+      "sha256": "344fc8a624754e6f6f5c5403a76923e715d37bb4ed73b6e829faaf930f9656e1",
+      "checked_in": false
+    }
+  ],
+  "conclusion": "Reader cap 4 improved this one serial grouped query and the four-query concurrency profile; the concurrent profile also beat Trino on pooled exact throughput and p95 while preserving exact results with zero failures. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until a broader, cache-controlled and cloud-storage qualification supports a default change."
+}
