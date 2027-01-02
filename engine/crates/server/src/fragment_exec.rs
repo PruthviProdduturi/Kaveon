@@ -284,6 +284,7 @@ struct AssignedParquetSource {
     held: Option<kaveon_core::MemoryReservation>,
     workers: Vec<JoinHandle<()>>,
     reader_call_metrics: Option<ScanMetrics>,
+    cancellation_pool: Option<QueryMemoryPool>,
 }
 
 /// Read independent source partitions concurrently, but expose their batches
@@ -324,8 +325,10 @@ pub(crate) fn bounded_ordered_sources(
             held: None,
             workers: Vec::new(),
             reader_call_metrics,
+            cancellation_pool: Some(memory.clone()),
         }));
     }
+    let cancellation_pool = memory.clone();
     let memory = memory.operator("local-source-read-ahead")?;
     let mut worker_readers = (0..parallelism).map(|_| Vec::new()).collect::<Vec<_>>();
     for (index, reader) in readers.into_iter().enumerate() {
@@ -411,6 +414,7 @@ pub(crate) fn bounded_ordered_sources(
         held: None,
         workers,
         reader_call_metrics,
+        cancellation_pool: Some(cancellation_pool),
     }))
 }
 
@@ -446,6 +450,15 @@ enum AssignedReadEvent {
     End,
 }
 
+fn next_batch_with_cancellation(
+    reader: &mut dyn BatchSource,
+    check_cancelled: impl FnOnce() -> Result<()>,
+) -> Result<Option<RecordBatch>> {
+    let next = reader.next_batch();
+    check_cancelled()?;
+    next
+}
+
 impl kaveon_core::BatchSource for AssignedParquetSource {
     fn schema(&self) -> &SchemaRef {
         &self.schema
@@ -461,7 +474,12 @@ impl kaveon_core::BatchSource for AssignedParquetSource {
                     .reader_call_metrics
                     .as_ref()
                     .map(ScanMetrics::reader_call_started);
-                let next = reader.next_batch();
+                let next = next_batch_with_cancellation(reader.as_mut(), || {
+                    match &self.cancellation_pool {
+                        Some(pool) => pool.check_cancelled(),
+                        None => Ok(()),
+                    }
+                });
                 drop(activity);
                 if let Some(batch) = next? {
                     return Ok(Some(batch));
@@ -473,13 +491,22 @@ impl kaveon_core::BatchSource for AssignedParquetSource {
         // consumer. Release the source's read-ahead reservation now.
         self.held = None;
         loop {
+            if let Some(pool) = &self.cancellation_pool {
+                pool.check_cancelled()?;
+            }
             if self.next_reader >= self.split_count {
                 return Ok(None);
             }
             let receiver = &self.receivers[self.next_reader % self.receivers.len()];
-            match receiver.recv().map_err(|_| {
+            let event = receiver.recv().map_err(|_| {
                 exec_err("assigned Parquet reader stopped before completing its split")
-            })?? {
+            })??;
+            // A worker can finish and enqueue a batch just before cancellation.
+            // Do not expose that already queued batch to the consumer.
+            if let Some(pool) = &self.cancellation_pool {
+                pool.check_cancelled()?;
+            }
+            match event {
                 (index, AssignedReadEvent::Batch(batch, reservation))
                     if index == self.next_reader =>
                 {
@@ -566,6 +593,7 @@ fn assigned_local_parquet_source(
     };
     let split_count = readers.len();
     let parallelism = parallelism.max(1).min(readers.len());
+    let cancellation_pool = memory.cloned();
     if parallelism == 1 {
         return Ok(Some(Box::new(AssignedParquetSource {
             schema,
@@ -577,6 +605,7 @@ fn assigned_local_parquet_source(
             held: None,
             workers: Vec::new(),
             reader_call_metrics: None,
+            cancellation_pool,
         })));
     }
     let memory = memory
@@ -602,7 +631,12 @@ fn assigned_local_parquet_source(
                             let _ = sender.send(Err(error));
                             return;
                         }
-                        match reader.next_batch() {
+                        let next =
+                            next_batch_with_cancellation(reader.as_mut(), || match &memory {
+                                Some(memory) => memory.check_cancelled(),
+                                None => Ok(()),
+                            });
+                        match next {
                             Ok(Some(batch)) => {
                                 let reservation = match &memory {
                                     Some(memory) => {
@@ -658,6 +692,7 @@ fn assigned_local_parquet_source(
         held: None,
         workers,
         reader_call_metrics: None,
+        cancellation_pool,
     })))
 }
 
@@ -6597,6 +6632,192 @@ mod tests {
         );
         controller.join().unwrap();
         assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn serial_assigned_source_discards_batch_when_cancelled_during_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct BlockingSource {
+            schema: SchemaRef,
+            batch: Option<RecordBatch>,
+            started: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+
+        impl BatchSource for BlockingSource {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                let Some(batch) = self.batch.take() else {
+                    return Ok(None);
+                };
+                self.started.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(Some(batch))
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![7_i64]))],
+        )
+        .unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let memory = QueryMemoryPool::new("cancel-during-serial-read", 1024).unwrap();
+        let cancellation_probe = Arc::clone(&cancelled);
+        memory
+            .set_cancellation_probe(move || cancellation_probe.load(Ordering::Acquire))
+            .unwrap();
+        let reader: Vec<Box<dyn BatchSource + Send>> = vec![Box::new(BlockingSource {
+            schema,
+            batch: Some(batch),
+            started: started_tx,
+            release: release_rx,
+        })];
+        let mut source =
+            bounded_ordered_sources(reader, 1, &memory, "test-cancel-during-serial-read", None)
+                .unwrap();
+        let cancellation = Arc::clone(&cancelled);
+        let controller = thread::spawn(move || {
+            started_rx.recv().unwrap();
+            cancellation.store(true, Ordering::Release);
+            release_tx.send(()).unwrap();
+        });
+
+        assert!(
+            matches!(source.next_batch(), Err(KaveonError::Execution(message)) if message == "query canceled")
+        );
+        controller.join().unwrap();
+        assert_eq!(memory.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn assigned_local_read_helper_discards_cancelled_batch_before_reservation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct BlockingSource {
+            schema: SchemaRef,
+            batch: Option<RecordBatch>,
+            started: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+
+        impl BatchSource for BlockingSource {
+            fn schema(&self) -> &SchemaRef {
+                &self.schema
+            }
+
+            fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+                let Some(batch) = self.batch.take() else {
+                    return Ok(None);
+                };
+                self.started.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(Some(batch))
+            }
+        }
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![99_i64]))],
+        )
+        .unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let pool = QueryMemoryPool::new("cancel-assigned-read-before-reserve", 1024).unwrap();
+        let cancellation_probe = Arc::clone(&cancelled);
+        pool.set_cancellation_probe(move || cancellation_probe.load(Ordering::Acquire))
+            .unwrap();
+        let account = pool.operator("assigned-read-test").unwrap();
+        let mut reader = BlockingSource {
+            schema,
+            batch: Some(batch),
+            started: started_tx,
+            release: release_rx,
+        };
+
+        let cancellation = Arc::clone(&cancelled);
+        let controller = thread::spawn(move || {
+            started_rx.recv().unwrap();
+            cancellation.store(true, Ordering::Release);
+            release_tx.send(()).unwrap();
+        });
+        let next = next_batch_with_cancellation(&mut reader, || account.check_cancelled());
+        controller.join().unwrap();
+
+        assert!(
+            matches!(next, Err(KaveonError::Execution(message)) if message == "query canceled")
+        );
+        // The assigned-local worker reserves only after this helper succeeds.
+        assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn assigned_source_discards_queued_batch_after_cancellation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int64,
+            false,
+        )]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![7_i64]))],
+        )
+        .unwrap();
+        let pool = QueryMemoryPool::new("cancel-queued-assigned-batch", 1024).unwrap();
+        let reservation = pool
+            .operator("queued-assigned-batch")
+            .unwrap()
+            .reserve(batch.get_array_memory_size() as u64)
+            .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancellation_probe = Arc::clone(&cancelled);
+        pool.set_cancellation_probe(move || cancellation_probe.load(Ordering::Acquire))
+            .unwrap();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(
+            sender
+                .send(Ok((0, AssignedReadEvent::Batch(batch, Some(reservation)),)))
+                .is_ok()
+        );
+        drop(sender);
+        let mut source = AssignedParquetSource {
+            schema,
+            serial_readers: None,
+            serial_next_reader: 0,
+            receivers: vec![receiver],
+            next_reader: 0,
+            split_count: 1,
+            held: None,
+            workers: Vec::new(),
+            reader_call_metrics: None,
+            cancellation_pool: Some(pool.clone()),
+        };
+
+        cancelled.store(true, Ordering::Release);
+        assert!(
+            matches!(source.next_batch(), Err(KaveonError::Execution(message)) if message == "query canceled")
+        );
+        drop(source);
+        assert_eq!(pool.snapshot().current_bytes, 0);
     }
 
     #[test]
