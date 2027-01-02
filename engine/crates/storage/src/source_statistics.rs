@@ -1158,6 +1158,7 @@ mod tests {
                         ..Default::default()
                     })
                     .collect(),
+                physical_columns: Default::default(),
             };
             let profile = delta_profile("test".into(), snapshot, |_| {
                 panic!("complete row statistics require no footer reads")

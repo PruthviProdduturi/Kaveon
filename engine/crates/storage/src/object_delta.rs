@@ -261,7 +261,11 @@ impl ObjectDeltaReader {
                 combined.profile.merge(next.profile);
             }
             if let Some(schema) = snapshot.schema {
-                crate::delta_snapshot::validate_physical_schema(&schema, &combined.schema)?;
+                crate::delta_snapshot::validate_mapped_physical_schema(
+                    &schema,
+                    &combined.schema,
+                    &snapshot.physical_columns,
+                )?;
                 combined.schema = schema;
             }
             Ok(combined)
@@ -279,6 +283,7 @@ impl ObjectDeltaReader {
         }
         let started = std::time::Instant::now();
         let snapshot = self.snapshot()?;
+        let physical_columns = snapshot.physical_columns.clone();
         if snapshot.files.is_empty() {
             let schema = snapshot
                 .schema
@@ -298,6 +303,7 @@ impl ObjectDeltaReader {
                 row_group_partition: None,
                 batch_size: self.batch_size,
                 metrics: self.metrics.clone(),
+                physical_columns,
             });
         }
         let first = snapshot
@@ -316,19 +322,34 @@ impl ObjectDeltaReader {
         }
         dictionary_candidates.sort_unstable();
         dictionary_candidates.dedup();
+        let physical_candidates = dictionary_candidates
+            .iter()
+            .map(|name| crate::delta_snapshot::physical_name(name, &physical_columns).to_owned())
+            .collect::<Vec<_>>();
         // The Delta log already supplies the logical schema. Avoid opening a
         // Parquet footer solely to discover dictionary keys when the query has
         // no text grouping/filter candidate; each file's actual schema is
         // validated when its reader is initialized below.
-        let (physical_schema, dictionary_keys) =
-            match (dictionary_candidates.is_empty(), snapshot.schema.as_ref()) {
-                (true, Some(schema)) => (Arc::clone(schema), Vec::new()),
-                _ => blocking(
-                    ObjectParquetReader::new(self.location.store.clone(), first.clone())
-                        .with_metrics(self.metrics.clone())
-                        .grouped_schema(dictionary_candidates),
-                )?,
-            };
+        let (physical_schema, physical_dictionary_keys) = match (
+            physical_candidates.is_empty() && physical_columns.is_empty(),
+            snapshot.schema.as_ref(),
+        ) {
+            (true, Some(schema)) => (Arc::clone(schema), Vec::new()),
+            _ => blocking(
+                ObjectParquetReader::new(self.location.store.clone(), first.clone())
+                    .with_metrics(self.metrics.clone())
+                    .grouped_schema(physical_candidates),
+            )?,
+        };
+        let logical_dictionary_keys = physical_dictionary_keys
+            .iter()
+            .map(|physical| {
+                physical_columns
+                    .iter()
+                    .find_map(|(logical, mapped)| (mapped == physical).then(|| logical.clone()))
+                    .unwrap_or_else(|| physical.clone())
+            })
+            .collect::<Vec<_>>();
         // The add actions' stats rule files out before any footer is read.
         let admitted = match &self.predicate {
             Some(predicate) => snapshot.files_may_match(predicate),
@@ -339,18 +360,22 @@ impl ObjectDeltaReader {
             .partition
             .filter(|partition| admitted_files < partition.count);
         let schema = if let Some(logical_schema) = snapshot.schema {
-            crate::delta_snapshot::validate_physical_schema(&logical_schema, &physical_schema)?;
+            crate::delta_snapshot::validate_mapped_physical_schema(
+                &logical_schema,
+                &physical_schema,
+                &physical_columns,
+            )?;
             let projected =
                 crate::parquet_reader::ordered_projection(logical_schema, self.columns.as_deref())?
                     .0;
-            crate::parquet_reader::dictionary_key_schema(&projected, &dictionary_keys)
+            crate::parquet_reader::dictionary_key_schema(&projected, &logical_dictionary_keys)
         } else {
             let projected = crate::parquet_reader::ordered_projection(
                 physical_schema,
                 self.columns.as_deref(),
             )?
             .0;
-            crate::parquet_reader::dictionary_key_schema(&projected, &dictionary_keys)
+            crate::parquet_reader::dictionary_key_schema(&projected, &logical_dictionary_keys)
         };
         let mut skipped = 0u64;
         let mut files = Vec::new();
@@ -392,11 +417,12 @@ impl ObjectDeltaReader {
             schema,
             current: None,
             columns: self.columns,
-            dictionary_keys,
+            dictionary_keys: physical_dictionary_keys,
             predicate: self.predicate,
             row_group_partition,
             batch_size: self.batch_size,
             metrics,
+            physical_columns,
         })
     }
 }
@@ -413,6 +439,7 @@ pub struct ObjectDeltaSource {
     row_group_partition: Option<ScanPartition>,
     batch_size: usize,
     metrics: ScanMetrics,
+    physical_columns: std::collections::BTreeMap<String, String>,
 }
 impl ObjectDeltaSource {
     pub fn metrics(&self) -> ScanMetrics {
@@ -448,6 +475,7 @@ impl BatchSource for ObjectDeltaSource {
             files: self.files[self.next_file..].to_vec(),
             schema: Some(self.schema.clone()),
             details: self.file_details[self.next_file..].to_vec(),
+            physical_columns: self.physical_columns.clone(),
         };
         let admitted = remaining.files_may_match(&predicate);
         let mut kept_files = Vec::new();
@@ -480,10 +508,12 @@ impl BatchSource for ObjectDeltaSource {
         loop {
             if let Some(current) = &mut self.current {
                 if let Some(batch) = current.next_batch()? {
-                    return Ok(Some(RecordBatch::try_new(
-                        self.schema.clone(),
-                        batch.columns().to_vec(),
-                    )?));
+                    return crate::delta_snapshot::remap_batch(
+                        batch,
+                        &self.schema,
+                        &self.physical_columns,
+                    )
+                    .map(Some);
                 }
                 self.current = None;
             }
@@ -491,21 +521,36 @@ impl BatchSource for ObjectDeltaSource {
                 return Ok(None);
             };
             self.next_file += 1;
+            let columns = self.columns.clone().unwrap_or_else(|| {
+                self.schema
+                    .fields()
+                    .iter()
+                    .map(|field| field.name().clone())
+                    .collect()
+            });
             let mut reader = ObjectParquetReader::new(self.store.clone(), path)
                 .with_batch_size(self.batch_size)
                 .with_metrics(self.metrics.clone())
                 .with_dictionary_keys(self.dictionary_keys.clone());
-            if let Some(columns) = &self.columns {
-                reader = reader.with_columns(columns.clone());
-            }
+            reader = reader.with_columns(
+                columns
+                    .iter()
+                    .map(|name| {
+                        crate::delta_snapshot::physical_name(name, &self.physical_columns)
+                            .to_owned()
+                    })
+                    .collect(),
+            );
             if let Some(predicate) = &self.predicate {
-                reader = reader.with_predicate(predicate.clone());
+                reader = reader.with_predicate(crate::delta_snapshot::physical_predicate(
+                    predicate,
+                    &self.physical_columns,
+                ));
             }
             if let Some(partition) = self.row_group_partition {
                 reader = reader.with_partition(partition);
             }
             let source = reader.read_blocking()?;
-            crate::delta_snapshot::validate_physical_schema(&self.schema, source.schema())?;
             self.current = Some(source);
         }
     }
@@ -519,6 +564,115 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
     use object_store::memory::InMemory;
+
+    #[test]
+    fn object_delta_name_mapping_projects_and_filters_logical_columns() {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::compute::cast;
+        use parquet::arrow::ArrowWriter;
+        use serde_json::json;
+
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let physical_schema = Arc::new(Schema::new(vec![
+            Field::new("col-amount", DataType::Int64, true),
+            Field::new("col-label", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            physical_schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![Some(1), Some(2), Some(3)])),
+                Arc::new(StringArray::from(vec![
+                    Some("one"),
+                    Some("two"),
+                    Some("three"),
+                ])),
+            ],
+        )
+        .unwrap();
+        let properties = parquet::file::properties::WriterProperties::builder()
+            .set_max_row_group_size(1)
+            .build();
+        let mut writer =
+            ArrowWriter::try_new(Vec::new(), physical_schema, Some(properties)).unwrap();
+        writer.write(&batch).unwrap();
+        let bytes = writer.into_inner().unwrap();
+        runtime
+            .block_on(store.put(&Path::from("table/mapped.parquet"), bytes.into()))
+            .unwrap();
+        let schema = json!({
+            "type":"struct",
+            "fields":[
+                {"name":"label","type":"string","nullable":true,"metadata":{"delta.columnMapping.id":2,"delta.columnMapping.physicalName":"col-label"}},
+                {"name":"amount","type":"long","nullable":true,"metadata":{"delta.columnMapping.id":1,"delta.columnMapping.physicalName":"col-amount"}}
+            ]
+        });
+        let actions = format!(
+            "{}\n{}\n{}",
+            json!({"metaData":{"schemaString":schema.to_string(),"configuration":{"delta.columnMapping.mode":"name"}}}),
+            json!({"protocol":{"minReaderVersion":2,"minWriterVersion":5}}),
+            json!({"add":{"path":"mapped.parquet"}}),
+        );
+        runtime
+            .block_on(store.put(
+                &Path::from("table/_delta_log/00000000000000000000.json"),
+                actions.into_bytes().into(),
+            ))
+            .unwrap();
+
+        let reader = ObjectDeltaReader::new(store.clone(), Path::from("table"))
+            .with_columns(vec!["label".into(), "amount".into()])
+            .with_predicate(StoragePredicate::Compare {
+                column: "amount".into(),
+                op: kaveon_core::CompareOp::Ge,
+                value: kaveon_core::ScalarValue::Int64(2),
+            });
+        assert_eq!(
+            reader
+                .snapshot()
+                .unwrap()
+                .physical_columns
+                .get("amount")
+                .map(String::as_str),
+            Some("col-amount")
+        );
+        let mut source = reader.read_blocking().unwrap();
+        assert_eq!(source.schema().field(0).name(), "label");
+        assert_eq!(source.schema().field(1).name(), "amount");
+        let mut labels_seen = Vec::<Option<String>>::new();
+        let mut amounts_seen = Vec::<i64>::new();
+        while let Some(result) = source.next_batch().unwrap() {
+            let labels = cast(result.column(0), &DataType::Utf8).unwrap();
+            labels_seen.extend(
+                labels
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .iter()
+                    .map(|label| label.map(str::to_owned)),
+            );
+            amounts_seen.extend(
+                result
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values(),
+            );
+        }
+        assert_eq!(labels_seen, vec![Some("two".into()), Some("three".into())]);
+        assert_eq!(amounts_seen, vec![2, 3]);
+        let mut full_scan = ObjectDeltaReader::new(store, Path::from("table"))
+            .read_blocking()
+            .unwrap();
+        assert_eq!(full_scan.schema().field(0).name(), "label");
+        assert_eq!(full_scan.schema().field(1).name(), "amount");
+        let mut full_rows = 0;
+        while let Some(batch) = full_scan.next_batch().unwrap() {
+            full_rows += batch.num_rows();
+        }
+        assert_eq!(full_rows, 3);
+    }
 
     #[test]
     fn latest_version_probe_invalidates_on_the_next_atomic_commit() {

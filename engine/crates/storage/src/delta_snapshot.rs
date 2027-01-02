@@ -3,6 +3,7 @@
 use crate::object_reader::{error, relative_path, storage_error};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use arrow::json::LineDelimitedWriter;
+use arrow::record_batch::RecordBatch;
 use futures::TryStreamExt;
 use kaveon_core::{FileColumnStatistics, FileStatistics, Result, StoragePredicate};
 use object_store::{ObjectStore, path::Path};
@@ -25,6 +26,96 @@ pub struct DeltaSnapshot {
     /// What the add action recorded about each active file, in the order
     /// of `files`.
     pub details: Vec<DeltaFileDetail>,
+    /// Delta logical field name to Parquet physical field name. Empty when
+    /// the table uses the ordinary name-preserving layout.
+    pub physical_columns: BTreeMap<String, String>,
+}
+
+pub(crate) fn physical_name<'a>(
+    logical: &'a str,
+    mapping: &'a BTreeMap<String, String>,
+) -> &'a str {
+    mapping.get(logical).map_or(logical, String::as_str)
+}
+
+pub(crate) fn physical_predicate(
+    predicate: &StoragePredicate,
+    mapping: &BTreeMap<String, String>,
+) -> StoragePredicate {
+    let physical = |column: &str| physical_name(column, mapping).to_owned();
+    match predicate {
+        StoragePredicate::Compare { column, op, value } => StoragePredicate::Compare {
+            column: physical(column),
+            op: *op,
+            value: value.clone(),
+        },
+        StoragePredicate::IsNull { column } => StoragePredicate::IsNull {
+            column: physical(column),
+        },
+        StoragePredicate::IsNotNull { column } => StoragePredicate::IsNotNull {
+            column: physical(column),
+        },
+        StoragePredicate::In { column, values } => StoragePredicate::In {
+            column: physical(column),
+            values: values.clone(),
+        },
+        StoragePredicate::Like {
+            column,
+            pattern,
+            negated,
+            case_insensitive,
+        } => StoragePredicate::Like {
+            column: physical(column),
+            pattern: pattern.clone(),
+            negated: *negated,
+            case_insensitive: *case_insensitive,
+        },
+        StoragePredicate::And(children) => StoragePredicate::And(
+            children
+                .iter()
+                .map(|child| physical_predicate(child, mapping))
+                .collect(),
+        ),
+        StoragePredicate::Or(children) => StoragePredicate::Or(
+            children
+                .iter()
+                .map(|child| physical_predicate(child, mapping))
+                .collect(),
+        ),
+        StoragePredicate::Not(child) => {
+            StoragePredicate::Not(Box::new(physical_predicate(child, mapping)))
+        }
+    }
+}
+
+pub(crate) fn remap_batch(
+    batch: RecordBatch,
+    logical_schema: &SchemaRef,
+    physical_columns: &BTreeMap<String, String>,
+) -> Result<RecordBatch> {
+    if logical_schema.fields().len() != batch.num_columns() {
+        return Err(error(
+            "Delta projected schema differs from its Parquet batch",
+        ));
+    }
+    for (logical, actual) in logical_schema.fields().iter().zip(batch.schema().fields()) {
+        let expected_name = physical_name(logical.name(), physical_columns);
+        let logical_type = match logical.data_type() {
+            DataType::Dictionary(_, value) => value.as_ref(),
+            value => value,
+        };
+        let actual_type = match actual.data_type() {
+            DataType::Dictionary(_, value) => value.as_ref(),
+            value => value,
+        };
+        if actual.name() != expected_name || logical_type != actual_type {
+            return Err(error(format!(
+                "Delta mapped field '{}' does not match its Parquet batch",
+                logical.name()
+            )));
+        }
+    }
+    RecordBatch::try_new(logical_schema.clone(), batch.columns().to_vec()).map_err(Into::into)
 }
 
 /// The facts a Delta add action carries about one data file besides its
@@ -62,6 +153,9 @@ impl DeltaSnapshot {
     /// file without stats, or a snapshot without a schema, keeps every
     /// file.
     pub fn files_may_match(&self, predicate: &StoragePredicate) -> Vec<bool> {
+        if !self.physical_columns.is_empty() {
+            return vec![true; self.files.len()];
+        }
         let Some(schema) = &self.schema else {
             return vec![true; self.files.len()];
         };
@@ -99,6 +193,9 @@ impl DeltaSnapshot {
     /// incomparable facts fail closed so callers can safely retain the
     /// ordinary filter operator.
     pub fn all_rows_match(&self, predicate: &StoragePredicate) -> bool {
+        if !self.physical_columns.is_empty() {
+            return false;
+        }
         let Some(schema) = &self.schema else {
             return false;
         };
@@ -148,15 +245,23 @@ fn join_path(root: &Path, relative: &str) -> Result<Path> {
 #[derive(Default)]
 struct SnapshotState {
     timestamp_ntz: bool,
+    column_mapping_protocol: bool,
+    column_mapping_enabled: bool,
     files: BTreeMap<Path, DeltaFileDetail>,
     path_bytes: usize,
     schema: Option<SchemaRef>,
+    physical_columns: BTreeMap<String, String>,
 }
 
 impl SnapshotState {
     // Metadata and protocol actions can appear in either order within a
     // commit or checkpoint. Validate after the entire version is applied.
     fn validate_features(&self) -> Result<()> {
+        if self.column_mapping_enabled && !self.column_mapping_protocol {
+            return Err(error(
+                "Delta name-based column mapping requires its reader protocol feature",
+            ));
+        }
         if !self.timestamp_ntz
             && self.schema.as_ref().is_some_and(|s| {
                 s.fields()
@@ -186,11 +291,31 @@ impl SnapshotState {
                 .get("minReaderVersion")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| error("Delta protocol is missing minReaderVersion"))?;
+            let mut column_mapping = false;
             self.timestamp_ntz = match minimum {
                 1 if protocol
                     .get("readerFeatures")
                     .is_none_or(|f| f.is_null() || f.as_array().is_some_and(Vec::is_empty)) =>
                 {
+                    false
+                }
+                2 if matches!(
+                    protocol.get("minWriterVersion").and_then(Value::as_u64),
+                    Some(5 | 6)
+                ) =>
+                {
+                    column_mapping = true;
+                    false
+                }
+                2 if protocol.get("minWriterVersion").and_then(Value::as_u64) == Some(7) => {
+                    let writers = protocol
+                        .get("writerFeatures")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| error("Delta writer protocol 7 requires writerFeatures"))?;
+                    if writers.iter().any(|feature| !feature.is_string()) {
+                        return Err(error("Delta writerFeatures must contain strings"));
+                    }
+                    column_mapping = writers.iter().any(|f| f.as_str() == Some("columnMapping"));
                     false
                 }
                 3 if protocol.get("minWriterVersion").and_then(Value::as_u64) == Some(7) => {
@@ -202,17 +327,30 @@ impl SnapshotState {
                         .get("writerFeatures")
                         .and_then(Value::as_array)
                         .ok_or_else(|| error("Delta writer protocol 7 requires writerFeatures"))?;
-                    if readers.iter().any(|f| f.as_str() != Some("timestampNtz")) {
+                    if writers.iter().any(|feature| !feature.is_string()) {
+                        return Err(error("Delta writerFeatures must contain strings"));
+                    }
+                    if readers
+                        .iter()
+                        .any(|f| !matches!(f.as_str(), Some("timestampNtz" | "columnMapping")))
+                    {
                         return Err(error(
-                            "unsupported Delta reader feature; only timestampNtz is supported",
+                            "unsupported Delta reader feature; supported features are timestampNtz and columnMapping",
                         ));
                     }
-                    if writers.iter().any(|f| !f.is_string())
-                        || writers.iter().any(|f| f == "timestampNtz") == readers.is_empty()
-                    {
-                        return Err(error("invalid Delta timestampNtz feature declarations"));
+                    for feature in ["timestampNtz", "columnMapping"] {
+                        let reader_declares = readers.iter().any(|f| f.as_str() == Some(feature));
+                        let writer_declares = writers.iter().any(|f| f.as_str() == Some(feature));
+                        if reader_declares != writer_declares {
+                            return Err(error(format!(
+                                "invalid Delta {feature} feature declarations"
+                            )));
+                        }
                     }
-                    !readers.is_empty()
+                    column_mapping = readers.iter().any(|f| f.as_str() == Some("columnMapping"));
+                    readers
+                        .iter()
+                        .any(|feature| feature.as_str() == Some("timestampNtz"))
                 }
                 _ => {
                     return Err(error(
@@ -220,6 +358,7 @@ impl SnapshotState {
                     ));
                 }
             };
+            self.column_mapping_protocol = column_mapping;
         }
         if action.get("sidecar").is_some_and(|v| !v.is_null())
             || action
@@ -229,9 +368,7 @@ impl SnapshotState {
             return Err(error("Delta v2 checkpoint sidecars are not supported"));
         }
         if let Some(metadata) = action.get("metaData").filter(|v| !v.is_null()) {
-            if let Some(schema) = metadata.get("schemaString").and_then(Value::as_str) {
-                self.schema = Some(parse_schema(schema)?);
-            }
+            let schema_text = metadata.get("schemaString").and_then(Value::as_str);
             if metadata
                 .pointer("/format/provider")
                 .and_then(Value::as_str)
@@ -239,14 +376,20 @@ impl SnapshotState {
             {
                 return Err(error("Delta data format must be Parquet"));
             }
-            if metadata
+            let mapping_mode = metadata
                 .pointer("/configuration/delta.columnMapping.mode")
                 .and_then(Value::as_str)
-                .is_some_and(|s| s != "none")
-            {
-                return Err(error(
-                    "Delta column mapping requires reader protocol support",
-                ));
+                .unwrap_or("none");
+            self.column_mapping_enabled = match mapping_mode {
+                "none" => false,
+                "name" => true,
+                "id" => return Err(error("Delta id-based column mapping is not supported")),
+                _ => return Err(error("invalid Delta column mapping mode")),
+            };
+            if let Some(schema) = schema_text {
+                self.schema = Some(parse_schema(schema)?);
+                self.physical_columns =
+                    parse_physical_columns(schema, self.column_mapping_enabled)?;
             }
             if metadata
                 .get("partitionColumns")
@@ -389,6 +532,87 @@ pub(crate) fn validate_physical_schema(logical: &SchemaRef, physical: &SchemaRef
         )));
     }
     Ok(())
+}
+
+pub(crate) fn validate_mapped_physical_schema(
+    logical: &SchemaRef,
+    physical: &SchemaRef,
+    physical_columns: &BTreeMap<String, String>,
+) -> Result<()> {
+    if physical_columns.is_empty() {
+        return validate_physical_schema(logical, physical);
+    }
+    if logical.fields().len() != physical.fields().len() {
+        return Err(error(
+            "Delta mapped logical schema differs from its Parquet files",
+        ));
+    }
+    for field in logical.fields() {
+        let physical_name = physical_columns.get(field.name()).ok_or_else(|| {
+            error(format!(
+                "Delta field '{}' has no physical mapping",
+                field.name()
+            ))
+        })?;
+        let physical_field = physical.field_with_name(physical_name).map_err(|_| {
+            error(format!(
+                "Delta physical field '{physical_name}' is missing from Parquet"
+            ))
+        })?;
+        if field.data_type() != physical_field.data_type() {
+            return Err(error(format!(
+                "Delta mapped field '{}' has a different Parquet type",
+                field.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_physical_columns(text: &str, enabled: bool) -> Result<BTreeMap<String, String>> {
+    if !enabled {
+        return Ok(BTreeMap::new());
+    }
+    let value: Value = serde_json::from_str(text).map_err(storage_error)?;
+    let fields = value
+        .get("fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| error("Delta schema has no fields"))?;
+    let mut physical_names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    let mut mapping = BTreeMap::new();
+    for field in fields {
+        let logical = field
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error("Delta schema field has no name"))?;
+        let physical = field
+            .pointer("/metadata/delta.columnMapping.physicalName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                error(format!(
+                    "Delta mapped field '{logical}' has no physical name"
+                ))
+            })?;
+        let id = field
+            .pointer("/metadata/delta.columnMapping.id")
+            .and_then(Value::as_i64)
+            .filter(|id| i32::try_from(*id).is_ok())
+            .ok_or_else(|| {
+                error(format!(
+                    "Delta mapped field '{logical}' has no valid column id"
+                ))
+            })?;
+        if !ids.insert(id) {
+            return Err(error("Delta schema has duplicate column mapping ids"));
+        }
+        if !physical_names.insert(physical) {
+            return Err(error("Delta schema has duplicate physical field names"));
+        }
+        mapping.insert(logical.to_owned(), physical.to_owned());
+    }
+    Ok(mapping)
 }
 
 fn action_path(action: &Value) -> Result<Path> {
@@ -565,6 +789,7 @@ pub async fn resolve_snapshot(
         schema: state.schema,
         files,
         details,
+        physical_columns: state.physical_columns,
     })
 }
 
@@ -604,6 +829,7 @@ mod tests {
                 modification_time_ms: Some(1),
                 stats: stats.map(str::to_owned),
             }],
+            physical_columns: BTreeMap::new(),
         };
         let in_2026 = StoragePredicate::And(vec![
             StoragePredicate::Compare {
@@ -687,6 +913,51 @@ mod tests {
             .apply(&serde_json::json!({"add":{"path":"data%20file.parquet"}}))
             .unwrap();
         assert!(state.files.contains_key(&Path::from("data file.parquet")));
+    }
+
+    #[test]
+    fn protocol_three_column_mapping_does_not_imply_timestamp_ntz_support() {
+        let protocol = serde_json::json!({
+            "protocol": {
+                "minReaderVersion": 3,
+                "minWriterVersion": 7,
+                "readerFeatures": ["columnMapping"],
+                "writerFeatures": ["columnMapping"]
+            }
+        });
+        let schema = serde_json::json!({
+            "type":"struct",
+            "fields":[{"name":"value","type":"long","nullable":true,"metadata":{
+                "delta.columnMapping.id":1,"delta.columnMapping.physicalName":"col-value"
+            }}]
+        });
+        let metadata = serde_json::json!({"metaData":{
+            "schemaString":schema.to_string(),
+            "configuration":{"delta.columnMapping.mode":"name"}
+        }});
+        let mut state = SnapshotState::default();
+        state.apply(&protocol).unwrap();
+        state.apply(&metadata).unwrap();
+        assert!(state.validate_features().is_ok());
+        assert_eq!(
+            state.physical_columns.get("value").map(String::as_str),
+            Some("col-value")
+        );
+
+        let timestamp_schema = serde_json::json!({
+            "type":"struct",
+            "fields":[{"name":"value","type":"timestamp_ntz","nullable":true,"metadata":{
+                "delta.columnMapping.id":1,"delta.columnMapping.physicalName":"col-value"
+            }}]
+        });
+        let timestamp_metadata = serde_json::json!({"metaData":{
+            "schemaString":timestamp_schema.to_string(),
+            "configuration":{"delta.columnMapping.mode":"name"}
+        }});
+        let mut timestamp_state = SnapshotState::default();
+        timestamp_state.apply(&protocol).unwrap();
+        timestamp_state.apply(&timestamp_metadata).unwrap();
+        assert!(timestamp_state.validate_features().is_err());
     }
     #[tokio::test]
     async fn reconciles_versions_and_rejects_gaps() {
