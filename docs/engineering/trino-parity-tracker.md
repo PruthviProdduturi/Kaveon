@@ -536,7 +536,11 @@ schema cases against Trino 483. Local three-worker differential coverage
 passes global BIGINT/INTEGER, VARCHAR, grouped, and `FILTER` cases across
 plain, dictionary, multi-file, partitioned, and clustered layouts. This is
 local compatibility evidence, not remote-storage or deployed-cluster
-qualification.
+qualification. A current-source release replay additionally passed the three
+checked-in standalone signature probes (BIGINT, VARCHAR, and filtered BIGINT)
+in three rounds: 9/9 exact results and schemas against Trino 483, with zero
+mismatches. Receipt:
+`docs/engineering/evidence/trino-approx-most-frequent-current-source-2027-01-02.json`.
 
 The T-SQL capability row below includes an older short description of
 `PARSENAME`; the current contract supersedes that wording: plain,

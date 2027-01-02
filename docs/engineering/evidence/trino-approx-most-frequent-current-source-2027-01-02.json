@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "title": "Current-source APPROX_MOST_FREQUENT differential against Trino 483",
+  "qualified_at_utc": "2027-01-02T06:47:10Z",
+  "scope": "Local loopback exact-result and column-signature comparison for three declared BIGINT and VARCHAR aggregate probes, including FILTER. This does not qualify other signatures, distributed wire execution, performance, or general SQL parity.",
+  "source_commit": "bcd5b3fb91b8b84f0be47a70d8e7532153fcd42c",
+  "kaveon_release_binary_sha256": "23cd7c43976bc04a8915099c73ce79d8c394a35ab3b146ead280f84c1c4b154a",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client_version": "0.339.0",
+  "fixture": {
+    "path": "benchmarks/sql/fixtures/approx-most-frequent-signatures.json",
+    "sha256": "96c8ad50e1e6d8d0d84be0bd93773cae6316d4c3a62e48acae4383a7a734bfcb",
+    "cases_per_round": 3
+  },
+  "clients": 1,
+  "rounds": 3,
+  "exact_comparisons": 9,
+  "declared_extensions": 0,
+  "mismatches": 0,
+  "raw_report_local_only": "engine/target/goal-verify-20270102/approx-most-frequent-current-source.json",
+  "includes_query_results": false
+}
