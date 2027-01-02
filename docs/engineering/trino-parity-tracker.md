@@ -608,6 +608,14 @@ in three rounds: 9/9 exact results and schemas against Trino 483, with zero
 mismatches. Receipt:
 `docs/engineering/evidence/trino-approx-most-frequent-current-source-2027-01-02.json`.
 
+  A separate pinned clean-image run passed all 153 cases from the checked-in
+  SQL/function and relational differential fixtures against Trino 483, with
+  zero declared extensions or mismatches. The fixture uses inline values and
+  derived relations, not lake scans; the two-worker topology was ready, but
+  these cases do not prove distributed fragment execution. This remains
+  fixture-scoped compatibility evidence. Receipt:
+  `docs/engineering/evidence/trino-sql-differential-clean-release-2027-01-02.json`.
+
 The T-SQL capability row below includes an older short description of
 `PARSENAME`; the current contract supersedes that wording: plain,
 bracket-delimited, and double-quoted dotted names are qualified, including

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "title": "Pinned clean-image Trino SQL and relational differential",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Read-only inline-value SQL/function and relational differential from the two checked-in Trino fixtures. Queries use literals, VALUES and derived relations rather than lake scans. A two-worker Kaveon cluster was running and catalog-compatible, but this corpus does not establish distributed fragment execution, lake-read compatibility, broad SQL parity, cloud deployment, or performance.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client": {
+    "implementation": "stock Trino Python DB-API client",
+    "version": "0.339.0"
+  },
+  "kaveon": {
+    "engine_source_commit": "191cbab105822efdddbd0aa8402d2a0496cdae0e",
+    "runtime_image_digest": "sha256:9ae087706c48014a44dd62dc005ce04b23ff613b8b89a834a3e728e00d946dd2",
+    "topology": "one coordinator and two catalog-compatible workers",
+    "health_ready": true
+  },
+  "harness": {
+    "git_commit": "ca7390eab77d2df9715d06504cbc63907f00190c",
+    "runner": "benchmarks/sql/compare.py",
+    "runner_sha256": "d7224af58c1eb25dfcd703f30b73597e237133fba209f83bbd5bd56e000dd101",
+    "fixture_sha256": "742716367d3f3d269ac8ce79f153e1f4cd36d2643fe12d9394190c0fa7767175",
+    "fixtures": [
+      {
+        "name": "trino-sql-parity.json",
+        "sha256": "67c71141eaac61628fd353a45309b519945b452fba5f2a5ccfbc076329eb6287",
+        "cases": 102
+      },
+      {
+        "name": "trino-relational-parity.json",
+        "sha256": "9714bfc86b3e00864a9b833f9cf800a40540de84e82de5c5132021b75cfc17f9",
+        "cases": 51
+      }
+    ],
+    "report_sha256": "5b8285349105680f5f7805709559cf68e8db1303341c5778c59e0135a375eca4",
+    "rounds": 1,
+    "cases": 153,
+    "exact": 153,
+    "declared_extensions": 0,
+    "mismatches": 0,
+    "assertions": "exact decoded results, schemas, and fixture-declared contracts"
+  },
+  "interpretation": "All 153 checked-in SQL/function and relational fixture cases matched Trino 483 for this pinned local image and client. This is fixture-scoped compatibility evidence only; it is not a claim of 100% SQL compatibility or general distributed, lake, cloud, or performance qualification."
+}
