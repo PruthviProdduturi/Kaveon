@@ -443,8 +443,12 @@ On the exact row-30 latitude input, a live Trino 483 probe returned
 `0.35845919452618336`. This identifies a one-ULP trig difference but does not
 prove it is the only cause of the distance delta. No change is retained: the
 distance still differs by one ULP, and Trino's `Math` result depends on its
-JDK/runtime implementation. Keep the exact-result gate open until the
-great-circle batch matches under the pinned Trino 483 runtime.
+JDK/runtime implementation. A second probe held the rounded `atan2` operands
+fixed at `0.9256961350201628` and `-0.3782679812100579`: Trino returned
+`1.9587208617210337`, while Kaveon returned `1.9587208617210334`. The local
+Trino 483 container reports Temurin OpenJDK `25.0.3+9`; this result is evidence
+for that runtime, not a portable Java result. Keep the exact-result gate open
+until the great-circle batch matches under the pinned Trino 483 runtime.
 
 The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
 batches, mmap, and two or four scan partitions per worker each regressed the
