@@ -540,9 +540,10 @@ item/order types remain unsupported.
   scalar operations, and `ARRAY_CONCAT`, `ARRAY_APPEND`, `ARRAY_PREPEND`, and
   `ARRAY_REMOVE` preserve nested list, row, and map elements; broader array
   element types and function combinations remain open;
-  approximate aggregates beyond `APPROX_COUNT_DISTINCT` and
-  `APPROX_PERCENTILE` — `APPROX_MOST_FREQUENT` has no heavy-hitter sketch in
-  the statistics object yet.
+  `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE`, and bounded
+  `APPROX_MOST_FREQUENT` row aggregation for `BIGINT` and `VARCHAR`; the
+  latter is not answered from `ANALYZE` statistics, and broader exact-result
+  type, error, grouped, and distributed qualification remains open.
 - Table-creating DDL and general lake-row DML: `CREATE TABLE AS`, `INSERT`,
   `UPDATE`, `DELETE`, `ALTER TABLE ADD/DROP COLUMN`. Catalog DDL registers
   tables that already exist in storage. The separate product transaction API

@@ -471,5 +471,21 @@
       "type": "USER_ERROR",
       "message_normalized": "division by zero"
     }
+  },
+  {
+    "name": "approx most frequent bigint",
+    "sql": "SELECT approx_most_frequent(2, v, 4) FROM (VALUES (CAST(1 AS BIGINT)), (CAST(1 AS BIGINT)), (CAST(1 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(3 AS BIGINT)), (CAST(NULL AS BIGINT))) AS t(v)"
+  },
+  {
+    "name": "approx most frequent varchar",
+    "sql": "SELECT approx_most_frequent(2, v, 4) FROM (VALUES CAST('a' AS VARCHAR), CAST('a' AS VARCHAR), CAST('b' AS VARCHAR), CAST('c' AS VARCHAR)) AS t(v)"
+  },
+  {
+    "name": "approx most frequent grouped",
+    "sql": "SELECT g, approx_most_frequent(2, v, 4) FROM (VALUES ('x', CAST(1 AS BIGINT)), ('x', CAST(1 AS BIGINT)), ('x', CAST(2 AS BIGINT)), ('y', CAST(3 AS BIGINT)), ('y', CAST(3 AS BIGINT))) AS t(g, v) GROUP BY g ORDER BY g"
+  },
+  {
+    "name": "approx most frequent filter",
+    "sql": "SELECT approx_most_frequent(2, v, 4) FILTER (WHERE v > 1) FROM (VALUES (CAST(1 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(3 AS BIGINT))) AS t(v)"
   }
 ]

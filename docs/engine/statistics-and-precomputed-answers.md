@@ -466,10 +466,12 @@ Stated as target, not as the product:
   ([Over Engine tables](../guides/nl-to-sql.md#over-engine-tables)); a
   dataset joining Engine tables, and a time axis the DLM asks by year or
   month against a cube's `time` grain, still take the row path.
-- **Heavy-hitter sketches.** `APPROX_MOST_FREQUENT` is not implemented:
-  the statistics object holds no count-min or space-saving sketch, and
-  adding one is a third sketch kind in the object, the exchange encoding
-  and the DLM's cuboids.
+- **Heavy-hitter answers from statistics.** `APPROX_MOST_FREQUENT` is
+  implemented as a bounded row-path aggregate for `BIGINT` and `VARCHAR`.
+  `ANALYZE` does not persist a count-min or space-saving sketch, so this
+  aggregate cannot be answered from the statistics object or the DLM's
+  cuboids; adding that path would require a sketch in both persisted
+  statistics and exchange state.
 - **Per-file and per-partition sketches.** The record holds one sketch per
   column for the whole table, so a grouped-by-partition-column or
   partition-predicate `APPROX_*` computes; per-partition sketches are what
