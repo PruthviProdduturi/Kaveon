@@ -270,6 +270,8 @@ pub enum AggregateFunction {
     /// `APPROX_PERCENTILE`: a KLL sketch of the argument, the values at
     /// the spec's `percentiles` as the result.
     ApproxPercentile,
+    /// Space-Saving summary used by `APPROX_MOST_FREQUENT`.
+    ApproxMostFrequent(ApproxMostFrequentConfig),
     /// `APPROX_COUNT_DISTINCT_STATE`: the HyperLogLog sketch of the
     /// argument as the result — its compact bytes, base64.
     ApproxDistinctState,
@@ -289,7 +291,10 @@ impl AggregateFunction {
     pub const fn is_approximate(self) -> bool {
         matches!(
             self,
-            Self::ApproxDistinct | Self::ApproxDistinctPrecision(_) | Self::ApproxPercentile
+            Self::ApproxDistinct
+                | Self::ApproxDistinctPrecision(_)
+                | Self::ApproxPercentile
+                | Self::ApproxMostFrequent(_)
         )
     }
 }
@@ -300,6 +305,29 @@ impl AggregateFunction {
 pub struct Percentiles {
     pub fractions: Vec<f64>,
     pub list: bool,
+}
+
+/// Bounds for Trino-compatible `APPROX_MOST_FREQUENT(buckets, value, capacity)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproxMostFrequentConfig {
+    pub buckets: u32,
+    pub capacity: u32,
+}
+
+impl ApproxMostFrequentConfig {
+    pub fn validate(self) -> crate::Result<()> {
+        if self.buckets < 2 {
+            return Err(crate::KaveonError::InvalidFunctionArgument(
+                "approx_most_frequent bucket count must be greater than one".into(),
+            ));
+        }
+        if self.capacity == 0 {
+            return Err(crate::KaveonError::InvalidFunctionArgument(
+                "approx_most_frequent capacity must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Percentiles {

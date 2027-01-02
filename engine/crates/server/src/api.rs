@@ -20049,6 +20049,7 @@ fn aggregate_merge_contract(plan: &LogicalPlan) -> Option<(usize, Vec<MergeOpera
             | AggregateExpr::ApproxSet(_)
             | AggregateExpr::MergeHll(_)
             | AggregateExpr::ApproxPercentile { .. }
+            | AggregateExpr::ApproxMostFrequent { .. }
             | AggregateExpr::ApproxDistinctState(_)
             | AggregateExpr::StringAgg { .. }
             | AggregateExpr::ArrayAgg { .. }

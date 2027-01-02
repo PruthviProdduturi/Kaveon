@@ -2092,6 +2092,7 @@ fn aggregate_bindings(
                 AggregateFunction::ApproxDistinct
                 | AggregateFunction::ApproxDistinctPrecision(_) => (AggFunc::ApproxDistinct, false),
                 AggregateFunction::ApproxPercentile => (AggFunc::ApproxPercentile, false),
+                AggregateFunction::ApproxMostFrequent(_) => (AggFunc::ApproxMostFrequent, false),
                 AggregateFunction::ApproxDistinctState => (AggFunc::ApproxDistinctState, false),
                 AggregateFunction::ApproxSet => (AggFunc::ApproxSet, false),
                 AggregateFunction::MergeHll => (AggFunc::MergeHll, false),
@@ -2134,6 +2135,9 @@ fn aggregate_bindings(
                 .unwrap_or_else(|| "*".into());
             let mut expression = AggExpr::new(function, column).with_alias(&aggregate.output);
             expression.percentiles = aggregate.percentiles.clone();
+            if let AggregateFunction::ApproxMostFrequent(config) = aggregate.function {
+                expression.approx_most_frequent = Some(config);
+            }
             if let AggregateFunction::ApproxDistinctPrecision(p) = aggregate.function {
                 if let Some(precision) = p {
                     kaveon_core::HllSketch::sql_distinct(precision)?;

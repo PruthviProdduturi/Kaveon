@@ -1740,6 +1740,9 @@ fn aggregate_specs(aggregates: &[AggregateExpr]) -> Vec<AggregateSpec> {
                 ),
                 AggregateExpr::ApproxDistinct { .. } => AggregateFunction::ApproxDistinct,
                 AggregateExpr::ApproxPercentile { .. } => AggregateFunction::ApproxPercentile,
+                AggregateExpr::ApproxMostFrequent { config, .. } => {
+                    AggregateFunction::ApproxMostFrequent(*config)
+                }
                 AggregateExpr::ApproxDistinctState(_) => AggregateFunction::ApproxDistinctState,
                 AggregateExpr::ApproxSet(_) => AggregateFunction::ApproxSet,
                 AggregateExpr::MergeHll(_) => AggregateFunction::MergeHll,
@@ -4049,6 +4052,9 @@ fn logical_agg_to_exec(
         AggregateExpr::BoolOr(e) => (AggFunc::BoolOr, e, false),
         AggregateExpr::ApproxDistinct { expr, .. } => (AggFunc::ApproxDistinct, expr, false),
         AggregateExpr::ApproxPercentile { expr, .. } => (AggFunc::ApproxPercentile, expr, false),
+        AggregateExpr::ApproxMostFrequent { expr, .. } => {
+            (AggFunc::ApproxMostFrequent, expr, false)
+        }
         AggregateExpr::ApproxDistinctState(e) => (AggFunc::ApproxDistinctState, e, false),
         AggregateExpr::ApproxSet(e) => (AggFunc::ApproxSet, e, false),
         AggregateExpr::MergeHll(e) => (AggFunc::MergeHll, e, false),
@@ -4084,6 +4090,9 @@ fn logical_agg_to_exec(
         }
         expression.delimiter = Some(value.clone());
         expression.string_agg_order_desc = *order_desc;
+    }
+    if let AggregateExpr::ApproxMostFrequent { config, .. } = agg {
+        expression.approx_most_frequent = Some(*config);
     }
     if let AggregateExpr::ArrayAgg { order_by, .. } = agg {
         let mut resolved = Vec::with_capacity(order_by.len());

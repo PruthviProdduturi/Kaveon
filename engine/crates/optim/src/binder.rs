@@ -1772,6 +1772,12 @@ impl Binder<'_> {
                     percentiles,
                 }
             }
+            AggregateExpr::ApproxMostFrequent { expr, config } => {
+                AggregateExpr::ApproxMostFrequent {
+                    expr: self.bind_expr(expr, scope, None)?,
+                    config,
+                }
+            }
             AggregateExpr::ApproxDistinctState(expr) => {
                 AggregateExpr::ApproxDistinctState(self.bind_expr(expr, scope, None)?)
             }

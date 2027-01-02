@@ -213,6 +213,8 @@ pub enum AggFunc {
     /// `k`; the result is the value at each asked fraction, whose true rank
     /// is within [`KllSketch::rank_error`] of it.
     ApproxPercentile,
+    /// Space-Saving sketch returning the approximate most frequent values.
+    ApproxMostFrequent,
     /// `APPROX_COUNT_DISTINCT_STATE`: the same HyperLogLog sketch, answered
     /// as itself — its compact bytes, base64 — so a client, or `ANALYZE`,
     /// merges it with others.
@@ -227,7 +229,10 @@ pub enum AggFunc {
 impl AggFunc {
     /// Whether the result is an estimate from a sketch.
     pub const fn is_approximate(self) -> bool {
-        matches!(self, Self::ApproxDistinct | Self::ApproxPercentile)
+        matches!(
+            self,
+            Self::ApproxDistinct | Self::ApproxPercentile | Self::ApproxMostFrequent
+        )
     }
 
     /// Whether the state is a sketch folded whole arrays at a time: the
@@ -254,6 +259,7 @@ pub struct AggExpr {
     /// For `ApproxPercentile`: the fractions and whether they answer as
     /// one list.
     pub percentiles: Option<Percentiles>,
+    pub approx_most_frequent: Option<kaveon_core::ApproxMostFrequentConfig>,
     /// None indicates an out-of-range request. Boolean and unknown inputs
     /// do not use the error bound, so validation needs the input type.
     pub hll_precision: Option<u8>,
@@ -278,6 +284,7 @@ impl AggExpr {
             alias: None,
             distinct: false,
             percentiles: None,
+            approx_most_frequent: None,
             hll_precision: Some(kaveon_core::sketch::HLL_DEFAULT_PRECISION),
             sql_hll: false,
             delimiter: None,
@@ -292,6 +299,16 @@ impl AggExpr {
         Self {
             percentiles: Some(percentiles),
             ..Self::new(AggFunc::ApproxPercentile, column)
+        }
+    }
+
+    pub fn approx_most_frequent(
+        column: impl Into<String>,
+        config: kaveon_core::ApproxMostFrequentConfig,
+    ) -> Self {
+        Self {
+            approx_most_frequent: Some(config),
+            ..Self::new(AggFunc::ApproxMostFrequent, column)
         }
     }
 
@@ -351,6 +368,7 @@ impl AggExpr {
             AggFunc::ApproxSet => "approx_set",
             AggFunc::MergeHll => "merge",
             AggFunc::ApproxPercentile => "approx_percentile",
+            AggFunc::ApproxMostFrequent => "approx_most_frequent",
             AggFunc::ApproxDistinctState => "approx_count_distinct_state",
             AggFunc::ColumnStatistics => "column_statistics",
         };
@@ -372,6 +390,7 @@ impl AggExpr {
             // the public output boundary.
             AggFunc::ApproxDistinct => DataType::Int64,
             AggFunc::StringAgg => DataType::Utf8,
+            AggFunc::ApproxMostFrequent => aggregate_map_type(DataType::Null, DataType::Int64),
             // `aggregate_output_types` replaces this schema-free placeholder
             // with List<the input argument type> before constructing output.
             AggFunc::ArrayAgg => DataType::List(Arc::new(Field::new("item", DataType::Null, true))),
@@ -449,6 +468,7 @@ pub enum AggregateState {
     Min(Option<f64>),
     Max(Option<f64>),
     Histogram(Histogram),
+    ApproxMostFrequent(ApproxMostFrequent),
     MapAgg(MapAgg),
     MultimapAgg(MultimapAgg),
     Interval(IntervalTotal),
@@ -591,6 +611,20 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     "map_union requires a map with supported scalar keys and values".into(),
                 ));
             }
+            if agg.func == AggFunc::ApproxMostFrequent {
+                let input_type =
+                    execution_data_type(input.field_with_name(&agg.column)?.data_type());
+                let key_type = match input_type {
+                    DataType::Int32 | DataType::Int64 => DataType::Int64,
+                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8,
+                    _ => {
+                        return Err(KaveonError::FunctionNotFound(
+                            "APPROX_MOST_FREQUENT requires an integer or VARCHAR input".into(),
+                        ));
+                    }
+                };
+                return Ok(aggregate_map_type(key_type, DataType::Int64));
+            }
             if matches!(agg.func, AggFunc::MapAgg | AggFunc::MultimapAgg) {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
                     && fields.len() == 2
@@ -633,6 +667,22 @@ pub fn aggregate_output_types(aggregates: &[AggExpr], input: &SchemaRef) -> Resu
                     return Err(exec_err(format!("unsupported histogram key: {key}")));
                 }
                 return Ok(histogram_type(key));
+            }
+            if agg.func == AggFunc::ApproxMostFrequent {
+                let config = agg.approx_most_frequent.ok_or_else(|| {
+                    exec_err("APPROX_MOST_FREQUENT requires buckets and capacity")
+                })?;
+                config.validate()?;
+                let key = logical_data_type(input.field_with_name(&agg.column)?.data_type());
+                return match key {
+                    DataType::Int32 | DataType::Int64 => Ok(histogram_type(DataType::Int64)),
+                    DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => {
+                        Ok(histogram_type(DataType::Utf8))
+                    }
+                    _ => Err(KaveonError::FunctionNotFound(format!(
+                        "APPROX_MOST_FREQUENT supports BIGINT and VARCHAR values, got {key}"
+                    ))),
+                };
             }
             if matches!(agg.func, AggFunc::MinBy | AggFunc::MaxBy) {
                 if let DataType::Struct(fields) = input.field_with_name(&agg.column)?.data_type()
@@ -1150,6 +1200,13 @@ impl AggregateState {
             (AggFunc::Min, false) => Self::Min(None),
             (AggFunc::Max, false) => Self::Max(None),
             (AggFunc::Histogram, false) => Self::Histogram(Histogram::default()),
+            (AggFunc::ApproxMostFrequent, false) => {
+                Self::ApproxMostFrequent(ApproxMostFrequent::new(
+                    expression
+                        .approx_most_frequent
+                        .expect("aggregate validation requires approx_most_frequent config"),
+                ))
+            }
             (AggFunc::MapAgg | AggFunc::MapUnion, false) => Self::MapAgg(MapAgg::default()),
             (AggFunc::MultimapAgg, false) => Self::MultimapAgg(MultimapAgg::default()),
             (AggFunc::MinBy | AggFunc::MaxBy, false) => {
@@ -1931,6 +1988,9 @@ impl AggregateState {
             (Self::Interval(left), Self::Interval(right)) => left.merge(right)?,
             (Self::Number(left), Self::Number(right)) => left.merge(right)?,
             (Self::Histogram(left), Self::Histogram(right)) => left.merge(right)?,
+            (Self::ApproxMostFrequent(left), Self::ApproxMostFrequent(right)) => {
+                left.merge(right)?;
+            }
             (Self::Keyed(left), Self::Keyed(right)) => left.merge(right)?,
             (Self::Distribution(a), Self::Distribution(b)) => a.merge(b)?,
             (Self::Regression(state), Self::Regression(other)) => state.merge(other)?,
@@ -3161,6 +3221,186 @@ impl Histogram {
     }
 }
 
+/// Bounded Space-Saving counters for `APPROX_MOST_FREQUENT`. Partial states
+/// carry the same capacity and merge by offering each worker's top counters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApproxMostFrequent {
+    config: kaveon_core::ApproxMostFrequentConfig,
+    counters: AHashMap<AggregateValue, i64>,
+}
+
+impl ApproxMostFrequent {
+    fn new(config: kaveon_core::ApproxMostFrequentConfig) -> Self {
+        Self {
+            config,
+            counters: AHashMap::new(),
+        }
+    }
+
+    fn offer(
+        &mut self,
+        key: AggregateValue,
+        increment: i64,
+        memory: Option<&OperatorMemoryAccount>,
+        reservations: &mut ReservationSlab,
+    ) -> Result<()> {
+        if key == AggregateValue::Null {
+            return Ok(());
+        }
+        if increment <= 0 {
+            return Err(exec_err("approx_most_frequent increment must be positive"));
+        }
+        if let Some(count) = self.counters.get_mut(&key) {
+            *count = count
+                .checked_add(increment)
+                .ok_or_else(|| exec_err("approx_most_frequent count overflow"))?;
+            return Ok(());
+        }
+
+        let capacity = self.config.capacity as usize;
+        if self.counters.len() < capacity {
+            if let Some(account) = memory {
+                reservations.reserve(account, estimated_distinct_value_bytes(&key) + 16)?;
+            }
+            self.counters.insert(key, increment);
+            return Ok(());
+        }
+
+        let Some((evicted, minimum)) = self
+            .counters
+            .iter()
+            .min_by(|(left_key, left_count), (right_key, right_count)| {
+                left_count
+                    .cmp(right_count)
+                    .then_with(|| compare_array_agg_scalar(left_key, right_key, true, false))
+            })
+            .map(|(key, count)| (key.clone(), *count))
+        else {
+            return Err(exec_err("approx_most_frequent capacity invariant violated"));
+        };
+        let estimate = minimum
+            .checked_add(increment)
+            .ok_or_else(|| exec_err("approx_most_frequent count overflow"))?;
+        if let Some(account) = memory {
+            let old_bytes = estimated_distinct_value_bytes(&evicted);
+            let new_bytes = estimated_distinct_value_bytes(&key);
+            if new_bytes > old_bytes {
+                reservations.reserve(account, new_bytes - old_bytes)?;
+            }
+        }
+        self.counters.remove(&evicted);
+        self.counters.insert(key, estimate);
+        Ok(())
+    }
+
+    fn merge(&mut self, other: &Self) -> Result<()> {
+        if self.config != other.config {
+            return Err(exec_err(
+                "approx_most_frequent partial states have different parameters",
+            ));
+        }
+        let mut entries = other.top(self.config.capacity);
+        let mut unused = ReservationSlab::default();
+        for (key, count) in entries.drain(..) {
+            self.offer(key, count, None, &mut unused)?;
+        }
+        Ok(())
+    }
+
+    fn top(&self, limit: u32) -> Vec<(AggregateValue, i64)> {
+        let mut entries = self
+            .counters
+            .iter()
+            .map(|(key, count)| (key.clone(), *count))
+            .collect::<Vec<_>>();
+        entries.sort_by(|(left_key, left_count), (right_key, right_count)| {
+            right_count
+                .cmp(left_count)
+                .then_with(|| compare_array_agg_scalar(left_key, right_key, true, false))
+        });
+        entries.truncate(limit as usize);
+        entries
+    }
+
+    fn pairs(&self) -> Vec<(AggregateValue, AggregateValue)> {
+        self.top(self.config.buckets)
+            .into_iter()
+            .map(|(key, count)| (key, AggregateValue::Int64(count)))
+            .collect()
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&self.config.buckets.to_le_bytes());
+        bytes.extend_from_slice(&self.config.capacity.to_le_bytes());
+        let entries = self.top(self.config.capacity);
+        write_u64(&mut bytes, entries.len())?;
+        for (key, count) in entries {
+            let payload = encode_aggregate_value(&key)?;
+            write_u64(&mut bytes, payload.len())?;
+            bytes.extend_from_slice(&payload);
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
+    fn decode(mut bytes: &[u8]) -> Result<Self> {
+        let (version, rest) = bytes
+            .split_first()
+            .ok_or_else(|| exec_err("truncated approx_most_frequent state"))?;
+        if *version != 1 {
+            return Err(exec_err("unsupported approx_most_frequent state version"));
+        }
+        bytes = rest;
+        let (buckets, rest) = bytes
+            .split_first_chunk::<4>()
+            .ok_or_else(|| exec_err("truncated approx_most_frequent buckets"))?;
+        let (capacity, rest) = rest
+            .split_first_chunk::<4>()
+            .ok_or_else(|| exec_err("truncated approx_most_frequent capacity"))?;
+        let config = kaveon_core::ApproxMostFrequentConfig {
+            buckets: u32::from_le_bytes(*buckets),
+            capacity: u32::from_le_bytes(*capacity),
+        };
+        config.validate()?;
+        let (count_bytes, mut rest) = rest
+            .split_first_chunk::<8>()
+            .ok_or_else(|| exec_err("truncated approx_most_frequent entry count"))?;
+        let count = usize::try_from(u64::from_le_bytes(*count_bytes))
+            .map_err(|_| exec_err("approx_most_frequent entry count overflow"))?;
+        if count > config.capacity as usize {
+            return Err(exec_err("approx_most_frequent state exceeds capacity"));
+        }
+        let mut state = Self::new(config);
+        for _ in 0..count {
+            let (length, tail) = rest
+                .split_first_chunk::<8>()
+                .ok_or_else(|| exec_err("truncated approx_most_frequent key length"))?;
+            let length = usize::try_from(u64::from_le_bytes(*length))
+                .map_err(|_| exec_err("approx_most_frequent key length overflow"))?;
+            let (raw, tail) = tail
+                .split_at_checked(length)
+                .ok_or_else(|| exec_err("truncated approx_most_frequent key"))?;
+            let key = decode_aggregate_value(raw)?;
+            let (count_bytes, tail) = tail
+                .split_first_chunk::<8>()
+                .ok_or_else(|| exec_err("truncated approx_most_frequent counter"))?;
+            let value = i64::from_le_bytes(*count_bytes);
+            if key == AggregateValue::Null
+                || value <= 0
+                || state.counters.insert(key, value).is_some()
+            {
+                return Err(exec_err("invalid approx_most_frequent counter"));
+            }
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            return Err(exec_err("trailing approx_most_frequent state bytes"));
+        }
+        Ok(state)
+    }
+}
+
 fn histogram_type(key: DataType) -> DataType {
     aggregate_map_type(key, DataType::Int64)
 }
@@ -3229,6 +3469,7 @@ const STATE_INTERVAL: u8 = 47;
 const STATE_INTERVAL_LAST: u8 = 50;
 const STATE_NUMBER: u8 = 51;
 const STATE_MULTIMAP: u8 = 52;
+const STATE_APPROX_MOST_FREQUENT: u8 = compact_state::TAG_APPROX_MOST_FREQUENT;
 
 pub fn interval_type(ty: &DataType) -> bool {
     matches!(
@@ -4252,6 +4493,7 @@ fn state_layout(states: &[AggregateState]) -> Result<Vec<(u8, Option<i8>)>> {
                     }
                     AggregateState::IntegerSum { .. } => STATE_INTEGER_SUM,
                     AggregateState::Histogram(_) => STATE_HISTOGRAM,
+                    AggregateState::ApproxMostFrequent(_) => STATE_APPROX_MOST_FREQUENT,
                     AggregateState::MapAgg(_) => STATE_MAP_AGG,
                     AggregateState::MultimapAgg(_) => STATE_MULTIMAP,
                     AggregateState::Interval(t) => t.tag(),
@@ -4360,6 +4602,9 @@ pub fn finalize_grouped_aggregate_states(
                         .percentile_result()
                         .map(FinalAggregateValue::NumericList),
                     AggregateState::Histogram(h) => Ok(FinalAggregateValue::Histogram(h.pairs())),
+                    AggregateState::ApproxMostFrequent(h) => {
+                        Ok(FinalAggregateValue::MapAgg(h.pairs()))
+                    }
                     AggregateState::MapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.pairs())),
                     AggregateState::MultimapAgg(h) => Ok(FinalAggregateValue::MapAgg(h.0.clone())),
                     AggregateState::Interval(t) => Ok(FinalAggregateValue::Interval(*t)),
@@ -4724,6 +4969,13 @@ pub fn encode_aggregate_states(states: &[AggregateState]) -> Result<Vec<u8>> {
 
             AggregateState::Histogram(h) => {
                 kinds.push(STATE_HISTOGRAM);
+                sums.push(None);
+                counts.push(None);
+                extrema.push(None);
+                distinct_payloads.push(Some(h.encode()?));
+            }
+            AggregateState::ApproxMostFrequent(h) => {
+                kinds.push(STATE_APPROX_MOST_FREQUENT);
                 sums.push(None);
                 counts.push(None);
                 extrema.push(None);
@@ -5105,6 +5357,14 @@ pub fn decode_aggregate_states(bytes: &[u8]) -> Result<Vec<AggregateState>> {
                         return Err(exec_err("missing histogram state"));
                     }
                     AggregateState::Histogram(Histogram::decode(distinct.value(row))?)
+                }
+                STATE_APPROX_MOST_FREQUENT => {
+                    if distinct.is_null(row) {
+                        return Err(exec_err("missing approx_most_frequent state"));
+                    }
+                    AggregateState::ApproxMostFrequent(ApproxMostFrequent::decode(
+                        distinct.value(row),
+                    )?)
                 }
                 STATE_MIN_BY | STATE_MAX_BY => {
                     if distinct.is_null(row) {
@@ -6509,6 +6769,13 @@ impl HashAggregate {
                                 self.memory.as_ref(),
                                 &mut reservations,
                             )?;
+                        } else if let AggregateState::ApproxMostFrequent(h) = &mut *state {
+                            h.offer(
+                                approx_most_frequent_key(array, row),
+                                1,
+                                self.memory.as_ref(),
+                                &mut reservations,
+                            )?;
                         } else if let AggregateState::Keyed(k) = &mut *state {
                             k.add_row(array, row, self.memory.as_ref(), &mut reservations)?;
                         } else if let AggregateState::Distribution(stats) = &mut *state {
@@ -7070,6 +7337,15 @@ impl HashAggregate {
                         } else if let AggregateState::Histogram(h) = &mut accumulators[index] {
                             h.add(
                                 extract_key(array, row).into(),
+                                1,
+                                self.memory.as_ref(),
+                                &mut reservations,
+                            )?;
+                        } else if let AggregateState::ApproxMostFrequent(h) =
+                            &mut accumulators[index]
+                        {
+                            h.offer(
+                                approx_most_frequent_key(array, row),
                                 1,
                                 self.memory.as_ref(),
                                 &mut reservations,
@@ -7724,6 +8000,24 @@ fn validate_approximate(agg: &AggExpr, source_schema: &SchemaRef) -> Result<()> 
             }
             agg.percentiles()?.validate()?;
         }
+        AggFunc::ApproxMostFrequent => {
+            agg.approx_most_frequent
+                .ok_or_else(|| exec_err("APPROX_MOST_FREQUENT requires buckets and capacity"))?
+                .validate()?;
+            if !matches!(
+                logical_data_type(data_type),
+                DataType::Int32
+                    | DataType::Int64
+                    | DataType::Utf8
+                    | DataType::Utf8View
+                    | DataType::LargeUtf8
+                    | DataType::Null
+            ) {
+                return Err(KaveonError::FunctionNotFound(format!(
+                    "APPROX_MOST_FREQUENT supports BIGINT and VARCHAR values, got {data_type}"
+                )));
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -8338,7 +8632,10 @@ impl BatchOperator for HashAggregate {
                 data_type @ (DataType::Map(_, _) | DataType::List(_))
                     if matches!(
                         self.aggregates[ai].func,
-                        AggFunc::MapAgg | AggFunc::MultimapAgg | AggFunc::MapUnion
+                        AggFunc::MapAgg
+                            | AggFunc::MultimapAgg
+                            | AggFunc::MapUnion
+                            | AggFunc::ApproxMostFrequent
                     ) =>
                 {
                     let values = entries
@@ -8346,6 +8643,7 @@ impl BatchOperator for HashAggregate {
                         .map(|(_, states)| match &states[ai] {
                             AggregateState::MapAgg(h) => Ok(h.pairs()),
                             AggregateState::MultimapAgg(h) => Ok(h.0.clone()),
+                            AggregateState::ApproxMostFrequent(h) => Ok(h.pairs()),
                             _ => Err(exec_err("invalid map_agg state")),
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -8782,6 +9080,13 @@ fn extract_key(arr: &ArrayRef, row: usize) -> GroupKey {
     }
 }
 
+fn approx_most_frequent_key(arr: &ArrayRef, row: usize) -> AggregateValue {
+    match AggregateValue::from(extract_key(arr, row)) {
+        AggregateValue::Int32(value) => AggregateValue::Int64(i64::from(value)),
+        value => value,
+    }
+}
+
 fn extract_utf8_value(arr: &ArrayRef, row: usize) -> Result<String> {
     match arr.data_type() {
         DataType::Utf8 => Ok(arr.as_string::<i32>().value(row).to_owned()),
@@ -9197,6 +9502,96 @@ mod tests {
         };
         assert_eq!(h.pairs(), vec![(key.clone(), 40)]);
         assert!(h.add(key, i64::MAX, None, &mut reservations).is_err());
+    }
+
+    #[test]
+    fn approx_most_frequent_is_bounded_and_round_trips_both_state_wires() {
+        let config = kaveon_core::ApproxMostFrequentConfig {
+            buckets: 2,
+            capacity: 3,
+        };
+        let mut state = ApproxMostFrequent::new(config);
+        let mut reservations = ReservationSlab::default();
+        for (key, count) in [("a", 5), ("b", 3), ("c", 2), ("d", 1)] {
+            state
+                .offer(
+                    AggregateValue::Utf8(key.into()),
+                    count,
+                    None,
+                    &mut reservations,
+                )
+                .unwrap();
+        }
+        assert_eq!(state.counters.len(), 3);
+        assert_eq!(
+            state.pairs(),
+            vec![
+                (AggregateValue::Utf8("a".into()), AggregateValue::Int64(5)),
+                (AggregateValue::Utf8("b".into()), AggregateValue::Int64(3)),
+            ]
+        );
+
+        let encoded = state.encode().unwrap();
+        assert_eq!(ApproxMostFrequent::decode(&encoded).unwrap(), state);
+        assert!(ApproxMostFrequent::decode(&encoded[..encoded.len() - 1]).is_err());
+
+        let states = vec![AggregateState::ApproxMostFrequent(state)];
+        let mut compact = Vec::new();
+        compact_state::encode_into(&states, &mut compact).unwrap();
+        assert_eq!(compact_state::decode(&compact).unwrap(), states);
+        assert_eq!(
+            decode_aggregate_states(&encode_aggregate_states(&states).unwrap()).unwrap(),
+            states
+        );
+    }
+
+    #[test]
+    fn approx_most_frequent_executes_to_a_typed_map() {
+        let batch = RecordBatch::try_from_iter(vec![(
+            "value",
+            Arc::new(Int32Array::from(vec![1, 1, 1, 2, 2, 3])) as ArrayRef,
+        )])
+        .unwrap();
+        let mut aggregate = HashAggregate::new(
+            Box::new(Input::new(batch)),
+            Vec::new(),
+            vec![AggExpr::approx_most_frequent(
+                "value",
+                kaveon_core::ApproxMostFrequentConfig {
+                    buckets: 2,
+                    capacity: 4,
+                },
+            )],
+        )
+        .unwrap();
+        let output = aggregate.next_batch().unwrap().unwrap();
+        let output_schema = output.schema();
+        let DataType::Map(entry, false) = output_schema.field(0).data_type() else {
+            panic!("expected a map result");
+        };
+        let DataType::Struct(fields) = entry.data_type() else {
+            panic!("expected map entries to use a struct");
+        };
+        assert_eq!(fields[0].data_type(), &DataType::Int64);
+        assert_eq!(fields[1].data_type(), &DataType::Int64);
+        let map = output
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow::array::MapArray>()
+            .expect("expected map output array");
+        let entries = map.value(0);
+        let entries = entries
+            .as_any()
+            .downcast_ref::<arrow::array::StructArray>()
+            .unwrap();
+        assert_eq!(
+            entries.column(0).as_primitive::<Int64Type>().values(),
+            &[1, 2]
+        );
+        assert_eq!(
+            entries.column(1).as_primitive::<Int64Type>().values(),
+            &[3, 2]
+        );
     }
 
     #[test]

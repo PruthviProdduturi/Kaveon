@@ -46,6 +46,7 @@ const TAG_MOMENTS_DISTINCT: u8 = 29;
 const TAG_DECIMAL_AVG: u8 = 30;
 const TAG_TRINO_HLL: u8 = 31;
 pub(crate) const TAG_MERGE_HLL: u8 = 53;
+pub(crate) const TAG_APPROX_MOST_FREQUENT: u8 = 54;
 
 /// The payload of a sketch state, the same under both state encodings.
 pub(crate) fn sketch_payload(state: &AggregateState) -> Result<Vec<u8>> {
@@ -94,6 +95,9 @@ pub(crate) fn sketch_state(tag: u8, bytes: &[u8]) -> Result<AggregateState> {
         } else {
             Some(kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(bytes)?)
         })),
+        TAG_APPROX_MOST_FREQUENT => Ok(AggregateState::ApproxMostFrequent(
+            ApproxMostFrequent::decode(bytes)?,
+        )),
         TAG_TRINO_HLL => Ok(AggregateState::TrinoHyperLogLog(
             kaveon_core::trino_hll::TrinoHyperLogLog::from_bytes(bytes)?,
         )),
@@ -202,6 +206,10 @@ pub(crate) fn encode_into(states: &[AggregateState], out: &mut Vec<u8>) -> Resul
             }
             AggregateState::MapAgg(h) => {
                 out.push(STATE_MAP_AGG);
+                payload(out, &h.encode()?)?;
+            }
+            AggregateState::ApproxMostFrequent(h) => {
+                out.push(TAG_APPROX_MOST_FREQUENT);
                 payload(out, &h.encode()?)?;
             }
             AggregateState::Histogram(h) => {
@@ -483,6 +491,9 @@ pub(crate) fn decode_into(bytes: &[u8], states: &mut Vec<AggregateState>) -> Res
             STATE_HISTOGRAM => AggregateState::Histogram(Histogram::decode(input.payload()?)?),
             STATE_MULTIMAP => AggregateState::MultimapAgg(MultimapAgg::decode(input.payload()?)?),
             STATE_MAP_AGG => AggregateState::MapAgg(MapAgg::decode(input.payload()?)?),
+            TAG_APPROX_MOST_FREQUENT => {
+                AggregateState::ApproxMostFrequent(ApproxMostFrequent::decode(input.payload()?)?)
+            }
             STATE_NUMBER => {
                 AggregateState::Number(Box::new(NumberTotal::decode(input.payload()?)?))
             }

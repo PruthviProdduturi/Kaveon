@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::parser::parse_sql;
 use kaveon_core::predicate::ScalarValue;
 use kaveon_core::{
-    BinaryOp, CastTarget, DateField, Expr, KaveonError, Percentiles, Result, WindowFrame,
-    WindowFrameBound, WindowFrameUnits, expression_contains_column, is_aggregate_function,
+    ApproxMostFrequentConfig, BinaryOp, CastTarget, DateField, Expr, KaveonError, Percentiles,
+    Result, WindowFrame, WindowFrameBound, WindowFrameUnits, expression_contains_column,
+    is_aggregate_function,
 };
 use sqlparser::ast;
 use sqlparser::ast::visit_expressions_mut;
@@ -146,6 +147,11 @@ pub enum AggregateExpr {
         expr: Expr,
         percentiles: Percentiles,
     },
+    /// Trino's bounded Space-Saving top-frequency aggregate.
+    ApproxMostFrequent {
+        expr: Expr,
+        config: ApproxMostFrequentConfig,
+    },
     /// `APPROX_COUNT_DISTINCT_STATE(expr)`: the HyperLogLog sketch itself,
     /// as base64 text of its compact encoding, mergeable with any other.
     ApproxDistinctState(Expr),
@@ -195,6 +201,7 @@ impl AggregateExpr {
             Self::Every(_) => "EVERY",
             Self::ApproxDistinct { .. } => "APPROX_COUNT_DISTINCT",
             Self::ApproxPercentile { .. } => "APPROX_PERCENTILE",
+            Self::ApproxMostFrequent { .. } => "APPROX_MOST_FREQUENT",
             Self::ApproxDistinctState(_) => "APPROX_COUNT_DISTINCT_STATE",
             Self::ApproxSet(_) => "APPROX_SET",
             Self::MergeHll(_) => "MERGE",
@@ -238,6 +245,7 @@ impl AggregateExpr {
             | Self::Every(expr)
             | Self::ApproxDistinct { expr, .. }
             | Self::ApproxPercentile { expr, .. }
+            | Self::ApproxMostFrequent { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ApproxSet(expr)
             | Self::MergeHll(expr)
@@ -280,6 +288,7 @@ impl AggregateExpr {
             | Self::Every(expr)
             | Self::ApproxDistinct { expr, .. }
             | Self::ApproxPercentile { expr, .. }
+            | Self::ApproxMostFrequent { expr, .. }
             | Self::ApproxDistinctState(expr)
             | Self::ApproxSet(expr)
             | Self::MergeHll(expr)
@@ -324,6 +333,14 @@ impl AggregateExpr {
             } else {
                 literals.into_iter().next().expect("validated non-empty")
             });
+        } else if let Self::ApproxMostFrequent { config, .. } = self {
+            args.insert(
+                0,
+                Expr::Literal(ScalarValue::Int64(i64::from(config.buckets))),
+            );
+            args.push(Expr::Literal(ScalarValue::Int64(i64::from(
+                config.capacity,
+            ))));
         }
         args
     }
@@ -391,7 +408,9 @@ impl AggregateExpr {
     pub fn is_approximate(&self) -> bool {
         matches!(
             self,
-            Self::ApproxDistinct { .. } | Self::ApproxPercentile { .. }
+            Self::ApproxDistinct { .. }
+                | Self::ApproxPercentile { .. }
+                | Self::ApproxMostFrequent { .. }
         )
     }
 
@@ -9833,6 +9852,7 @@ fn collect_aggregates_from_ast_expr(expr: &ast::Expr, out: &mut Vec<AggregateExp
                         }
                     }
                     "APPROX_PERCENTILE" => approx_percentile_call(func, arg)?,
+                    "APPROX_MOST_FREQUENT" => approx_most_frequent_call(func)?,
                     "APPROX_COUNT_DISTINCT_STATE" => AggregateExpr::ApproxDistinctState(arg),
                     "APPROX_SET" => AggregateExpr::ApproxSet(arg),
                     "MERGE" => AggregateExpr::MergeHll(arg),
@@ -9979,6 +9999,80 @@ fn distinct_argument(func: &ast::Function, arg: Expr) -> Result<(Expr, Option<f6
             "APPROX_DISTINCT requires a constant standard error",
         )),
     }
+}
+
+fn approx_most_frequent_call(func: &ast::Function) -> Result<AggregateExpr> {
+    let ast::FunctionArguments::List(args) = &func.args else {
+        return Err(sql_err(
+            "APPROX_MOST_FREQUENT requires buckets, a value, and capacity",
+        ));
+    };
+    if args.args.len() != 3 {
+        return Err(sql_err(
+            "APPROX_MOST_FREQUENT requires buckets, a value, and capacity",
+        ));
+    }
+    let expression = |index: usize| match &args.args[index] {
+        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(expr)) => Ok(expr),
+        _ => Err(sql_err(
+            "APPROX_MOST_FREQUENT requires positional expressions",
+        )),
+    };
+    let integer_constant = |mut expr: &ast::Expr, label: &str| -> Result<u32> {
+        loop {
+            expr = match expr {
+                ast::Expr::Nested(inner) => inner,
+                ast::Expr::Cast { expr: inner, .. } => inner,
+                _ => break,
+            };
+        }
+        let value = match expr {
+            ast::Expr::Value(ast::Value::Number(value, _)) => {
+                value.parse::<i64>().map_err(|_| {
+                    sql_err(format!(
+                        "APPROX_MOST_FREQUENT {label} must be a BIGINT constant"
+                    ))
+                })?
+            }
+            ast::Expr::UnaryOp {
+                op: ast::UnaryOperator::Minus,
+                expr,
+            } => match expr.as_ref() {
+                ast::Expr::Value(ast::Value::Number(value, _)) => value
+                    .parse::<i64>()
+                    .map_err(|_| {
+                        sql_err(format!(
+                            "APPROX_MOST_FREQUENT {label} must be a BIGINT constant"
+                        ))
+                    })?
+                    .checked_neg()
+                    .ok_or_else(|| {
+                        sql_err(format!("APPROX_MOST_FREQUENT {label} is out of range"))
+                    })?,
+                _ => {
+                    return Err(sql_err(format!(
+                        "APPROX_MOST_FREQUENT {label} must be a BIGINT constant"
+                    )));
+                }
+            },
+            _ => {
+                return Err(sql_err(format!(
+                    "APPROX_MOST_FREQUENT {label} must be a BIGINT constant"
+                )));
+            }
+        };
+        u32::try_from(value).map_err(|_| {
+            KaveonError::InvalidFunctionArgument(format!(
+                "APPROX_MOST_FREQUENT {label} must be a positive BIGINT"
+            ))
+        })
+    };
+    let buckets = integer_constant(expression(0)?, "bucket count")?;
+    let expr = ast_expr_to_expr(expression(1)?)?;
+    let capacity = integer_constant(expression(2)?, "capacity")?;
+    let config = ApproxMostFrequentConfig { buckets, capacity };
+    config.validate()?;
+    Ok(AggregateExpr::ApproxMostFrequent { expr, config })
 }
 
 /// Keep the weighted input together through aggregate argument projection.
@@ -10496,6 +10590,33 @@ fn sql_err(msg: impl Into<String>) -> KaveonError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_trino_approx_most_frequent_with_literal_parameters() {
+        let plan = trino_logical_plan(
+            "SELECT APPROX_MOST_FREQUENT(2, v, 4) FROM (VALUES (1), (1), (2)) t(v)",
+            &[],
+            &HashMap::new(),
+            false,
+        )
+        .expect("APPROX_MOST_FREQUENT should lower to a configured aggregate");
+        let LogicalPlan::Project { input, .. } = plan else {
+            panic!("expected projection over aggregate");
+        };
+        let LogicalPlan::Aggregate { aggregates, .. } = *input else {
+            panic!("APPROX_MOST_FREQUENT must remain an aggregate");
+        };
+        assert!(matches!(
+            aggregates.as_slice(),
+            [AggregateExpr::ApproxMostFrequent {
+                expr,
+                config: ApproxMostFrequentConfig {
+                    buckets: 2,
+                    capacity: 4
+                }
+            }] if matches!(expr, Expr::Column(name) if name == "v")
+        ));
+    }
 
     #[test]
     fn is_json_scalar_rejects_known_numeric_literal_overload_during_analysis() {

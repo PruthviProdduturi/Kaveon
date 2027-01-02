@@ -38,10 +38,11 @@ pub use expr::{
     WindowFrameUnits, aggregate_output_name, expression_contains_column, is_aggregate_function,
 };
 pub use fragment::{
-    AggregateFunction, AggregateMode, AggregateSpec, EXECUTABLE_FRAGMENT_VERSION, ExchangeInput,
-    ExchangeOutput, ExecutableFragment, FragmentNode, FragmentNodeId, FragmentOperator, JoinSpec,
-    JoinType, ListingDigest, NamedExpr, OLDEST_EXECUTABLE_FRAGMENT_VERSION, Percentiles,
-    ScanAssignment, ScanFile, ScanListing, ScanSpec, ScanTable, SortSpec,
+    AggregateFunction, AggregateMode, AggregateSpec, ApproxMostFrequentConfig,
+    EXECUTABLE_FRAGMENT_VERSION, ExchangeInput, ExchangeOutput, ExecutableFragment, FragmentNode,
+    FragmentNodeId, FragmentOperator, JoinSpec, JoinType, ListingDigest, NamedExpr,
+    OLDEST_EXECUTABLE_FRAGMENT_VERSION, Percentiles, ScanAssignment, ScanFile, ScanListing,
+    ScanSpec, ScanTable, SortSpec,
 };
 pub use memory::{
     AdmissionGroupPolicy, AdmissionGroupStats, AdmissionRefusal, AdmissionStats, AdmissionWait,
