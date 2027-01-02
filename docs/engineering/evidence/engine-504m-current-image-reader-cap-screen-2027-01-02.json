@@ -123,6 +123,25 @@
     },
     "conclusion": "Four workers used the same total 4 CPU/8 GiB budget and improved this local mixed profile; a single serial grouped shape was narrowly faster in three samples. Host page cache was uncontrolled, and neither result qualifies other datasets, cold storage, object storage, or production defaults."
   },
+  "cold_read_screen": {
+    "topology": "four workers and one coordinator",
+    "coordinator_cpu_cores": 0.5,
+    "worker_cpu_cores_each": 0.875,
+    "reader_cap": 4,
+    "cold_repetitions_per_engine": 3,
+    "cold_kaveon_samples_ms": [1710.7453, 1689.424, 1725.266],
+    "cold_trino_samples_ms": [1556.4506, 1558.258, 1483.157],
+    "cold_kaveon_median_ms": 1710.7453,
+    "cold_trino_median_ms": 1556.4506,
+    "cold_kaveon_over_trino_ratio": 1.0991,
+    "warm_kaveon_median_ms": 1398.6967,
+    "warm_trino_median_ms": 1400.4586,
+    "warm_kaveon_over_trino_ratio": 0.9987,
+    "exact_results_and_schemas": true,
+    "rows_per_result": 6,
+    "guest_cache_eviction": "Per-file POSIX_FADV_DONTNEED was requested and verified at 0% guest page-cache residency before each cold sample; Docker Desktop host, filesystem, and device caches were not flushed.",
+    "conclusion": "Near parity on warm samples; Kaveon was 9.9% slower on the verified guest-page-cache-cold samples. This is not a fully cold physical-storage test."
+  },
   "raw_reports": [
     {
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-matched-volume/report.json",
@@ -173,7 +192,12 @@
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-mixedload/report.json",
       "sha256": "a55708c726a7a164aa857e5342e24a7d7e0c43024abc0dacfc780ab91ae04d99",
       "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-cold/report.json",
+      "sha256": "3a1f894c5de1408be134b9a98d4b273ff29fcd882eebc440a04f6ea88ffbcadf",
+      "checked_in": false
     }
   ],
-  "conclusion": "Reader cap 4 improved this serial grouped-query screen and the four-query concurrency profile. On four workers with 0.5 coordinator CPU, Kaveon was narrowly faster for the serial query and won on exact mixed-load throughput and p95; all 12 requests per engine matched with no failures. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until a broader, cache-controlled and cloud-storage qualification supports a default change."
+  "conclusion": "Reader cap 4 improved this serial grouped-query screen and the four-query concurrency profile. On four workers with 0.5 coordinator CPU, Kaveon was narrowly faster for the serial query and won on exact mixed-load throughput and p95; all 12 requests per engine matched with no failures. Three guest-page-cache-cold samples were 9.9% slower than Trino despite near parity on warm samples. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until broader, cache-controlled and cloud-storage qualification supports a default change."
 }
