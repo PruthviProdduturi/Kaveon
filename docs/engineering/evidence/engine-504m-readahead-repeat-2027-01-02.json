@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta projected read-ahead repeated comparison",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Local Docker comparison for one exact distributed query on one Delta v1 snapshot. This is not a cloud-storage or engine-wide performance claim.",
+  "source": {
+    "current_dev_head": "58f8d557740bef541be62c102af8ea9cd846bcb0",
+    "engine_image_source_revision": "ff2c193da5c13237e512063d8504eb0f9aa991d1",
+    "engine_image_revision_is_ancestor_of_dev": true,
+    "engine_changes_after_image_revision": [
+      "18c6ca413e3cb74e0c196772c45ec3c7f811198e test(engine): cover dictionary grouped exchange merge"
+    ],
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "engines": {
+    "kaveon_image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+    "trino_version": "483",
+    "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "workload": {
+    "table": "usage.kaveon_events_enriched",
+    "query_id": "sum_by_surface",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "result_rows": 6,
+    "result_schema": [
+      { "name": "surface", "type": "varchar" },
+      { "name": "a", "type": "bigint" }
+    ],
+    "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43"
+  },
+  "matched_resources": {
+    "cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "one coordinator at 0.5 CPU and four workers at 0.875 CPU each",
+    "local_delta_readers_per_worker": 4,
+    "same_temporary_docker_volume_and_payload": true,
+    "result_cache": "disabled"
+  },
+  "runs": {
+    "both_profiles": {
+      "warmups": 1,
+      "warm_samples_per_engine": 5,
+      "guest_cache_cold_samples_per_engine": 5,
+      "every_result_and_schema_exact": true,
+      "guest_cache_eviction_verified_to_zero_residency": true,
+      "docker_desktop_host_and_device_caches_flushed": false
+    },
+    "read_ahead_off": {
+      "kaveon_projected_readahead": false,
+      "warm_samples_ms": {
+        "kaveon": [1491.8365, 1530.6325, 1406.3168, 1365.5845, 1572.802],
+        "trino": [1626.416, 1553.0089, 1485.4288, 1362.9064, 1447.5185]
+      },
+      "warm_median_ms": { "kaveon": 1491.8365, "trino": 1485.4288, "kaveon_over_trino": 1.0043 },
+      "guest_cache_cold_samples_ms": {
+        "kaveon": [1790.0656, 1855.9418, 1781.4292, 1749.8229, 1899.4947],
+        "trino": [1356.06, 1407.9868, 1445.4057, 1379.3817, 1440.1575]
+      },
+      "guest_cache_cold_median_ms": { "kaveon": 1790.0656, "trino": 1407.9868, "kaveon_over_trino": 1.2714 },
+      "raw_report_sha256": "3bbc7c16932397275eebd459586684f7f2c92230cb83292b1252fed96a50c902"
+    },
+    "read_ahead_on": {
+      "kaveon_projected_readahead": true,
+      "warm_samples_ms": {
+        "kaveon": [1471.3999, 1451.8705, 1499.5613, 1441.9489, 1386.6147],
+        "trino": [1592.6541, 1461.1923, 1458.9538, 1370.0888, 1408.5588]
+      },
+      "warm_median_ms": { "kaveon": 1451.8705, "trino": 1458.9538, "kaveon_over_trino": 0.9951 },
+      "guest_cache_cold_samples_ms": {
+        "kaveon": [1575.8029, 1608.3331, 1577.8271, 1594.963, 1596.0227],
+        "trino": [1406.0615, 1514.7966, 1437.9643, 1576.4612, 1453.7243]
+      },
+      "guest_cache_cold_median_ms": { "kaveon": 1594.963, "trino": 1453.7243, "kaveon_over_trino": 1.0972 },
+      "raw_report_sha256": "e7aecf0d0a8002d1a47220febccf57bd6d94d8364d2124f12ee9fdf0809c7601"
+    }
+  },
+  "interpretation": "Read-ahead improved the observed Kaveon guest-cache-cold median by about 11% and reduced the Kaveon/Trino cold ratio from 1.271 to 1.097. Warm medians were near parity. The two profiles ran in separate sequential invocations; guest pages were evicted, but Docker Desktop host and device caches were not flushed. Treat read-ahead as a promising, not causally isolated, candidate. It did not close the cold-read gap, and this evidence does not justify changing the default.",
+  "raw_reports_local_only": [
+    "tmp/qualification-runs/2027-01-02-cold-readahead-control.json/report.json",
+    "tmp/qualification-runs/2027-01-02-cold-readahead-candidate.json/report.json"
+  ]
+}
