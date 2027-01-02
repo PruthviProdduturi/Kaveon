@@ -2100,6 +2100,30 @@ const APPROXIMATE_CASES: &[(&str, &str, bool, f64)] = &[
         false,
         0.1,
     ),
+    (
+        "approx_most_frequent_bigint_global",
+        "SELECT APPROX_MOST_FREQUENT(5, user_id, 1024) FROM {T}",
+        false,
+        0.0,
+    ),
+    (
+        "approx_most_frequent_varchar_global",
+        "SELECT APPROX_MOST_FREQUENT(5, country, 64) FROM {T}",
+        false,
+        0.0,
+    ),
+    (
+        "approx_most_frequent_bigint_grouped",
+        "SELECT region, APPROX_MOST_FREQUENT(5, user_id, 1024) FROM {T} GROUP BY region ORDER BY region",
+        true,
+        0.0,
+    ),
+    (
+        "approx_most_frequent_bigint_filter",
+        "SELECT APPROX_MOST_FREQUENT(5, user_id, 1024) FILTER (WHERE actions > 5) FROM {T}",
+        false,
+        0.0,
+    ),
 ];
 
 /// Whether two canonical rows differ beyond `tolerance` (see
@@ -8888,7 +8912,17 @@ fn the_differential_sweep_matches_across_parquet_encodings_and_execution_paths()
     manager.register_catalog(Box::new(catalog));
 
     let optimized_as = |statement: &str, approximate: bool| -> LogicalPlan {
-        let mut plan = if approximate {
+        let mut plan = if statement
+            .to_ascii_uppercase()
+            .contains("APPROX_MOST_FREQUENT(")
+        {
+            kaveon_sql::logical_plan::trino_logical_plan(
+                statement,
+                &[],
+                &std::collections::HashMap::new(),
+                false,
+            )
+        } else if approximate {
             kaveon_sql::logical_plan::sql_to_logical_plan_for_binder_approximate(statement)
         } else {
             kaveon_sql::logical_plan::sql_to_logical_plan_for_binder(statement)
