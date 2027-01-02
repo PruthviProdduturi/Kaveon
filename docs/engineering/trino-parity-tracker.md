@@ -427,10 +427,24 @@ failed, and 83 unprobed out of 808. The 11 remaining mismatch cases per round
 are ten malformed-input error identities (Kaveon returns a typed
 `INVALID_FUNCTION_ARGUMENT`; Trino 483 returns `GENERIC_INTERNAL_ERROR`) and
 one geography precision case. All 20 random-function contracts passed 256
-samples per signature. This is bounded local evidence, not complete SQL
+samples per signature. The comparator deliberately does not count a Trino
+`INTERNAL_ERROR` as a parity pass, even if Kaveon emits the same identity;
+converting Kaveon's typed diagnostics to that reference failure would not
+close the gate. This is bounded local evidence, not complete SQL
 compatibility or a performance/reliability claim. See the [current-dev full
 replay receipt](evidence/trino-current-dev-full-replay-2027-01-02.json) and
 [competitive qualification handoff](engine-competitive-qualification-handoff.md).
+
+The geography mismatch is narrowed to transcendental evaluation as a concrete
+candidate. Trino 483's `greatCircleDistance` calls `java.lang.Math.sin` and
+`Math.cos` in its [pinned source](https://github.com/trinodb/trino/blob/483/plugin/trino-geospatial/src/main/java/io/trino/plugin/geospatial/GeoFunctions.java#L1913-L1940).
+On the exact row-30 latitude input, a live Trino 483 probe returned
+`SIN(RADIANS(21.0056)) = 0.3584591945261834`; Kaveon's SQL endpoint returned
+`0.35845919452618336`. This identifies a one-ULP trig difference but does not
+prove it is the only cause of the distance delta. No change is retained: the
+distance still differs by one ULP, and Trino's `Math` result depends on its
+JDK/runtime implementation. Keep the exact-result gate open until the
+great-circle batch matches under the pinned Trino 483 runtime.
 
 The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
 batches, mmap, and two or four scan partitions per worker each regressed the
