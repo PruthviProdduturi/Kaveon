@@ -539,7 +539,10 @@ mod tests {
 
     #[test]
     fn commons_math_beta_precision_regressions() {
-        assert_eq!(beta_cdf(37.1, 5.7, 0.8288).unwrap(), 0.21574747182476037);
+        // libm implementations differ by a few binary64 ULPs across target
+        // platforms. Keep this high-precision reference tight without
+        // requiring one platform's final rounding bit on every runner.
+        assert!((beta_cdf(37.1, 5.7, 0.8288).unwrap() - 0.21574747182476037).abs() < 1e-14);
         assert_eq!(quantile(32.3, 11.9, 0.0033).unwrap(), 0.5342833587848798);
     }
 
