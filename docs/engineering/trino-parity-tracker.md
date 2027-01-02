@@ -437,10 +437,10 @@ replay receipt](evidence/trino-current-dev-full-replay-2027-01-02.json) and
 
 Since that replay, `geometry_to_bing_tiles(geometry, integer)` was implemented
 for the native Point, MultiPoint, LineString and Polygon shapes. Focused vectors
-cover point, line, polygon-with-hole, tile-boundary, empty and NULL behavior;
-a two-worker server test verifies `array(BingTile)` serialization. The full
-808-signature census above predates this change and has not been rerun. Native
-MultiLineString, MultiPolygon and GeometryCollection remain unsupported; this
+cover point, multipoint, line, polygon-with-hole, tile-boundary, empty and NULL
+behavior; a two-worker server test verifies `array(BingTile)` serialization.
+The full 808-signature census above predates this change and has not been rerun.
+Native MultiLineString, MultiPolygon and GeometryCollection remain unsupported; this
 slice does not establish general geospatial parity.
 
 The geography mismatch is narrowed to transcendental evaluation as a concrete

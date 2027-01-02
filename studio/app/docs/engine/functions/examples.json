@@ -270,6 +270,7 @@
   "geometry_to_bing_tiles empty geometry": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON EMPTY'), 3) AS probe",
   "geometry_to_bing_tiles exact tile-corner boundary": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (0 0)'), 3) AS probe",
   "geometry_to_bing_tiles line coverage": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('LINESTRING (1 1, 3 3)'), 3) AS probe",
+  "geometry_to_bing_tiles multipoint coverage": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('MULTIPOINT ((1 1), (60 60))'), 3) AS probe",
   "geometry_to_bing_tiles null geometry": "SELECT geometry_to_bing_tiles(CAST(NULL AS Geometry), 3) AS probe",
   "geometry_to_bing_tiles point coverage": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (1 1)'), 3) AS probe",
   "geometry_to_bing_tiles polygon with hole": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10), (-2 -2, 2 -2, 2 2, -2 2, -2 -2))'), 3) AS probe",

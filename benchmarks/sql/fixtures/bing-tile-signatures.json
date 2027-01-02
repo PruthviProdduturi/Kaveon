@@ -48,6 +48,10 @@
     "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('LINESTRING (1 1, 3 3)'), 3) AS probe"
   },
   {
+    "name": "geometry_to_bing_tiles multipoint coverage",
+    "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('MULTIPOINT ((1 1), (60 60))'), 3) AS probe"
+  },
+  {
     "name": "geometry_to_bing_tiles exact tile-corner boundary",
     "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (0 0)'), 3) AS probe"
   },

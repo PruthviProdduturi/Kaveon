@@ -326,6 +326,7 @@ mod tests {
         let shapes = geometry(&[
             Some("POINT (1 1)"),
             Some("LINESTRING (1 1, 3 3)"),
+            Some("MULTIPOINT ((1 1), (60 60))"),
             Some("POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))"),
             Some("POINT (0 0)"),
             Some(
@@ -334,23 +335,24 @@ mod tests {
             Some("POLYGON EMPTY"),
             None,
         ]);
-        let zooms: ArrayRef = Arc::new(Int32Array::from(vec![3, 3, 3, 3, 3, 3, 3]));
-        let result = evaluate(&[shapes, zooms], 7).unwrap();
+        let zooms: ArrayRef = Arc::new(Int32Array::from(vec![3, 3, 3, 3, 3, 3, 3, 3]));
+        let result = evaluate(&[shapes, zooms], 8).unwrap();
         assert_eq!(tile_rows(&result, 0), Some(vec![(4, 3, 3)]));
         assert_eq!(tile_rows(&result, 1), Some(vec![(4, 3, 3)]));
+        assert_eq!(tile_rows(&result, 2), Some(vec![(4, 3, 3), (5, 2, 3)]));
         assert_eq!(
-            tile_rows(&result, 2),
+            tile_rows(&result, 3),
             Some(vec![(3, 3, 3), (3, 4, 3), (4, 3, 3), (4, 4, 3)])
         );
         // Trino 483's lower-right boundary adjustment produces an empty range
         // when a point lies exactly at a tile corner.
-        assert_eq!(tile_rows(&result, 3), Some(vec![]));
+        assert_eq!(tile_rows(&result, 4), Some(vec![]));
         assert_eq!(
-            tile_rows(&result, 4),
+            tile_rows(&result, 5),
             Some(vec![(3, 3, 3), (3, 4, 3), (4, 3, 3), (4, 4, 3)])
         );
-        assert_eq!(tile_rows(&result, 5), Some(vec![]));
-        assert_eq!(tile_rows(&result, 6), None);
+        assert_eq!(tile_rows(&result, 6), Some(vec![]));
+        assert_eq!(tile_rows(&result, 7), None);
     }
 
     #[test]

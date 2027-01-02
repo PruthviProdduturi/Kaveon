@@ -172,7 +172,7 @@ type: points, multipoints, linestrings and polygons. It returns NULL for NULL
 input and an empty array for empty geometry. Inputs outside the Web Mercator
 latitude and longitude bounds, invalid zoom levels, and covering sets beyond
 the Trino work limits fail with an argument error. Focused vectors cover points,
-lines, polygons with holes, tile-boundary points, empty and NULL inputs; a
+multipoints, lines, polygons with holes, tile-boundary points, empty and NULL inputs; a
 two-worker HTTP execution test checks the result type and serialized tile
 values. This does not qualify geometry types that the native shape model cannot
 represent, including multilinestrings, multipolygons and geometry collections.
