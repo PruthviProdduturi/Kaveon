@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "title": "Pinned clean-image Trino Python DB-API result contract",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "The stock Trino Python DB-API client result/schema/error contract over loopback against a pinned clean Kaveon image running with two catalog-compatible workers. The fixture uses literals, VALUES and derived relations rather than lake scans, so this does not qualify distributed fragment execution, broad SQL parity, JDBC/ODBC, cloud deployment, or performance.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client": {
+    "implementation": "stock Trino Python DB-API client",
+    "version": "0.339.0"
+  },
+  "kaveon": {
+    "engine_source_commit": "191cbab105822efdddbd0aa8402d2a0496cdae0e",
+    "runtime_image_digest": "sha256:9ae087706c48014a44dd62dc005ce04b23ff613b8b89a834a3e728e00d946dd2",
+    "client_origin": "http://127.0.0.1:19081",
+    "topology": "one coordinator and two workers; both workers registered and matched the catalog snapshot before the run",
+    "health_ready": true
+  },
+  "harness": {
+    "git_commit": "bfa03aa59d227d30a8ad56621bae7d2f6d452850",
+    "git_worktree_had_untracked_local_artifacts": true,
+    "runner_sha256": "00823157cf33d8d9ed06602971d6413e80b2713a64641765844fd623925ff61d",
+    "fixture_sha256": "84ff76e057a331b67dea7dec0f91ab599f83a8be63e091ed72e46f0422873bff",
+    "report_sha256": "fdf680971ec22181f9af986331d0efca1afbcb69f9f57cf67f70b76ed37a260f",
+    "cases": 106,
+    "passed": 106,
+    "failed": 0,
+    "assertions": "exact decoded rows, complete column signatures, and fixture-declared error contracts"
+  },
+  "interpretation": "All 106 fixture cases matched Trino 483 through the pinned Kaveon image with the stock client. This closes the clean-image client result-contract gap for this fixture; it does not show that the fixture queries ran distributed fragments or establish general SQL compatibility."
+}
