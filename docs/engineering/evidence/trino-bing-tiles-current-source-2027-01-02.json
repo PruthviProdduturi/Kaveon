@@ -1,0 +1,7396 @@
+{
+  "schema_version": 1,
+  "qualification": "local Trino SQL/function differential; not a full-parity claim",
+  "reference": {
+    "engine": "Trino",
+    "version": "483"
+  },
+  "client_version": "0.339.0",
+  "endpoints": {
+    "kaveon": "http://127.0.0.1:18891",
+    "trino": "http://127.0.0.1:18080"
+  },
+  "fixture_sha256": "9523a5b16683dcce5b4f49c5a40b2d8c4f3c6abf040b3f2fbff9b627c5dd3df1",
+  "fixtures": [
+    {
+      "name": "bing-tile-signatures.json",
+      "sha256": "9523a5b16683dcce5b4f49c5a40b2d8c4f3c6abf040b3f2fbff9b627c5dd3df1",
+      "cases": 17
+    }
+  ],
+  "kaveon_binary_sha256": "5717ab3a179518ebaa1cee42b7a3f9326b5e4726d6bf48f69721d9f3fe5142e3",
+  "kaveon_image_id": null,
+  "cases": [
+    {
+      "name": "bing_tile(integer, integer, integer) -> bingtile",
+      "sql": "SELECT bing_tile(3, 5, 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile(varchar) -> bingtile",
+      "sql": "SELECT bing_tile('213') AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_at(double, double, integer) -> bingtile",
+      "sql": "SELECT bing_tile_at(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_coordinates(bingtile) -> row(\"x\" integer,\"y\" integer)",
+      "sql": "SELECT bing_tile_coordinates(bing_tile('213')) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_polygon(bingtile) -> geometry",
+      "sql": "SELECT bing_tile_polygon(bing_tile('213')) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_quadkey(bingtile) -> varchar",
+      "sql": "SELECT bing_tile_quadkey(bing_tile('213')) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_zoom_level(bingtile) -> tinyint",
+      "sql": "SELECT bing_tile_zoom_level(bing_tile('213')) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer, double) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3, DOUBLE '0.5') AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles(geometry, integer) -> array(bingtile)",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles point coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (1 1)'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles line coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('LINESTRING (1 1, 3 3)'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles multipoint coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('MULTIPOINT ((1 1), (60 60))'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles exact tile-corner boundary",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (0 0)'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles polygon with hole",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10), (-2 -2, 2 -2, 2 2, -2 2, -2 -2))'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles empty geometry",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON EMPTY'), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles null geometry",
+      "sql": "SELECT geometry_to_bing_tiles(CAST(NULL AS Geometry), 3) AS probe",
+      "round": 1,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile(integer, integer, integer) -> bingtile",
+      "sql": "SELECT bing_tile(3, 5, 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile(varchar) -> bingtile",
+      "sql": "SELECT bing_tile('213') AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_at(double, double, integer) -> bingtile",
+      "sql": "SELECT bing_tile_at(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_coordinates(bingtile) -> row(\"x\" integer,\"y\" integer)",
+      "sql": "SELECT bing_tile_coordinates(bing_tile('213')) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_polygon(bingtile) -> geometry",
+      "sql": "SELECT bing_tile_polygon(bing_tile('213')) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_quadkey(bingtile) -> varchar",
+      "sql": "SELECT bing_tile_quadkey(bing_tile('213')) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_zoom_level(bingtile) -> tinyint",
+      "sql": "SELECT bing_tile_zoom_level(bing_tile('213')) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer, double) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3, DOUBLE '0.5') AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles(geometry, integer) -> array(bingtile)",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles point coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (1 1)'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles line coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('LINESTRING (1 1, 3 3)'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles multipoint coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('MULTIPOINT ((1 1), (60 60))'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles exact tile-corner boundary",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (0 0)'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles polygon with hole",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10), (-2 -2, 2 -2, 2 2, -2 2, -2 -2))'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles empty geometry",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON EMPTY'), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles null geometry",
+      "sql": "SELECT geometry_to_bing_tiles(CAST(NULL AS Geometry), 3) AS probe",
+      "round": 2,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile(integer, integer, integer) -> bingtile",
+      "sql": "SELECT bing_tile(3, 5, 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile(varchar) -> bingtile",
+      "sql": "SELECT bing_tile('213') AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  3
+                ],
+                [
+                  "y",
+                  5
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_at(double, double, integer) -> bingtile",
+      "sql": "SELECT bing_tile_at(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "BingTile",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "BingTile"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            {
+              "map_entries": [
+                [
+                  "x",
+                  5
+                ],
+                [
+                  "y",
+                  3
+                ],
+                [
+                  "zoom",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_coordinates(bingtile) -> row(\"x\" integer,\"y\" integer)",
+      "sql": "SELECT bing_tile_coordinates(bing_tile('213')) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "row(x integer, y integer)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "x"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "NAMED_TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "fieldName",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "name",
+                                      "y"
+                                    ]
+                                  ]
+                                }
+                              ],
+                              [
+                                "typeSignature",
+                                {
+                                  "map_entries": [
+                                    [
+                                      "arguments",
+                                      []
+                                    ],
+                                    [
+                                      "rawType",
+                                      "integer"
+                                    ]
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "row"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              3,
+              5
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_polygon(bingtile) -> geometry",
+      "sql": "SELECT bing_tile_polygon(bing_tile('213')) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "Geometry",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "Geometry"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "POLYGON ((-45 -66.51326044311185, -45 -40.979898069620134, 0 -40.979898069620134, 0 -66.51326044311185, -45 -66.51326044311185))"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_quadkey(bingtile) -> varchar",
+      "sql": "SELECT bing_tile_quadkey(bing_tile('213')) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "varchar",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "LONG"
+                        ],
+                        [
+                          "value",
+                          2147483647
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "varchar"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            "213"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tile_zoom_level(bingtile) -> tinyint",
+      "sql": "SELECT bing_tile_zoom_level(bing_tile('213')) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "tinyint",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  []
+                ],
+                [
+                  "rawType",
+                  "tinyint"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    6
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "bing_tiles_around(double, double, integer, double) -> array(bingtile)",
+      "sql": "SELECT bing_tiles_around(DOUBLE '30', DOUBLE '60', 3, DOUBLE '0.5') AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles(geometry, integer) -> array(bingtile)",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles point coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (1 1)'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles line coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('LINESTRING (1 1, 3 3)'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles multipoint coverage",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('MULTIPOINT ((1 1), (60 60))'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    5
+                  ],
+                  [
+                    "y",
+                    2
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles exact tile-corner boundary",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POINT (0 0)'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles polygon with hole",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10), (-2 -2, 2 -2, 2 2, -2 2, -2 -2))'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            [
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    3
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    3
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              },
+              {
+                "map_entries": [
+                  [
+                    "x",
+                    4
+                  ],
+                  [
+                    "y",
+                    4
+                  ],
+                  [
+                    "zoom",
+                    3
+                  ]
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles empty geometry",
+      "sql": "SELECT geometry_to_bing_tiles(ST_GeometryFromText('POLYGON EMPTY'), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "geometry_to_bing_tiles null geometry",
+      "sql": "SELECT geometry_to_bing_tiles(CAST(NULL AS Geometry), 3) AS probe",
+      "round": 3,
+      "reference_stable": true,
+      "outcome": "exact",
+      "reference": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "kaveon": {
+        "columns": [
+          {
+            "name": "probe",
+            "type": "array(BingTile)",
+            "typeSignature": {
+              "map_entries": [
+                [
+                  "arguments",
+                  [
+                    {
+                      "map_entries": [
+                        [
+                          "kind",
+                          "TYPE"
+                        ],
+                        [
+                          "value",
+                          {
+                            "map_entries": [
+                              [
+                                "arguments",
+                                []
+                              ],
+                              [
+                                "rawType",
+                                "BingTile"
+                              ]
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ],
+                [
+                  "rawType",
+                  "array"
+                ]
+              ]
+            }
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    }
+  ],
+  "clients": 2,
+  "rounds": 3,
+  "passed": 51,
+  "extensions": 0,
+  "total": 51,
+  "source_commit": "bbdd555c6a07b21e3cc4c5b20b041794afa6c5c4"
+}
