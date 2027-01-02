@@ -1,0 +1,26 @@
+{
+  "scope": "Local read-only Trino DB-API client result contract; exact outcome comparison including decoded rows and complete column signatures. Not broad SQL parity or performance qualification.",
+  "started_at_utc": "2027-01-02T05:46:23.066922Z",
+  "source_revision": "6b6a5755b4413aa6ca0747236a37846961fd5e35",
+  "kaveon_binary_sha256": "80745a8db7bc4a575c7adfe7d8e96c68d4e4a183d6a97354ce728d42d1240fc9",
+  "reference_engine": "Trino 483",
+  "client": "trino-python-client 0.339.0",
+  "fixture_sha256": "84ff76e057a331b67dea7dec0f91ab599f83a8be63e091ed72e46f0422873bff",
+  "topology": {
+    "coordinator": "isolated host process",
+    "workers": 2,
+    "runtime_scope": "loopback only"
+  },
+  "cases": {
+    "exact": 106,
+    "total": 106,
+    "failed": 0
+  },
+  "harness_worktree_dirty": true,
+  "dirty_state_note": "Only unrelated untracked local artifact directories audit/ and engine/candidate-bin/ were present; no tracked source changes were present.",
+  "limitations": [
+    "Does not establish SQL coverage outside this 106-case corpus.",
+    "Does not qualify AKS, cloud storage, production security, fault recovery, or concurrent-load reliability.",
+    "Does not establish a performance win over Trino."
+  ]
+}
