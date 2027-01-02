@@ -496,6 +496,15 @@ on Kaveon (758 ms versus 480 ms), and host page cache was uncontrolled. This is
 one mixed-load observation, not a general per-query, cold-cache, cloud, or
 engine-wide win. See the [four-client concurrency receipt](evidence/engine-504m-mixed4-concurrency-2027-01-02.json).
 
+The same filtered distributed SUM was also checked at per-worker local Delta
+reader caps 2 and 4 against the earlier cap-1 named-volume run. All profiles
+returned exact rows/schema and beat Trino in their paired warm and verified-cold
+samples. Raising the cap did not improve the Kaveon medians: cap 1 was 189/219
+ms warm/cold, cap 2 was 195/274 ms, and cap 4 was 226/268 ms. Because the cap
+profiles used separate temporary volumes and run windows, this is not a
+universal ranking. Keep cap 1 as the default; no tuning change is justified.
+See the [reader-cap sweep receipt](evidence/engine-504m-distributed-reader-cap-sweep-2027-01-02.json).
+
 A current pinned-image local comparison also passed exact full-table
 `COUNT(DISTINCT user_id)` on the same 504M-row Delta snapshot. With equal
 single-node 4 CPU/8 GiB budgets and one warmup plus three measured samples,

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "title": "504M distributed filtered-SUM per-worker Delta reader-cap sweep",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Three local four-worker runs of one exact filtered SUM on Delta v1, comparing reader caps 1, 2, and 4. Each run used a matched temporary Docker named volume and verified guest page-cache eviction. This is local single-query evidence only.",
+  "source": {
+    "engine_source_commit": "191cbab105822efdddbd0aa8402d2a0496cdae0e",
+    "engine_image_digest": "sha256:9ae087706c48014a44dd62dc005ce04b23ff613b8b89a834a3e728e00d946dd2",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126
+  },
+  "workload": {
+    "query_id": "surface_chat_sum",
+    "sql": "SELECT SUM(actions) FROM Kaveon.usage.kaveon_events_enriched WHERE surface = 'Chat'",
+    "result_rows": 1,
+    "result_sha256": "9e96b79c189c3a3955f48598bf12b4e78d72f438e79abc3af4a8b6df9025bd86",
+    "worker_count": 4,
+    "matched_total_resources_per_engine": "4 CPU cores and 8 GiB",
+    "storage": "matched temporary Docker named volume per run; guest page cache evicted and measured before cold samples",
+    "result_cache": "disabled",
+    "warm_samples_per_engine": 3,
+    "verified_cold_samples_per_engine": 3
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "profiles": [
+    {
+      "reader_cap": 1,
+      "run_ids": ["552bcff61665", "45edea89af6f"],
+      "kaveon_median_ms": {"warm": 188.7791, "verified_cold": 218.8298},
+      "trino_median_ms": {"warm": 429.976, "verified_cold": 461.7687},
+      "exact_result_and_schema_all_samples": true,
+      "evidence_receipt": "engine-504m-distributed-surface-chat-filter-2027-01-02.json"
+    },
+    {
+      "reader_cap": 2,
+      "run_id": "ed13bf8536e3",
+      "raw_report_sha256": "5d773b2e6e325198aae46ed98e0915a78dc82c4aad66bc0ed0fc33e1e338bb6a",
+      "kaveon_median_ms": {"warm": 194.8117, "verified_cold": 274.3285},
+      "trino_median_ms": {"warm": 436.481, "verified_cold": 437.3189},
+      "reader_overlap_observed": true,
+      "exact_result_and_schema_all_samples": true
+    },
+    {
+      "reader_cap": 4,
+      "run_id": "5f08dcb90b15",
+      "raw_report_sha256": "17f7d9318c1d8974189e4e2eae3d76ad507deb1dde59aca4014b34536ba46a5f",
+      "kaveon_median_ms": {"warm": 225.7456, "verified_cold": 267.5178},
+      "trino_median_ms": {"warm": 480.1757, "verified_cold": 489.9786},
+      "reader_overlap_observed": true,
+      "exact_result_and_schema_all_samples": true
+    }
+  ],
+  "reliability": {
+    "all_profiles_distributed": true,
+    "worker_count": 4,
+    "stages": 2,
+    "tasks": 5,
+    "container_restarts": 0,
+    "oom_kills": 0,
+    "post_eviction_guest_cache_residency_at_or_below_1_percent": true
+  },
+  "interpretation": "All three reader caps beat Trino for this filtered query in their matched warm and verified-cold samples, with exact rows and schema. Cap 2 and cap 4 did not improve on the earlier cap-1 Kaveon medians; cap 4 was slower in both warm and cold medians, and cap 2 was slower in the cold median. Since profiles ran in separate temporary volumes and time windows, this does not prove a universal cap ranking. Keep cap 1 as the runtime default; no default change is supported by this sweep."
+}
