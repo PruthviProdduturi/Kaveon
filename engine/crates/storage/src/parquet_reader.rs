@@ -53,17 +53,17 @@ fn adaptive_local_parquet_buffer_capacity_requested() -> bool {
 }
 
 fn adaptive_local_parquet_buffer_capacity(
-    has_predicate: bool,
     projected_columns: Option<&[String]>,
     physical_columns: usize,
 ) -> usize {
-    // A selective scan that reads only a small part of a wide file can waste
-    // I/O when BufReader fills a large buffer around each Parquet page range.
-    // Full scans keep the larger buffer, which amortizes read calls better.
+    // Reading a small projection from a wide file can waste I/O when
+    // BufReader fills a large buffer around each Parquet page range. This
+    // applies to filtered and unfiltered scans; full-width scans keep the
+    // larger buffer, which amortizes read calls better.
     let narrow_projection = projected_columns.is_some_and(|columns| {
         !columns.is_empty() && columns.len().saturating_mul(2) < physical_columns
     });
-    if has_predicate && narrow_projection {
+    if narrow_projection {
         EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB
     } else {
         DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
@@ -1475,11 +1475,8 @@ impl ParquetReader {
                 .filter_map(|column| column.path().parts().first())
                 .collect::<HashSet<_>>()
                 .len();
-            file.buffer_capacity = adaptive_local_parquet_buffer_capacity(
-                self.predicate.is_some(),
-                self.columns.as_deref(),
-                physical_columns,
-            );
+            file.buffer_capacity =
+                adaptive_local_parquet_buffer_capacity(self.columns.as_deref(), physical_columns);
         }
         let options = if !self.dictionary_keys.is_empty() {
             let schema = parquet::arrow::parquet_to_arrow_schema(
@@ -2872,22 +2869,22 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_local_buffer_uses_small_reads_for_filtered_narrow_scans() {
+    fn adaptive_local_buffer_uses_small_reads_for_narrow_scans() {
         let projection = vec!["country".to_owned(), "actions".to_owned()];
         assert_eq!(
-            adaptive_local_parquet_buffer_capacity(true, Some(&projection), 20),
+            adaptive_local_parquet_buffer_capacity(Some(&projection), 20),
             EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB
         );
         assert_eq!(
-            adaptive_local_parquet_buffer_capacity(false, Some(&projection), 20),
+            adaptive_local_parquet_buffer_capacity(Some(&projection), 20),
+            EXPERIMENTAL_LOCAL_PARQUET_BUFFER_CAPACITY_8_KIB
+        );
+        assert_eq!(
+            adaptive_local_parquet_buffer_capacity(None, 20),
             DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
         );
         assert_eq!(
-            adaptive_local_parquet_buffer_capacity(true, None, 20),
-            DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
-        );
-        assert_eq!(
-            adaptive_local_parquet_buffer_capacity(true, Some(&projection), 4),
+            adaptive_local_parquet_buffer_capacity(Some(&projection), 4),
             DEFAULT_LOCAL_PARQUET_BUFFER_CAPACITY
         );
     }
