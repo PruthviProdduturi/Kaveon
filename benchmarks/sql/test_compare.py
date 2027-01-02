@@ -240,6 +240,29 @@ class TrinoSqlParityTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(argparse.ArgumentTypeError):
                 parity.local_endpoint(address)
 
+    @mock.patch.object(parity.requests, "post")
+    def test_kaveon_result_origin_preflight_accepts_matching_urls(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {
+            "state": "FINISHED",
+            "infoUri": "http://127.0.0.1:18081/v1/trino/query/id",
+            "nextUri": "http://127.0.0.1:18081/v1/trino/query/id/results/0",
+            "partialCancelUri": "http://127.0.0.1:18081/v1/trino/query/id",
+        }
+        parity.verify_kaveon_result_origin(parity.local_endpoint("http://127.0.0.1:18081"))
+        self.assertEqual(post.call_args.kwargs["data"], "SELECT 1")
+
+    @mock.patch.object(parity.requests, "post")
+    def test_kaveon_result_origin_preflight_rejects_wrong_advertised_port(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {
+            "state": "FINISHED",
+            "infoUri": "http://localhost:8080/v1/trino/query/id",
+            "nextUri": "http://localhost:8080/v1/trino/query/id/results/0",
+        }
+        with self.assertRaisesRegex(ValueError, "KAVEON_TRINO_PUBLIC_ORIGIN"):
+            parity.verify_kaveon_result_origin(parity.local_endpoint("http://127.0.0.1:18081"))
+
     def test_decimal_temporal_nan_and_nested_values_normalize(self):
         value = {
             "amount": Decimal("1.20"),

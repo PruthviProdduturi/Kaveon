@@ -2,6 +2,8 @@
 
 Run these checks from the repository root with a local Engine and a local Trino 483 coordinator. Install the Python dependencies from `engine/qualification/trino-client-requirements.txt`. Both tools accept loopback endpoints only. Use an isolated development instance without production credentials.
 
+Before starting Kaveon, set `KAVEON_TRINO_PUBLIC_ORIGIN` to the same loopback origin you will pass with `--kaveon` (for example, `http://127.0.0.1:18891`). The harness sends one `SELECT 1` preflight and fails immediately if Kaveon's `infoUri`, `nextUri` or `partialCancelUri` advertises a different origin. This avoids following a stale default such as `http://localhost:8080` and misreporting the resulting client error as SQL incompatibility.
+
 ## Deterministic cases
 
 This PowerShell command runs every populated fixture three times, including the signature examples. Supply the actual path to the running binary for reproducible reports.

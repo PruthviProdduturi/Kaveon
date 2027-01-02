@@ -269,6 +269,51 @@ def verify_trino_version(origin):
     return verify_reference_version(origin, PINNED_TRINO_VERSION)
 
 
+def verify_kaveon_result_origin(origin, token=None):
+    """Fail before a replay if Kaveon's Trino protocol advertises another origin."""
+    headers = {
+        "X-Trino-User": "kaveon-local-parity-preflight",
+        "X-Trino-Source": "kaveon-local-parity-preflight",
+    }
+    if token:
+        if origin.scheme != "https" and not (
+            origin.hostname == "localhost" or ipaddress.ip_address(origin.hostname).is_loopback
+        ):
+            raise ValueError("Bearer credentials over HTTP are limited to loopback endpoints.")
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        response = requests.post(
+            origin.geturl().rstrip("/") + "/v1/statement",
+            data="SELECT 1",
+            headers=headers,
+            timeout=15,
+        )
+    except requests.RequestException as error:
+        raise ValueError("Kaveon origin preflight could not reach the configured coordinator.") from error
+    if response.status_code != 200:
+        raise ValueError(f"Kaveon origin preflight returned HTTP {response.status_code}.")
+    try:
+        payload = response.json()
+    except (ValueError, requests.exceptions.JSONDecodeError) as error:
+        raise ValueError("Kaveon origin preflight returned invalid Trino protocol JSON.") from error
+    if not isinstance(payload, dict):
+        raise ValueError("Kaveon origin preflight returned an invalid Trino protocol object.")
+    for field in ("infoUri", "nextUri", "partialCancelUri"):
+        value = payload.get(field)
+        if value is None:
+            continue
+        try:
+            advertised = urlsplit(value)
+            matches = origin_address(advertised) == origin_address(origin)
+        except (TypeError, ValueError):
+            matches = False
+        if not matches:
+            raise ValueError(
+                f"Kaveon {field} does not match --kaveon; set KAVEON_TRINO_PUBLIC_ORIGIN "
+                "to the configured coordinator origin before running the comparison."
+            )
+
+
 def verify_reference_version(origin, expected_version=PINNED_TRINO_VERSION):
     """Fail closed unless the loopback reference matches the requested Trino version."""
     response = requests.get(origin.geturl().rstrip("/") + "/v1/info", timeout=10)
@@ -428,6 +473,10 @@ def main(argv=None):
         parser.error(f"Invalid SQL parity fixture set: {error}")
 
     token = os.environ.get(args.kaveon_token_env)
+    try:
+        verify_kaveon_result_origin(args.kaveon, token=token)
+    except ValueError as error:
+        parser.error(str(error))
     fixture_digest = (
         fixture_manifest[0]["sha256"] if len(fixture_manifest) == 1
         else hashlib.sha256(canonical_json(fixture_manifest).encode("utf-8")).hexdigest()
