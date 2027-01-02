@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "title": "Current-source Trino Python DB-API client result contract",
+  "started_at_utc": "2027-01-02T03:58:41.593606+00:00",
+  "completed_at_utc": "2027-01-02T03:58:53Z",
+  "scope": "Loopback Trino DB-API result contract: exact decoded rows and complete column signatures, including fixture-declared errors. This is not broad SQL-parity or performance qualification.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": null,
+    "image_digest_note": "Not recorded by the client-contract report."
+  },
+  "client": {
+    "implementation": "stock Trino Python DB-API client",
+    "version": "0.339.0",
+    "python_version": "3.14.4"
+  },
+  "kaveon": {
+    "engine_source_commit": "ff2c193da5c13237e512063d8504eb0f9aa991d1",
+    "client_origin": "http://127.0.0.1:8081",
+    "runtime_image_digest": null,
+    "runtime_image_digest_note": "The client-contract report did not record an image digest. The separately published ACR image is not asserted as the image used by this local Docker Compose run.",
+    "published_image": {
+      "reference": "kaveonacr.azurecr.io/kaveon-engine:ff2c193da5c13237e512063d8504eb0f9aa991d1",
+      "digest": "sha256:ef4e6f311125536047b58e24cd93011e7ee60f5632641d42c788918051767c4a",
+      "workflow_run": "https://github.com/PruthviProdduturi/Kaveon/actions/runs/53244371748"
+    }
+  },
+  "harness": {
+    "git_commit": "ff2c193da5c13237e512063d8504eb0f9aa991d1",
+    "worktree_clean": true,
+    "fixture_sha256": "2fe2353db32e8f548ad5a05fd2a7009cd8822da05701fcb56bd40adf36fac3e0",
+    "cases": 106,
+    "passed": 106,
+    "failed": 0
+  },
+  "workflow_evidence": {
+    "run_id": 53244371746,
+    "run_url": "https://github.com/PruthviProdduturi/Kaveon/actions/runs/53244371746",
+    "artifact_name": "trino-client-contract-report",
+    "artifact_digest": "sha256:3140f93aaa99577d27fafd73cf6c83973202b67e008997d595e8991668780b98",
+    "report_sha256": "ca68b8c56cfa95727bc011e11b256f948df6b3254eabebc56f31a6d0ca9e10fa"
+  }
+}
