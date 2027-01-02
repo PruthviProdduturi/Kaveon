@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta local read-only mmap screening",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "One local 504M-row Delta v1 grouped SUM workload, compared with Trino 483. Mmap was enabled only for this immutable local Docker-volume fixture. This is not a cloud or engine-wide claim.",
+  "workload": {
+    "query_id": "sum_by_surface",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "result_rows": 6,
+    "result_schema": [
+      { "name": "surface", "type": "varchar" },
+      { "name": "a", "type": "bigint" }
+    ],
+    "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43"
+  },
+  "engines": {
+    "kaveon_image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+    "trino_version": "483",
+    "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "matched_resources": {
+    "cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "one coordinator at 0.5 CPU / 2 GiB and four workers at 0.875 CPU / 1.5 GiB each",
+    "same_temporary_docker_volume_and_payload": true,
+    "result_cache": "disabled",
+    "local_delta_readers_per_worker": 4,
+    "parquet_batch_rows": 32768,
+    "read_only_mmap": true,
+    "projected_posix_read_ahead": false,
+    "warm_samples_per_engine": 5,
+    "guest_page_cache_cold_samples_per_engine": 5
+  },
+  "results": {
+    "exact_result_and_schema_match_for_all_samples": true,
+    "warm_samples_ms": {
+      "kaveon": [1396.8669, 1489.4911, 1357.9789, 1373.6571, 1384.3699],
+      "trino": [1508.2538, 1478.9988, 1513.991, 1436.6949, 1484.1882]
+    },
+    "warm_median_ms": {
+      "kaveon": 1384.3699,
+      "trino": 1484.1882,
+      "kaveon_over_trino": 0.9327
+    },
+    "guest_page_cache_cold_samples_ms": {
+      "kaveon": [1952.538, 1915.116, 2009.3006, 1969.017, 2038.0541],
+      "trino": [1646.466, 1514.8895, 1492.62, 1447.4089, 1402.4846]
+    },
+    "guest_page_cache_cold_median_ms": {
+      "kaveon": 1969.017,
+      "trino": 1492.62,
+      "kaveon_over_trino": 1.3192
+    }
+  },
+  "interpretation": "Read-only mmap was faster than Trino on the warm median in this run, but 31.9% slower on verified guest-page-cache-cold samples. It was also slower cold than the projected-read-ahead profiles tested on the same pinned Engine image. Do not enable mmap as a default for this workload. The cold test evicted and verified Linux guest page-cache pages only; Docker Desktop host, filesystem, and device caches were not flushed.",
+  "source_caveat": "The immutable Engine image predates current dev source. A current-source Docker build was attempted but failed when crates.io TLS handshakes prevented downloading percent-encoding. This is a configuration screening on the pinned image, not current-source qualification.",
+  "raw_report": {
+    "local_path": "tmp/qualification-runs/2027-01-02-504m-local-mmap/report.json",
+    "sha256": "0e027cda81f3a994055ceff3c1854f060262b03f1565dfbb4469b64814906c49",
+    "run_id": "308507ecfe8d"
+  }
+}

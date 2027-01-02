@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta read-ahead with 64 KiB Parquet buffer",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "One local 504M-row Delta v1 query, compared with Trino 483. This is a buffer-size screening result, not a cloud or engine-wide performance claim.",
+  "workload": {
+    "query_id": "sum_by_surface",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "result_rows": 6,
+    "result_schema": [
+      { "name": "surface", "type": "varchar" },
+      { "name": "a", "type": "bigint" }
+    ],
+    "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43"
+  },
+  "engines": {
+    "kaveon_image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+    "trino_version": "483",
+    "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "matched_resources": {
+    "cpu_cores_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "one coordinator at 0.5 CPU / 2 GiB and four workers at 0.875 CPU / 1.5 GiB each",
+    "same_temporary_docker_volume_and_payload": true,
+    "result_cache": "disabled",
+    "local_delta_readers_per_worker": 4,
+    "parquet_buffer_bytes": 65536,
+    "projected_read_ahead": true,
+    "warm_samples_per_engine": 5,
+    "guest_page_cache_cold_samples_per_engine": 5
+  },
+  "results": {
+    "exact_result_and_schema_match_for_all_samples": true,
+    "warm_samples_ms": {
+      "kaveon": [1463.9888, 1392.4401, 1433.9506, 1441.0073, 1464.6833],
+      "trino": [1535.2157, 1366.7629, 1457.8106, 1400.5681, 1356.7155]
+    },
+    "warm_median_ms": {
+      "kaveon": 1441.0073,
+      "trino": 1400.5681,
+      "kaveon_over_trino": 1.0289
+    },
+    "guest_page_cache_cold_samples_ms": {
+      "kaveon": [1555.1543, 1575.1283, 1683.3092, 1616.6815, 1702.5663],
+      "trino": [1416.4269, 1404.9892, 1471.5727, 1520.1341, 1514.6593]
+    },
+    "guest_page_cache_cold_median_ms": {
+      "kaveon": 1616.6815,
+      "trino": 1471.5727,
+      "kaveon_over_trino": 1.0986
+    }
+  },
+  "interpretation": "The 64 KiB buffer with projected read-ahead did not materially improve the five-sample guest-cache-cold result over the earlier 32 KiB read-ahead run (1.099x versus 1.097x Kaveon/Trino latency). Keep the 32 KiB buffer setting; the cold-read gap remains. Each cold sample verified zero resident pages in the Linux guest cache, while Docker Desktop host, filesystem, and device caches were not flushed. The immutable Engine image predates current dev source; a current-source image build was attempted but failed when crates.io TLS handshakes prevented downloading percent-encoding. This artifact is a config screening on the pinned image only.",
+  "raw_report": {
+    "local_path": "tmp/qualification-runs/2027-01-02-504m-read-ahead-buffer64k/report.json",
+    "sha256": "ea711428a63a62f10dcb236ebb4cb6753c7674888e1af3b49b2a7af43fa942ce",
+    "run_id": "d07da619b822"
+  }
+}
