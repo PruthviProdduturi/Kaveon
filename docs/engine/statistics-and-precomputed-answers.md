@@ -467,7 +467,8 @@ Stated as target, not as the product:
   dataset joining Engine tables, and a time axis the DLM asks by year or
   month against a cube's `time` grain, still take the row path.
 - **Heavy-hitter answers from statistics.** `APPROX_MOST_FREQUENT` is
-  implemented as a bounded row-path aggregate for `BIGINT` and `VARCHAR`.
+  implemented as a bounded row-path aggregate for `BIGINT` and `VARCHAR`;
+  Trino protocol `INTEGER` inputs coerce to the `BIGINT` overload.
   `ANALYZE` does not persist a count-min or space-saving sketch, so this
   aggregate cannot be answered from the statistics object or the DLM's
   cuboids; adding that path would require a sketch in both persisted

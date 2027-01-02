@@ -2107,6 +2107,12 @@ const APPROXIMATE_CASES: &[(&str, &str, bool, f64)] = &[
         0.0,
     ),
     (
+        "approx_most_frequent_integer_global",
+        "SELECT APPROX_MOST_FREQUENT(5, CAST(user_id AS INTEGER), 1024) FROM {T}",
+        false,
+        0.0,
+    ),
+    (
         "approx_most_frequent_varchar_global",
         "SELECT APPROX_MOST_FREQUENT(5, country, 64) FROM {T}",
         false,

@@ -541,7 +541,8 @@ item/order types remain unsupported.
   `ARRAY_REMOVE` preserve nested list, row, and map elements; broader array
   element types and function combinations remain open;
   `APPROX_COUNT_DISTINCT`, `APPROX_PERCENTILE`, and bounded
-  `APPROX_MOST_FREQUENT` row aggregation for `BIGINT` and `VARCHAR`; the
+  `APPROX_MOST_FREQUENT` row aggregation for `BIGINT` and `VARCHAR`, including
+  Trino protocol `INTEGER` to `BIGINT` coercion; the
   latter is not answered from `ANALYZE` statistics, and broader exact-result
   type, error, grouped, and distributed qualification remains open.
 - Table-creating DDL and general lake-row DML: `CREATE TABLE AS`, `INSERT`,

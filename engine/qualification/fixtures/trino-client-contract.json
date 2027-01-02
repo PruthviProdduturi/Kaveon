@@ -487,5 +487,9 @@
   {
     "name": "approx most frequent filter",
     "sql": "SELECT approx_most_frequent(2, v, 4) FILTER (WHERE v > 1) FROM (VALUES (CAST(1 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(3 AS BIGINT))) AS t(v)"
+  },
+  {
+    "name": "approx most frequent integer coercion",
+    "sql": "SELECT approx_most_frequent(2, v, 4) FROM (VALUES (CAST(1 AS INTEGER)), (CAST(1 AS INTEGER)), (CAST(2 AS INTEGER))) AS t(v)"
   }
 ]

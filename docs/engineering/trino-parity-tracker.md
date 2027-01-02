@@ -529,6 +529,15 @@ The large capability row below contains historical evidence pointers from
 earlier corpus revisions; the authoritative current corpus is 201 cases as
 stated above and enforced by the tracker validator.
 
+`APPROX_MOST_FREQUENT` now has bounded row aggregation for `BIGINT` and
+`VARCHAR`; the Trino protocol also coerces `INTEGER` input to the `BIGINT`
+overload. The current-source client corpus passes 106/106 exact result and
+schema cases against Trino 483. Local three-worker differential coverage
+passes global BIGINT/INTEGER, VARCHAR, grouped, and `FILTER` cases across
+plain, dictionary, multi-file, partitioned, and clustered layouts. This is
+local compatibility evidence, not remote-storage or deployed-cluster
+qualification.
+
 The T-SQL capability row below includes an older short description of
 `PARSENAME`; the current contract supersedes that wording: plain,
 bracket-delimited, and double-quoted dotted names are qualified, including
