@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta exact COUNT(DISTINCT user_id) comparison",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Local Docker, one full-table high-cardinality distinct-count shape, one warmup and three measured warm samples per engine. Host page-cache state was not controlled. This is single-node evidence for one query shape, not distributed, concurrent, cold-cache, or engine-wide qualification.",
+  "source": {
+    "engine_source_commit": "21f804925489c21492c372181785f2eca5e08435",
+    "current_dev_commit": "491215fd2fd4f63b823b8bc0726029f4f1af5a36",
+    "engine_implementation_unchanged_between_commits": true,
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "data_snapshot": {
+    "format": "Delta Lake protocol version 1",
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c",
+    "same_active_parquet_payloads_for_both_engines": true
+  },
+  "query": {
+    "id": "count_distinct_user_id",
+    "sql": "SELECT COUNT(DISTINCT user_id) AS distinct_users FROM usage.kaveon_events_enriched",
+    "result_rows": 1,
+    "schema": [
+      {
+        "name": "distinct_users",
+        "type": "bigint"
+      }
+    ],
+    "result_sha256_all_runs": "f5e2814bc2324fd65a3124ed5669c3acd88f798eee5058aedbf0dc9eda92c656",
+    "exact_rows_and_schema_all_runs": true
+  },
+  "resources": {
+    "equal_per_engine_budget": true,
+    "cpus_per_engine": 4,
+    "memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "single-node local Engine process",
+    "kaveon_image": "kaveon-engine:adaptive-projection-8k-20270102",
+    "kaveon_image_digest": "sha256:8375f578cc256ec8d8a67180206f1b01e3816b9520b9b576fbeec3ad1da9e348",
+    "delta_batch_rows": 32768,
+    "parquet_buffer_bytes": 8192,
+    "local_parallelism": 4,
+    "local_delta_reader_cap_requested": 4,
+    "direct_local_delta_parallel_read_configured_eligible": false,
+    "observed_max_concurrent_reader_calls": 4
+  },
+  "measurement": {
+    "run_id": "8e049a099ed1",
+    "warmups_per_engine": 1,
+    "measured_repetitions": 3,
+    "latency_contract": "Fresh client connection through receipt of the final result row; includes client-visible result paging on both engines.",
+    "warm_samples_ms": {
+      "kaveon": [
+        6775.491599997622,
+        7094.366700002865,
+        6598.622900004557
+      ],
+      "trino": [
+        15808.872699999483,
+        15475.937299997895,
+        16270.211699993524
+      ]
+    },
+    "warm_median_ms": {
+      "kaveon": 6775.491599997622,
+      "trino": 15808.872699999483
+    },
+    "kaveon_over_trino_latency_ratio": 0.4286,
+    "kaveon_speedup": 2.3332,
+    "all_samples_exact": true
+  },
+  "raw_report": {
+    "location": "local temporary directory; not committed",
+    "sha256": "fd394d8ca99e1a36b583377e7c49d7b7a954b98a7328d6c88a8d3031950aa316"
+  },
+  "interpretation": "Kaveon was faster on this exact local single-node warm COUNT(DISTINCT) workload. The small sample and uncontrolled host cache do not support a general performance claim; concurrent and distributed behavior remain separate gates."
+}

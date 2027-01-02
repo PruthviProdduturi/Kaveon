@@ -465,6 +465,15 @@ CPU and about 64 ms to local file-read CPU, directing the next scan work toward
 decode CPU rather than more read-ahead or task fan-out. See the
 [serial scan follow-up receipt](evidence/engine-504m-serial-scan-followup-2027-01-01.json).
 
+A current pinned-image local comparison also passed exact full-table
+`COUNT(DISTINCT user_id)` on the same 504M-row Delta snapshot. With equal
+single-node 4 CPU/8 GiB budgets and one warmup plus three measured samples,
+Kaveon's warm median was 6.78 s versus Trino 483 at 15.81 s (2.33x faster);
+all samples returned the same one-column `BIGINT` result hash. This is a
+shape-specific warm result only: host cache was uncontrolled, and it does not
+qualify cold-cache, concurrent, or distributed performance. See the
+[current distinct-count receipt](evidence/engine-504m-count-distinct-2027-01-02.json).
+
 An opt-in `Utf8View` representation improved the serial `sum_by_surface`
 median by about 22% over five warm samples, with exact result and schema.
 However, two matched concurrency-4 runs of the same four-query mix measured
