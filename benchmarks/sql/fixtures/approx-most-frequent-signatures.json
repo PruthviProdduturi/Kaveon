@@ -6,5 +6,9 @@
   {
     "name": "approx_most_frequent(bigint, varchar, bigint) -> map(varchar,bigint)",
     "sql": "SELECT approx_most_frequent(2, value, 8) AS probe FROM (VALUES ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('beta'), ('beta')) AS t(value)"
+  },
+  {
+    "name": "approx_most_frequent(bigint,bigint,bigint) FILTER (WHERE value > 1)",
+    "sql": "SELECT approx_most_frequent(2, value, 4) FILTER (WHERE value > 1) AS probe FROM (VALUES (CAST(1 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(2 AS BIGINT)), (CAST(3 AS BIGINT))) AS t(value)"
   }
 ]
