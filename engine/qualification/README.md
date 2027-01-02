@@ -473,14 +473,18 @@ run is diagnostic and excluded from performance samples.
 `distributed_504m.py --adaptive-local-parquet-buffer` remains opt-in. A
 projection narrower than half the physical columns uses an 8 KiB reader buffer,
 whether or not the scan has a predicate; unknown and full-width projections
-keep 32 KiB. A current-source 504M-row Delta `sum_by_surface` run verified the
-adaptive path on the same 126-file snapshot used by Trino 483. Five warm and
-five guest-page-cache-evicted samples per engine returned identical six-row
-results and schema. Adaptive Kaveon medians were 1.413 s warm and 1.587 s
-guest-cold; Trino measured 1.360 s and 1.418 s, so Kaveon remained slower in
-this run. Fixed 8 KiB and 16 KiB screens showed run-to-run variation and do not
-establish a general advantage. The adaptive policy is not a default
-recommendation. Full profile, resource, snapshot, and result evidence:
+keep 32 KiB. Current-source 504M-row Delta screens verified the adaptive path
+on `sum_by_surface`, `sum_by_country`, and `sum_by_pair`, against the same
+126-file snapshot in Trino 483. Every sample returned exact rows and schema.
+Against matched fixed-32 KiB Kaveon screens, the buffer effect was mixed:
+`sum_by_surface` improved from 1.450 s to 1.413 s warm and 1.641 s to 1.587 s
+guest-cold; `sum_by_country` improved warm from 1.741 s to 1.637 s but regressed
+guest-cold from 1.920 s to 1.970 s; `sum_by_pair` regressed warm from 4.328 s to
+4.418 s and improved guest-cold from 4.991 s to 4.872 s. Adaptive Kaveon was
+still slower than Trino on `sum_by_surface`, while it won the measured medians
+for the other two query shapes. These short sequential screens are not a stable
+cross-workload result, so the adaptive policy remains opt-in and is not a
+default recommendation. Full profile, resource, snapshot, and result evidence:
 `docs/engineering/evidence/engine-504m-adaptive-projection-buffer-2027-01-02.json`.
 The runner refuses to combine the adaptive flag with the fixed
 `--local-parquet-buffer-capacity` override. Its receipt records a null fixed

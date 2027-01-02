@@ -2,7 +2,7 @@
   "schema_version": 1,
   "title": "504M Delta narrow-projection Parquet buffer screen",
   "qualified_at_utc": "2027-01-02",
-  "scope": "Local Docker, one grouped-aggregation query, 4 workers, one warmup, five warm samples and five guest-page-cache-evicted samples per engine. Host, filesystem and device caches were not flushed. Not a broad engine performance claim.",
+  "scope": "Local Docker, three grouped-aggregation query shapes, 4 workers, one warmup, five samples for sum_by_surface and three for sum_by_country/sum_by_pair, both warm and guest-page-cache-evicted per engine. Host, filesystem and device caches were not flushed. Not broad engine performance qualification.",
   "source": {
     "git_commit": "21f804925489c21492c372181785f2eca5e08435",
     "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
@@ -305,5 +305,235 @@
       "raw_report_sha256": "bd10099d0806f6bc58e4fe9eef6ff06954a8d47e63366b493f473b8b74f3ca38"
     }
   },
-  "finding": "Adaptive narrow-projection selection reproduces the fixed 8 KiB behavior and exact results. In the adaptive run Kaveon remained slower than Trino at both measured medians; no engine-wide or general performance win is established."
+  "finding": "The adaptive narrow-projection rule returns exact results on all three query shapes. Against matched fixed-32 KiB screens, per-query effects are mixed: sum_by_country improves warm and regresses guest-cold; sum_by_pair regresses warm and improves guest-cold. The adaptive setting remains opt-in; no stable, general win is established.",
+  "cross_shape_screens": {
+    "sum_by_country": {
+      "fixed_32k": {
+        "run_id": "615f273599e8",
+        "image": "kaveon-engine:current-dev-a5df8e47e",
+        "image_digest": "sha256:7bec01272685533223bc0cd728fc0801d823762e400e676b04476eadd5015325",
+        "buffer_bytes": 32768,
+        "adaptive_buffer": false,
+        "warm_median_ms": {
+          "kaveon": 1740.6868000034592,
+          "trino": 1956.5530999971088
+        },
+        "cold_median_ms": {
+          "kaveon": 1920.0098000001162,
+          "trino": 2055.756999994628,
+          "kaveon_over_trino": 0.9339672928294217
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1675.6191999957082,
+            1740.6868000034592,
+            1743.5484000016004
+          ],
+          "trino": [
+            2038.7957000057213,
+            1849.902399997518,
+            1956.5530999971088
+          ]
+        },
+        "guest_cache_evicted_samples_ms": {
+          "kaveon": [
+            1920.0098000001162,
+            1892.615000004298,
+            2093.487699996331
+          ],
+          "trino": [
+            2164.5556000003126,
+            2034.0171999996528,
+            2055.756999994628
+          ]
+        },
+        "exact_result_and_schema_match_all_samples": true,
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+        "raw_report_sha256": "ba8d6d34f629c69425b004da64f7cdf44d131fbc7d2e86a4271ce01524d1c14d"
+      },
+      "adaptive_narrow_projection": {
+        "run_id": "b56dbcc3f240",
+        "image": "kaveon-engine:adaptive-projection-8k-20270102",
+        "image_digest": "sha256:8375f578cc256ec8d8a67180206f1b01e3816b9520b9b576fbeec3ad1da9e348",
+        "buffer_bytes": null,
+        "adaptive_buffer": true,
+        "warm_median_ms": {
+          "kaveon": 1637.1412000007695,
+          "trino": 1923.2370999961859
+        },
+        "cold_median_ms": {
+          "kaveon": 1969.5289000010234,
+          "trino": 1998.8339000046835,
+          "kaveon_over_trino": 0.9853389518740945
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            1627.6309999957448,
+            1747.5887000036892,
+            1637.1412000007695
+          ],
+          "trino": [
+            1923.2370999961859,
+            1856.1543000032543,
+            1957.1500000020023
+          ]
+        },
+        "guest_cache_evicted_samples_ms": {
+          "kaveon": [
+            1874.6043999999529,
+            2090.1047000006656,
+            1969.5289000010234
+          ],
+          "trino": [
+            2155.987500002084,
+            1998.8339000046835,
+            1994.2527999955928
+          ]
+        },
+        "exact_result_and_schema_match_all_samples": true,
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "b7405b2831bd396a2950f506188f8611d9ca514b7872c77941f0ced93e6408c0",
+        "raw_report_sha256": "551c9b23600bb025639b941df21f8768c291363c5db555e9fcffc7c392e6a8b7"
+      }
+    },
+    "sum_by_pair": {
+      "fixed_32k": {
+        "run_id": "3eb9c99b2d25",
+        "image": "kaveon-engine:current-dev-a5df8e47e",
+        "image_digest": "sha256:7bec01272685533223bc0cd728fc0801d823762e400e676b04476eadd5015325",
+        "buffer_bytes": 32768,
+        "adaptive_buffer": false,
+        "warm_median_ms": {
+          "kaveon": 4327.967799996259,
+          "trino": 9000.20190000214
+        },
+        "cold_median_ms": {
+          "kaveon": 4990.864300001704,
+          "trino": 9022.006300001522,
+          "kaveon_over_trino": 0.5531878535709803
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            4327.967799996259,
+            4484.340000002703,
+            4310.945899997023
+          ],
+          "trino": [
+            9128.40960000176,
+            9000.20190000214,
+            8824.368100002175
+          ]
+        },
+        "guest_cache_evicted_samples_ms": {
+          "kaveon": [
+            4881.385799999407,
+            5026.925300000585,
+            4990.864300001704
+          ],
+          "trino": [
+            9283.545599995705,
+            8915.735399998084,
+            9022.006300001522
+          ]
+        },
+        "exact_result_and_schema_match_all_samples": true,
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "industry",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+        "raw_report_sha256": "cf45004eaebdc44c15b6bb557578180922892e211c1aeacbec7d02ea3950d3d8"
+      },
+      "adaptive_narrow_projection": {
+        "run_id": "a1f6b9c41893",
+        "image": "kaveon-engine:adaptive-projection-8k-20270102",
+        "image_digest": "sha256:8375f578cc256ec8d8a67180206f1b01e3816b9520b9b576fbeec3ad1da9e348",
+        "buffer_bytes": null,
+        "adaptive_buffer": true,
+        "warm_median_ms": {
+          "kaveon": 4418.406400000094,
+          "trino": 8700.28319999983
+        },
+        "cold_median_ms": {
+          "kaveon": 4871.717300004093,
+          "trino": 8997.857299997122,
+          "kaveon_over_trino": 0.5414308248704557
+        },
+        "warm_samples_ms": {
+          "kaveon": [
+            4308.074599997781,
+            4418.406400000094,
+            4430.19639999693
+          ],
+          "trino": [
+            9284.514700004365,
+            8700.28319999983,
+            8660.361599999305
+          ]
+        },
+        "guest_cache_evicted_samples_ms": {
+          "kaveon": [
+            5034.300500003155,
+            4871.717300004093,
+            4737.316099999589
+          ],
+          "trino": [
+            9106.273500001407,
+            8997.857299997122,
+            8956.922899997153
+          ]
+        },
+        "exact_result_and_schema_match_all_samples": true,
+        "rows": 50,
+        "schema": [
+          {
+            "name": "country",
+            "type": "varchar"
+          },
+          {
+            "name": "industry",
+            "type": "varchar"
+          },
+          {
+            "name": "a",
+            "type": "bigint"
+          }
+        ],
+        "result_sha256": "6536d7efa442e1c0b0b500031dbbc1bef5ec732dda43678d937d249769bfec74",
+        "raw_report_sha256": "cd2eef1b5d153a6e256c4fb555fd372730de3af9f9ed4c3c3b2227c909ae3a52"
+      }
+    }
+  }
 }
