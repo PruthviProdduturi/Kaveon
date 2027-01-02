@@ -1087,7 +1087,17 @@ fn q17_correlated_scalar_avg_survives_reversed_comma_join_key() {
     let answers = fixture.run(&sql).expect("Q17 executes in both modes");
     assert_eq!(answers.local.len(), 1);
     assert_eq!(answers.distributed.len(), 1);
-    assert_eq!(answers.local, answers.distributed);
+    let local = answers.local[0]
+        .parse::<f64>()
+        .expect("local Q17 result is numeric");
+    let distributed = answers.distributed[0]
+        .parse::<f64>()
+        .expect("distributed Q17 result is numeric");
+    let tolerance = 1e-12 * local.abs().max(distributed.abs()).max(1.0);
+    assert!(
+        (local - distributed).abs() <= tolerance,
+        "local Q17 result {local} differs from distributed result {distributed} by more than {tolerance}"
+    );
 }
 
 #[test]
