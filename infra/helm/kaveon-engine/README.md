@@ -109,3 +109,12 @@ to the template's output and use the `kaveon-engine` service account in namespac
 `kaveon`. Each Engine pod exchanges its projected token for the lake identity
 when opening that account. Product commits use the work identity. Verify the
 result by querying a registered table through Studio as a signed-in work user.
+
+# Grouped exchange
+
+`directGroupedExchange` is a boolean applied to the coordinator and every
+worker. It defaults to `true`; set it to `false` to use the Arrow fallback
+exchange path during a controlled rollback or comparison. Helm renders the
+Engine's `KAVEON_DIRECT_GROUPED_EXCHANGE` setting explicitly as `on` or `off`
+on every pod, avoiding inconsistent or malformed values inherited from a
+container environment.

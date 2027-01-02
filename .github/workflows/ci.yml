@@ -134,6 +134,11 @@ jobs:
           default_render="$(helm template kaveon infra/helm/kaveon-engine --namespace kaveon --show-only templates/engine.yaml "${common[@]}")"
           grep -Fq 'KAVEON_TRINO_PUBLIC_ORIGIN' <<<"$default_render"
           grep -Fq 'https://kaveon-coordinator.kaveon.svc.cluster.local:8080' <<<"$default_render"
+          on_count="$(awk '/name: KAVEON_DIRECT_GROUPED_EXCHANGE/ { getline; if ($0 ~ /value: "on"/) count++ } END { print count+0 }' <<<"$default_render")"
+          [[ "$on_count" -eq 2 ]]
+          off_render="$(helm template kaveon infra/helm/kaveon-engine --namespace kaveon --show-only templates/engine.yaml "${common[@]}" --set directGroupedExchange=false)"
+          off_count="$(awk '/name: KAVEON_DIRECT_GROUPED_EXCHANGE/ { getline; if ($0 ~ /value: "off"/) count++ } END { print count+0 }' <<<"$off_render")"
+          [[ "$off_count" -eq 2 ]]
           override_render="$(helm template kaveon infra/helm/kaveon-engine --namespace kaveon --show-only templates/engine.yaml "${common[@]}" --set-string trinoPublicOrigin=https://engine.example.test)"
           grep -Fq 'https://engine.example.test' <<<"$override_render"
 

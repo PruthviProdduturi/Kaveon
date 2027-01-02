@@ -3,6 +3,12 @@
 # production cluster, `aks-test` for a qualification one.
 environment: aks
 
+# Keep grouped-exchange routing consistent on coordinator and workers. The
+# Engine's runtime environment-variable interface still accepts on/off; Helm
+# renders this typed value explicitly so an inherited malformed environment
+# value cannot make grouped queries fail at execution time.
+directGroupedExchange: true
+
 image:
   repository: ""
   digest: ""

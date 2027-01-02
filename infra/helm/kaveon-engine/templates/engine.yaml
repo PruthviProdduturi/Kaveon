@@ -205,6 +205,12 @@ spec:
               value: "0.0.0.0"
             - name: KAVEON_COORDINATOR
               value: {{ $isCoordinator | quote }}
+            - name: KAVEON_DIRECT_GROUPED_EXCHANGE
+              {{- if eq $.Values.directGroupedExchange true }}
+              value: "on"
+              {{- else }}
+              value: "off"
+              {{- end }}
             - name: KAVEON_ENVIRONMENT
               # What this deployment calls itself. Studio shows it to an
               # administrator as "Environment" on the Connections page, so a
