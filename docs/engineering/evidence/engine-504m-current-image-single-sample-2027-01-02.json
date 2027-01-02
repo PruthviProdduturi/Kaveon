@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "title": "Current immutable Engine image: 504M grouped-query single-sample comparison",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Local Docker diagnostic only. One query, one warmup, and one measured sample per engine. This is not a repeated benchmark or a general performance claim.",
+  "source": {
+    "git_head": "173c8c4b8abd6e522f21158a87403e90d704d4c3",
+    "worktree_clean": false,
+    "note": "The report observed pre-existing untracked audit/ and engine/candidate-bin/ directories; no tracked source edits were present before this receipt.",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "data": {
+    "format": "Delta",
+    "version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c"
+  },
+  "engines": {
+    "kaveon": {
+      "image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+      "image_id": "sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+      "topology": "one coordinator and two workers"
+    },
+    "trino": {
+      "version": "483",
+      "image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+      "topology": "one node"
+    }
+  },
+  "resources": {
+    "matched_total_cpu_cores_per_engine": 4,
+    "matched_total_memory_bytes_per_engine": 8589934592,
+    "same_staged_payload_and_host_path": true,
+    "storage": "Windows host bind mounts",
+    "result_cache": "disabled",
+    "host_page_cache": "shared and uncontrolled"
+  },
+  "query": {
+    "id": "sum_by_surface",
+    "warmups_per_engine": 1,
+    "measured_repetitions_per_engine": 1,
+    "exact_results_and_schemas": true,
+    "result_rows": 6,
+    "rows_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+    "kaveon_measured_ms": 7004.4267,
+    "trino_measured_ms": 1752.7555,
+    "kaveon_over_trino_latency_ratio": 3.9962
+  },
+  "diagnostic_observations": {
+    "kaveon_active_workers": 2,
+    "kaveon_stages": 3,
+    "kaveon_tasks": 5,
+    "kaveon_average_cluster_cpu_cores_during_measured_sample": 0.8112,
+    "trino_average_cpu_cores_during_measured_sample": 3.4701,
+    "kaveon_max_concurrent_reader_calls": 1,
+    "kaveon_partial_aggregate_parquet_next_ns": 5480284182
+  },
+  "raw_report": {
+    "local_ignored_path": "tmp/qualification-runs/2027-01-01-504m/report.json",
+    "sha256": "dc6c246aeffb5803f75b890e814ab29a8530b62cbf4b626a87d9f882aee7223b",
+    "checked_in": false
+  },
+  "conclusion": "The measured sample shows exact distributed output but Kaveon is slower on this run. Low observed Kaveon CPU utilization and single-reader concurrency warrant investigation; the one-sample result does not establish a stable regression or its cause. Repeat on matched Linux-backed storage and with multiple measured samples before attributing the gap."
+}
