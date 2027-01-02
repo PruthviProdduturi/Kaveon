@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "title": "Current dev full SQL differential against Trino 483",
+  "qualified_at_utc": "2027-01-02T07:20:41Z",
+  "source_commit": "030726b75e74fd3175e280c2ed1a7efe9ab76415",
+  "scope": "Local loopback SQL correctness replay only. This is not a full compatibility, performance, reliability, cloud, or superiority claim.",
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "client_version": "0.339.0",
+  "kaveon_server_binary_sha256": "3d96052acc5b167864f4edffdb616c6bbcbf7213bf133059db1b31b335f59c54",
+  "fixture_manifest_sha256": "58a06c67af557a23f687f0ea3d290c36603384d85d41b890c6b9c56e388543ae",
+  "populated_fixture_files": 138,
+  "fixture_cases_per_round": 5248,
+  "rounds": 3,
+  "clients": 8,
+  "exact_comparisons": 15684,
+  "declared_extension_comparisons": 27,
+  "unexpected_mismatch_comparisons": 33,
+  "mismatch_cases_per_round": 11,
+  "mismatch_classes": {
+    "malformed_input_error_identity": {
+      "cases": 10,
+      "reference": "GENERIC_INTERNAL_ERROR / INTERNAL_ERROR",
+      "kaveon": "INVALID_FUNCTION_ARGUMENT / USER_ERROR",
+      "families": [
+        "from_utf8",
+        "IP network contains",
+        "from_encoded_polyline"
+      ]
+    },
+    "geography_precision": {
+      "cases": 1,
+      "detail": "One 32-row great-circle distance batch differs from Trino at row 30 in two values."
+    }
+  },
+  "declared_extension_cases_per_round": [
+    "reverse(CAST('' AS CHAR(6)))",
+    "reverse(CAST('   ' AS CHAR(6)))",
+    "reverse(CAST('  a a' AS CHAR(6)))",
+    "reverse(CAST(' aB�' AS CHAR(7)))",
+    "json_array_get('[null]', -1)",
+    "hmac_md5(X'616263', X'')",
+    "hmac_sha1(X'616263', X'')",
+    "hmac_sha256(X'616263', X'')",
+    "hmac_sha512(X'616263', X'')"
+  ],
+  "signature_coverage": {
+    "exact": 703,
+    "contracted": 22,
+    "failed": 0,
+    "unprobed": 83,
+    "total": 808
+  },
+  "random_function_contracts": {
+    "passed": 20,
+    "total": 20,
+    "samples_per_signature": 256
+  },
+  "includes_query_results": false,
+  "contains_machine_local_absolute_paths": false
+}

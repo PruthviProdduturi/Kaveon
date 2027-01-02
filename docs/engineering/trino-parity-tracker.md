@@ -416,29 +416,21 @@ multi-key hot buckets, preserving the same salt and fanout on both inputs;
 local alignment and depth-cap evidence is recorded in
 `docs/qualification/track1-adaptive-join-fanout-2026-11-03.md`.
 
-The stored January 1, 2027 SQL differential against Trino 483 covers 138
-populated fixtures over three rounds. After a focused three-round replay and
-explicit classification of four fixed-width `reverse(CHAR)` behaviors and one
-JSON negative-array-index behavior, its stored results reclassify to 15,675
-exact comparisons, 45 declared Kaveon extensions, and 33 unresolved
-mismatches. The full 138-fixture corpus has not been rerun with those updated
-extension expectations. Separately, the later distributed replay of the
-signature-focused corpus matched 2,577/2,577 comparisons after the worker
-arithmetic-error fix; its 701 exact examples, 22 invariant contracts, and 85
-unprobed signatures remain a distinct coverage count, not proof that the
-138-fixture gaps or full Trino function surface are closed. Both are local
-loopback evidence. See the [competitive qualification handoff](engine-competitive-qualification-handoff.md),
-[SQL differential receipt](evidence/engine-sql-trino-483-2027-01-01.json), and
-[post-fix signature replay](evidence/trino-arithmetic-type-mismatch-fix-2027-01-01.json).
-
-A fresh three-round replay of the full corpus was built from current pushed
-source commit `d70b355b`. It reconfirmed 15,675 exact comparisons, 45 declared
-extensions, 33 unexpected mismatch comparisons across 11 cases, and 85
-unprobed signatures. The remaining 10 error cases are invalid UTF-8, IP
-network, and encoded-polyline inputs where Trino 483 returns a generic internal
-error and Kaveon returns a typed argument error; the eleventh is the recorded
-geography precision divergence. This current-source run is retained in the
-[current-source replay receipt](evidence/trino-current-source-replay-2027-01-01.json).
+The current `dev` source (`030726b75e74fd3175e280c2ed1a7efe9ab76415`) was
+rebuilt as a Windows release binary and replayed against the pinned local
+Trino 483 image. The run covered all 138 populated fixture files, 5,248 cases
+per round, eight clients, and three rounds: 15,684 exact comparisons, 27
+declared-extension comparisons, and 33 unexpected mismatches. The two
+`approx_most_frequent` signatures added in the current corpus now have exact
+Trino probes. Signature coverage is 703 exact, 22 invariant contracts, zero
+failed, and 83 unprobed out of 808. The 11 remaining mismatch cases per round
+are ten malformed-input error identities (Kaveon returns a typed
+`INVALID_FUNCTION_ARGUMENT`; Trino 483 returns `GENERIC_INTERNAL_ERROR`) and
+one geography precision case. All 20 random-function contracts passed 256
+samples per signature. This is bounded local evidence, not complete SQL
+compatibility or a performance/reliability claim. See the [current-dev full
+replay receipt](evidence/trino-current-dev-full-replay-2027-01-02.json) and
+[competitive qualification handoff](engine-competitive-qualification-handoff.md).
 
 The current-source 504M serial scan follow-up kept 32K Delta batches: 64K
 batches, mmap, and two or four scan partitions per worker each regressed the
