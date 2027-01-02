@@ -41,15 +41,31 @@
     "exact_results_and_schemas": true,
     "rows": 6,
     "default_reader_cap_1": {
-      "kaveon_warm_samples_ms": [2036.5937, 2014.8083, 1966.5892],
-      "trino_warm_samples_ms": [1483.2697, 1487.1035, 1481.8602],
+      "kaveon_warm_samples_ms": [
+        2036.5937,
+        2014.8083,
+        1966.5892
+      ],
+      "trino_warm_samples_ms": [
+        1483.2697,
+        1487.1035,
+        1481.8602
+      ],
       "kaveon_median_ms": 2014.8083,
       "trino_median_ms": 1483.2697,
       "kaveon_over_trino_ratio": 1.3584
     },
     "reader_cap_4": {
-      "kaveon_warm_samples_ms": [1628.1494, 1559.5045, 1620.6584],
-      "trino_warm_samples_ms": [1584.4545, 1371.2997, 1389.5556],
+      "kaveon_warm_samples_ms": [
+        1628.1494,
+        1559.5045,
+        1620.6584
+      ],
+      "trino_warm_samples_ms": [
+        1584.4545,
+        1371.2997,
+        1389.5556
+      ],
       "kaveon_median_ms": 1620.6584,
       "trino_median_ms": 1389.5556,
       "kaveon_over_trino_ratio": 1.1663,
@@ -66,7 +82,12 @@
   "mixed_concurrency": {
     "concurrency": 4,
     "repetitions": 3,
-    "query_ids": ["sum_by_surface", "sum_by_country", "sum_by_pair", "one_day"],
+    "query_ids": [
+      "sum_by_surface",
+      "sum_by_country",
+      "sum_by_pair",
+      "one_day"
+    ],
     "requests_per_engine": 12,
     "results_and_schemas_exact": true,
     "failures_or_mismatches": 0,
@@ -100,7 +121,7 @@
       "mixed_concurrency_kaveon_p95_ms": 8509.8416,
       "mixed_concurrency_trino_p95_ms": 13525.0085,
       "mixed_concurrency_median_throughput_ratio": 1.5795,
-      "mixed_concurrency_median_p95_ratio": 0.6330,
+      "mixed_concurrency_median_p95_ratio": 0.633,
       "mixed_requests_per_engine": 12,
       "mixed_failures_or_mismatches": 0
     },
@@ -117,7 +138,7 @@
       "mixed_concurrency_kaveon_p95_ms": 7645.3392,
       "mixed_concurrency_trino_p95_ms": 13649.4245,
       "mixed_concurrency_median_throughput_ratio": 1.7856,
-      "mixed_concurrency_median_p95_ratio": 0.5600,
+      "mixed_concurrency_median_p95_ratio": 0.56,
       "mixed_requests_per_engine": 12,
       "mixed_failures_or_mismatches": 0
     },
@@ -129,8 +150,16 @@
     "worker_cpu_cores_each": 0.875,
     "reader_cap": 4,
     "cold_repetitions_per_engine": 3,
-    "cold_kaveon_samples_ms": [1710.7453, 1689.424, 1725.266],
-    "cold_trino_samples_ms": [1556.4506, 1558.258, 1483.157],
+    "cold_kaveon_samples_ms": [
+      1710.7453,
+      1689.424,
+      1725.266
+    ],
+    "cold_trino_samples_ms": [
+      1556.4506,
+      1558.258,
+      1483.157
+    ],
     "cold_kaveon_median_ms": 1710.7453,
     "cold_trino_median_ms": 1556.4506,
     "cold_kaveon_over_trino_ratio": 1.0991,
@@ -152,8 +181,16 @@
     "warm_trino_median_ms": 1476.8373,
     "warm_kaveon_over_trino_ratio": 0.9684,
     "cold_repetitions_per_engine": 3,
-    "cold_kaveon_samples_ms": [1572.522, 1574.156, 1574.05],
-    "cold_trino_samples_ms": [1486.87, 1487.873, 1422.594],
+    "cold_kaveon_samples_ms": [
+      1572.522,
+      1574.156,
+      1574.05
+    ],
+    "cold_trino_samples_ms": [
+      1486.87,
+      1487.873,
+      1422.594
+    ],
     "cold_kaveon_median_ms": 1574.05,
     "cold_trino_median_ms": 1486.87,
     "cold_kaveon_over_trino_ratio": 1.0586,
@@ -223,5 +260,66 @@
       "checked_in": false
     }
   ],
-  "conclusion": "Reader cap 4 improved this serial grouped-query screen and the four-query concurrency profile. On four workers with 0.5 coordinator CPU, Kaveon was narrowly faster for the serial query and won on exact mixed-load throughput and p95; all 12 requests per engine matched with no failures. Three guest-page-cache-cold samples were 9.9% slower than Trino despite near parity on warm samples. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until broader, cache-controlled and cloud-storage qualification supports a default change."
+  "conclusion": "Reader cap 4 improved this serial grouped-query screen and the four-query concurrency profile. On four workers with 0.5 coordinator CPU, Kaveon was narrowly faster for the serial query and won on exact mixed-load throughput and p95; all 12 requests per engine matched with no failures. Three guest-page-cache-cold samples were 9.9% slower than Trino despite near parity on warm samples. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until broader, cache-controlled and cloud-storage qualification supports a default change. A later five-repetition four-worker repeat found reader cap 1 ahead of cap 4 on this profile, but shared uncontrolled host cache and run ordering leave the earlier conflict unresolved; retain the runtime default of one reader.",
+  "repeated_four_worker_reader_cap_comparison": {
+    "measured_at_utc": "2027-01-02",
+    "scope": "Local repeat using the same immutable Engine image, Trino 483 image, Delta v1 snapshot, temporary Docker named volume, and matched 4 CPU / 8 GiB budgets. Four Kaveon workers, 0.5 CPU coordinator, local parallelism 2; one warmup then five serial samples and five concurrency-4 rounds per cap.",
+    "controls": {
+      "kaveon_image_id": "sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+      "trino_image_id": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534",
+      "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+      "rows": 504000000,
+      "active_files": 126,
+      "total_cpu_cores_per_engine": 4,
+      "total_memory_bytes_per_engine": 8589934592,
+      "warmups_per_engine": 1,
+      "serial_repetitions_per_engine": 5,
+      "concurrency": 4,
+      "mixed_rounds_per_engine": 5,
+      "mixed_requests_per_engine": 20,
+      "mixed_query_ids": [
+        "sum_by_surface",
+        "sum_by_country",
+        "sum_by_pair",
+        "one_day"
+      ],
+      "exact_results_and_schemas": true,
+      "failed_or_mismatched_requests_per_engine": 0
+    },
+    "reader_cap_1": {
+      "serial_kaveon_median_ms": 1247.5597,
+      "serial_trino_median_ms": 1443.5815,
+      "serial_kaveon_over_trino_ratio": 0.8642,
+      "mixed_kaveon_exact_qps": 0.5928061,
+      "mixed_trino_exact_qps": 0.3333774,
+      "mixed_kaveon_over_trino_qps_ratio": 1.7559,
+      "mixed_kaveon_p95_ms": 6722.096,
+      "mixed_trino_p95_ms": 12271.6724,
+      "mixed_kaveon_over_trino_p95_ratio": 0.5694
+    },
+    "reader_cap_4": {
+      "serial_kaveon_median_ms": 1380.0763,
+      "serial_trino_median_ms": 1384.2246,
+      "serial_kaveon_over_trino_ratio": 0.997,
+      "mixed_kaveon_exact_qps": 0.5342982,
+      "mixed_trino_exact_qps": 0.3100532,
+      "mixed_kaveon_over_trino_qps_ratio": 1.7229,
+      "mixed_kaveon_p95_ms": 7554.6898,
+      "mixed_trino_p95_ms": 13383.0267,
+      "mixed_kaveon_over_trino_p95_ratio": 0.5647
+    },
+    "raw_reports": [
+      {
+        "local_ignored_path": "tmp/qualification-runs/2027-01-02-current-dev-reader1-five/report.json/report.json",
+        "sha256": "341E41A17214484F4A0DBF12837A9B8A7FE6C389F92545F9A0EEC981D5262FE4",
+        "checked_in": false
+      },
+      {
+        "local_ignored_path": "tmp/qualification-runs/2027-01-02-current-dev-reader4-five/report.json/report.json",
+        "sha256": "B219001DCE64B1E4B847D938031E0546E39262111593B96830FDB94C77EEE6B4",
+        "checked_in": false
+      }
+    ],
+    "conclusion": "Reader cap 1 won this repeated four-worker screen on the serial grouped-query median and mixed-load throughput and p95, while cap 4 also beat Trino on mixed-load throughput. This conflicts with the earlier three-round screen, where cap 4 led cap 1. Retain the default of one reader. The repeat was warm-only, sequential rather than randomized, and shared uncontrolled host page-cache state; it is evidence for this local profile only, not a causal reader-cap result, cloud qualification, or an engine-wide claim."
+  }
 }
