@@ -2246,6 +2246,19 @@ pub(crate) fn compile_final_aggregate_parallel(
     memory: Option<&QueryMemoryPool>,
     tail: Option<FinalTail>,
 ) -> Result<Box<dyn BatchOperator>> {
+    compile_final_aggregate_parallel_with_direct_exchange(
+        sources, group_by, aggregates, memory, tail, None,
+    )
+}
+
+fn compile_final_aggregate_parallel_with_direct_exchange(
+    sources: Sources,
+    group_by: Vec<String>,
+    aggregates: Vec<AggExpr>,
+    memory: Option<&QueryMemoryPool>,
+    tail: Option<FinalTail>,
+    direct_exchange_override: Option<bool>,
+) -> Result<Box<dyn BatchOperator>> {
     let apply_tail = |operator: Box<dyn BatchOperator>,
                       memory: Option<&QueryMemoryPool>|
      -> Result<Box<dyn BatchOperator>> {
@@ -2326,14 +2339,17 @@ pub(crate) fn compile_final_aggregate_parallel(
     // The direct encoded route is the safe default for canonical grouped
     // states. Keep an explicit opt-out for staged rollback and comparison;
     // `off` restores the Arrow fallback and malformed values fail closed.
-    let direct_grouped_exchange = match std::env::var("KAVEON_DIRECT_GROUPED_EXCHANGE") {
-        Ok(value) => parse_direct_grouped_exchange(Some(&value))?,
-        Err(std::env::VarError::NotPresent) => parse_direct_grouped_exchange(None)?,
-        Err(_) => {
-            return Err(exec_err(
-                "KAVEON_DIRECT_GROUPED_EXCHANGE must contain valid Unicode",
-            ));
-        }
+    let direct_grouped_exchange = match direct_exchange_override {
+        Some(enabled) => enabled,
+        None => match std::env::var("KAVEON_DIRECT_GROUPED_EXCHANGE") {
+            Ok(value) => parse_direct_grouped_exchange(Some(&value))?,
+            Err(std::env::VarError::NotPresent) => parse_direct_grouped_exchange(None)?,
+            Err(_) => {
+                return Err(exec_err(
+                    "KAVEON_DIRECT_GROUPED_EXCHANGE must contain valid Unicode",
+                ));
+            }
+        },
     };
     let encoded_partitioned = source_threaded
         && direct_grouped_exchange
@@ -3333,8 +3349,10 @@ mod tests {
     use std::fs::{self, File};
     use std::sync::Arc;
 
-    use arrow::array::{Array, AsArray, Int64Array, StringArray, UInt64Array};
-    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::array::{
+        Array, AsArray, DictionaryArray, Int32Array, Int64Array, StringArray, UInt64Array,
+    };
+    use arrow::datatypes::{DataType, Field, Int32Type, Schema};
     use kaveon_core::{
         AggregateSpec, BinaryOp, EXECUTABLE_FRAGMENT_VERSION, ExchangeInput, ExchangeOutput,
         FragmentNode, JoinSpec, ScalarValue, ScanSpec, ScanTable, SortSpec, StageId,
@@ -5137,6 +5155,134 @@ mod tests {
             ])
         );
         assert_eq!(pool.snapshot().current_bytes, 0);
+    }
+
+    #[test]
+    fn dictionary_partial_groups_merge_exactly_with_direct_exchange_on_and_off() {
+        // Each partial batch has its own dictionary order. Include duplicate
+        // logical keys within and across batches, plus a NULL key, so the
+        // exchange cannot accidentally treat dictionary indices as values.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(
+                "key",
+                DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+                true,
+            ),
+            Field::new("amount", DataType::Int64, true),
+        ]));
+        let input_batch = |keys: &[Option<i32>], dictionary: &[&str], amounts: &[i64]| {
+            let key = DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(keys.to_vec()),
+                Arc::new(StringArray::from(dictionary.to_vec())),
+            )
+            .unwrap();
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(key), Arc::new(Int64Array::from(amounts.to_vec()))],
+            )
+            .unwrap()
+        };
+        let raw_batches = vec![
+            input_batch(
+                &[Some(0), Some(0), Some(1), None, Some(1)],
+                &["Mobile", "Web"],
+                &[1, 3, 4, 5, 8],
+            ),
+            input_batch(
+                &[Some(0), Some(1), Some(1), None, Some(0)],
+                &["Web", "Mobile"],
+                &[10, 20, 30, 40, 50],
+            ),
+        ];
+        let aggregates = vec![
+            AggExpr::new(AggFunc::Count, "*"),
+            AggExpr::new(AggFunc::Sum, "amount"),
+        ];
+        let partials = raw_batches
+            .into_iter()
+            .map(|batch| {
+                let aggregate = HashAggregate::new(
+                    Box::new(BatchInput::new(batch.schema(), vec![batch])),
+                    vec!["key".into()],
+                    aggregates.clone(),
+                )
+                .unwrap();
+                let key_types = aggregate.exchanged_key_types().unwrap();
+                let output_types = aggregate.output_types().unwrap();
+                aggregate
+                    .into_partial_batch(&key_types, &output_types)
+                    .unwrap()
+                    .0
+            })
+            .collect::<Vec<_>>();
+        let expected = HashMap::from([
+            (Some("Mobile".to_owned()), (4, 54)),
+            (Some("Web".to_owned()), (4, 72)),
+            (None, (2, 45)),
+        ]);
+
+        for direct_exchange in [true, false] {
+            let schema = partials[0].schema();
+            let sources = Sources::Threads {
+                schema: schema.clone(),
+                openers: partials
+                    .iter()
+                    .cloned()
+                    .map(|batch| {
+                        let schema = schema.clone();
+                        Box::new(move || {
+                            Ok(Box::new(kaveon_exec::local_parallel::Unreserved(Box::new(
+                                BatchInput::new(schema, vec![batch]),
+                            )))
+                                as Box<dyn kaveon_exec::local_parallel::ThreadSource>)
+                        }) as kaveon_exec::local_parallel::SourceOpener
+                    })
+                    .collect(),
+            };
+            let pool = QueryMemoryPool::new(
+                format!("dictionary-direct-exchange-{direct_exchange}"),
+                16 * 1024 * 1024,
+            )
+            .unwrap();
+            let mut output = compile_final_aggregate_parallel_with_direct_exchange(
+                sources,
+                vec!["key".into()],
+                aggregates.clone(),
+                Some(&pool),
+                None,
+                Some(direct_exchange),
+            )
+            .unwrap();
+            let mut actual = HashMap::new();
+            while let Some(batch) = output.next_batch().unwrap() {
+                let keys = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap();
+                let counts = batch
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                let sums = batch
+                    .column(2)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                for row in 0..batch.num_rows() {
+                    let key = (!keys.is_null(row)).then(|| keys.value(row).to_owned());
+                    assert!(
+                        actual
+                            .insert(key, (counts.value(row), sums.value(row)))
+                            .is_none(),
+                        "duplicate final group with direct exchange {direct_exchange}"
+                    );
+                }
+            }
+            assert_eq!(actual, expected, "direct exchange {direct_exchange}");
+            assert_eq!(pool.snapshot().current_bytes, 0);
+        }
     }
 
     #[test]
