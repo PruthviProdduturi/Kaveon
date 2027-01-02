@@ -474,6 +474,28 @@ remains 3.60x slower with mmap. This does not overturn the prior distributed
 Keep mmap opt-in; cold-cache, concurrency, distributed, and ADLS qualification
 remain open. See the [clean-image mmap receipt](evidence/engine-504m-clean-image-mmap-surface-filter-2027-01-02.json).
 
+The same clean Engine image now has a narrow distributed win on that filtered
+SUM shape. With four Kaveon workers and one Trino node at 4 CPU/8 GiB each,
+both returned the same exact one-row result. On an isolated matched Docker
+volume, buffered Kaveon measured 189 ms warm and 219 ms after verified guest
+page-cache eviction; Trino measured 430 ms and 462 ms. Mmap measured 173 ms
+warm and 384 ms cold versus Trino at 459 ms and 499 ms. Host-bind repeats also
+put mmap ahead of Trino, while buffered Kaveon was slower there, so storage and
+cache conditions change the ranking. Mmap stays opt-in because it loses to the
+buffered profile on the named-volume cold runs. This qualifies one local query,
+not a multi-query, concurrency, ADLS, or deployment-wide win. See the
+[distributed filtered-SUM receipt](evidence/engine-504m-distributed-surface-chat-filter-2027-01-02.json).
+
+One separate local four-client run on the same snapshot mixed `surface_chat_sum`,
+`one_day`, `sum_by_surface`, and `count_distinct_user_id`, with three measured
+batches after serial warmups. Against one Trino 483 node at matched total 4 CPU
+and 8 GiB, Kaveon returned all 12 exact results with no failures and measured
+2.27x pooled exact-result QPS; pooled p95 was 7.89 s versus Trino's 19.35 s.
+The single-query `surface_chat_sum` serial baseline in that run was still slower
+on Kaveon (758 ms versus 480 ms), and host page cache was uncontrolled. This is
+one mixed-load observation, not a general per-query, cold-cache, cloud, or
+engine-wide win. See the [four-client concurrency receipt](evidence/engine-504m-mixed4-concurrency-2027-01-02.json).
+
 A current pinned-image local comparison also passed exact full-table
 `COUNT(DISTINCT user_id)` on the same 504M-row Delta snapshot. With equal
 single-node 4 CPU/8 GiB budgets and one warmup plus three measured samples,

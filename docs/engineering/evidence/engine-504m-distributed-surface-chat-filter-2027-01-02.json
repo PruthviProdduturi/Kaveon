@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "title": "504M four-worker filtered SUM: matched storage and cache profiles",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "One exact distributed aggregate query on a local four-worker Kaveon cluster versus one Trino 483 node, with equal total per-engine CPU and memory. This is evidence for this query and these local storage profiles, not a cloud, concurrency, or engine-wide claim.",
+  "source": {
+    "engine_source_commit": "191cbab105822efdddbd0aa8402d2a0496cdae0e",
+    "runner_worktree_commit": "19195362b5452504e0e6cc008953e78e34ebb797",
+    "engine_image_digest": "sha256:9ae087706c48014a44dd62dc005ce04b23ff613b8b89a834a3e728e00d946dd2",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67"
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "workload": {
+    "query_id": "surface_chat_sum",
+    "sql": "SELECT SUM(actions) FROM Kaveon.usage.kaveon_events_enriched WHERE surface = 'Chat'",
+    "delta_version": 1,
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "active_file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "result_rows": 1,
+    "result_sha256": "9e96b79c189c3a3955f48598bf12b4e78d72f438e79abc3af4a8b6df9025bd86"
+  },
+  "matched_resources": {
+    "total_cpu_cores_per_engine": 4,
+    "total_memory_bytes_per_engine": 8589934592,
+    "kaveon_topology": "one coordinator plus four workers; 4 CPU and 8 GiB total",
+    "trino_topology": "one node; 4 CPU and 8 GiB",
+    "result_cache": "disabled"
+  },
+  "storage_profiles": {
+    "host_bind_warm": {
+      "repetitions": 3,
+      "buffered_median_ms": { "kaveon": 726.2429000038537, "trino": 460.3220999997575 },
+      "mmap_median_ms": { "kaveon": 415.24020000360906, "trino": 478.05849999713246 },
+      "exact_result_and_schema_match_all_samples": true,
+      "run_ids": ["c66317aab543", "80367ba64ff7"]
+    },
+    "host_bind_warm_reverse_order_repeat": {
+      "repetitions": 5,
+      "buffered_median_ms": { "kaveon": 736.0492000007071, "trino": 434.7836000015377 },
+      "mmap_median_ms": { "kaveon": 432.98979999963194, "trino": 466.0042999967118 },
+      "exact_result_and_schema_match_all_samples": true,
+      "run_ids": ["9260c82a00bd", "7d8eda24650e"]
+    },
+    "matched_named_volume_warm_and_verified_guest_page_cache_cold": {
+      "warm_repetitions": 3,
+      "verified_cold_repetitions": 3,
+      "buffered_median_ms": {
+        "kaveon_warm": 188.77909999719122,
+        "trino_warm": 429.97599999944214,
+        "kaveon_cold": 218.8298000037321,
+        "trino_cold": 461.76869999908376
+      },
+      "mmap_median_ms": {
+        "kaveon_warm": 172.8025999982492,
+        "trino_warm": 459.1239000001224,
+        "kaveon_cold": 384.10450000083074,
+        "trino_cold": 499.00440000055823
+      },
+      "exact_result_and_schema_match_all_samples": true,
+      "all_guest_cache_evictions_verified_below_1_percent_residency": true,
+      "same_temporary_read_only_volume_and_payload": true,
+      "run_ids": ["552bcff61665", "45edea89af6f"]
+    }
+  },
+  "reliability": {
+    "active_workers": 4,
+    "stages": 2,
+    "tasks": 5,
+    "exact_result_equality": true,
+    "worker_or_coordinator_restarts": 0,
+    "oom_kills": 0
+  },
+  "raw_reports": [
+    { "run_id": "c66317aab543", "sha256": "674a8a811c2492c2e7dd50ec45748b61b2ba6fb6238a397156969ba0e1a3b6a5" },
+    { "run_id": "80367ba64ff7", "sha256": "60684bac995d9ef741c26faf6dc21aca94d7feffb9778d26028cbb08b1df4d47" },
+    { "run_id": "7d8eda24650e", "sha256": "f54a2a28f1f7ad23b9fd364af6e7ba9417e57a5234eb9ac3b4053b7d6cf37cd4" },
+    { "run_id": "9260c82a00bd", "sha256": "22385a977c27b575e38b109696bd6f4702885d6bf9db2834449625b1d70848ba" },
+    { "run_id": "552bcff61665", "sha256": "2fd192068a44feab21f8fe1cbb1ba9a67067f3f35afde7d192fd7eb853dc6d33" },
+    { "run_id": "45edea89af6f", "sha256": "617a06ced0ddc14107ac9c84290b37bea9ad2f1c72a19b44349ade602ee17c8d" }
+  ],
+  "interpretation": "The filtered distributed query beat Trino in both verified cold named-volume runs: 2.11x with the buffered profile and 1.30x with mmap. On the named volume, mmap was faster warm but slower cold than the buffered profile. Host-bind measurements were cache-sensitive: mmap beat Trino in both tested groups, while buffered Kaveon did not. Keep mmap opt-in; do not generalize this one-query local win to other SQL shapes, concurrent load, cloud storage, or deployments."
+}
