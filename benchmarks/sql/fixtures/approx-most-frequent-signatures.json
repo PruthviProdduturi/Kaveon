@@ -1,0 +1,10 @@
+[
+  {
+    "name": "approx_most_frequent(bigint, bigint, bigint) -> map(bigint,bigint)",
+    "sql": "SELECT approx_most_frequent(2, value, 8) AS probe FROM (VALUES (BIGINT '7'), (7), (7), (7), (7), (7), (7), (BIGINT '9'), (9)) AS t(value)"
+  },
+  {
+    "name": "approx_most_frequent(bigint, varchar, bigint) -> map(varchar,bigint)",
+    "sql": "SELECT approx_most_frequent(2, value, 8) AS probe FROM (VALUES ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('alpha'), ('beta'), ('beta')) AS t(value)"
+  }
+]
