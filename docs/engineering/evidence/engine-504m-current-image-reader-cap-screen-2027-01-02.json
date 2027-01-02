@@ -142,6 +142,25 @@
     "guest_cache_eviction": "Per-file POSIX_FADV_DONTNEED was requested and verified at 0% guest page-cache residency before each cold sample; Docker Desktop host, filesystem, and device caches were not flushed.",
     "conclusion": "Near parity on warm samples; Kaveon was 9.9% slower on the verified guest-page-cache-cold samples. This is not a fully cold physical-storage test."
   },
+  "projected_readahead_screen": {
+    "topology": "four workers and one coordinator",
+    "coordinator_cpu_cores": 0.5,
+    "worker_cpu_cores_each": 0.875,
+    "reader_cap": 4,
+    "enabled": true,
+    "warm_kaveon_median_ms": 1430.1394,
+    "warm_trino_median_ms": 1476.8373,
+    "warm_kaveon_over_trino_ratio": 0.9684,
+    "cold_repetitions_per_engine": 3,
+    "cold_kaveon_samples_ms": [1572.522, 1574.156, 1574.05],
+    "cold_trino_samples_ms": [1486.87, 1487.873, 1422.594],
+    "cold_kaveon_median_ms": 1574.05,
+    "cold_trino_median_ms": 1486.87,
+    "cold_kaveon_over_trino_ratio": 1.0586,
+    "exact_results_and_schemas": true,
+    "rows_per_result": 6,
+    "caveat": "This was a later run than the no-hint cold comparison. Guest page-cache eviction was verified, but Docker Desktop host and device caches were uncontrolled; treat the apparent improvement as a candidate, not a causal or default-setting result."
+  },
   "raw_reports": [
     {
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-matched-volume/report.json",
@@ -196,6 +215,11 @@
     {
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-cold/report.json",
       "sha256": "3a1f894c5de1408be134b9a98d4b273ff29fcd882eebc440a04f6ea88ffbcadf",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-readahead-cold/report.json",
+      "sha256": "4487a8d969f84b755ff672faa706fe5d1b510b54e243153632249e68f3e74420",
       "checked_in": false
     }
   ],
