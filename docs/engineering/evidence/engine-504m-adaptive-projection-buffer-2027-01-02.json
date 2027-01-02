@@ -1,0 +1,309 @@
+{
+  "schema_version": 1,
+  "title": "504M Delta narrow-projection Parquet buffer screen",
+  "qualified_at_utc": "2027-01-02",
+  "scope": "Local Docker, one grouped-aggregation query, 4 workers, one warmup, five warm samples and five guest-page-cache-evicted samples per engine. Host, filesystem and device caches were not flushed. Not a broad engine performance claim.",
+  "source": {
+    "git_commit": "21f804925489c21492c372181785f2eca5e08435",
+    "runner_sha256": "4b5897b725736cd1c4c083505899f64a667ef470b9aaaed86b44cf216e129f67",
+    "built_engine_source_matches_committed_tree": true
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image_digest": "sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
+  },
+  "data_snapshot": {
+    "format": "Delta Lake protocol version 1",
+    "rows": 504000000,
+    "active_files": 126,
+    "active_bytes": 6003049757,
+    "file_manifest_sha256": "bf03a15cb76b359738f69012a010a3a434a3fd2ecfb1eba66036e3083d7bde92",
+    "delta_log_manifest_sha256": "31d8a975bcf8007ca97e4c5a5a9c603b8d09fdd331862f1e082255cb54bc052c",
+    "same_staged_snapshot_for_both_engines": true
+  },
+  "query": {
+    "id": "sum_by_surface",
+    "sql": "SELECT surface, SUM(actions) AS a FROM Kaveon.usage.kaveon_events_enriched GROUP BY surface ORDER BY a DESC LIMIT 50",
+    "rows": 6,
+    "schema": [
+      {
+        "name": "surface",
+        "type": "varchar"
+      },
+      {
+        "name": "a",
+        "type": "bigint"
+      }
+    ],
+    "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43"
+  },
+  "resources": {
+    "equal_engine_budget": true,
+    "total_cpu_cores": 4,
+    "total_memory_bytes": 8589934592,
+    "kaveon_workers": 4,
+    "kaveon_local_delta_parallel_readers": 4,
+    "delta_batch_rows": 32768,
+    "projected_readahead": true
+  },
+  "profiles": {
+    "fixed_32k": {
+      "run_id": "2eb5d85a5c90",
+      "kaveon_image": "kaveon-engine:current-dev-a5df8e47e",
+      "kaveon_image_digest": "sha256:7bec01272685533223bc0cd728fc0801d823762e400e676b04476eadd5015325",
+      "parquet_buffer_bytes": 32768,
+      "adaptive_local_parquet_buffer": false,
+      "warm_median_ms": {
+        "kaveon": 1449.5002000039676,
+        "trino": 1421.336400002474
+      },
+      "cold_median_ms": {
+        "kaveon": 1641.3405000057537,
+        "trino": 1437.0657000035862,
+        "kaveon_over_trino": 1.1421471544423178
+      },
+      "samples_ms": {
+        "warm": {
+          "kaveon": [
+            1400.6808000049205,
+            1449.5002000039676,
+            1526.813199998287,
+            1476.6634999978123,
+            1390.5411000014283
+          ],
+          "trino": [
+            1568.623800005298,
+            1403.8818999979412,
+            1421.336400002474,
+            1456.5702000036254,
+            1366.3711000044714
+          ]
+        },
+        "guest_cache_evicted": {
+          "kaveon": [
+            1587.5597999984166,
+            1727.1470999985468,
+            1619.6456999969087,
+            1664.0793000042322,
+            1641.3405000057537
+          ],
+          "trino": [
+            1426.0028999997303,
+            1517.3290000020643,
+            1563.0545000021812,
+            1437.0657000035862,
+            1401.2810999993235
+          ]
+        }
+      },
+      "exact_result_and_schema_match_all_samples": true,
+      "rows": 6,
+      "result_schema": [
+        {
+          "name": "surface",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "raw_report_sha256": "2a840c801afe25dc86bc1d8b401e02eee2dc5f5074a70f2f4e936afe04d99cb3"
+    },
+    "fixed_8k": {
+      "run_id": "01a771677be4",
+      "kaveon_image": "kaveon-engine:current-dev-a5df8e47e",
+      "kaveon_image_digest": "sha256:7bec01272685533223bc0cd728fc0801d823762e400e676b04476eadd5015325",
+      "parquet_buffer_bytes": 8192,
+      "adaptive_local_parquet_buffer": false,
+      "warm_median_ms": {
+        "kaveon": 1396.0459000008996,
+        "trino": 1451.9822000002023
+      },
+      "cold_median_ms": {
+        "kaveon": 1578.6555000013323,
+        "trino": 1464.2371000009007,
+        "kaveon_over_trino": 1.0781419894362472
+      },
+      "samples_ms": {
+        "warm": {
+          "kaveon": [
+            1405.6459999992512,
+            1360.7635999942431,
+            1383.9872000025935,
+            1437.8071000028285,
+            1396.0459000008996
+          ],
+          "trino": [
+            1541.806799999904,
+            1350.172400001611,
+            1491.021300003922,
+            1415.5402000033064,
+            1451.9822000002023
+          ]
+        },
+        "guest_cache_evicted": {
+          "kaveon": [
+            1519.7678999975324,
+            1578.6555000013323,
+            1653.129300000728,
+            1576.912500000617,
+            1581.8130000043311
+          ],
+          "trino": [
+            1453.6261000030208,
+            1504.1234999953303,
+            1464.2371000009007,
+            1490.2064000052633,
+            1409.7486999962712
+          ]
+        }
+      },
+      "exact_result_and_schema_match_all_samples": true,
+      "rows": 6,
+      "result_schema": [
+        {
+          "name": "surface",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "raw_report_sha256": "d73211802bb37e2f3a0690bfd82017aa5bfd679b0a1c1b95736e247f13e80309"
+    },
+    "fixed_16k": {
+      "run_id": "b42245bc9c65",
+      "kaveon_image": "kaveon-engine:current-dev-a5df8e47e",
+      "kaveon_image_digest": "sha256:7bec01272685533223bc0cd728fc0801d823762e400e676b04476eadd5015325",
+      "parquet_buffer_bytes": 16384,
+      "adaptive_local_parquet_buffer": false,
+      "warm_median_ms": {
+        "kaveon": 1393.7825999964844,
+        "trino": 1380.3579000013997
+      },
+      "cold_median_ms": {
+        "kaveon": 1617.2552999996697,
+        "trino": 1433.2854000022053,
+        "kaveon_over_trino": 1.12835538546418
+      },
+      "samples_ms": {
+        "warm": {
+          "kaveon": [
+            1388.154599997506,
+            1445.540599997912,
+            1393.7825999964844,
+            1376.1352000001352,
+            1416.2269000007655
+          ],
+          "trino": [
+            1462.1515000035288,
+            1358.854900005099,
+            1360.2719999980764,
+            1460.0372999993851,
+            1380.3579000013997
+          ]
+        },
+        "guest_cache_evicted": {
+          "kaveon": [
+            1617.2552999996697,
+            1561.685699998634,
+            1652.6530999981333,
+            1556.822700003977,
+            1623.2464000058826
+          ],
+          "trino": [
+            1433.2854000022053,
+            1477.1571000019321,
+            1501.4661999957752,
+            1334.8073000015575,
+            1397.1758999978192
+          ]
+        }
+      },
+      "exact_result_and_schema_match_all_samples": true,
+      "rows": 6,
+      "result_schema": [
+        {
+          "name": "surface",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "raw_report_sha256": "17fbb1b7ecbe991844edb2d27c45f15b9c6a70e504ceaffea1adc70066d930e3"
+    },
+    "adaptive_narrow_projection": {
+      "run_id": "fa6905a57b80",
+      "kaveon_image": "kaveon-engine:adaptive-projection-8k-20270102",
+      "kaveon_image_digest": "sha256:8375f578cc256ec8d8a67180206f1b01e3816b9520b9b576fbeec3ad1da9e348",
+      "parquet_buffer_bytes": null,
+      "adaptive_local_parquet_buffer": true,
+      "warm_median_ms": {
+        "kaveon": 1413.4634000001824,
+        "trino": 1359.8730000012438
+      },
+      "cold_median_ms": {
+        "kaveon": 1586.5438999971957,
+        "trino": 1418.0066000044462,
+        "kaveon_over_trino": 1.118855088539236
+      },
+      "samples_ms": {
+        "warm": {
+          "kaveon": [
+            1397.0607000010205,
+            1440.107899994473,
+            1413.4634000001824,
+            1382.3274999958812,
+            1452.1997000047122
+          ],
+          "trino": [
+            1619.6464999957243,
+            1375.2000000022235,
+            1359.8730000012438,
+            1336.3714999941294,
+            1350.8646999980556
+          ]
+        },
+        "guest_cache_evicted": {
+          "kaveon": [
+            1515.8026999997674,
+            1586.5438999971957,
+            1512.6031000036164,
+            1631.8381000019144,
+            1648.6378999979934
+          ],
+          "trino": [
+            1418.0066000044462,
+            1582.3211000024457,
+            1477.6476000042749,
+            1350.020999998378,
+            1357.6341000007233
+          ]
+        }
+      },
+      "exact_result_and_schema_match_all_samples": true,
+      "rows": 6,
+      "result_schema": [
+        {
+          "name": "surface",
+          "type": "varchar"
+        },
+        {
+          "name": "a",
+          "type": "bigint"
+        }
+      ],
+      "result_sha256": "5132f72f994f4a4ce698f7df7648b9e87e51c1847e798539914c4ec1ceebdd43",
+      "raw_report_sha256": "bd10099d0806f6bc58e4fe9eef6ff06954a8d47e63366b493f473b8b74f3ca38"
+    }
+  },
+  "finding": "Adaptive narrow-projection selection reproduces the fixed 8 KiB behavior and exact results. In the adaptive run Kaveon remained slower than Trino at both measured medians; no engine-wide or general performance win is established."
+}

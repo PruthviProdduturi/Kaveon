@@ -470,12 +470,19 @@ must not be added. This points the next investigation toward decode and scan
 CPU, not toward treating fewer fetched bytes as a latency win. The instrumented
 run is diagnostic and excluded from performance samples.
 
-`distributed_504m.py --adaptive-local-parquet-buffer` is an opt-in experiment:
-filtered scans with a projection narrower than half the physical columns use
-an 8 KiB reader buffer; other scans keep 32 KiB. Current-image F03 and C04
-comparisons favor 8 KiB by a small amount, but F03 still loses its cold median
-to Trino and the C04 cold comparison has one sample. The policy is not a
-default recommendation. The runner refuses to combine this flag with the fixed
+`distributed_504m.py --adaptive-local-parquet-buffer` remains opt-in. A
+projection narrower than half the physical columns uses an 8 KiB reader buffer,
+whether or not the scan has a predicate; unknown and full-width projections
+keep 32 KiB. A current-source 504M-row Delta `sum_by_surface` run verified the
+adaptive path on the same 126-file snapshot used by Trino 483. Five warm and
+five guest-page-cache-evicted samples per engine returned identical six-row
+results and schema. Adaptive Kaveon medians were 1.413 s warm and 1.587 s
+guest-cold; Trino measured 1.360 s and 1.418 s, so Kaveon remained slower in
+this run. Fixed 8 KiB and 16 KiB screens showed run-to-run variation and do not
+establish a general advantage. The adaptive policy is not a default
+recommendation. Full profile, resource, snapshot, and result evidence:
+`docs/engineering/evidence/engine-504m-adaptive-projection-buffer-2027-01-02.json`.
+The runner refuses to combine the adaptive flag with the fixed
 `--local-parquet-buffer-capacity` override. Its receipt records a null fixed
 capacity and `adaptive_local_parquet_buffer: true` when the heuristic is used,
 so it cannot be mistaken for a fixed 32 KiB run.
