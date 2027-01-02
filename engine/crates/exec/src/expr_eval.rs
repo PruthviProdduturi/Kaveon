@@ -8667,7 +8667,12 @@ fn eval_features(args: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
 
 fn eval_scalar_function(name: &str, args: &[ArrayRef], num_rows: usize) -> Result<ArrayRef> {
     let upper = name.to_uppercase();
-    if upper.starts_with("BING_TILE") || upper == "BING_TILES_AROUND" {
+    if upper.starts_with("BING_TILE")
+        || matches!(
+            upper.as_str(),
+            "BING_TILES_AROUND" | "GEOMETRY_TO_BING_TILES"
+        )
+    {
         return crate::bing_tile::evaluate(&upper, args, num_rows);
     }
     if matches!(

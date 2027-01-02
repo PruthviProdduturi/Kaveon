@@ -29,10 +29,10 @@ static BING_TILE_TYPE: LazyLock<DataType> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Tile {
-    x: i32,
-    y: i32,
-    zoom: i32,
+pub(crate) struct Tile {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) zoom: i32,
 }
 
 pub fn is_bing_tile(data_type: &DataType) -> bool {
@@ -43,11 +43,11 @@ fn invalid(name: &str) -> KaveonError {
     KaveonError::FunctionNotFound(format!("No matching overload for {name}"))
 }
 
-fn tile_type() -> DataType {
+pub(crate) fn tile_type() -> DataType {
     BING_TILE_TYPE.clone()
 }
 
-fn tile_array(values: &[Option<Tile>]) -> Result<ArrayRef> {
+pub(crate) fn tile_array(values: &[Option<Tile>]) -> Result<ArrayRef> {
     let fields = match &*BING_TILE_TYPE {
         DataType::Struct(fields) => fields.clone(),
         _ => unreachable!(),
@@ -156,7 +156,7 @@ fn double_values(array: &ArrayRef, name: &str) -> Result<Vec<Option<f64>>> {
         .collect())
 }
 
-fn check_zoom(zoom: i64) -> Result<i32> {
+pub(crate) fn check_zoom(zoom: i64) -> Result<i32> {
     if zoom < 1 {
         return Err(KaveonError::InvalidFunctionArgument(
             "Zoom level must be > 0".into(),
@@ -240,7 +240,7 @@ fn check_lat_lon(latitude: f64, longitude: f64) -> Result<()> {
     Ok(())
 }
 
-fn point_tile(latitude: f64, longitude: f64, zoom: i32) -> Tile {
+pub(crate) fn point_tile(latitude: f64, longitude: f64, zoom: i32) -> Tile {
     let edge = (1u64 << zoom) as f64;
     let x = (((longitude + 180.0) / 360.0 * edge).floor() as i64).clamp(0, edge as i64 - 1);
     let sin_latitude = latitude.to_radians().sin();
@@ -254,7 +254,7 @@ fn point_tile(latitude: f64, longitude: f64, zoom: i32) -> Tile {
     }
 }
 
-fn corner(x: i32, y: i32, zoom: i32) -> (f64, f64) {
+pub(crate) fn corner(x: i32, y: i32, zoom: i32) -> (f64, f64) {
     let map_size = 256.0 * (1u64 << zoom) as f64;
     let px = ((f64::from(x) * 256.0).clamp(0.0, map_size) / map_size) - 0.5;
     let py = 0.5 - ((f64::from(y) * 256.0).clamp(0.0, map_size) / map_size);
@@ -554,6 +554,7 @@ pub(crate) fn evaluate(name: &str, args: &[ArrayRef], n: usize) -> Result<ArrayR
                 Some(NullBuffer::from(validity)),
             )?))
         }
+        ("GEOMETRY_TO_BING_TILES", 2) => crate::geometry::geometry_to_bing_tiles(args, n),
         _ => Err(invalid(name)),
     }
 }

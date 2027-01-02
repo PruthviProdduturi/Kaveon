@@ -5495,6 +5495,7 @@ fn trino_fixed_function_result(name: &str, arity: usize) -> Option<&'static str>
         ("BING_TILE_QUADKEY", 1) => "varchar",
         ("BING_TILE_ZOOM_LEVEL", 1) => "tinyint",
         ("BING_TILES_AROUND", 3 | 4) => "array(BingTile)",
+        ("GEOMETRY_TO_BING_TILES", 2) => "array(BingTile)",
         (
             "NORMAL_CDF"
             | "INVERSE_NORMAL_CDF"
@@ -6975,6 +6976,14 @@ fn trino_functions_response(pattern: Option<&str>) -> Response {
             "scalar",
             true,
             "Construct an array",
+        ),
+        (
+            "geometry_to_bing_tiles",
+            "array(BingTile)",
+            "[geometry, integer]",
+            "scalar",
+            true,
+            "Given a geometry and a zoom level, returns the minimum set of Bing tiles that fully covers that geometry",
         ),
         (
             "json_array_contains",
@@ -31265,7 +31274,8 @@ mod streamed_root_tests {
             bing_tile_quadkey(bing_tile('213')) AS quadkey, \
             bing_tile_zoom_level(bing_tile('213')) AS zoom, \
             bing_tiles_around(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3) AS around, \
-            bing_tiles_around(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3, 0.5) AS nearby \
+            bing_tiles_around(CAST(v % 2 AS DOUBLE), CAST(v % 2 AS DOUBLE), 3, 0.5) AS nearby, \
+            geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))'), 3) AS covered \
             FROM numbers ORDER BY v LIMIT 2";
 
         let plan = plan(statement, &manager);
@@ -31282,7 +31292,7 @@ mod streamed_root_tests {
             response.data, expected,
             "HTTP worker result equals local result"
         );
-        assert_eq!(response.columns.len(), 8);
+        assert_eq!(response.columns.len(), 9);
         assert_eq!(response.columns[0].data_type, "BingTile");
         assert_eq!(response.columns[1].data_type, "BingTile");
         assert_eq!(response.columns[2].data_type, "Row(x Int32, y Int32)");
@@ -31291,8 +31301,17 @@ mod streamed_root_tests {
         assert_eq!(response.columns[5].data_type, "Int8");
         assert_eq!(response.columns[6].data_type, "List(BingTile)");
         assert_eq!(response.columns[7].data_type, "List(BingTile)");
+        assert_eq!(response.columns[8].data_type, "List(BingTile)");
         assert_eq!(response.data.len(), 2);
         assert!(response.data.iter().all(|row| row[0].get("x").is_some()));
+        assert!(response.data.iter().all(|row| {
+            row[8].as_array().is_some_and(|tiles| {
+                tiles.len() == 4
+                    && tiles
+                        .iter()
+                        .all(|tile| tile.get("x").is_some() && tile.get("y").is_some())
+            })
+        }));
         assert!(!stages.is_empty());
         assert_eq!(workers.len(), 2);
         let participating_workers = stages
@@ -34401,6 +34420,15 @@ mod streamed_root_tests {
         assert_eq!(sum[3], "aggregate");
         assert_eq!(sum[2], serde_json::json!(["double"]));
         assert!(rows.iter().any(|row| row[0] == "json_array_contains"));
+        let geometry_to_bing_tiles = rows
+            .iter()
+            .find(|row| row[0] == "geometry_to_bing_tiles")
+            .expect("Bing tile coverage metadata");
+        assert_eq!(geometry_to_bing_tiles[1], "array(BingTile)");
+        assert_eq!(
+            geometry_to_bing_tiles[2],
+            serde_json::json!(["geometry", "integer"])
+        );
         assert!(rows.iter().any(|row| row[0] == "array_sum"));
         assert!(rows.iter().any(|row| row[0] == "combinations"));
         assert!(rows.iter().any(|row| row[0] == "array_average"));
@@ -35835,7 +35863,7 @@ mod trino_result_serialization_tests {
     #[test]
     fn bing_tile_functions_report_trino_483_result_signatures() {
         let columns = trino_output_metadata(
-            "SELECT bing_tile(3, 5, 3), bing_tile('213'), bing_tile_at(30, 60, 3), bing_tile_coordinates(bing_tile('213')), bing_tile_polygon(bing_tile('213')), bing_tile_quadkey(bing_tile('213')), bing_tile_zoom_level(bing_tile('213')), bing_tiles_around(30, 60, 3), bing_tiles_around(30, 60, 3, 0.5)",
+            "SELECT bing_tile(3, 5, 3), bing_tile('213'), bing_tile_at(30, 60, 3), bing_tile_coordinates(bing_tile('213')), bing_tile_polygon(bing_tile('213')), bing_tile_quadkey(bing_tile('213')), bing_tile_zoom_level(bing_tile('213')), bing_tiles_around(30, 60, 3), bing_tiles_around(30, 60, 3, 0.5), geometry_to_bing_tiles(ST_GeometryFromText('POLYGON ((-10 -10, -10 10, 10 10, 10 -10, -10 -10))'), 3)",
         )
         .unwrap();
         let types = columns
@@ -35852,6 +35880,7 @@ mod trino_result_serialization_tests {
                 "Geometry",
                 "varchar",
                 "tinyint",
+                "array(BingTile)",
                 "array(BingTile)",
                 "array(BingTile)",
             ]

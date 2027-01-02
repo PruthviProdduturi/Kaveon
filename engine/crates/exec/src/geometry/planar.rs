@@ -378,6 +378,10 @@ fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
             && opposite(orient(c, d, a), orient(c, d, b)))
 }
 
+pub(super) fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
+    crosses(a, b, c, d)
+}
+
 pub(super) fn is_simple(points: &[Point]) -> bool {
     // Ignore repeated consecutive vertices. Adjacent segments may share
     // their endpoint, but doubling back along the same edge is not simple.

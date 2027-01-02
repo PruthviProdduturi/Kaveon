@@ -2046,6 +2046,7 @@ fn is_array_unnest_expression(expression: &Expr) -> bool {
                     || name.eq_ignore_ascii_case("MAP_ENTRIES")
                     || name.eq_ignore_ascii_case("ARRAY_HISTOGRAM")
                     || name.eq_ignore_ascii_case("BING_TILES_AROUND")
+                    || name.eq_ignore_ascii_case("GEOMETRY_TO_BING_TILES")
                     || name.eq_ignore_ascii_case("SPLIT")
                     || name.eq_ignore_ascii_case("TSQL_STRING_SPLIT")
                     || name.eq_ignore_ascii_case("MAP")

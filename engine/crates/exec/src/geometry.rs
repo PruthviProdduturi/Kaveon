@@ -1,6 +1,7 @@
 //! Geometries encoded as a tagged Arrow struct. The fields survive
 //! projection and IPC without converting coordinates to display strings.
 mod access;
+mod bing_tiles;
 mod construct;
 mod envelope;
 mod linear;
@@ -26,6 +27,8 @@ use arrow::{
 };
 use kaveon_core::{KaveonError, Result};
 use std::sync::{Arc, LazyLock};
+
+pub(crate) use bing_tiles::evaluate as geometry_to_bing_tiles;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Point {

@@ -166,9 +166,16 @@ and both neighborhood overloads return `array(BingTile)`. Constructor,
 coordinate, quadkey, polygon, zoom, and neighborhood behavior is covered by
 focused Trino 483 vectors and local-versus-two-worker execution tests.
 
-`geometry_to_bing_tiles(geometry, zoom)` is not implemented. Covering an
-arbitrary geometry requires exact spatial intersection semantics and is outside
-the qualified Bing tile surface.
+`geometry_to_bing_tiles(geometry, zoom)` returns `array(BingTile)` and is
+implemented for the geometry shapes represented by the Engine's native spatial
+type: points, multipoints, linestrings and polygons. It returns NULL for NULL
+input and an empty array for empty geometry. Inputs outside the Web Mercator
+latitude and longitude bounds, invalid zoom levels, and covering sets beyond
+the Trino work limits fail with an argument error. Focused vectors cover points,
+lines, polygons with holes, tile-boundary points, empty and NULL inputs; a
+two-worker HTTP execution test checks the result type and serialized tile
+values. This does not qualify geometry types that the native shape model cannot
+represent, including multilinestrings, multipolygons and geometry collections.
 
 ## Compare grouped results
 
