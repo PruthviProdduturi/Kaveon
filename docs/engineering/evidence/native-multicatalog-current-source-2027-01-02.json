@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "title": "Current-source native multi-catalog federation",
+  "scope": "Local distributed query matrix across two native local-storage catalogs. This does not qualify registered SQL-source passthrough federation, cloud storage, or performance.",
+  "engine": {
+    "source_commit": "ff2c193da5c13237e512063d8504eb0f9aa991d1",
+    "immutable_image": "ghcr.io/pruthviprodduturi/kaveon-engine@sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875",
+    "runtime_image_digest": "sha256:13045ec9692d9cca42d1804616680bc64b013000714e573b45e21c6fe21eb875"
+  },
+  "reference": {
+    "engine": "Trino",
+    "version": "483",
+    "image": "trinodb/trino:483",
+    "image_digest": null,
+    "image_digest_note": "The harness report records the pinned image tag and server version, not its content digest."
+  },
+  "fixture": {
+    "dataset_id": "trino-tpch-tiny-exported-parquet-v1",
+    "manifest_sha256": "a196b795175792e25efc16ee8a773f3f1e8438b87b8bc39b33321371b66adc9e",
+    "orders": {
+      "format": "Parquet",
+      "original_file_sha256": "edfb868c0efe333139e7a39fa49dc377530fe6f8dcc24f5d519436f6b84246fe",
+      "copies": 64,
+      "rows": 960000
+    },
+    "customer": {
+      "kaveon_format": "Delta v1",
+      "trino_format": "Parquet through Hive",
+      "parquet_file_sha256": "1ccf3942661133953e369d5af7e8b2c4608090172381139e6aa9ebe245243853",
+      "delta_log_sha256": "8e4fa110f65d82b523e25df91138df239b1bffda2e3ca85a45528b8e8c4e8dd7"
+    }
+  },
+  "topology": {
+    "workers_expected": 2,
+    "workers_observed": 2,
+    "all_workers_executed_query_tasks": true,
+    "execution_mode": "distributed",
+    "stages": 4
+  },
+  "results": {
+    "query_count": 5,
+    "all_queries_passed": true,
+    "exact_rows_and_columns_match": true,
+    "query_matrix": [
+      { "name": "grouped_join", "rows": 5, "passed": true },
+      { "name": "filtered_projection", "rows": 25, "passed": true },
+      { "name": "left_join_aggregate", "rows": 5, "passed": true },
+      { "name": "distinct_dimension", "rows": 5, "passed": true },
+      { "name": "empty_result", "rows": 0, "passed": true }
+    ]
+  },
+  "harness": {
+    "source_commit": "303b58cc4d1d186f91ff4b4a1fcb2f8ef1e8222c",
+    "worktree_clean": true,
+    "raw_report_local_path": "tmp/native-multicatalog/ff2c193d-clean-report.json",
+    "raw_report_sha256": "e567c5cc96b32f34bfb9aa8810e971dfdaa6222aa7aa03bde78bca459220e0ef"
+  }
+}
