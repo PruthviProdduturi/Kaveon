@@ -31292,7 +31292,7 @@ mod streamed_root_tests {
         assert_eq!(response.columns[7].data_type, "List(BingTile)");
         assert_eq!(response.data.len(), 2);
         assert!(response.data.iter().all(|row| row[0].get("x").is_some()));
-        assert!(stages.len() >= 1);
+        assert!(!stages.is_empty());
         assert_eq!(workers.len(), 2);
         let participating_workers = stages
             .iter()
