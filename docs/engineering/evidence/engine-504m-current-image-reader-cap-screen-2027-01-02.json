@@ -87,6 +87,42 @@
       "median_p95_latency_ratio": 0.6292
     }
   },
+  "worker_topology_screen": {
+    "coordinator_cpu_cores": 0.5,
+    "two_workers": {
+      "worker_cpu_cores_each": 1.75,
+      "serial_repetitions": 5,
+      "serial_kaveon_median_ms": 1444.5464,
+      "serial_trino_median_ms": 1421.1428,
+      "serial_kaveon_over_trino_ratio": 1.0165,
+      "mixed_concurrency_pooled_kaveon_qps": 0.47115402,
+      "mixed_concurrency_pooled_trino_qps": 0.30242637,
+      "mixed_concurrency_kaveon_p95_ms": 8509.8416,
+      "mixed_concurrency_trino_p95_ms": 13525.0085,
+      "mixed_concurrency_median_throughput_ratio": 1.5795,
+      "mixed_concurrency_median_p95_ratio": 0.6330,
+      "mixed_requests_per_engine": 12,
+      "mixed_failures_or_mismatches": 0
+    },
+    "four_workers": {
+      "worker_cpu_cores_each": 0.875,
+      "serial_repetitions": 3,
+      "serial_kaveon_median_ms": 1371.171,
+      "serial_trino_median_ms": 1388.2875,
+      "serial_kaveon_over_trino_ratio": 0.9877,
+      "mixed_concurrency_repetitions": 3,
+      "mixed_concurrency_pooled_kaveon_qps": 0.52378776,
+      "mixed_concurrency_pooled_trino_qps": 0.30019294,
+      "mixed_concurrency_pooled_qps_ratio": 1.7446,
+      "mixed_concurrency_kaveon_p95_ms": 7645.3392,
+      "mixed_concurrency_trino_p95_ms": 13649.4245,
+      "mixed_concurrency_median_throughput_ratio": 1.7856,
+      "mixed_concurrency_median_p95_ratio": 0.5600,
+      "mixed_requests_per_engine": 12,
+      "mixed_failures_or_mismatches": 0
+    },
+    "conclusion": "Four workers used the same total 4 CPU/8 GiB budget and improved this local mixed profile; a single serial grouped shape was narrowly faster in three samples. Host page cache was uncontrolled, and neither result qualifies other datasets, cold storage, object storage, or production defaults."
+  },
   "raw_reports": [
     {
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-matched-volume/report.json",
@@ -112,7 +148,32 @@
       "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-readers1-mixedload/report.json",
       "sha256": "344fc8a624754e6f6f5c5403a76923e715d37bb4ed73b6e829faaf930f9656e1",
       "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers175-readers4/report.json",
+      "sha256": "e9db782cd0cbed6f0a9aa83eedb63461213df7bac8a66383a70414ddf6ef9cd1",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers175-mixedload/report.json",
+      "sha256": "98851a9ad6c1d6ac24f68ce7ac032c36117a8e5019c0ad24d3e4eb93f6e8d2fa",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers175-readers4-5rep/report.json",
+      "sha256": "34fd5fb7caef18494e53a87bb9c53710fce62831b9998fef3b3fa5f443460531",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-readers4/report.json",
+      "sha256": "8b8841ed4fb79f93ba853606ccfcfc7cd9f3058cce0d88d649526ccfe5e54e11",
+      "checked_in": false
+    },
+    {
+      "local_ignored_path": "tmp/qualification-runs/2027-01-02-504m-workers4-mixedload/report.json",
+      "sha256": "a55708c726a7a164aa857e5342e24a7d7e0c43024abc0dacfc780ab91ae04d99",
+      "checked_in": false
     }
   ],
-  "conclusion": "Reader cap 4 improved this one serial grouped query and the four-query concurrency profile; the concurrent profile also beat Trino on pooled exact throughput and p95 while preserving exact results with zero failures. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until a broader, cache-controlled and cloud-storage qualification supports a default change."
+  "conclusion": "Reader cap 4 improved this serial grouped-query screen and the four-query concurrency profile. On four workers with 0.5 coordinator CPU, Kaveon was narrowly faster for the serial query and won on exact mixed-load throughput and p95; all 12 requests per engine matched with no failures. Four scan partitions per worker regressed the serial grouped query. Retain the runtime default of one reader until a broader, cache-controlled and cloud-storage qualification supports a default change."
 }
